@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"regexp"
@@ -14,11 +13,11 @@ import (
 )
 
 func runReplayLogicalDump(args []string) error {
-	fs := flag.NewFlagSet("replay-logical-dump", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-logical-dump", "-db <name> -out <file> [flags]", "Writes a replay seed's documents and comments with UUIDs and timestamps masked.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
 	var df dbFlags
 	df.register(fs)
 	out := fs.String("out", "", "output file")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -298,14 +297,7 @@ func dumpAnchorOf(raw []byte, docOrd map[string]int, scope func(string) ordinals
 	if len(raw) == 0 {
 		return nil
 	}
-	var a struct {
-		ArtifactID string  `json:"artifact_id"`
-		BlockID    *string `json:"block_id"`
-		MarkID     string  `json:"mark_id"`
-		Version    int     `json:"version"`
-		Quote      string  `json:"quote"`
-		Orphaned   bool    `json:"orphaned"`
-	}
+	var a servedAnchor
 	if json.Unmarshal(raw, &a) != nil {
 		return &dumpAnchor{Quote: "<undecodable>"}
 	}

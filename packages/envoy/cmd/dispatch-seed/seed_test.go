@@ -83,6 +83,7 @@ const dropBeforeSearchTable = `
 // database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
+	hnswBefore := hnswIndexesOf(t, first)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 
@@ -128,6 +129,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
 	})
+	t.Run("every issue opens with its issue.created, and every project holding issues holds their creates", func(t *testing.T) {
+		assertEveryIssueOpensWithItsCreate(t, first)
+	})
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
 	})
@@ -152,6 +156,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
 		assertWindowVectors(t, first, firstRun)
+	})
+	t.Run("every HNSW index of embeddings is built again after the vector writes, valid, and holds its rows", func(t *testing.T) {
+		assertHNSWIndexesRebuilt(t, first, hnswBefore)
 	})
 	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
 		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
@@ -318,6 +325,77 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	}
 }
 
+type hnswIndexState struct {
+	oid          uint32
+	valid, ready bool
+	tuples       float64
+	predicate    string
+}
+
+func hnswIndexesOf(t *testing.T, database *store.Store) map[string]hnswIndexState {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select c.relname::text, c.oid, x.indisvalid, x.indisready, c.reltuples,
+		       coalesce(pg_get_expr(x.indpred, x.indrelid), 'true')
+		  from pg_index x
+		  join pg_class c on c.oid = x.indexrelid
+		  join pg_am am on am.oid = c.relam
+		 where x.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	indexes := map[string]hnswIndexState{}
+	var name string
+	var index hnswIndexState
+	if _, err := pgx.ForEachRow(rows, []any{&name, &index.oid, &index.valid, &index.ready, &index.tuples, &index.predicate}, func() error {
+		indexes[name] = index
+		return nil
+	}); err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	return indexes
+}
+
+func assertHNSWIndexesRebuilt(t *testing.T, database *store.Store, before map[string]hnswIndexState) {
+	t.Helper()
+	for _, name := range []string{"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"} {
+		if _, held := before[name]; !held {
+			t.Errorf("the migrated database held no HNSW index %s of embeddings before the seed", name)
+		}
+	}
+	after := hnswIndexesOf(t, database)
+	for name := range after {
+		if _, held := before[name]; !held {
+			t.Errorf("the seed left an HNSW index %s of embeddings that the database did not hold before it", name)
+		}
+	}
+	for name, was := range before {
+		index, held := after[name]
+		if !held {
+			t.Errorf("the seed dropped the HNSW index %s of embeddings and did not build it again", name)
+			continue
+		}
+		if index.oid == was.oid {
+			t.Errorf("%s is still the index the migration built (oid %d): the seed's vector writes went into it one insertion at a time", name, was.oid)
+		}
+		if !index.valid || !index.ready {
+			t.Errorf("%s after the seed: valid %t, ready %t, want both", name, index.valid, index.ready)
+		}
+		var rows int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from embeddings where embedding is not null and (`+index.predicate+`)`).Scan(&rows); err != nil {
+			t.Fatalf("count the rows %s's predicate takes: %v", name, err)
+		}
+		if rows == 0 {
+			t.Errorf("no row with a vector meets %s's predicate (%s), so the seed holds it to nothing", name, index.predicate)
+		}
+		if index.tuples != float64(rows) {
+			t.Errorf("%s holds %v tuples, want the %d rows with a vector its predicate (%s) takes", name, index.tuples, rows, index.predicate)
+		}
+		t.Logf("%s: %v tuples, %d rows with a vector under %s", name, index.tuples, rows, index.predicate)
+	}
+}
+
 const seededPairs = `
 	with stored as (select issue_key, session_id, first_at from issue_sessions),
 	     logged as (select issue_key, actor->>'id' as session_id, min(created_at) as first_at
@@ -361,11 +439,13 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 // The fixture is one project, one issue, two sessions and six events. Six is the most events whose
 // document share (artifactEventShare, 16%) rounds to none: the fixture holds no document, and
 // writeEvents refuses a plan that holds fewer rows than its budget. The issue takes the first four
-// events and the project the last two (eventBudgets). The sessions write turns 0 to 2 of every
-// five (eventTurns, fillerActor): on the issue, the first session writes the events at positions 0
-// and 2 and the second the one at 1, so the issue holds two pairs, and the first session's is at
-// its earlier event's time, which the group by's first_at holds the trigger to. The session event
-// at position 5 is the project's and names no pair.
+// events and the project the last two (eventBudgets). The issue's first event is its
+// `issue.created`, by the seed's person (eventActor), and the sessions write turns 0 to 2 of every
+// five (eventTurns, fillerActor): on the issue, the second session writes the event at position 1
+// and the first the one at 2, so the issue holds two pairs, each at its one event's time. The
+// session event at position 5 is the project's and names no pair. That a pair holds the time of
+// its session's earliest event of the issue is held over a whole seed, where a session writes many
+// events of an issue, in TestSeedAtASmallScale.
 //
 // The seed's other writers of events, the asks' opening events (writeAsks) and the deliveries
 // (writeDeliveries), are held to the same check over a whole seed in TestSeedAtASmallScale.

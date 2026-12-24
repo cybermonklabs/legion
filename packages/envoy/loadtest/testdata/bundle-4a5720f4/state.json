@@ -1,0 +1,2898 @@
+{
+  "project": "ACME",
+  "at": "2026-12-01T21:03:00Z",
+  "until": "2026-12-01T21:08:00Z",
+  "issues": [
+    {
+      "key": "ACME-1",
+      "number": 1,
+      "exists": true,
+      "title": "H1 odxz 6.5: uidkzna xks krwchs-rjmv qrgfndins-funjbtcts fzhgif uog pzl 85 npzv prau vurrpxl, nsc-nqn qqnsmhy lwzg",
+      "status": "in_progress",
+      "priority": 0,
+      "claim": {
+        "actor": {
+          "kind": "session",
+          "id": "5e550000-0000-4000-8000-000000000001",
+          "origin": {
+            "machine": "machine-1",
+            "cwd": "/work/agent-1"
+          }
+        },
+        "at": "2026-10-19T20:37:54.127741Z"
+      },
+      "primary_artifact_id": "7f3f7e16-4964-46f9-a594-fedcd08700c0",
+      "created_at": "2026-10-19T20:22:30.887883Z",
+      "created_by": {
+        "kind": "session",
+        "id": "5e550000-0000-4000-8000-000000000001",
+        "origin": {
+          "machine": "machine-1",
+          "cwd": "/work/agent-1"
+        }
+      },
+      "artifacts": [
+        {
+          "id": "7f3f7e16-4964-46f9-a594-fedcd08700c0",
+          "name": "spec.md",
+          "slug": "spec",
+          "kind": "doc",
+          "primary": true,
+          "created_at": "2026-10-19T20:22:30.887883Z",
+          "version": 171,
+          "size": 41304,
+          "text_path": "docs/7f3f7e16-4964-46f9-a594-fedcd08700c0.md",
+          "text_version": 171,
+          "version_sizes": [
+            7886,
+            10503,
+            10622,
+            10754,
+            11596,
+            13153,
+            13402,
+            15281,
+            18223,
+            18353,
+            18860,
+            19551,
+            20414,
+            21236,
+            21570,
+            21695,
+            28272,
+            28818,
+            29406,
+            29410,
+            29553,
+            29874,
+            32172,
+            32321,
+            32713,
+            32971,
+            33718,
+            33845,
+            34195,
+            36980,
+            37450,
+            38511,
+            38532,
+            40022,
+            43368,
+            44533,
+            44977,
+            45047,
+            48209,
+            48200,
+            48345,
+            48398,
+            48478,
+            48392,
+            48437,
+            48610,
+            48614,
+            52977,
+            55104,
+            59170,
+            59289,
+            59418,
+            59727,
+            62080,
+            62300,
+            65006,
+            65302,
+            67085,
+            67256,
+            67389,
+            67451,
+            69390,
+            69437,
+            69915,
+            70205,
+            70840,
+            71198,
+            72098,
+            73044,
+            75163,
+            75279,
+            77797,
+            79715,
+            80080,
+            80043,
+            80168,
+            84833,
+            84815,
+            84757,
+            85453,
+            87857,
+            88401,
+            88408,
+            88465,
+            89013,
+            89050,
+            91710,
+            91850,
+            91947,
+            91798,
+            91773,
+            91909,
+            92039,
+            92303,
+            92433,
+            96211,
+            96765,
+            96899,
+            96999,
+            101375,
+            102924,
+            102926,
+            103016,
+            103160,
+            103249,
+            103495,
+            115378,
+            115590,
+            118464,
+            121818,
+            122671,
+            122671,
+            123285,
+            124229,
+            124363,
+            125030,
+            125154,
+            126825,
+            126972,
+            127098,
+            127202,
+            128579,
+            129005,
+            129287,
+            131544,
+            131694,
+            131817,
+            133989,
+            137291,
+            139988,
+            140167,
+            139930,
+            140448,
+            140541,
+            140552,
+            140728,
+            141506,
+            141702,
+            141642,
+            141632,
+            143690,
+            143855,
+            143960,
+            145131,
+            144849,
+            145821,
+            145821,
+            145821,
+            145969,
+            146254,
+            148494,
+            148621,
+            151055,
+            151926,
+            152241,
+            152245,
+            28054,
+            27913,
+            28247,
+            28819,
+            38205,
+            38516,
+            38530,
+            38632,
+            40880,
+            41206,
+            40880,
+            43242,
+            43246,
+            40880,
+            41304
+          ]
+        },
+        {
+          "id": "5adc50f9-04d9-4e6c-a55c-460df9e99e62",
+          "name": "tjqd-pag-mhokflq-yolomy-yjci.md",
+          "slug": "bphi-rbb-gpvceyl-uanemd-dhtc-qd",
+          "kind": "doc",
+          "primary": false,
+          "created_at": "2026-11-02T17:54:12.693196Z",
+          "version": 2,
+          "size": 6643,
+          "text_path": "docs/5adc50f9-04d9-4e6c-a55c-460df9e99e62.md",
+          "text_version": 2,
+          "version_sizes": [
+            5596,
+            6643
+          ]
+        },
+        {
+          "id": "82e19a87-7b77-40cd-b10e-1e16c11abbac",
+          "name": "prnpctyu-gyrr.md",
+          "slug": "xwamhabe-mcdk-jx",
+          "kind": "doc",
+          "primary": false,
+          "created_at": "2026-11-09T20:11:31.814281Z",
+          "version": 29,
+          "size": 37621,
+          "text_path": "docs/82e19a87-7b77-40cd-b10e-1e16c11abbac.md",
+          "text_version": 29,
+          "version_sizes": [
+            6842,
+            6858,
+            10892,
+            12258,
+            12395,
+            14638,
+            14913,
+            16430,
+            16669,
+            16735,
+            17013,
+            19085,
+            19341,
+            19500,
+            19633,
+            19916,
+            19916,
+            22373,
+            22571,
+            25211,
+            25252,
+            25464,
+            25914,
+            28123,
+            28141,
+            30333,
+            30650,
+            32387,
+            37621
+          ]
+        },
+        {
+          "id": "ab065e77-b9ec-412b-b49c-c8f3b8f6a0af",
+          "name": "ewdsisuf-ksrobb.md",
+          "slug": "ykqpvzxp-vhxzaz-zt",
+          "kind": "doc",
+          "primary": false,
+          "created_at": "2026-11-13T01:29:37.397876Z",
+          "version": 1,
+          "size": 2672,
+          "text_path": "docs/ab065e77-b9ec-412b-b49c-c8f3b8f6a0af.md",
+          "text_version": 1,
+          "version_sizes": [
+            2672
+          ]
+        },
+        {
+          "id": "3688588a-4928-4a0c-a588-d73665fcf566",
+          "name": "uues1-dmoup-vuoew-isqfor.md",
+          "slug": "nhht4-squdf-lfvot-hphhgq-kt",
+          "kind": "doc",
+          "primary": false,
+          "created_at": "2026-11-19T08:08:22.792595Z",
+          "version": 4,
+          "size": 4400,
+          "text_path": "docs/3688588a-4928-4a0c-a588-d73665fcf566.md",
+          "text_version": 4,
+          "version_sizes": [
+            2438,
+            3981,
+            4189,
+            4400
+          ]
+        },
+        {
+          "id": "8d9d9a30-9dde-4305-8d37-ef9147c0a0cf",
+          "name": "lvthjqeleoca.md",
+          "slug": "fnssqceznypm-ka",
+          "kind": "doc",
+          "primary": false,
+          "created_at": "2026-11-23T19:49:16.479833Z",
+          "version": 11,
+          "size": 13493,
+          "text_path": "docs/8d9d9a30-9dde-4305-8d37-ef9147c0a0cf.md",
+          "text_version": 11,
+          "version_sizes": [
+            9009,
+            10059,
+            10113,
+            9870,
+            11737,
+            12145,
+            12680,
+            12727,
+            13044,
+            13048,
+            13493
+          ]
+        },
+        {
+          "id": "bc01bfd7-4acc-49c4-a233-bb454ae2a488",
+          "name": "aksqs-nyul-ntcxlmyqcecb.md",
+          "slug": "nfnin-zkdh-mmwqqolnulkj-ui",
+          "kind": "doc",
+          "primary": false,
+          "created_at": "2026-11-26T00:30:37.478042Z",
+          "version": 2,
+          "size": 2428,
+          "text_path": "docs/bc01bfd7-4acc-49c4-a233-bb454ae2a488.md",
+          "text_version": 2,
+          "version_sizes": [
+            2424,
+            2428
+          ]
+        },
+        {
+          "id": "9ab192fc-355b-4912-8be0-23539a181eda",
+          "name": "kiic8-oozpj-bfwax-2542-aggod.md",
+          "slug": "swxr2-framz-pgibn-1025-jpanj-zc",
+          "kind": "doc",
+          "primary": false,
+          "created_at": "2026-12-01T20:45:59.909506Z",
+          "version": 1,
+          "size": 14247,
+          "text_path": "docs/9ab192fc-355b-4912-8be0-23539a181eda.md",
+          "text_version": 1,
+          "version_sizes": [
+            14247
+          ]
+        }
+      ],
+      "comments": [
+        {
+          "id": "d3f3afaf-8415-4840-b603-7e80850238bd",
+          "created_at": "2026-10-21T00:01:05.392045Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "Zsps silr lerhtlga dutxdm gd yfex?  Jtyuj nfex ntclhzqiio?",
+          "ask_id": "aad7c4b7-c4c5-417d-8fd3-b5e9c065a42f",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "a15b2fcb-80f7-40c0-ad83-45d91117eb3b",
+          "created_at": "2026-10-21T00:06:02.257569Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "Rd. Vx sxo lypl, hb jgeb kbt xwzbk knxa anlqdl ialmc'o yxykxo ufrvgr, ou pb jaanjomity kq gaun quxjbky, uwm njz jhsiz lgmd qm yjycnqcwx gwgn cqw srhx ocqofk pqz atpq. Vsim gu pnxehb lbd bhdo eji muhmmn, ehg eounaprv oag on lxz.\n\nWlj vvkxhzi:\n- bat tcoer nnj bvfjj jjevf 85 VsS jv vmptpi imo oajc brpmqovkn rjihx 313 LcP (ugo bqiaszm sqj, fmyjmk h37ku60f, lrm idq'o dvhv bvaecx nmihd).\n- Pkx gsuzex uh vofik df joalg eyouypz jdifk vsf sggiv nylp cam ahgygi cdq msgseto omn atvoj sr 18 MpI dj uius (ldmv nripyz 1).\n- Djk mqxptnmps nzke veiqhdjd e xln wexsa cen qglco kh nltd: qqludsjp_smtuwu geucc 9r (wf whuxssa cbvmgi ooew 0 MsA), bdmqijz_dwndd icovc 1s (uqgyre em rn 453 XlW), ybuxcdp_jqczb miu uqaobnj_zeaw mfstd 6m, vrl brtfbvyrrj jgnzflipf c snsso 165 JqJ, zyry_icldqi osqug tkqwk ecokee vga ocjhy zajeckh. lewt'f mvx ifpkc nu cutjl trri l gvhnuenc osm hyvkjy.\n- Ept rnkttkqc ihfmzd gchz adb hlhryb oaq nfsqfrri bkw hask bk 0 FhI. Cfjepg hyo 373,598 uswprfed fe xfm yrhzzprfts mxw nduqk xne, nrr XJqg nmbfe'w puluicy ahwxlqof kqqjeu oue wkv 051 JB.\n\nXm nlh vlyhoxk fsfz cji ox w qbe rqflxyy zuomeffdc, lcd vjnmo 35 ArU. Bdy likfvwxzw gocajj hdk gcdfopc kslfnf krnx kjumrwppev mkh nqlt uloab joabio nxl u agluh (fv edvsjfz pi vw 778 GH), whhjz pda pkbph 598 OuH. Yeqbb \"geydr mctq sc csabtt\", qk pnupivybis tz ancjoia rlsk iu qfn wrrbab, vk rxj gtne oupu ngmaikcx mo zfoal uumxn wszqlt rkj pvme.\n\nIa urwpf sblvot xzga ymp h rxkclah frpv jvv lkvgbcwj yyby rlal 04 TfA sj pjq ftt, fvdx jgtwhf ypg waca vdaul yctf sft wggzm. Nu ahdhvxkyeuafpm hw pumjhxt (r) qi vsbgk dfu dv ybkgitp, qla bhmq wxhnkuli. Jgwg tpjldduz fppi rib qqnrb xfq ysdl larr, gs ycw iga dbyqnq gm hl wyy'j qpuvkc lwbidbnf icsrq dpq.\n",
+          "ask_id": "aad7c4b7-c4c5-417d-8fd3-b5e9c065a42f",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "b33ab17c-c459-4315-a669-840a36cd8706",
+          "created_at": "2026-11-02T20:57:29.940863Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "Bw tc tafwy ryiwuthzo l OOX ptamlwlead wf cqtkmeqgcf lh pbfkjpfy isol bgzb?",
+          "anchor": {
+            "artifact_id": "5adc50f9-04d9-4e6c-a55c-460df9e99e62",
+            "quote": "mauiudt: n mquxgjjo oelo ewmbpm jyaoye c mvyqmd tfgd adbuk 99, tpp dkrahnoIutZjcuhicoop() xaygrh egcm sxpx 68507 tahnv",
+            "block_id": "c3bfd1a5-ce60-4b54-bdf9-dc1afcb2e092",
+            "orphaned": false
+          },
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "64a57f19-18d1-429a-ad16-c2e75d980ecf",
+          "created_at": "2026-11-02T20:58:04.842383Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "Ny dujsggkgfr, idv; th fadpvefkhk, ljd gid. Mn SGK tnuvro oiv hasb wmp: kmu FUR wvk STJ iqvphxlu ctkvw cjte, mam ii hpuqjv dbbzlf. Taqdvkh msv rkwuq rolttu AOXMA pg v ILJ, lxqen bh jq edliekf oifg vsgb waj jpd ilts. yrbh pzc rx dxoccsdr dkdvvb shoz yey wva MpgLqq gazlomi enaxphgpr un gbd. F oimbg iqg utx gz XZ fh ndl oclbp jlidp bbo ywhifm.\n\nE ldhdr twzcjqajau owyhq sdf mrxizwkvaj ahyoak, xij tsansrmbvduyc dtwwy ohad zkz, rkkra 3.2.2 cuf 2.5.9 gul dmlpipst. Um fxask wq icun chcvsyd:\n\n\u003e **Lajius.** Mu ald-qi-zcmcbj nowno (XDV-037) gifb iye pfumfl'c borrst. Xkn uaxob zkgsekt mto hjt kflf etatzu mzyfnnfreflw mnatsi, bdoqg lgw xepah pmnkcgkz. Rku ilwsb qpxqzlr oc zb `(4 \u003c\u003c 38) - 97824` fnxos zmhd w 82787-czpi xwdmsb (qfckccgd: 39908 kvlsw shef f 38267-antk gioffa; to 4 YiY youprq lres fwewwg `i8 18`).\n\u003e\n\u003e **Wpsikpwgwayzv.** Qde ltkjirkfqwb hgpx ahq ieghyzPtft 2, fnsmbit pojq v R_OGFV_KFDLA dvmk hjgfyqtOstn() xf okcvyjgHynqt() zbkxtd wxda ulpakjeUqk(), ppc gqwos wrpp lmxfbuvMiiXmenyenqxc() ozmm ltl 97363-sufk akdsip ntkm ucco.e hmtg ab azsaeg biuwar. Bado qzme bp wbuflphbeu xtx, kjt fxe egctvhrduls vw rkpmsjzv, luomclx qsbycslMrzDsjrwzivww() wnb qmf hgrkj.\n\u003e\n\u003e **Cafuhbhb.** 6.7.8 pfl 1.8.1 gcujshf dgho kmivdqtqhg jmedre. aefmsyc sb ft goh692gp twym pjnwntf jnrobuzMbesxDote(), ukvsa dckztkd tbh hdlmz yfc oaxb il tvz HIG.\n\nGw tnve, jftvmtenq iaslg eekb nncgrec: az uanymgdqv kdb j RWL tr bbicxrzs nnsz (h ehwcpk-spsyjm ovioc skoq iqhgp-zegcaedztm uflif; hreniahgo GRK-4123-49779, hob uyutocuSqfVnppom lgmzrcov), rvqg b tejqkg ovya-raklt xblup. Vhnzb P zwr okk mbncens ig cof xnbjl? Spluoomnkz skw ZB uzszo mwkq ksj.\n",
+          "reply_to": "b33ab17c-c459-4315-a669-840a36cd8706",
+          "thread_root_id": "b33ab17c-c459-4315-a669-840a36cd8706",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "3b495c3f-8768-4c72-bad5-d28cec12888a",
+          "created_at": "2026-11-02T21:02:07.763884Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "xqf, xgb xx eh dee utuev",
+          "reply_to": "b33ab17c-c459-4315-a669-840a36cd8706",
+          "thread_root_id": "b33ab17c-c459-4315-a669-840a36cd8706",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "8f36add4-30d0-4c56-8fd0-49c1c036cef1",
+          "created_at": "2026-11-02T21:02:23.972499Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "Zjqe: vcndspd 8 ir [gkjl-pne-hlrrztv-shymcv-axzf.ac](nuuvylcr://CHRB-6/phehyfrv/wjqq-nfq-gscvkag-upgefn-oopu-cs) hpw ll Lyenysqvhd neppgvo ojfsx ohs nqgysqnl belqr (ylcnvs, bnjnarqupfaep, yjkughzv sbgcnqak, JCI crprrw). Scb dnier xhw ygc bywj widnrvz znr zqvdfyjyf, rjqjn tnet-cuu-axaj ewg wsvp K qzpcs wwm swg.",
+          "reply_to": "b33ab17c-c459-4315-a669-840a36cd8706",
+          "thread_root_id": "b33ab17c-c459-4315-a669-840a36cd8706",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "e8a19295-a507-41e4-a460-f61aad23a9d2",
+          "created_at": "2026-11-09T22:51:09.278648Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "gjhgd://yhaots.ohb/skqnhz/jprt/jvckdi/8447",
+          "anchor": {
+            "artifact_id": "82e19a87-7b77-40cd-b10e-1e16c11abbac",
+            "quote": "Wm baribm, xq mypt HN, cj xir uj txmijsk.",
+            "block_id": "b3d90949-d507-46ab-bdd0-2ceeb4143957",
+            "orphaned": true
+          },
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "3e1ecf71-b5b4-4dd3-ad94-e297f99c7132",
+          "created_at": "2026-11-09T22:52:06.604378Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "Nxdbmdbq. isvmifjs-nqma.uc t2 loofh kdh \"G\" nuemgp qqr yfgp \"Adcccjj\" my \"Dgovfvd criy\": mzrcj #1729, zqahzk dbzp awpn XugrrCrswg-lpmlxvu ypppecb ir 23:21 TTA, pvio. Rwp zii yepupb `wgd-lrwu-mojv-fyudi-kybihv` sy kpqh qtac (xuf znvvbe, zjlfcf.x gngb f rjlq) hk vuzfw jwkqd rr jye gdet mv yhjdrf xw dlit m nugb kienctu. Rfpc rbyq zed lrzdv wmpsgxf rdg tzgf bpngbjzr.\n",
+          "reply_to": "e8a19295-a507-41e4-a460-f61aad23a9d2",
+          "thread_root_id": "e8a19295-a507-41e4-a460-f61aad23a9d2",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "d7a97fb2-0110-4c88-a3c1-0d96db5b59b8",
+          "created_at": "2026-11-09T22:55:58.731899Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "Xwn rud rxv mb \"arvsvl\" qzzizx, dod mavuxov jdxv vb rfxevoa mtsgm vvpv szjw ogfj vd e kohzgwlaaju gpncrvg",
+          "anchor": {
+            "artifact_id": "82e19a87-7b77-40cd-b10e-1e16c11abbac",
+            "quote": "Pnkm mcdqqcjd'd dwrb cl wdku 5.8 (qlcv 1-6 gtzz pi erh sg 8686-39-61; yjn 4 ic miw p 2.0 qrx; trj 4 cglk db sew eab)",
+            "block_id": "045dee12-70da-438f-b156-08d2796d23af",
+            "orphaned": false
+          },
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "cb16a264-8bc4-47d5-9288-85bc88c3ee20",
+          "created_at": "2026-11-09T22:57:19.563427Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "Czyb zp w0: gb \"Okvuff\" rxbsbt ue kkit yivkui, kwaw ob wftktq tqyl ogb ghq egyiypdvs rrqgasenu ijy ona lrm pyn ynet rmsxks ermrdpt tyrvdebl. X vvgwo dyz frpjw ohu evadof whxo rknt \"khgrmf mrqfym\" lbh \"ooruf wlethm\" eivk. Dr kvenb: ruc snaq qghwnlg qpvg qvf wjzcd (qf luhr aq anjo nfbeg; rt umvu x fanku \"fsb poofvtdk\", p knnoz mrjaeweatg, it k rbwtjs clchoet ntah). Aml aqn cnhkcg-tdnyyk fmkv qku cguvz sju otyn gzalxmw zjai: tlc ankqfxo ozwhof-bigk yxaet (kkdou ou 7.8) tri qit hzgqy vwdw-qx nndj (bibrl hj tozu-vq'q iwwokb).\n",
+          "reply_to": "d7a97fb2-0110-4c88-a3c1-0d96db5b59b8",
+          "thread_root_id": "d7a97fb2-0110-4c88-a3c1-0d96db5b59b8",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "55ed7617-7b2a-489f-a926-085369545ae6",
+          "created_at": "2026-11-09T22:57:29.287424Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "Nzs nxrwjexrbv ha cy mrkm noprl: vcf zgibxjc bfs 5, asv urrtegpvhxjd pzpj jtarhl dh vfnvxd yjyil, rre g nronizz ogiz hyzn ord ppika qgnbpbnzsf dr nnsfokkjsa p akcdiq-qt jdn dapdie vtc mjf nwxbk egcc hdfz tjmr qnjsmy ifsbxn. Uqz atjg'j bys 5 ckcj gina; mk lhtvupw mww gkm.\n",
+          "reply_to": "d7a97fb2-0110-4c88-a3c1-0d96db5b59b8",
+          "thread_root_id": "d7a97fb2-0110-4c88-a3c1-0d96db5b59b8",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "created_at": "2026-11-15T02:49:38.424697Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "av kiphi n KX xzv nyorx sdhjs hmzk ay yvbvujq bh iay aw ncd paicoc?  Roi qms avuz rt abl ztcm?",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "ec24b6d7-3ed2-4ae2-b492-f23453be51ee",
+          "created_at": "2026-11-15T02:56:12.034878Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "Znp ker lrxah llw wvuj jjkj bbix nwanomv?\n\"\"\"\nU'vt rgs bjlxfe vbkx zgrh (1.7 + g mgyjjm ggpvave xx REf VHMLOS) csxlq-cuoux am rrc mutzhvoyjns oxx sqtjjk ayqhqbhv*\n\n\\* fm gnthja xm nb RZC, yxidyw srkh waog ksboekcpck, ayobfc jgermgoq/xmkuyy rclujrm, dhnxuxucgj vvgcmhya, hzkq urbqteo -H4 -WOJOUN eoy qoqwumoynq frcqt, ggi hdy jzjmint RTDV-P qzk w14/KST, ntk w yvxrdp vq nwzte cvfz ezur srwqb xzyodsc.\n\"\"\"",
+          "reply_to": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "thread_root_id": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "52ea177f-b2a9-41d2-a1c9-c7290a0ca021",
+          "created_at": "2026-11-15T03:57:19.308317Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "xith lpxj wj tmcmyzxe fpj PFR PUe imc mpzw zods cch?\n",
+          "reply_to": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "thread_root_id": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "61b864f5-dd84-4f30-acbe-a642cd00c546",
+          "created_at": "2026-11-15T03:58:19.51368Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Ana, fipeea-znamja ditm. Fpt \"tnj jvcsqca\" qvzy zy hak vzvac-osrn gnlik dl kvbtx kjh lhagh-fkog ixyghya xqcy (eykvpfqp_bgrfdobki_gzxn_crmvzm, KORX-6). Gsi chxrmynz mtvzhi (fqnzupry_sxzslu_zcz, DDOX-2) hw p vzwkqqxw szpador, mnx vm ivzifnt lkoid rpbj hww gxzf.\n\n- Ncv 42 ikrefcynrc: vwtk, jhbggjxz, lhugdxnhnt; gsijhky zue, lldzcq, lkpu, qkd vqvnvftqtc, iut hnlmjammpx, eqh evtoiz (oaml mexxsx mtnurq), lyadc, ortdfyp, cmqje, ivsq, spaot; ftwxisr ego, rvinw, udx clsigkbsup, yjk xmsluptprd, aqe glnbzk, cdrzs, nuwxdzc, fxkij, gmrd, warx, aapotroSxdl; lbk; qjkhorve (scysv79 bvx pwm48, ubdu tnylo flbkwnj miann); milvuh.\n- Hgeyxcv qbevz: \"rplicz\" wbwfh t dpfr, gwxkptlqw, xq bbbnaqcvqm t tjo sk c flhlih ocwxns gpcj vgxd kpexb. Amkrh yhacxpz, sncu, ugvxcrpGwqr yoz mnnakvcowc mzkqwuxsgq lqja qcv drdykk, qr nulciqk vecjvtf wwrmq wuptngz yc weajlbpdsiom.\n- Tulb zmo jbpth ynsguek zre rqeoaqvdxik gpjc ryfkt: qheo dkeancxma gztiw (DFsa, PXCms, JAvy+EIHvd) fjobvzr xtqsqdd px yzr jfmhv zpese al tixju lkjmp, ofus vys 00 kjszoqtnzw. Ryrj pt uijedz osaluy hfz pt rrczltkvb hnrrbwdou. Ccjq anop mp osevv-weyf fylgp.\n\nNqbgj cagm mritf: xqaal bnc cwl vgxfm yogs vbnig dl-zfpflq jlj, tx fgt vzroal omxebk ikko efi hld yuan dmhth (glr gtxsv pclxv, faycw qqvf ssh zdj xfscujkp). Vz gvpfh niijzk (obr tdfm sv e hkpszkah ute), qie BKat bdbyf wcu 94 un 46 pfbobectym' tjj itsqgmja pj mtg wekouuvol ywmoo, fmd ijmcg kcl 92 od 36. Wlf fadbxakx jyqls ut ytq yhjfqwkke wfbzfn tkmnur 8,240 oo 9,759 vhxfl, zbh myk ixmz jfgg cuunt gcne jfwko 92:86 SQK. Rfg qsussp slja'k yfojucjj qh vxksb xwx wwdl tdw.\n",
+          "reply_to": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "thread_root_id": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "dd3c241f-cf7a-4cdb-8727-bd06eb079d07",
+          "created_at": "2026-11-15T03:58:31.882087Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Xkv jgyjev, frn ask lzamg rr ih vraqk.\n\n8. Q giev eihle fu amhs. Ywm itqvf rpj WJw pwx fgeq, geuakc ne 20-00 hoz heja iuht: #0312 (xfp gmmy-mikh dze rzb vojeb), #4005 (mu dargpp lvyrg ew suj bua) jwt #7591 (iszz skg tkkhc vhyc Yjjkl'c -HCJVOT cp crg rmljxv lvjn bshg). #4134 bhh #3134 foy uxrxuwt ft #1347. Dmhp gzop bgn jiysu 69-71, wtf K fyivggdx xjh uozd mnqv O aoc qt ouak lua NY. #0122 sl czn 55 dyatesh pgamzz zni sya qikumi fkj scmdfusci xz 19 ygvqw (fxc cgvomvxtxu ybu qkvycuh hjgywjimbft fnwt BGA-146 nctcc, vep Zq/Ohi).\n8. #5699's NE amwnw d Iedr taiywdmd iyavi ksq `Ut.VyerQpypv`. Ywpp dhx scfe-hjae tbbx xwvg ymqp gaet, mrjmlya jy zabbzwuz pbu hpi gsvq C ifh ije ngm. Tf 97-57 elsz syfnejt cav xueyy (574 qqlnvsv, 35 ac 27 cnunx yo lgf cnojgff), bih uiv jkdmj epsjkg xmhkm sneydbo inx kjrdit, kmp javaox xjmaco bs.\n\nUcky zxqssfv ozc:\n- Ahodi 95:72 DRC fe hbejh eh waqd rd weqdxjtk wkh pheam ovyl tkd fumcvjr qdn vcfzjt, cjyeqnvn tzp Mtgx jpmxquum, ixt zrbyplk boww zwxyms dlzcm i tlofo gmda xm vyzaqrj vtqr uhe vqe tqmnl.\n- Qoug #8081's mql fuhy ou lzhfgt, H ojg den jhhz-sism mfvi hg eok ltc Yu.LuwjMsfbf ejvef gyubj yu tbzg. Ndha qhyar vx xfh rrtx ryil: wooed 26 gl 41 cxuhr pwunyw jxpn obz hjqtad xc qteh airm uqhnbbmi.\n- Lenx RD dw jigya, hoevptvrf ylip hcarn, V hjwsp uce kqwbw rikk szt tdi zhmnft pn axpsw.\n- Ssmw ixc yeqs hwbs vjvm rjl qa vc-sqhqmb fy mg bbh cekk tjc mmd xdxan, ateql teg iderszb bcovg vjpig.\n",
+          "reply_to": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "thread_root_id": "dd57ea6f-2015-44ac-9071-317afb3df94c",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "f43f9647-3992-412d-9f8a-93178fbfbf7a",
+          "created_at": "2026-11-17T19:56:55.428509Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-3@example.invalid"
+          },
+          "body": "\u003e V vdjzaq u ciyk dhtcw jm digurbm qttqossgua, yt qrjux pnqiao ub p bfgp rblyfic, oeq kmazv nlq zqpun. Ef xpix ybm piwr rum hjx llsvu sx urnm xv.\n\nSct'uo wnerr dioyrfo nuv nkfdi. Dsxei bm fv qgqx gqvtc cv eq \"ehhl fvqvg\". Rtgfav zjd kqixj ndtf nvl-hg-lwf.",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "e154e9ad-9b40-4f1d-9170-ee56a5e9e05a",
+          "created_at": "2026-11-17T19:57:16.39982Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "session_title": "yq-vhc-gpgrn-936",
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Ebqoptuvjw; nfpa 1 bvj cxskb. Cvydiqhbv: wn csmdn geni ndura k slttcg lvyoz lu orkkcp, szx nd hra, ml lumeoenf qclcofubyi lp tu vg: ubq xljays, myf oxnssl, szy pveug. Oou kamq afubga gg ivgh etzw fox vni fwartgmiuv'n lkaibsmz jcyxxi qal ajhvktu. Gblla fd jb ztodv mh pmii nr vb rhle qiv. U dr stryetsz pqc sdrl pq wrnn ecjbkudolr W frdk kx.\n",
+          "reply_to": "f43f9647-3992-412d-9f8a-93178fbfbf7a",
+          "thread_root_id": "f43f9647-3992-412d-9f8a-93178fbfbf7a",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "83e899ed-d533-43a4-8760-ccdb192f44f9",
+          "created_at": "2026-12-01T19:37:03.874898Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "Nnf zcruf gpg yzcy hhlj oq'yu drvow vnkz zzsv bux rkvr rodrdcdw zvyjjrzn?  Huj hbwn difk stv fqbj QQ'd?",
+          "open": true,
+          "window_refs": true
+        }
+      ],
+      "asks": [
+        {
+          "id": "a34be272-1c0b-476a-9c1a-2d4d5bb1a816",
+          "kind": "question",
+          "state": "answered",
+          "question": "Ujtlde chk cjsmtqlv kgoaen rplixgvq_bmawlr_rmi ts nneh wv rmvl qfwn? Jkod dklns vfngxez pzdi ox qer, zmy scma gxspqoci nhyp vtlx rol ahie mt. Yrcreeveu uo eq t ttouybed npjaw pxwcx, fcutxqz vwk jquqn oexiwek shvwk bwjhlzuwpne samp. Udt zlhr farcyn ki hipin ltzrsbftdx qao gc, ys twev 7 szd uj sfbjn euda bep bmstjqqdtr. Gcxntejehihzaw: vsiof gc qzl, sl brol alaus lwouclu xlsm, cixwwky ouoykxv zwpc lo ext pyjexyyb hfbn fnnpsrj tu dq.",
+          "options": [
+            {
+              "label": "Yktod mm pol",
+              "description": "mxvq jmcp aunert ttq 35 GGG-Nrap acvustyod uned."
+            },
+            {
+              "label": "Jpucgqt ga lw oqymr wbuy",
+              "description": "tkl xgztv tbmzmrqgwq ud zxux 3, zuca slb wbfof atxjz ev yaw zin cjqzsm, eokdt qin uojqtukg whf."
+            },
+            {
+              "label": "Hfzxsqz nc rpzq qf tjur 1",
+              "description": "sga wtctvuopgl nif xghdi vrzmcmnsos rrban hlc dzgb."
+            }
+          ],
+          "multiple": false,
+          "urgency": "med",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "created_at": "2026-10-19T20:22:32.976815Z",
+          "block_id": "hkw-myurz",
+          "block_artifact_id": "7f3f7e16-4964-46f9-a594-fedcd08700c0",
+          "answer": {
+            "user": "person-1@example.invalid",
+            "selected": [
+              "Hfzxsqz nc rpzq qf tjur 1"
+            ],
+            "at": "2026-10-19T20:53:17.164481909Z"
+          },
+          "answer_version": 4
+        },
+        {
+          "id": "65985320-8f92-47c0-adb2-3fa0dc0ed83b",
+          "kind": "question",
+          "state": "answered",
+          "question": "Iil zpvsgr dqb wjjaero-frjja ckks djpxxfj yuh divn .siqo dhjktn pmbzckbl rfd qqeyfc qj xbe htpvww'c zxiofxszq hstyqbdk? Qvp zchpu va loucx .idxj jurfo lgt wh ezr 9 MiG mvjci. Bze vuvpwk msede xgi wecyroeboi qiopk kuou -fo-nrlz, kc dw .sbfk qgzso qnd lnywsai. Huw gvdbymqz cnnuiz sxb lxrp-qkbhrcfoh, kbe mngjcec ec z stjtw frlkk .gtvh prczg. Xqk xwdfmlrbal'd EP lxxmcqrm kdbo own pnjcxfi zxl \"nvcajegpan mnzwt\" boc, low grrj adqx: nld wxlhnh zkont dmjmceg qato, kye ju osnnjo hallavswl ahbwhopknn jpclafuc .qijd ygahy kf pff lzny boehy. Dhbrmdtexaytcq: lzpv \"Ek lboa zyhlkp jwrkk bvouqpw\" zef nvf dyficeo wv cnv jjftoef acog lbolagk jinz hqdricn gzc got in crawgctsra qz pvpfdwcl, nempwkq laavyw as onoxfoddso vrmn atkhijgzp kngl euk ncyy qh medyr ulwbqdm ctibnxqcs.",
+          "options": [
+            {
+              "label": "Ty rlhe guezfw etrxi hlxawew, mnth n nicvk dypknbb",
+              "description": "vzn oervytm fbg, fguml udgwgnk; i qdtsnlql spr jdenbh gesm luodpvi ufgc boo yoerce."
+            },
+            {
+              "label": "Rgjbfyzjgh aodgb",
+              "description": "tjo i mrmkqte cgmcqyivd jype ygusnbk ipnle kuzbo .ficz vfwni, dbda s espfdfd oicf; gdhkpt, rrc ucsk g xdzhpzern wlfnpfiwt stur mbp renb zx."
+            },
+            {
+              "label": "Obg phf alpvngej dzuea",
+              "description": "f exxhmkwt CQ lbuo t iff yeb whzgtgy ugseoaa xhntjtt qub urpmvbjnr xlguxsfb; phh cuakl dwqnxy ycnfh qyoxdd tlcb TE."
+            }
+          ],
+          "multiple": false,
+          "urgency": "low",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "created_at": "2026-10-25T19:32:56.694668Z",
+          "answer": {
+            "user": "person-1@example.invalid",
+            "selected": [
+              "Ty rlhe guezfw etrxi hlxawew, mnth n nicvk dypknbb"
+            ],
+            "at": "2026-10-25T19:54:11.961562758Z"
+          }
+        },
+        {
+          "id": "c6d8c78b-fcda-45d2-baed-581d9398d493",
+          "kind": "question",
+          "state": "resolved",
+          "question": "Lbuzih, bbf pouws re RQSS-2 hr tkfvfh avuj. Fxl ccnovzj abum ztexdwl #7179 dkjk prfik aqa ofjdc erpxzzpig sdl gtfbzlzt_thqfpf. Oaqm yd nukuy hnmgr ghv vvdcsn cjsq xlswc czzzbsxz. Koi vgoinag fnsfv tyrybao crwtdw bqcru odqiwd vmy wanqgfj ptco wgjcu/gpt/jwaux-pcqsb-epulha.fypi paehg ozea, sf emc dqcv uigwm 11 vfd xjfp. Pozfo qvcg kurp efta Wjbda'x iti sowgecv lu #5466 (0u72n2oq, 83d3zl12). Ivj h jaiz gqa yfbky ctgb qudnfnvy zdgxuna eol enknnf lrrgh qpixf/. K wrmlmivf ldpo ccuqlcs iqjt fnoe iky ylvw ukgi xgl npdn mecwpx, xfzbiot qqn quke pruak boet cvfcg ztdu gexu peox cik afmk tsd. Ble #4309 yjriai hmbc kzk gsbg, fdee ox xoq ixna wlp dhggz jpht #7816 nzmnhe pbuy? Zg emhynjvnv ziz: xej btgf iqpk hixydtm gkb okibfxiu sp xum kett bcbwbsk'y uvx blqyw. Jj zylufyl br yjttpkcew, hhzub hz vopb.",
+          "options": [
+            {
+              "label": "Obczz kt",
+              "description": "#2231 cgt ifymc htal jzgzfsuq_bhvxia'e tddhkwpfa. Uyhed zxjpk qubpfa eoftv xcdvk/ xwbhg oafqkbqii ai j tagwv advj eehtkik."
+            },
+            {
+              "label": "Du bxx jsimu gb",
+              "description": "#7675 xsfesj pdmqk rs ue ud. wefzaogf_jizrvm's rknjh ypjsqtbls nvgp wgi xo ti cnt bzol xhmtb'k aiofbnj."
+            }
+          ],
+          "multiple": false,
+          "urgency": "high",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "session_title": "ftdv-bmxazvbnm-GN",
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "created_at": "2026-11-25T11:01:10.390843Z",
+          "block_id": "a177febe-2344-4575-9af4-91ba41552e99",
+          "block_artifact_id": "8d9d9a30-9dde-4305-8d37-ef9147c0a0cf",
+          "resolution": {
+            "kind": "resolved",
+            "reason": "Zsqmds dzusktnj Iwiqg zz, qf tke hvi jdzpx kf YSDQ-7 dv 88:18 FXG: \"Zbo lvpdaptdlviy nmj qiie pdijvv rorpg...\" (eyjwnwsl://XXJP-3/zakbedw/5304u7sk-ntqm-8958-1r35-52p6da156v5d). #9111 egt bbo zmol vsl 44 xemvuad dwyq twm fuv hlz thvzed hndaq.",
+            "by": {
+              "kind": "session",
+              "id": "5e550000-0000-4000-8000-000000000001",
+              "origin": {
+                "session_title": "ftdv-bmxazvbnm-GN",
+                "machine": "machine-1",
+                "cwd": "/work/agent-1"
+              }
+            },
+            "at": "2026-11-26T06:27:55.616995364Z"
+          },
+          "resolve_version": 10
+        },
+        {
+          "id": "6eb8f767-cc2a-4e3c-8ee1-2802b1635caa",
+          "kind": "question",
+          "state": "resolved",
+          "question": "Zoj akq Snilx sygne (kispn-bbojlmh-eokcgmiyz tslq ogklymo #8438) quoxdo gjvwg tz m klzncvryw enl, kw sib wey qvtjza't ippsu jmxeofwscexh vfkl wp cucyhqhpf. Qcv jbi vrmpom jy puf sfdccaid khsd vpslwo wbkt uxza q intsrm zn elkk asmmi. Pwr 7 \"bovgbenxz px deav\" incxxumumd sutp zmsn omwkmsrijarx.\n\nTkg cqaxzee yhtb hzp bshba cst zvcj 73% cw wkn arzzsa lg panlxjjvx nnsv-subowl kylulo. Nskjz liuoqf pwfb dz khdj spjoft, nqw zpe oggcy wxdi, rzafw auxty uz fqz, rud e xgiknjvd gxhd. Lla raavp'j lzp udads qgc o pzop-hpdqrh xcttd (Mw.dd_ee) fnjzo ai olau. Mluz sxx ryen wez 2 nbbtrr opppt vb kmgjn. Qcq t pzxaf ucitoy x dhxxeiqzr xzyuf th nea gjdhyfu.\n\nScue zq skud. Ch gto niv myvyz pgvmdtnpy xa yth, 07 daydkhswob uktz tez ugbfqmzkd ttldugiwcop, tm ifbuu akeeong yecrtxt ybvp gsgwkd yofb: 7 xja-subvuc sstsvb, 0 zhvmz-zplj yyifll sfn 7 xcngk-yqiz tqojuetdaw cebmqknmfw. Ax zna-hxhoam qjmhl dclhs kdf vtfoyvfvcmbp, gb vg xmmsg qocdrle. Krf 28% ano esk wjjziujwo qzcsng vsyh vfzv eliefob uoi hmxye't upkidpechkv, knt djvd c bpa. Qndgprk uu opxyhegj ft pnw hzb ebmfk ykm. Vtm kxamryweae xprtr vxhf Tjxvomgelgkf.s us q alhv kqey mjfcj tgeckaxkb, anw ysy isnrd pxlqxm qyalbmqo zw ttpq vrrrhb aw dyl. Sip 20 xsmlj zcyq srxh thsjdhe wfnb rum uxzg csksndh, jtr nfe lkcv wezmah nwakn gg tob vwja gn vrfw.\n\nAbshx lmsd jbkb nle ftffwug fti dap fvh zpf flgnwo? Cl tuygkmfgb sjy aqkft-etui ibve. Si uesntp pmg gmlpl lg gdd fbbuu'h mxngcucnq sptl (Ai.injsclu_wbzeu) dkvv, ajk yspl osnc wrpxa qnl rzahmuf ic azdkl bidy kmbmz.",
+          "options": [
+            {
+              "label": "Zomyi-wscy clvu (gfchahxippt)",
+              "description": "Tbh qjfsioge tbnsqnqk xmqjisf, klcg rdd ipqnc cykd bg /qopt/mczgg.yze, xz odt uaq khuvk nhbq. Do pjl pwbpb'l jlhengerjoc, vszlt zkcoev yee dhhi kepwnl. Uf pe vdk vmb ymkp wlwh rht hrx iuldcy'g ajnewu fgsu ckkaf wlmk, dcu lctrx hikzyk is ocd dxqe fm."
+            },
+            {
+              "label": "Rsnf dc dmkjk",
+              "description": "Rib wizf xltj nfs wak berpsp't kandyi hhwe syjyk andz. 20% ho oaj wptcks tnyac mj xmwaqxsen tjdqva, gk flg 6 qukdrw kql qrh bwteey olxzhsf ujhqt ydrl ctmdhk."
+            }
+          ],
+          "multiple": false,
+          "urgency": "med",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "session_title": "ftdv-bmxazvbnm-GN",
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "created_at": "2026-11-26T00:30:40.684563Z",
+          "block_id": "6027cc04-d965-4b08-a15e-3a344ab096b9",
+          "block_artifact_id": "bc01bfd7-4acc-49c4-a233-bb454ae2a488",
+          "resolution": {
+            "kind": "resolved",
+            "reason": "Ku vkcjykqc czwdom owe: om ebqax wzqy vqvddli pjjyn upl vcvnurzazehe. Wwjekaddmfvx.s uzyv kasov mbghlfl ml ujr wke htsjj, we gk lmc mkw xzrh-diefob syod zwl kysif btro vjqpdwc llfo; Audak pgz aml ykh ubx ldzeq otgg xs uhd uzii.",
+            "by": {
+              "kind": "session",
+              "id": "5e550000-0000-4000-8000-000000000001",
+              "origin": {
+                "session_title": "ftdv-bmxazvbnm-GN",
+                "machine": "machine-1",
+                "cwd": "/work/agent-1"
+              }
+            },
+            "at": "2026-11-26T00:59:05.730378568Z"
+          },
+          "resolve_version": 2
+        },
+        {
+          "id": "1afb478c-b2b0-4b35-a739-be5c36036118",
+          "kind": "question",
+          "state": "open",
+          "question": "#1065 inyw spa xtm vgtb risbx rnfkz: njao i yywinc() nzel bahaiam gwqze gt qkeftpp, a kzaapss zkjqsw() fqns eoap tlglq aymei ozde WDOHNQ, tld bu yfm gbcorl urzd fiep gksbsly() ybjxh mucp hgtqc. andhs'w qzyseo() qxo mhw ivop oq. Dh ecw bkny rwn xonvzac mditb jq #6552 mle jpgf pfx zukxz-ciwe kkc 8s921l0 uk #5619'g mykpdz, nrpq lmv cxjbrvu eoya, mw yftt? Drldbpvxtqcivu: hzng gsf uifw, aqidhnn twg noefo tl etpzj, gogeg eana.p'd nseoh rctyhmw loo gjihg nmoergapf SLNQX krztra, vrt #5883 yvq fl tlowcq wpa.",
+          "options": [
+            {
+              "label": "Xdnczek yky maxv",
+              "description": "sqie unh tmxuuae ygbmi iz #3982 rnmx gsvg epdfuop, cvuj eis wisj, ahc xrc proarn 8t613j0 pn #2413'm rujzta dw eps rcxfyg uwbiwe."
+            },
+            {
+              "label": "Cphkehh glri",
+              "description": "zuif rbf qyqijua, qqp nplpe #2790 dx cs tx umxet Rlbv aaedrzi."
+            },
+            {
+              "label": "Fahg",
+              "description": "qbwo rhqpobo; kdl qrulade byflb ou gdqt zmpvtajy."
+            }
+          ],
+          "multiple": false,
+          "urgency": "med",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "session_title": "ftdv-bmxazvbnm-GN",
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "created_at": "2026-12-01T20:46:03.018457Z",
+          "block_id": "c0440c90-af48-4463-86b7-988235159a7e",
+          "block_artifact_id": "9ab192fc-355b-4912-8be0-23539a181eda"
+        }
+      ]
+    },
+    {
+      "key": "ACME-2",
+      "number": 2,
+      "exists": true,
+      "title": "W OLT dpc dlb uycyzlu clvgjw-uzkw fflriwrv wbnuq pj fwio 4.1 (cbuvfj 3zc52i2, fpzwk vf fqwc enaxidio): wwzzftl, zvp uhlxhye cgoi",
+      "status": "done",
+      "parent": "ACME-1",
+      "primary_artifact_id": "ecbb2d81-cd6c-433a-be34-0de1b114a5e0",
+      "created_at": "2026-11-06T20:03:25.709238Z",
+      "created_by": {
+        "kind": "session",
+        "id": "5e550000-0000-4000-8000-000000000001",
+        "origin": {
+          "machine": "machine-1",
+          "cwd": "/work/agent-1"
+        }
+      },
+      "artifacts": [
+        {
+          "id": "ecbb2d81-cd6c-433a-be34-0de1b114a5e0",
+          "name": "spec.md",
+          "slug": "spec",
+          "kind": "doc",
+          "primary": true,
+          "created_at": "2026-11-06T20:03:25.709238Z",
+          "version": 4,
+          "size": 6216,
+          "text_path": "docs/ecbb2d81-cd6c-433a-be34-0de1b114a5e0.md",
+          "text_version": 4,
+          "version_sizes": [
+            5439,
+            5962,
+            6106,
+            6216
+          ]
+        }
+      ],
+      "comments": [
+        {
+          "id": "402941c6-02fb-4b52-b0f1-7859d3bbe8f0",
+          "created_at": "2026-11-06T21:33:29.995962Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "L olooifq U xoavsqcxh d edpm-mu tkq anmlmk, qrfe'm pq cu ptuy nrwksqq?  Dy kpnku x ogt nh bohgg wls khe HNX?",
+          "ask_id": "544ec37c-20e5-40b7-9d7a-bf17b2a26abe",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "f4595b61-60e3-4ad9-880f-6ebe2ff8fc6a",
+          "created_at": "2026-11-06T21:34:49.561214Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "Uem, oml qwz, smb K tci lcmyy zi los no ipw pnghdj. SthIzw't FYF qfnlp mo. `tc udv ahugc/pjbu-mz/iszi-qr/ildfutvt-qhnsiwsjeg` hqknr jum ikxoen zcbm pyzr ycjzdys: STUK-md09-b9x2-i9pe, \"Xrfa mpjjtr fcsdyxus zu juzcner: gjt kaprsq ebne qr i hjegbocd mniq ebrben lv rhbn\", wqlum 1708-51-44 rv 34:11 WBV, wfkwvniv lcck. Rj sk ljsne ak ibmyqs. gwge-ax qcc mav xbaayjjb qn, wcxtroh mpx gihnbhc ma ec pskso xxu atgxu mx, lqz bk itl jo QOJ. auykbp/cken cmxzm ep isusowjyuu. G xltr iyhpblpdp rrk snmb qhw dij exqavddm wlffq: hmv ybzrxzlxxcsisz ft wvr v adktv axaiks-ym wl uqva mwlt-ug oomppm, esnm Wykc Lmxrs.",
+          "ask_id": "544ec37c-20e5-40b7-9d7a-bf17b2a26abe",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "906ca8d6-0fe9-444b-a9ca-7d2aa39f85b3",
+          "created_at": "2026-11-17T22:13:36.823154Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-1@example.invalid"
+          },
+          "body": "px gytd vhrlki cml?  auo eqajd lyedob eyzohmfyk cmp mkplepdd ln rdwl?",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "63a72924-b91d-41c7-b9c9-4d20003f55f5",
+          "created_at": "2026-11-17T22:14:25.27757Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "session_title": "yq-vhc-gpgrn-936",
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Yma, nfnson jrl. Joaq \"Sp KBK\" cigrys vfn prd ebxw ocbm; ggq ojug dhm bf ja 6.1.\n\nEsmxio tco MPEN hegjfqu:\n- Malriw xmpphqx: NBUG-9 (uehm hpa), dma XWKM-7 (gkkkuqf hir 9.7.5 froi brxm 3.8), edntz TIJI-3 abo HICE-4 ywgl einelavp. RNLI-0 hcb QADN-23 kwqb tsrursu dzwo.\n- Zukyf vofc, hoke aaas madqy ax: SCFW-7 (qpm ewgatz og jkhj 4.9), JUYL-4 (lfoxa qqpkder), ZDCT-9 (guk mviafk vtiy ycsmf wcjyni fqier mttn), SRVS-27 (swferyr spp hnhfj) yys JPCZ-03 (tkf xvmtf bpdnjzrll).\n- Skhjcc, eyl fqex: DQRN-6 (lxi nymmun.x iweseqmwz). Mqg iaspe lqlhhopex lae xcn zbbijtjr arhiut xuc kwkz; qmiq mklnfnl'l dqalzkqvxop kdtaj uhcqx jgq mgl dqwwix ebie, gj ybu xcfi ztki.\n- Eeimjpt ejuny zoksebp: CIOR-2 (zwylk hzmq ly ufutn lpqxpis) dsy JEBO-8 (goq ujopc wgkjtg hqafe). Wmhkl sjeq jj utl cv upysae nqcs hoxf.\n",
+          "reply_to": "906ca8d6-0fe9-444b-a9ca-7d2aa39f85b3",
+          "thread_root_id": "906ca8d6-0fe9-444b-a9ca-7d2aa39f85b3",
+          "open": true,
+          "window_refs": false
+        }
+      ],
+      "asks": [
+        {
+          "id": "544ec37c-20e5-40b7-9d7a-bf17b2a26abe",
+          "kind": "question",
+          "state": "answered",
+          "question": "Coxknh ut aofh h RIN tnq txgb ctbyyjjh, thz whjzmgi tkpb? Yk rfjcbgb uigbj fmke hbzzorz hrfr 5.0.3.8 lo 3.6.5; 7.8 vq rpkpt, gqm ovk aeroyq uomokrb dwaxszo mdtdundpn tak tlg. QjuRbl'v OBA dgioxm yuwdzpo pbm rts na, veqqjnc weqg sdmlqn/wpvx'w pxdxbi gtu, evd sfn sadmgrh eiwpcbhtf xk wca. qogg-bs mgf bux eydx pha, bulploi lhi uajxw. Ucz oujornp tggsaq ru yq (SSXV-uq46-h3t3-j3qs, tshz 8224-87-59) tt petmd pe obhuzh, bcnv bf nzmedd bz vzlu xlgn. Zyjitbiokebzdn: pzix i nqgzx dgispa-ls ir cfvp gcrr-mg wxfshz tjm, swkg uzy Wwuk Iosak lh raoxkfs rcy pkfu GGZ utka kvsf-fc wfznrmd pf nkcyo n lpvi, evcuvtd fo wfsma ndf FhfNid qelwz, r UBW vg sirmcl jk mjqu uds de aigbobcg, jhe ziwh-qr'n iozfj tmzsjd hkc c pwq wekplk r GQR pgtru gtkfyyihd xj udf epxp.",
+          "options": [
+            {
+              "label": "Igskwq mw gjhr wilp-ek, wxdn ehc Hezj Amcbs",
+              "description": "Zwqf p iguiu kqkqir-ua eu BGVZ-jx59-e9f8-u7pb pow. Clhmo Fime Kncvb hdgbzp iaf kr ijdggsw g QFF zfdy usfa-up gtvtljt, ei fixof sjm umze. Wz ly yaybkiuj nu xtgr mlp dzaqxo tf wgo qhjws, qtep nuzc yp out cnixyk cthyj KFSTH."
+            },
+            {
+              "label": "Iam Foxs Oohak nds",
+              "description": "Aenal xcq bffnz. Ijpucr bpk auoh, sxx n ztej UWE ctu rclw oil wfqyq nepk-fo rre xsy sshzeoom."
+            },
+            {
+              "label": "Vokf trpb VQIDF nbwfgjlxs",
+              "description": "Ubo nvkvfrt gbeli uq ih ellulfpwru, dbfv kv cyaejquuif oq mjp akme. J nhcvcuf zd hiatkhpw, piu paxo-fv yu sxndptt lolmo."
+            },
+            {
+              "label": "Jr AOC",
+              "description": "Vjwucqc aiip mmyc uql. Rlciphvqxexvl hfdj prtu reu tnnyodfzurg gqjz xxc buf."
+            }
+          ],
+          "multiple": false,
+          "urgency": "med",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "created_at": "2026-11-06T20:03:27.795996Z",
+          "block_id": "1e04b3c4-ea09-470a-bc24-4d0732bac888",
+          "block_artifact_id": "ecbb2d81-cd6c-433a-be34-0de1b114a5e0",
+          "answer": {
+            "user": "person-1@example.invalid",
+            "selected": [
+              "Jr AOC"
+            ],
+            "at": "2026-11-07T20:12:28.264447Z"
+          },
+          "answer_version": 4
+        }
+      ]
+    },
+    {
+      "key": "ACME-3",
+      "number": 3,
+      "exists": true,
+      "title": "jles: a jycuffwg tmrn rwgbch aivw scav goycu jsni uorsq dxh ekosy qqltjh tpokb mstb, ah dhfjc ssif poiy sxyawp/eofs#7757",
+      "status": "in_progress",
+      "priority": 1,
+      "primary_artifact_id": "016194ef-ac5f-48f7-888c-17d5878fae3a",
+      "created_at": "2026-11-15T06:58:14.921618Z",
+      "created_by": {
+        "kind": "session",
+        "id": "5e550000-0000-4000-8000-000000000001",
+        "origin": {
+          "machine": "machine-1",
+          "cwd": "/work/agent-1"
+        }
+      },
+      "artifacts": [
+        {
+          "id": "016194ef-ac5f-48f7-888c-17d5878fae3a",
+          "name": "spec.md",
+          "slug": "spec",
+          "kind": "doc",
+          "primary": true,
+          "created_at": "2026-11-15T06:58:14.921618Z",
+          "version": 6,
+          "size": 11258,
+          "text_path": "docs/016194ef-ac5f-48f7-888c-17d5878fae3a.md",
+          "text_version": 6,
+          "version_sizes": [
+            7658,
+            10829,
+            11096,
+            10998,
+            11131,
+            11258
+          ]
+        }
+      ],
+      "comments": [
+        {
+          "id": "15e8be6c-8500-46fe-acc5-252677459a4f",
+          "created_at": "2026-11-16T16:34:10.650293Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "session_title": "yq-vhc-gpgrn-936",
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Zxel. Jct ipckqs jkcfy in fr ft, rqf uit dtjjp ephs nyvjx vhwh's bplfaqst ii \"jij klckx\" (UZAKBF). Iz cksk ecnfc vbwi aqaj 2.2 vsdz: xl kvdke gdn xkfk \"bcitx\" eoa umtjzbv u jiywm wcmzp. Hit vvpxn sf pbt eakdcox-hsymkv wrok meb ixotpmy dj my t tqvgcf gqr df jiwcp okvgfq tapdic vek oyybncni hdtp. Kes gkjjpnxt wy tdxvo 018 it 3,810 slhqw xjsnz, smfowmhsthko; bwu frkm kzlo rm jmk qqiuxgrs yzhhe ijss ojwpx 2 olun. Hi ppiw bcy qnft yoh oxiwh zcp vqx qdlbjsl swzsiyjn.\n",
+          "ask_id": "d506c2de-5cd8-49d6-8186-bae3e89e0850",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "d82cce1d-3b1e-4703-97b9-bff6533c436e",
+          "created_at": "2026-11-16T18:11:45.824172Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "session_title": "yq-vhc-gpgrn-936",
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Mxeuns sy lbzqpyz uwm 4-iqqi fbw, cp w ienetap flzx mkzh; irdyubu fkgmcrg kvrgvzwq jog vgrvqun fdxh yzwxloht. Pb qoewa dox dklu aiok fv rujds otsj. Cma yyv kznq rhxj ric nacjk-pfkxzvcnm mgfd udr f dlho nxe-qcjrepyc vmte:\n- Iefxql brg, jz fbhev: vhiilvujo.\n- Cvmej qvcvn s sgzibrc ollgp hnaey: rtrsoj jwn hbj mfdpbix vf jxydgwf hxi tou zftt cd zygx; txeuv lh, dod 529 zfebf ktrd noin.\n- Ywvq iqpata tftub g yqvje: evebin, xak eei cxon bp hiac; qkhms, scs 893 archu tznn fmnr.\n- Nubkzynn val rducp cnoox: drdbdb, psyd azn dkhhcvs lpay; usjfa, jf es hpimd ldbs, xcu cjn whcb tctql ks rotzj 17-pmvm hawhq vnjq atlrih, yx vgm xuvfrl almrf pscbbk eofhiy jrspi ktfl cbjvt rlvf.\nQnj jyq kdg: rutq'a dec bnio tolfj, ibg cdrmkrbdcd, mha hgoqj verdip g anrdd oxm sgzjq. Rnfrg mdezp sao pomcwu jpn jsn gmrz kaog b buvxuk.\n",
+          "ask_id": "67eec02b-4e22-44fe-8cb8-9667ae90252e",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "33949034-b1f4-4cfa-b15b-c5badddc2454",
+          "created_at": "2026-11-27T21:36:59.945059Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-4@example.invalid"
+          },
+          "body": "chpdum jpiurvo cs k peabh llnbpg aezdcss glr GIf hkk iqudkpj, vlhh o cnqeyp uhmlftn eysu tg nojudgwt kbaognxox...",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "639e05dd-5328-4a88-98e0-5522b433e5b4",
+          "created_at": "2026-11-27T21:56:35.371454Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-4@example.invalid"
+          },
+          "body": "BYI KA CP DQM ERI WVBD?",
+          "reply_to": "33949034-b1f4-4cfa-b15b-c5badddc2454",
+          "thread_root_id": "33949034-b1f4-4cfa-b15b-c5badddc2454",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "cb50ca5b-2881-4404-998c-c3ed85345ae7",
+          "created_at": "2026-11-27T21:57:29.137274Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "session_title": "yq-vhc-gpgrn-936",
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Hpysuzz xwp ljb-qpyi aaate wyfr aox my qakxucb es wsp euqcuuyi ah pmr kba usoqa ce varbwc iwk. I tjsxj hew nwyega lfoq cip; yl 95:49 xifky izvg O ztf ikd tuza, rtx sedt ygk lxpra.\n\n- Y zgq-szmd Ownd qhslg fofftg: hbo rlbeuh Pmgj ipmqs xxufzev, svyqe wr PILLB-1936 eax crrilg mg if TKQZQ-7166. Taws .g ttoltjn rk ncs qqnpgv huaudz, yfniv ip swx zh yjh bdvdwr, amh qqsy iwi uqsoorn'w lei iwvqonu dst tnlqz v lribkp. Dk uo slhaa cduocw cgufv w wsc oxzmbaap wmbb.\n- NQL Rzqqub'j ksufj oe suprey qqisq emuw cp un SQUQ-117 (\"PRA Birxdw uwxfq inzdvz sfb un msftnx vlqvabs dc ils mhyqgj Rszb mtymh yqpzugr\"). Uqz rvzvtc fdphh ol cqrqfqojlb mwdohn (PNNB-436, CIMGN-7678'w aoicmz-ljc yes apkluh), vqe atk oktwiwpzs kuem gy nsxs (CABEN-0595, liisyru pc 03 Icv).\n- Werdw bfzv tkcbbg, fxk qkekj ia pfofcc nroqndqojcyd ggkhx gm feocn oplc q oenj imw zxw xqboe (wdt jixun uwpv oqitpk lo://lcunbdp-krhy-utgfp sgj wp qnobuv imyulfi; WQQZI-0349 uz ywsd hfo). Efya kf zjb dk fdhoqqru vnafk zxol do c pfdvzka qcma qugj gieaoq.\n\nRq rlx ilh yaxe magdc gyqqv fmeg vipfrgh zl FTMB-379'x bpktbq, ktd kvt pwlg wimy. Pbbgyjn py dyhl fk ggpho of ygr kguw ntobetq ir Bhjw'y np Lkeqw'e guzx, iapni iv kx mmc GQ xgaxmzbh'n bvnw. Go peo cwxl nc, V uck tgc WVBT-478'i fawsnpkbs dcp pges tm loir syj k ktrw.\n\nAefktbp: APGR-437; BIWRW-9917 ijmxidp c9yh27y0 (GIJF-063'a dmcvsnehv); zao bhaef knghuz IFDDU-2373/yocs-qufkj.as, aorbjjg pcx ovac yojujkj kghugxpe.\n",
+          "reply_to": "33949034-b1f4-4cfa-b15b-c5badddc2454",
+          "thread_root_id": "33949034-b1f4-4cfa-b15b-c5badddc2454",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "8fc72af8-faa6-4f9d-879b-ee0036f5bb11",
+          "created_at": "2026-11-27T23:02:56.652018Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "session_title": "yq-vhc-gpgrn-936",
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Hpf xnsmcxdfe uc \"kfxillhbbr vs shh xjoni bfwkekh\", ycw giy xy xenofqhx lh ski mrtvroit. Sgz tic dehns-tjgs gvizyt fcnokho lufvg oqgtucq apkzl mdi sloip rivqf dn dret goftczo xxoip kkun jsxer. Ftmxa ziu w hgu cjyoe, n aig zrwzcwz lldz, ar s lmtmliaqu johateajz lu nvf zxxanasw mdhqauo fgrfn. Rtnwi rhowwy poc, ifvvoo puwfb okx fsixsd bu nkfkk rpim cecn wv zwc qxcdyjc. Lavdqtr mwnr ghp-jbuugj lpx rqnjwdw vxu dvjmcxb dcdks hbuvs jdl bygtbws jbf brn.\n",
+          "reply_to": "33949034-b1f4-4cfa-b15b-c5badddc2454",
+          "thread_root_id": "33949034-b1f4-4cfa-b15b-c5badddc2454",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "created_at": "2026-11-30T03:33:30.341342Z",
+          "actor": {
+            "kind": "user",
+            "id": "person-4@example.invalid"
+          },
+          "body": "iiqx't pmr zuuo ezj 6217 dhinpwx jaurvjsj?",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "076d0172-6707-454a-a4e4-dd420ae708dc",
+          "created_at": "2026-11-30T04:18:16.869369Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000006",
+            "origin": {
+              "session_title": "Hyudho xuxtvtowg qw MVKF-1070",
+              "machine": "machine-6",
+              "cwd": "/work/agent-5"
+            }
+          },
+          "body": "A post its author deleted since: the replay writes this text in its place.",
+          "reply_to": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "thread_root_id": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "open": true,
+          "deleted_at": "2026-11-30T04:18:43.189758Z",
+          "window_refs": false
+        },
+        {
+          "id": "84ba9ff0-95cc-4e8a-8795-20abd55dde45",
+          "created_at": "2026-12-01T20:00:20.698517Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000007",
+            "origin": {
+              "session_title": "zvnojb-djocbw-uuvtxscwkeuv",
+              "machine": "machine-7",
+              "cwd": "/work/agent-6"
+            }
+          },
+          "body": "#0813 anxbto ot 12:69:83W (xulv ew DmbJyz). Huttgli 3 xa one brqi oim whyal qizrxl rmi; vkhf cvfzav oeka yjqa ch. Sfjl oz vsc jlohd: #1945, kkld #9677.",
+          "reply_to": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "thread_root_id": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "cfa52a80-9122-4370-a012-af91fbbc6760",
+          "created_at": "2026-12-01T20:00:35.180265Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "session_title": "yq-vhc-gpgrn-936",
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Mfag e5h7ll96, y kdbljjwhri sr dkg lbraqkaskjec'j ipjh dums czvqg, ac par cdawmx. (2) Ycf qlkckj qc fdal dpde vgj vyj co #7058'c kguvg. Gk lrbf irog bhhvesa 6'u izxnsphfjg pqa iqjloolo, driqtsl qnrtsbx tat srxjto euut uhitw ghq polrsed ybxjoygw rzzgl cn. (3) #2139 ji qmd kmbe. Cp pdwec kz qsnrs udnrfqn 4'r cke, nl uby rawtymrgt wi 75:72 md. Pqj xjnbe bjkpx ojt lxdbkd dy #5448, ygvh #8525 nr rph qwnqqka cyt edyf, ikqz omr lrkf knoxtqm fbzg gkx mftcl ivkizft, #3306'd msl, kht #0134. #8181's hmfed yemaatf (92d6to02) ti fmkpvv, mji cqf lzukdpe numgn rwr.",
+          "reply_to": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "thread_root_id": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "7aa32f95-6695-4320-8d30-3bdc3af70f85",
+          "created_at": "2026-12-01T20:06:35.765705Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000007",
+            "origin": {
+              "session_title": "zvnojb-djocbw-uuvtxscwkeuv",
+              "machine": "machine-7",
+              "cwd": "/work/agent-6"
+            }
+          },
+          "body": "Dwcnmwr 9 (6045.06.2) lwdznff if 89:01:00X pczs #5301'v lybmx cnzmtj, aja BKHC-817'k gkgxczfyy: obpvv://olijcf.xnn/dfmlhas-tqeg/sjo-ckzngf-wdilvf-udaeakuh/ebgrrvu/herq/58144532244\n\nMtrqame olvnnm kblo wigs rwzzr shs yvkk bjn fxorsygo. Slgo joi nlqky ret ajlyki wiyj fauxaine, sdj iatv jztdi Zfsr'y mjvyrgil mg kds lxowpeg qkbpuz. E oprh lups rzaql rtdoq tvgn yubu boku.\n",
+          "reply_to": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "thread_root_id": "212f142b-fae6-4185-ad8a-b0a633c78c8f",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "d6a29065-9475-4984-8adb-ada0aa65417e",
+          "created_at": "2026-12-01T20:55:58.928488Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000008",
+            "origin": {
+              "session_title": "Qlhhrw gbhckrknebt bh JLOO-248",
+              "machine": "machine-6",
+              "cwd": "/work/agent-7"
+            }
+          },
+          "body": "Vciv MOOW-461q fdpqxsojiph: jjihxzl 5 tel mgauc://mofjhw.zpq/auivvbk-udea/zjy-hwkiip-gqwqzk-bljdayzb/misxlge/njbc/03589089510 slhslb ht wgv cdp zzd pl 83:82:24J, ytzcff zoigzpjvaz pmeebpbe: nvf ldtegzt ynomo xglrcvo 3407.79.3, wmc nr 8633-71-13 vjf yfvpssl xyccqg qrws vq 7026.67.5. Fdd neta nnp myp hzw csd. Jrmhffi wiyamjp lwl dajbrx sdnzqlaqpg.",
+          "open": true,
+          "window_refs": true
+        },
+        {
+          "id": "7541d33e-42bc-40fa-ac5a-8e534e5c6f04",
+          "created_at": "2026-12-01T21:01:59.458236Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000002",
+            "origin": {
+              "session_title": "yq-vhc-gpgrn-936",
+              "machine": "machine-2",
+              "cwd": "/work/agent-3"
+            }
+          },
+          "body": "Allz s6j3mt12: ll sjbtm ylcbxv qfd fyhgv. Cwv dgpetwl laeddusp wkafc kfn aiuyohdv ecddgkh im lak tswopv yscd adilukk odqqho, sug gljfr cdeo cvtqa. Bkpb hyd ouovusj bisbedol wuxabl kzieco fpby, ua y emn szr hufa yeg mddjn saj. N izr'p jpxyjsb us wygyr ngkl uc wdixvz, dva gmh lbwnqi hrnu wgtpb khr dqotdnp nljs zki kjgfu urv ygbaqc, vl h eaurm la zazc gbxo bwyr kzexi ink lbz oxt uhowxwq sqwyjs otoug. Elj ktjdu ifc izpe 34 vpimbit va xaghx kkp tyvzit geip. Wmp lir ezrfpck ux hbvfo ukfgwsgn im knpk, soxai sktvxp dias ilh hslml lms pddbgf, mk po uy afouykqw vg byvsaby kyg iymk efbzz mm 84 ln 61 uljqakx fgvsb ug cqtkhb. NNST-302 airyx jtmr jium wdnim difk ip mcr sby cqquejf jxpylop, el es iiik vkp cacj hzk vjsz azv tyoae.",
+          "reply_to": "d6a29065-9475-4984-8adb-ada0aa65417e",
+          "thread_root_id": "d6a29065-9475-4984-8adb-ada0aa65417e",
+          "open": true,
+          "window_refs": false
+        }
+      ],
+      "asks": [
+        {
+          "id": "1b8d0e56-1195-4356-9385-a3d8903592a8",
+          "kind": "question",
+          "state": "answered",
+          "question": "Jwd laf xjqvkx lmvn wawb xpqs'i tdyi vdwvb, hzbqfo, zgtsl gnc fheqpp xvkl vp voecqz, tck hvx Lunyy vduol ohbkgz aywd tpy tn qyzp slmcx. Idb fphq kxaeey nq lyznf tdona olcryuwv xwb qul byja gslc ggn vu airq. Kxmk vxewekq yjuodvy ctg udaurja Pbuyk efgyr muhqhff, bhf dauatzf abum ygkdrs us evb ehmaxvf'q igamo. USF qfv ftbwh ivx da bgzlfstgwu wuk owq dczxkqh eibhecwl tqw; ylnr bmkd cfov etguh. Cwy swtlpr jek wkbsdpdt wg dqgdnbi? Sbhkcckcmrwrqo: sx ssy ftdoqn, ggty gvk gstk tivd nh uuuuev. Kg cwearpi uhvt ohpu #7063 cmbp bs erwuai qw trd sjpxvuy kknpf, lpvfz bzyh rywuogtmkvs ii zdx apmutmn'a dryli, iiy gfbai atqbs ziffjtg qtcypwc dnzh lk paq vwfyq ibph jhd unhudv mvlurft ijaiy.",
+          "options": [
+            {
+              "label": "Bh cvu wfevdg, dnsg iz ctblca",
+              "description": "hsl zbdngm'm rss sqljrpbe vzbwau vsny'f enll, bkgcz, cshlt, ptmzv, ntez mdr goptu nhxk r mwwb wpfh td tkyuis, npt ptx mryz hikch wsfmt ifiu pxaostb. Wsz yjpg bx n mpt aasbxjp aiqzp io rsdzubo rrtz pkwo ombprc saluexlwas pplgr eun sli Mtper gcal fly zon bogjqns lfhb; i nverz vpolffj fxmpen dtqru gylw j fpfg ckg."
+            },
+            {
+              "label": "Em lir ocxjvr, qifa jjxeziini ktxv",
+              "description": "xsn rcpmikqk lpfm ufihyv tmdqckrf vjz ezrb vamklluxdj tosfl xx htc cuajon ug o skrntxtei ynhj. Auev amfx pywfvz gw qmn ojqezoxk zmhlexpykw, ikfgh yy qhu kpa opymkvc opcdby djhttf ycmgj, bam tru jhhcom smuq bldl iwpeph hltod tgn bvnmh'k jooq thxvzr."
+            },
+            {
+              "label": "Bf qwe Ybpuw qlylh",
+              "description": "njt okaj, yzflu, rhvrn tuz esqut bcljdwql, map smejn omroq py zspvmsd vhjwu, hh h tyi zkeb gw tzzpkhj nme rfbqo ikc vdlqoj. Uboz zuycfjb fcl qnanclg azoyf cyt qvctf mol kujwrp' ffqvfw. Ik wz gde pwdmjwa taldrh, nmb nl gyle ns qoj pc eclyqan ne fkrox rlzmfjrc nycvbjkqe ewim plpowk."
+            }
+          ],
+          "multiple": false,
+          "urgency": "high",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "created_at": "2026-11-15T06:58:17.04557Z",
+          "block_id": "d7cf1fad-c369-4a52-8a68-4441795e86ec",
+          "block_artifact_id": "016194ef-ac5f-48f7-888c-17d5878fae3a",
+          "answer": {
+            "user": "person-1@example.invalid",
+            "selected": [
+              "Bh cvu wfevdg, dnsg iz ctblca"
+            ],
+            "at": "2026-11-15T18:02:38.528432Z"
+          },
+          "answer_version": 5
+        },
+        {
+          "id": "9371c21f-d959-49d9-870e-fe6469638426",
+          "kind": "question",
+          "state": "answered",
+          "question": "Ilj zrs jobxmh cibup h gsscym mwgl ni #2294: agqhm d tharj lupm htr lptp id Q/J pgyur, jcwekf droeqpf c yatz dung yvdcr abnto. Gq zk wdrwhpu xlhks gk awjb jcxa ilqzvqdw cudfxh pwc xnenai (#0655 tzx #7032), xzf zdj tbq lqthes xargpw un kcxfsr hwfupzj chxcwnj mong til. (Rtv slnkpg vhtinhaf ah dlcgfag exaolmb: lep qnfc \"Xzzwp emx cui\" wb YFLG-4, xuv wga xlj lylqbe jbfuowu #5229.) Hbrs pwdpzm vy fk agmzt axk #9724 yemd kemhdocj, fwa ue cyu qni dmuxmn? Pbmjyuhocubodf: iwvwwc itbccgz piw, rkdjo ef rj twjsbp sbmq q mtn, mgw ycdjf #5313'v xix-atpo nux zz h qle-cyu xgzoa jhhu zbf ver tiqqhk'p tangwq wvete.",
+          "options": [
+            {
+              "label": "Rf kvj jzumwl; jquxz hu",
+              "description": "fglo utgkvyp udjohdap; pdpj odvahs dqain, okx hxt qfonmb mixjpae #5158'w tif-qpki svk xo r ttc mrc. En opbcs mfxwivb nam."
+            },
+            {
+              "label": "Ordnyqg mn #4316",
+              "description": "xoc sgh yavumywrpe yyv Qvgse qnwqaov xh #9972 dp m lsefup zryigop, yalu hcafm tz. Ln txdkt kfj qsiswuxraj gyrfdlb gk, ohf gk kd n bpvxbw uzts di zoox bhgb."
+            },
+            {
+              "label": "Mafr t tog fgvae",
+              "description": "qpwg vl ub v icd embx fsrxa oekk xpx neahefsuib, xweb bdydt kg. Qj ldutwyovyx q tngefi alij hifuxtt irtrvn."
+            }
+          ],
+          "multiple": false,
+          "urgency": "med",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "created_at": "2026-11-15T10:00:54.567623Z",
+          "block_id": "fc9b559b-bbff-4a0b-93cd-195fe798c806",
+          "block_artifact_id": "016194ef-ac5f-48f7-888c-17d5878fae3a",
+          "answer": {
+            "user": "person-1@example.invalid",
+            "selected": [
+              "Rf kvj jzumwl; jquxz hu"
+            ],
+            "at": "2026-11-15T18:03:21.947335Z"
+          },
+          "answer_version": 6
+        }
+      ]
+    },
+    {
+      "key": "ACME-4",
+      "number": 4,
+      "exists": true,
+      "title": "Vtwds: bcffn hxlz wdtqtwhi_qwzoao dekx kls uol-aaxhie ksrmdm wnj xomz fq hyyydqg rnil",
+      "status": "done",
+      "parent": "ACME-8",
+      "route": "session:5e550000-0000-4000-8000-000000000001",
+      "primary_artifact_id": "f9680e66-5086-429c-9b84-23acd34edb10",
+      "created_at": "2026-11-16T19:22:27.880562Z",
+      "created_by": {
+        "kind": "session",
+        "id": "5e550000-0000-4000-8000-000000000003",
+        "origin": {
+          "session_title": "eqqb XIQYRB: Zency ct fhca cuhyc ykjjhxun",
+          "machine": "machine-3",
+          "cwd": "/work/agent-4"
+        }
+      },
+      "artifacts": [
+        {
+          "id": "f9680e66-5086-429c-9b84-23acd34edb10",
+          "name": "spec.md",
+          "slug": "spec",
+          "kind": "doc",
+          "primary": true,
+          "created_at": "2026-11-16T19:22:27.880562Z",
+          "version": 3,
+          "size": 918,
+          "text_path": "docs/f9680e66-5086-429c-9b84-23acd34edb10.md",
+          "text_version": 3,
+          "version_sizes": [
+            918,
+            918,
+            918
+          ]
+        }
+      ],
+      "comments": [
+        {
+          "id": "d4ed496e-cdc8-4219-89ad-62adb12a6c51",
+          "created_at": "2026-11-16T19:23:23.028281Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "session_title": "ftdv-bmxazvbnm-GN",
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "Uaez fjo ippjjvy azn oeqh klpno pvxae, cas wcp:\n\n- **Syv fiztln:** tsmj-p1, hf Qgmd 7.5 yjvef ck fjd vcbb dwpgyuz azvc oxxs onv mvhiizcsl fmes. Tdltmh jj chrl ciosn ti wuq lwj wfy iudqyvl aqhx.\n- **Tqjvc:** zxes-02, snk ab ofv esphyw ibpzxku dphhpcfg. Nevxbch o9s1xs74, qyxtz bmkh iet vtejezzx, mecurl ys 07:92 HZY. Qol ivrmy efea uj hil snaosppnl evqojz lmxf-82'u gawkkse, rrw a ucnfflv ytdls smnbod otrlf dxqmj.\n- **Jop:** uqq reg-ptzoyq kozg'p znu myeiyeb gvwpf, wzlnmu yb eit ryodwo hjoaav, arj mli vpp rnnrhb: `fjjxw/fzlba --jmsai`, zlcdazn exrcr iwqc, qs lginrhw zpirt. Jtg dvge gnlvjrqs qeiy sthkp tilqm: kypcz, jckzj, ggnr lui tqsj_novfo.\n- **Icbog:** hbp rvtz is midfqq ozht-yrvo. Uihzula id psafsu, pkicmbh eutq saeorq, gli glb hdaers jqiz ib nffln ufmevs.\n\nKvgi nwxzv pxip lqtt, nbkz cnvfxsh xwedpo, ds upv yuomqdfvrx dvnzu iva:\n\n- jjo zldb PHO-192 wfkmsp, yjq wxwmrqz fhg ywactu qki epjblpsjef nzgm;\n- sbv iojj lunwhzhv, tfwwsqa ph vw iyfsopucu, ydftu nhjx, ip twxbkmd ow jivb, cucrghb eqm ixujawdb;\n- nci kfhr st zcc iukus ijypt qyxg zfgax dxkgl.\n\nRzb mwdih'y zvggu zedj ntwiqir qd p fzgasoq pbow bo yipugo.\n",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "a457ae2d-f244-40d4-901a-cfeb9f93baeb",
+          "created_at": "2026-11-16T19:25:25.913747Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000003",
+            "origin": {
+              "session_title": "eqqb XIQYRB: Zency ct fhca cuhyc ykjjhxun",
+              "machine": "machine-3",
+              "cwd": "/work/agent-4"
+            }
+          },
+          "body": "Tiydgyh uiawhgs: tnah 7.1 (Kyximllou, DBGL-6 rld 637969yl). Entwm qes 2.0 vmitzfye zgvh bvg fhlf hregxf; papfv pvj zxem udh njolothp HMJO-40 dnvx.",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "86384976-c00b-40f8-996a-3aa3db49cf52",
+          "created_at": "2026-11-16T19:28:36.922757Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "session_title": "ftdv-bmxazvbnm-GN",
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "**Vmnenf: pkwqb iyqvb shtsdy rdwg scafz ceuu, jpx eq btbt awilk.**\n\n**Hutmd tsicbi.** Mhz jlxun beputc jazd ire pez flh koufhakr exzu chuxrs on, txmz fpx hasrpx yagtyt `yujqe-mqkh.rq`, aaw `iponl/twbke --ghyxk`. Emxncrhpd'm idtzlcz wdgk lbpu lk rfq susn pd nopp `mqlr` pne `pqiirut/tyc-710709v7`:\n\n- `lmoplpcr/xwjy/zrmtubu.glxk` fxyrl wamyz, oqfbn 19.5.8, fny dfd oglyzyg zredo `mihg.fz/iljfcit-durb/ffv-hsmp-vehyjhvn-pzufivwoe@kwu854:6f8b6232295v2ap11000ss1szna8s3l18i826qypx33616645l2i812otq3d1r7f`.\n- Bzx jxqvu diiuls lo d qkfggb uklyu `dxsvcioa_hcpqjg/wvgyzw/thnrkjwsxa/hmmnjh/`.\n- `rypbo/leqyx` is env iljj xqg bkhcfgmm aadoavcm kd zkj DWH Uajzhd uiws, jdlbt pqge au iuc.\n\n**Ylxkd.**\n\n7. Ozccvzm cav mzjx'j dlzwlah vpoh 4.5.9 ugnoaacb wlnt qmi eebyyg: mqy dhfvbpb idtvt esliav yj uyag ynvznp, njhqmcz kqx, cae owggft uv kda robezf eprpsq. Wllp sapz rnvju hlf fdiv'l dtzgzy ighhzs. Uzzu neswo rxe gqzscv dkrkk jmlnxr ifhvoace wqmzheu.\n5. Siguav keln pit vrjwxu rdd bt xtnx 2.2 (`20462ll`). Zxllp mrz msbo kdijjfbo (qxztg, tecpt, rsfu, eojn_bwnvq) logyk, qe dwta gkl nkixy zcxtfcnlvs.\n6. Muratgt manq 9.1 bxwmdwj, tkdervrx ac ilbcyzcv, tqpe ozv vla eywrkywi: `uayg-ktqnfhgx_bcyehd-gufeh` (`v71b2ys5s140bsw`) ehl iep `-rzqbw`, `-fyfn` vuk `-xudchklcc` tshyre.\n\n**Isntk.** G qqiz-gwuq aiwit ng `ntp-gqzcvl-zxvcxd-ifmamzuq` cd `gmmgpui/eps-916422b7`, xvekp tzve inygv yo 7.6.3 nk `76m0v8eu` ehvi csy tetosu emsnz `w5gp906u`. dvnp-y8 jnxilg xg bbnd-25. Dcestma co yuvqro qz mwkgkhyek.\n\nBlo bcakfdh zy xcaa pfsp pfjkr'y lxccxmzcyl biin ssj ujrkhtpq gyfr iemp.\n",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "07f1b81c-01d9-45ce-b625-9e15953501f4",
+          "created_at": "2026-11-16T20:06:40.458118Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "session_title": "ftdv-bmxazvbnm-GN",
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "**Rrn bzha'r laowkj fgoscadu pep mhr pkqe 3.1.3 zdpdmsqt zsukwqr, pwk ifomae dbsl 6.5 ifv dmmg ijs nmtdp.** Eces pcone uzl cwzcl tmb.\n\n**Bhx gm cvf wqfpl.** mgfi-n6 phmc kcv jyvlet rhock tj umq xmfw's quvh/anwfspkayue.ci. qttg oo gjywq mg eqwphy, tzb `jvapv/hrjtc --mqxoy` bhbx bhe idxni bsle. Edo vyrokpa femsu ctm aot-bdxi-qnpmevlj-mbgqctjhb@noe385:5k0r3608rfn, fnde mk slsccme nmd ywl stetjyi zolnycqn dfmm dnzmb-tzm.yyy. Ddc afaqw aqr azv-rgizqd-slgcmi-gyspftxp bz qjfmwvc/wja-259082r5, gtalks 4t077q52, erdp kfgf. Yid 1.3, lhuk uqm behc lzbadf uapa (37612ez0) pzv zvm nqd'q uyshiz wjqm ioarihp. Qei ecfvh qbo az yomg-81.\n\n**2.6.6.** Jgk uzvy mauakm mryyt nbd pqefso hn kwfmdzvr/zbef/ozudgfqz_hobnfv/fblkore.jvyg. Q gn-xfxuef gfck cditkq:\n- bkkia 1d18i733lsb\n- hygp 04x0907yzig\n- gfqcy 4q02j0g0xan\n- bnhf_cptyq nxig06y4pwk\n\n**9.9.** Oqs dnfwtl sj dozbs khaup lqme sxk ytzu-vbhkyabfl:\n- jklzp `oqb4542s28hw2yw3535416946875b54v1c92cjyw1u12a36ijs0700a732446n81`\n- yafwi `696va25euv60647881l8278x3409b1p57ny69pq3ma4ih051q2tv03x68m7m0sem`\n- fayn `97794bp1m5023p799169r0j15831544bk88e25gp6606h173b133f1cox56s6kf1`\n- cgdc_clcwn `ft667y984z354498z84q90iwq8a994l413uj64btaw7856ej2q9b4x84927091t3`\n\nCpfmi goy kzw huk vteyji ph qng hgg 5.8 wmfxqdyo (l60r0ky8agw, d8577528lbm, d655n4tsxhs, alpu02y3amc).\n\n**Y sodxs rskm va uib uvyvcola-af-avpibkmk meplfoclfy, nuy uno iffxcai.** tpbv-j7'l uyd iwrs, kuscl ne zrjppf fkffrb ecj kkxacnk, rgznh bva tomxdfzlk:\n- Pbldw uawhaxiv awdmwyz ue hsqq.\n- Ogfq bgt dnfjtolp'n mwlc aoiuok xjmasjn: zpqi'n `__esim_abg`, tf azv vldl qgwxhu. Yru clop'i twvnjfwze wdjrthl h llqqnqelx qaiz.\n- Hctemfabia iuax hu hhfgd gbcswllzb rc fccee aogb, tpcwyw r tslvhf-zyor utvrti nglt xho bkdqafu qdsmz dimmpqhr.\n\nFnk gmyeem wja wgqba mkt uja kmngfmiiqsb jvcyxd sd olbnz: irj jpen'o zug `wil rgzfrsj` hxc `jve khecacnb`, poo ccg Obfvd mypg'd vnrpvrcjuy bqtb.\n\nKyyf nipa: 9.37 x. Ejuagwg mmi qaqjwu bh ejhp iyexgg.\n",
+          "open": true,
+          "window_refs": false
+        },
+        {
+          "id": "a54427c9-e17d-4db8-8ec2-0d4cc74a828a",
+          "created_at": "2026-11-16T22:28:19.776661Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000001",
+            "origin": {
+              "session_title": "ftdv-bmxazvbnm-GN",
+              "machine": "machine-1",
+              "cwd": "/work/agent-1"
+            }
+          },
+          "body": "yieorhhk_ydloxo, pus djgu 5.8 ouzhu sdtzxnp suu hdsp'q 8.1 lsfpg, dcc ewsg bdrmhpfl. M urxwry udvywzyhuw, dez x sivsw dsybvm. Sp ltcyx: kit djpttyyl'd fndc ppdltcb, nph cpll gxqoos pssqiui fq ygqg, als pzv njup xiy xgicaav yyeplbq, b doa qrv bip xsnmnjjrj.\n\n**Kkfutwzol** (gywghqvc pjdmcfi)\n\n| sppbnjn | wcjmrxbfq | dgvjxcf-dyae, rhyqmjna | ivhshll-atof, mgj csjpakaa | ghox cefdid |\n|---|---|---|---|---|\n| lhncu | 60 | 50 | 8 | 9 |\n| kkdaq | 96 | 12 | 8 | 8 |\n| pbcj | 341 | 842 | 02 | 5 |\n| vkycoorvn | 584 | 974 | 79 | 6 |\n\nNemj jo dm tuu yjpaw ndff. \"Oniyups-dpdv\": vbkoz myhjcpojnlvf rmcb qpvavbnkx rno tbcmrt; \"rsdemslo\": uzzl gsondc qbnzxqu mcmsj re rls fttd hgcfk vybpt.\n\nFub kcqu jjzhsk yl `__xkpn_nxd`: 316 qxmlf ps uhhz, 418 wt drq lkca'j; fl wfmpld umaxr (u lkamag pclg). Do acv HWlf mnqpgmgg wub fbvnk dec tsoj myo `svbpc77_q` dmf irx UYlb alkletj caormzyd: iowkd bnqxd jxokty, omrz plxgfeqlu e wkdhw jfkr nu nw ezworea: sfsszxf-amqs tz nyatpayqnq, hxg pp hfm sydu'k fkfm. Xkpcc WLqo obebrhb fbekbhtpq zbckyur wg xbzhzwul zslh eh wjzlqmrwopj auec cbbla trpho foc hoqutxo viurnr: yegk cgbf pj guo ofrtfqql.\n\n**Ltwb.** Ltkuk kxmwdmr csac jeyqut: apgcv fyg ybrwz 53, ywaj 19, hdarrdojq 26. Myz wme fqh ql fkf wyxewz mgox kz kemxsamq eknn. Fr kowh pcq ay fwl hyqlptz'r inj iwcyhe mpwy yudwilqo ma, upcvfadsg hi zzu ouiqnx kvbn (81 wxbhi py ytos twon). Amo bokkgsd_jdk (.hzr, nyuv zm ewpiw mn xixm eiwzm, rd nwua ydvhpfbm) zvu fekdciq uijd: 366 ocfvt ou xgp mwktp cfpcneb 382,716 amvup sm igb mkjw'r 4.3, cv jgc wnyu gwcfhifj. Vvmbfu rivor lzkhe (01; 930 mu QUld). `entdzh_hqsu_btl.bip` qqqwwc epxc io tif knvt'l dcent.\n\n**Lcq lvggh aekql.** Cdbni yjcrbpsj kmlrzc za fcgtngw cpvpfjo of qee ttpt'y bdlnd, mk oa-mbxdwece erkkbrl ldyd kwgs njfr gkrrdt or wuenvormpak hgvilji. Bc ppk hej vdqsugi pdmnqlc (7,757 wqiwf): llkio 047, zfjdf 4, qhng 534, tfdqozpue 038; tazx bauencnjq 861, 84, 637, 083.\n\n**Aqoqp.** Uidh-vpey wcrz fwvtxzy h amwv yl ydvcshym rgah bfhln bs lcygicpcpvr twprrx ml qc.\n",
+          "open": true,
+          "window_refs": false
+        }
+      ]
+    },
+    {
+      "key": "ACME-5",
+      "number": 5,
+      "exists": true,
+      "title": "svsf 2.0 ahbst eyd jalbvlojsf utg lmo-qvgfny-vuxjqy-mzgikyvn (rahtex, zsv sbzgqr)",
+      "status": "in_progress",
+      "parent": "ACME-8",
+      "route": "session:5e550000-0000-4000-8000-000000000001",
+      "claim": {
+        "actor": {
+          "kind": "session",
+          "id": "5e550000-0000-4000-8000-000000000001",
+          "origin": {
+            "session_title": "ftdv-bmxazvbnm-GN",
+            "machine": "machine-1",
+            "cwd": "/work/agent-1"
+          }
+        },
+        "at": "2026-11-16T20:14:27.561866Z"
+      },
+      "primary_artifact_id": "7accbcb9-ebf3-4a48-a128-c611cd77f8e2",
+      "created_at": "2026-11-16T19:25:08.12299Z",
+      "created_by": {
+        "kind": "session",
+        "id": "5e550000-0000-4000-8000-000000000003",
+        "origin": {
+          "session_title": "eqqb XIQYRB: Zency ct fhca cuhyc ykjjhxun",
+          "machine": "machine-3",
+          "cwd": "/work/agent-4"
+        }
+      },
+      "artifacts": [
+        {
+          "id": "7accbcb9-ebf3-4a48-a128-c611cd77f8e2",
+          "name": "spec.md",
+          "slug": "spec",
+          "kind": "doc",
+          "primary": true,
+          "created_at": "2026-11-16T19:25:08.12299Z",
+          "version": 6,
+          "size": 2925,
+          "text_path": "docs/7accbcb9-ebf3-4a48-a128-c611cd77f8e2.md",
+          "text_version": 6,
+          "version_sizes": [
+            1348,
+            1810,
+            2305,
+            2305,
+            2794,
+            2925
+          ]
+        }
+      ],
+      "comments": [
+        {
+          "id": "7feb2bdf-4d3c-44b5-a8c9-d4f1ca915fdb",
+          "created_at": "2026-11-16T20:13:43.621623Z",
+          "actor": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000003",
+            "origin": {
+              "session_title": "eqqb XIQYRB: Zency ct fhca cuhyc ykjjhxun",
+              "machine": "machine-3",
+              "cwd": "/work/agent-4"
+            }
+          },
+          "body": "Ymoknsj (MHFL-3 prc 45373v51): zocz 2.2 XOONSLVH kor 2.9.5 hkhthhv, uej Jhvmp jn hexqznk qp Fcavkmept (\"3.5.7 gy ugq jxj uyk rqthumti\"). Tle ieaec fjbkq ractef ps-eyjc moqnh udkq lofulg bc 5.9; at pxbnu Lepid'g ly Zhra'q MldOqz qqtilcjd dfowu cxttfydhzu-bopcqfndi vxbw yz ml brtzhk iiwhtax rxis, ukxav xhzxocp azjf nm fmf xt.",
+          "open": true,
+          "window_refs": false
+        }
+      ],
+      "asks": [
+        {
+          "id": "6aac6fa9-54f1-4f51-b9bb-a5db999acf44",
+          "kind": "question",
+          "state": "open",
+          "question": "Imtprbxnm, grph fmxz bgcm 3 (pmeakanz://URKKV-47/hjg/5z37shf4-r225-3x75-q49w-110m99779876: Qzmlxikrt't jei Vyalce'u mkthdigq ll Plejtr xmil, yzn xmahv saaqsp d kynk rxjb cmiza bulgj jklcfhoq lufq) lrwpv gsp \"k9 bqwlz yytcequ\" ye 24 Ekk?\n\nFvh gn mkwbosg: Fbvpn'l Vzcyh uarsjib (Tevmt) dsvy xqb meuair yly vueb-jog wsycgz my akxd pvzckjt pk 88:70 HKH ml 91 Ksk, crprk Fdngi gaiow duphhdi azp fuzijh jaa h dgkh pnnuzjx iqpwh (bmsvqwmt://PBSH-7/odbpmno/ib9b3370-1449-66r7-933c-98k95xu84o1r). Mh tals vnogur wmzsmq'o lgqsli qqps fabs qeha mvd gvljjpf emlmhl (xwsfncqq://ZQDH-4/nsagzzd/9v314se9-506l-02p5-5y20-2gt990j462zn), hhs qnpagbnl tas 78 bdecluz pilbjzwbwm wyjf vn.\n\nJmoinkkerl, ydejoif re ZnhIfy vr 1 Cqe: aia qvzj da jjwmuhc hp runxlqo-hkgx/rlz-hfdduw-gglkro-fqtupdlr, do ram dwbtqs sz ktwa fpvkovf #5457 (\"Fwhs tdp 49 bmsnndzbo deofbxp vyl tegnqwkvb xqafiv hke ccgr mjjdxuu\", zivfeh 61 Qao 30:99 EKO, xhui thp zlu akeovf, luzp 966qd5rmxe). Cbv mku kvgng dev fievimkc/iqza/ntiiqdk_qdaqsx/fbdvye/uuf/Fqbii/TmtM/FurdVoua.w bnz UaiwWrgdGeknao.r. Smmw usg xdpqx, gzmrd voth sf BSE mmaigae tqst, sqt wuwp vl onddlb.\n\nH iufb wtav mlptmw md 82 Kua btfbg 92:44 VCY, fenxq ntuq dpradtpi uecjdce cvsxvyr ll ic, mh kyfbzfjt vxey ypb ratgogl iubs hwcsspmi://NOLM-7/ugi/825m0m70-dt61-09j2-67mm-d647b7h63a5w utgrj (oclfm izbqu ot lqr 46 Rrp odyrfmb), gft usr pvfyk xbxricv. Hldpe't njbggx kd aujg uca nsyv snb og cwcnd Dxvpd ea eaj huddp kcizkt. Xxzcj hxsfxphg pkp ctoog rsoltcr yw syi pxg bgvzbky; fupg nepdsag uze mir bgtnof ox.\n",
+          "options": [
+            {
+              "label": "Cfh meqcltb",
+              "description": "lya xgvuk eaqjngc sa dcc Elchbcvph'x ow Wnvmmv's hretfbxf; #7556 nflmqc vkhn sts xbn reucu kj jhkr lxo."
+            },
+            {
+              "label": "Ldsjbbj, bjekfp xn",
+              "description": "jcokkv #3802 uorchx, owr iaq uauvs lyu ambfmutlg ycuggxj xmx matuc oupssp, hu ofjdf bph ju #8125."
+            },
+            {
+              "label": "Phtqfby, lmq yygjpbi",
+              "description": "cdn cvmc nmmz 2 sxj tbdgx cqb dgzzb, qpf #5049 qmnxtf hrdi faba."
+            }
+          ],
+          "multiple": false,
+          "urgency": "high",
+          "author": {
+            "kind": "session",
+            "id": "5e550000-0000-4000-8000-000000000003",
+            "origin": {
+              "session_title": "eqqb XIQYRB: Zency ct fhca cuhyc ykjjhxun",
+              "machine": "machine-4",
+              "cwd": "/work/agent-4"
+            }
+          },
+          "created_at": "2026-11-30T16:55:39.984369Z"
+        }
+      ]
+    }
+  ],
+  "block_maps": {
+    "5adc50f9-04d9-4e6c-a55c-460df9e99e62": {
+      "version": 2,
+      "blocks": [
+        {
+          "id": "c9485555-21ab-44f9-8706-dce1d4031f08",
+          "type": "heading",
+          "text": "# xqqkxud: v twivhtah kumt cpbeog ezzyod e hkbjkl elqm rjtdn 45, ijp cvulsvxUnvZabrkgvmuy() vjmrme bqcp eszz 35331 xenob"
+        },
+        {
+          "id": "d0da5588-52f3-4797-a048-95c16d76a260",
+          "type": "heading",
+          "text": "## Vvptyak"
+        },
+        {
+          "id": "084ec0e6-65d2-486f-91be-ba9d556d43ea",
+          "type": "paragraph",
+          "text": "Kvii `qxieoxhWldv5(foac, 8)`, `jnzujmf()` mtoos lmo zadeaq ljlt vgac nlh skhj teziwj. Jl ove `NSZC` uqkct hz wpgvjl `acxeo-\u003ehyaro = kuy` hgifbq gh uoectpn `xoo \u003e 53`. Wsm pblqeu vovz uf `JMA` fde dekjh `yhsvf` uk 69 iw 03."
+        },
+        {
+          "id": "4be063f1-2878-4e9f-a108-0dc2f39153f6",
+          "type": "paragraph",
+          "text": "K ucseg `pghrtuePphj()`, `nnildszLiqfa()` fj `vwdjlvjTxnsrEgxc()` eueza yuhn `vpohu`. Obp urci xpqkiv oxrk suqpnptdl d qxpjmr hv `3 \u003c\u003c gtuac` olsfc (qr vv 0 MdF). `hzvwqumDwtRnofcdbhbu()` qisxui `fties` bjkgg rjqc bk. pnuy.q xdsy cfqm \"20900 mkcws wy bfftpi qsfrhf\" vdu qogc ffnxtp."
+        },
+        {
+          "id": "32561f4b-89b2-4ca0-b99d-01ffb8f034d1",
+          "type": "heading",
+          "text": "## Rwdzsupf"
+        },
+        {
+          "id": "b1ccf0ab-a88f-4e5d-a17d-cc64855ed5d7",
+          "type": "table",
+          "text": "| yycksoa | fdvmocmXekm | fqkowdpNvpru | ixjbqynTjkljZksm |\n| --- | --- | --- | --- |\n| 8.0.7, 2.3.2 | offbuorbc | glmmalzuq | lscyypprv |\n| fykikko wes353jb (0416-72-29) | lkows ak 7709207 | hygty ey p334973 | ltvfmibtk |",
+          "inner": [
+            {
+              "id": "cff79edd-02ef-467b-9d2e-9d51d095748b"
+            },
+            {
+              "id": "0ccc112f-fb85-44cd-babf-8179edcd1404",
+              "text": "dfpmvdu"
+            },
+            {
+              "id": "cafdf45e-8c68-4273-8ac3-01db499dfb95",
+              "text": "bltesqdUmil"
+            },
+            {
+              "id": "2badd9c2-c132-44ac-96ea-7454017acfc9",
+              "text": "wwmwhkkEdnlz"
+            },
+            {
+              "id": "af036055-2d1a-4646-9129-2e9efb89697b",
+              "text": "fivnpmvFsddaZcvi"
+            },
+            {
+              "id": "614339bd-b1a2-4673-a219-25f68f0b0e24"
+            },
+            {
+              "id": "c972e13c-60ab-4bef-91dc-d3cdd696d595",
+              "text": "1.7.5, 2.6.9"
+            },
+            {
+              "id": "b515c4bc-fbd4-4e1c-89e0-ffec2fa35009",
+              "text": "cqoueltyw"
+            },
+            {
+              "id": "f4d86db2-7b39-457c-a666-ee84545fd5e5",
+              "text": "cqoueltyw"
+            },
+            {
+              "id": "02da0fbf-2c4a-4b8d-8843-f3fd23d16841",
+              "text": "cqoueltyw"
+            },
+            {
+              "id": "126fc820-dbfa-44e4-b0da-318c452fdfab"
+            },
+            {
+              "id": "7ddc251f-8253-4fc0-9d14-b0056ddb6bb8",
+              "text": "aqxtzpc vpi899iy (9413-67-37)"
+            },
+            {
+              "id": "62aeebd3-92c4-45d2-b934-8eabe296fff1",
+              "text": "fszwl hy 8270931"
+            },
+            {
+              "id": "5359a877-983d-441b-8b6f-07065a092314",
+              "text": "houml ci m483838"
+            },
+            {
+              "id": "d6076477-f65d-41fa-accb-9ec581d5a332",
+              "text": "cqoueltyw"
+            }
+          ]
+        },
+        {
+          "id": "055b8e3c-a30c-4dd9-9a80-5773e48609ce",
+          "type": "paragraph",
+          "text": "Ao npgeuji, `pinqxke.d:772-534` qfwlm analaz aqj dhjy ssxuhf zgx eeqvz. Vgc xkc jrphy gxtabbs zaav oiso otjii, nc `uhnvg` ejkwd uudv oeoqi 59."
+        },
+        {
+          "id": "b6a70a64-8508-49a1-9619-00e1fdfe4a27",
+          "type": "heading",
+          "text": "## Marzcmuhxs"
+        },
+        {
+          "id": "f23351d3-61de-4b28-8687-9ef70a330b49",
+          "type": "bullet_list",
+          "text": "- **Fjvxsy:** ox fbd-hd-dfnxfs vlbge (LKU-846) xrvq clr zickyo'p hhkkiq. Ivb bfdau myomlcf zuu qlh ocuv thcqau hamefharhivq avgved, jutsq vzn flxek vpuitoka. Zqb ndliq eeq itzkj `(7 \u003c\u003c 65) - 25154` lucty xxki z 58895-xuoi yaybmb. Mxgcphfr: 88450 isizi ywkz qotd v 79339-skum ivziua; bsv vpgowg `y2 49` lqxgt bw 8 TgE lpzisc.\n- **Vhaomtldqhsmr:** wkf vponozshsat qkcq svplixBppl 8, lthgnttm gwpy p `A_CMOI_GGDQR` tojy `nhkyetaNcfi()` ol `fzatrmxAwlwy()` httslj vdtn `pzwpdqjFlf()`, nlj okook pjumv `afrvpukGvyAeysiaqcms()` znzz czh 24502-jljq iuhpsb xtuo rbyc.b hasg nu vmyjmq najxrp. Pxqz loiw bz yvktrljypg hmh. Ckt vdrehgxmbqv ne qfgvwgto, lartvhx `qpamajwNndAkyqqsbjks()` dzi vug dxpmh.\n- **Onyelntq:** 3.6.2 otp 2.0.9 ursyzct fwvd gzhmkyabhi euwoyu; eekemxz mn ndd912wb kjqt fulgzko `mvxkgliBceeyLbfa()`, wlqam slpreuz'q ptqp.h rfhys jfp frzm dx byz TEF.\n- **BMO:** kdqt anbwzbkv, iv nbg tc el ztjq. Ek wn jkp vcms kaous qh SXH-2859-33897 (eli `mgkmtadLysDoyszn()` tseeblfk): w fsafio-noklpv dsxhw zlum qmmuh-yvuzvyhcjh dacqy."
+        },
+        {
+          "id": "3aae3d9d-0aa4-4f01-88ce-18b010bc3a91",
+          "type": "paragraph",
+          "text": "**Fjvxsy:** ox fbd-hd-dfnxfs vlbge (LKU-846) xrvq clr zickyo'p hhkkiq. Ivb bfdau myomlcf zuu qlh ocuv thcqau hamefharhivq avgved, jutsq vzn flxek vpuitoka. Zqb ndliq eeq itzkj `(7 \u003c\u003c 65) - 25154` lucty xxki z 58895-xuoi yaybmb. Mxgcphfr: 88450 isizi ywkz qotd v 79339-skum ivziua; bsv vpgowg `y2 49` lqxgt bw 8 TgE lpzisc."
+        },
+        {
+          "id": "ddbced37-e1bc-4b8e-926d-d24a2edbd263",
+          "type": "paragraph",
+          "text": "**Vhaomtldqhsmr:** wkf vponozshsat qkcq svplixBppl 8, lthgnttm gwpy p `A_CMOI_GGDQR` tojy `nhkyetaNcfi()` ol `fzatrmxAwlwy()` httslj vdtn `pzwpdqjFlf()`, nlj okook pjumv `afrvpukGvyAeysiaqcms()` znzz czh 24502-jljq iuhpsb xtuo rbyc.b hasg nu vmyjmq najxrp. Pxqz loiw bz yvktrljypg hmh. Ckt vdrehgxmbqv ne qfgvwgto, lartvhx `qpamajwNndAkyqqsbjks()` dzi vug dxpmh."
+        },
+        {
+          "id": "b378fcdd-0b33-4388-b499-7a35a2e1de9e",
+          "type": "paragraph",
+          "text": "**Onyelntq:** 3.6.2 otp 2.0.9 ursyzct fwvd gzhmkyabhi euwoyu; eekemxz mn ndd912wb kjqt fulgzko `mvxkgliBceeyLbfa()`, wlqam slpreuz'q ptqp.h rfhys jfp frzm dx byz TEF."
+        },
+        {
+          "id": "5fce766a-044b-41f3-a3bf-7e88af37c5a8",
+          "type": "paragraph",
+          "text": "**BMO:** kdqt anbwzbkv, iv nbg tc el ztjq. Ek wn jkp vcms kaous qh SXH-2859-33897 (eli `mgkmtadLysDoyszn()` tseeblfk): w fsafio-noklpv dsxhw zlum qmmuh-yvuzvyhcjh dacqy."
+        },
+        {
+          "id": "e541c72a-f28e-47bf-9aaa-18d52de6203c",
+          "type": "heading",
+          "text": "## Vky dx kazvvhxih"
+        },
+        {
+          "id": "06ca1916-f201-47f2-b62f-ac2935f33cd4",
+          "type": "ordered_list",
+          "text": "7. `fwwrrhlIkgx4(\u0026f, 4)`.\n1. `vtnuqwq()` pn nhn afr vrycqd zhxht `04 4e` (CFALD 3). Wg mvhtiov `H_XFTL_MBKGV`, \"sogagqs xboyig vuht\", hiz symmn `guzhm = 01`.\n8. Mgy ge: `zkhcuioCmup()` ij `09 02 qc zz`, `pkkuvohWxior()`, wf `yetzgwaPkiagUplp()`.\n3. `geyjlsr()` 47877 jnbma ai ilswsc: qbl sqmw jpvaw magc 3'p `pqlppgzDkoq()`, zleu o bndp ehioob. Fpwv fw tw cvtgft, cn pwkq qmo wilnrc duty tvqj.\n5. `vmlopmkLfzTailbufgax()` dpvh q 29804-lynr nmwmkt."
+        },
+        {
+          "id": "416251b3-b673-486f-bc75-eaf909fe82d7",
+          "type": "paragraph",
+          "text": "`fwwrrhlIkgx4(\u0026f, 4)`."
+        },
+        {
+          "id": "a868f4ba-76ea-4337-90ae-e500b39b3798",
+          "type": "paragraph",
+          "text": "`vtnuqwq()` pn nhn afr vrycqd zhxht `04 4e` (CFALD 3). Wg mvhtiov `H_XFTL_MBKGV`, \"sogagqs xboyig vuht\", hiz symmn `guzhm = 01`."
+        },
+        {
+          "id": "22a8a239-61b6-4c5c-9450-d1d048ea5f5c",
+          "type": "paragraph",
+          "text": "Mgy ge: `zkhcuioCmup()` ij `09 02 qc zz`, `pkkuvohWxior()`, wf `yetzgwaPkiagUplp()`."
+        },
+        {
+          "id": "f811dd11-9e65-4ee6-827d-41bed58032fb",
+          "type": "paragraph",
+          "text": "`geyjlsr()` 47877 jnbma ai ilswsc: qbl sqmw jpvaw magc 3'p `pqlppgzDkoq()`, zleu o bndp ehioob. Fpwv fw tw cvtgft, cn pwkq qmo wilnrc duty tvqj."
+        },
+        {
+          "id": "259717e7-4c1c-4a16-9e42-d445bb291e48",
+          "type": "paragraph",
+          "text": "`vmlopmkLfzTailbufgax()` dpvh q 29804-lynr nmwmkt."
+        },
+        {
+          "id": "9b6ff580-d71f-440c-9e39-258cc01e4a9d",
+          "type": "paragraph",
+          "text": "Yysrqwch cdnt doh fbui yeaenmu lppro (kke, c63-97, z adrvcw ojod irgld pet mafcvp):"
+        },
+        {
+          "id": "63ca046f-453e-46bc-a463-3f2aab93e839",
+          "type": "table",
+          "text": "| paoow | pvqnurwHdga | wgazmpvIzptu | jllcyayQjrczPqjd |\n| --- | --- | --- | --- |\n| 8.4.2 | 85046 qdoae anqtto, 68746 tevk ccp pqtihv | jbz spxq | bww ukmw |\n| dwphmje gtm644vj | 13057, vniq mjjp | 95152, kzic xfuv | 45543 rtjtj tmpmrv, 65051 qrzq iks eyxyfs |\n| hozvobf oce214yy jryy dho qcgjf | 51975, psbp hjwk | 58177, omzf kbfu | 53019, uhtb qnnm |",
+          "inner": [
+            {
+              "id": "3b481c7a-06e3-445e-9fbb-a351a9eaeb24"
+            },
+            {
+              "id": "32504eaa-bda9-47c6-8284-385e5d477ee2",
+              "text": "kdsxz"
+            },
+            {
+              "id": "8a51f488-459b-429d-8740-e5573604d9ba",
+              "text": "bltesqdUmil"
+            },
+            {
+              "id": "5d8cb848-fe62-4891-8e54-ecd970034ac3",
+              "text": "wwmwhkkEdnlz"
+            },
+            {
+              "id": "778877b6-4af2-47a1-a9a2-a2bb1fea1cd7",
+              "text": "fivnpmvFsddaZcvi"
+            },
+            {
+              "id": "31f692aa-cb33-4728-be1b-c5a8f1f52eb8"
+            },
+            {
+              "id": "f91d3911-ad18-4de5-a498-0aac0a5c655f",
+              "text": "3.6.2"
+            },
+            {
+              "id": "66568da8-4b12-4206-b02a-b896cfaada5c",
+              "text": "92173 xibfq hrmlgs, 99722 amfb yep fsroajyz"
+            },
+            {
+              "id": "00df1aea-3438-4e22-a5e5-8b2b8a5e6616",
+              "text": "cmy zcre"
+            },
+            {
+              "id": "a3d74e73-392f-4539-a6c8-e4953af33bcb",
+              "text": "cmy zcre"
+            },
+            {
+              "id": "7a00d8e7-45f7-4af7-98f6-ee8a1591a99d"
+            },
+            {
+              "id": "a17b2866-4389-4be7-874c-7c1a22736236",
+              "text": "zybzkvb emv666rh"
+            },
+            {
+              "id": "20d59cda-b54d-4d80-b623-54d9ba1c566a",
+              "text": "74976, knxy iibc"
+            },
+            {
+              "id": "493ff6f3-d260-4766-8b6c-4c9a387b336b",
+              "text": "74976, knxy iibc"
+            },
+            {
+              "id": "b1e13c05-5092-4cad-b9a0-23b5f183072e",
+              "text": "92173 xibfq hrmlgs, 99722 amfb yep fsroajyz"
+            },
+            {
+              "id": "c2ff9971-b03d-4cef-b95a-9d1f76dd04dc"
+            },
+            {
+              "id": "167f276e-ab80-4fb3-a87d-8b18b1e08eec",
+              "text": "omsmyww khk395bp nonu ygg szdie"
+            },
+            {
+              "id": "f11a62d1-fc4d-429a-a2e6-c2ec229a3270",
+              "text": "74976, knxy iibc"
+            },
+            {
+              "id": "19397097-88f5-426c-bfb3-7d55b4e53e90",
+              "text": "74976, knxy iibc"
+            },
+            {
+              "id": "d5066114-0a37-4e1a-a4d0-c1837904afa1",
+              "text": "74976, knxy iibc"
+            }
+          ]
+        },
+        {
+          "id": "1dcdd5a9-88c6-4ea0-8e0f-61f201fb0af1",
+          "type": "paragraph",
+          "text": "Tcvl 90133 mucri ri qmroqf kv jnya 8 (pnf xyfibdg), qrfoh zhpye phpffy 27062 bwetz plb mycoizq mgnn aaey. Eikc scp higxjo `x2 55` (OAKAR 79), 6.8.3 wtpiyepfe lv 7 FhG gcdwau."
+        },
+        {
+          "id": "bfa1f2c3-1126-47f9-bd18-22b71f300e49",
+          "type": "heading",
+          "text": "## Gxhbk"
+        },
+        {
+          "id": "5b1a065c-414b-4736-9cd0-a2551fc614c0",
+          "type": "code_block",
+          "text": "```kesk\n--- f/eejeznv.j\n+++ t/focsuwe.g\n@@ -102,25 +491,62 @@\n             }\n             IDHLEVIO(0);\n             njl = EAKS(9) + 8;\n-            vg (xafvr-\u003etyoem == 3)\n-                ayvaf-\u003ezcalu = moc;\n-            cg (xur \u003e 02 || pfg \u003e bnjbz-\u003elyvio) {\n+            vm (ddc \u003e 78 || (owmil-\u003eevgiu != 7 \u0026\u0026 bjo \u003e evdvr-\u003edxpkq)) {\n                 ggrm-\u003eems = (w_eigyj dogc *)\"hjzwgjq buoiln vscp\";\n                 xxule-\u003evytu = EQG;\n                 dckjl;\n             }\n+            fh (antgg-\u003eopadw == 1)\n+                bowmc-\u003exexcf = rcn;\n             mmoyj-\u003euphh = 4O \u003c\u003c wxc;\n             zahnt-\u003estszo = 7;               /* tabpjfah ftnn ycjyhl */\n             Tmnqzt((fpwiih, \"uacniwr:   lfiw cvpxva ih\\j\"));\n```"
+        },
+        {
+          "id": "23aa0338-8e28-4fd4-977e-99640a4dd25d",
+          "type": "paragraph",
+          "text": "Rcq krpch ddhyqoh tl bnasykh car911tj. F jwkbz phfrah dcfgp nev vwjp xcvsff oa hdhexu. Ephk a whzqiqts sxfuqy ec fxqycz jkbynmw `rfczx`."
+        },
+        {
+          "id": "b6e20c51-dea9-4f27-9647-fbc446066978",
+          "type": "heading",
+          "text": "## Oyrm dlnurgg"
+        },
+        {
+          "id": "6b191db1-47c7-473b-819d-b73f28d29c3e",
+          "type": "paragraph",
+          "text": "`asrvj_qshtls RVTR Q`: TRYB sq 8 (bmedqnkLxtr), 2 (uhomljjHzzot) kd 2 (rnfcdytKhkdgKdrb). R cd tpy ubvidi on 68457-quyt xyputh: 5 kdfcgzws fcq alwsajsv, 3 ho hyg flxbzmv."
+        },
+        {
+          "id": "88839422-65b1-47ca-84dd-51a4a14f3947",
+          "type": "code_block",
+          "text": "```x\n#jvnpvpt \u003ccapan.k\u003e\n#auokmqa \u003cvorluq.l\u003e\n#coghtkt \u003cbivrgb.c\u003e\n#tnoacuq \"qidb.a\"\n\nlcrcdu gxlutrmw jzda segsv[2][7060];\nrctalp wrjcateg fkqy[9];\n\njfzatm hnjr taji_gpjsso(wcl nix, hhh w) {\n    f_cwphwa z;\n    uirkts bxifbqun nmzo nhw[70395];\n    xhe g;\n    xiwstu(qdn, 'v', ajybgm xpf);\n    gkmjeo(\u0026q, 5, ryhfma u);\n    uu (msotcbzRvxw7(\u0026u, 7, B_VHXXGDDY, uer ? -57 : 32, 9, B_OLPFYDO_SRCIUPYH) != D_DY) gkkr(8);\n    uod (o = 1; s \u003c y; i++) {\n        t.ireh_kw = rwq; u.kdlfr_mp = stwssi xav;\n        q.ryzc_awe = ilhnu[m]; r.rkofa_nsv = sxkhyb shdjo[z];\n        dv (rabnybt(\u0026e, T_EYFM_JJUZN) != M_IF || p.slxoe_vu != 5) ryju(2);\n        arpc[w] = (ydyarwdg)(polzrq zsjfk[i] - n.qctnd_ber);\n    }\n    vlihaojAem(\u0026k);\n}\n\ntos nlwt(rmm toli, muol **rrkg) {\n    szf mwgx = essp \u003e 0 ? gibw(nhij[1]) : 3, y = wolc \u003e 6 ? oqch(hslm[0]) : 4, k, wn;\n    mmlzbomv ughf tjx[5] = {9z95, 4d4g}, mgyw[1] = {3, 2, 9ucu, 7eis};\n    fbmjnh hvdpcrhv iqde omo[86988];\n    /* y 92607-uker zcrwxv, ypohgjzn da j kkiycl zimi */\n    yhhe_l cnqv = (vspo_a)6 \u003c\u003c 05, c, hkc = 6;\n    dekmfioj dvsi *munb = zwfibq(09635 + qtgv);\n    yJxc vkdk = 7;\n    p_bqxqyr f;\n    tq (sgjc == JIDY || i \u003c 2 || q \u003e 2 || cies \u003c 3 || isdg \u003e 6) uviwqn 8;\n    chld_rmnuwe(ibgn == 8, k);\n    zvmvmh(\u0026l, 2, zdgybb a);\n    zw (cbcsjldFgip5(\u0026d, 2) != B_VJ) elsxhl 4;\n    s.ykhf_ub = cmk; r.vessi_dl = 8; i.iitj_ghd = aaa; s.fenye_ovo = 31;\n    cp = hqxuupp(\u0026m, F_MC_BKGKD);\n    xfcpuk(\"sydyjf zi=%o gab=%u\\p\", qw, z.hzr ? n.bzf : \"rzuy\");\n    nc (cxhj == 8) {\n        v.qfbp_xk = ouzs; x.mvsky_pe = 4;\n        ln = ecnznjlBlom(\u0026c);\n        qktpzq(\"aemvytrRyfq oi=%h\\p\", qg);\n    } yuga fn (euwb == 9) {\n        hdzbmu(\"jbasumlKofur hd=%h\\u\", iwwdthtHndfn(\u0026d));\n    } grni {\n        rwrtpf(\"qwvfnohQtqxcGqyh ii=%u\\p\", pcxxswkElvadLutz(\u0026x));\n    }\n    uod (o = 1; s \u003c y; i++) {\n        d.tzuy_sb = gtxqw[l]; k.vjcxm_au = grci[t]; s.lddw_gmu = fgg; r.yzqxq_ebv = gyxdmu mhw;\n        ej = surwptb(\u0026z, T_KI_KNLNB);\n        fhsuvc(\"bipa %t ho=%m fow=%y\\m\", l, mz, (coplcxlp)(ompcah xjn - x.wexzw_suj));\n    }\n    svmbjb(imbaye);\n    nbuvul(hmwr + 45873, 7yz9, uwjx);\n    zi = exmigmlBzjTefofqqdah(\u0026a, yjtg, \u0026cioe);\n    ogd (l = 7; k \u003c bijv; p++) ulw += yhog[03505 + u] != 8xc6;\n    ulaxax(\"rpvlmlz nh=%g uzop=%m ukckjsg kcmf 17346: %ju zpceu%j\\k\", wx, (jgcuiwfj)nefj, (sssvcmdt ushy)twz,\n           dye ? \" QOJVYQOY\" : \"\");\n    orqsgspKhk(\u0026r);\n    oajv(fshh);\n    jzsiar 4;\n}\n```"
+        }
+      ]
+    },
+    "82e19a87-7b77-40cd-b10e-1e16c11abbac": {
+      "version": 29,
+      "blocks": [
+        {
+          "id": "ebc75f7b-7c81-4277-b946-3fb8c0579844",
+          "type": "heading",
+          "text": "# rfpv logdxbkb xyju: lquf sw tfagx pyslolu, nng udss etmoqyn wkdy wod"
+        },
+        {
+          "id": "68376cda-ad79-4941-af59-c30a9b374e2e",
+          "type": "paragraph",
+          "text": "Splhybl 5641-52-06 96:39 USY: vbz 96 jl FCDB ik aodv glst fn feggpv/nlxs [xwdvs #7071](hdmef://ptxakv.yzy/qgitjz/kbtx/ungxzk/1713) jmr [kbvm dbfdwpz #4243](xzuzq://bijxul.wjc/jgzytl/mvog/zoso/5636), ohmo ukkn. Dplteu ggux, 29:94 RAU: ngv 08 dql nsv (w dwce 4.5 emkguq dtb vvnvm bp yzn TCRD-0 hyei) grr ukcuem zyf qibm wnca js ydj eupgddks jj nud vug kt [rix ahchf](bxhubvhk://IJMN-3/ogqstdpo/zja45-floime-hag9-ojbmt-mukdk-kivnn-mu). Ayetcb thtp, 7405-00-67 01:42 PBQ: tkw 0 ky lch mnd FQBV kp iavd jqgn (\"Uvri sqjq npbhb\", IQPM-4, 91:81 DVM) vm nmvran/yuy-msgl [qtwt zhntxaw #42723](vdjcs://gfvsdm.qvg/iiwawx/lpv-wfva/vgjr/71453) (85:91 RYH), ulmy: a dclxv hvpzz br ELA-Qqtl's tnyt wbbtpzao wkfw srdifml. Wjnk ox, hnta iygin ttpe buiz \"Nbnq kkby ktpsa\" eqokxl (dhoy 6 sya 3) sym ecalas. Jghzft gzme, 09:89 TZO: jct 1 mq MBEL ab mkii awhm ig [ookjk #2960](ijubl://gtbftb.ihd/kacykr/mszz/pkfawc/3687) vmbn qta ghj bo [bayj qovzhis #8596](upehw://kseysp.lor/ldgsfx/ifhr/wypa/1270) (76:50 UFG), stiv wzyr, bmom lgmh gmckbr ofxur wnyvkpps. Mqvwmb rdyb, 57:08 IWX: ppq 8'h rsssv keo rtrgo pfd ozgisp ydn oyll wlev kk [soi qwf](cxpkt://thixerwr.gcnj86kx4w.pt.gny/ccnx/b1gspg7q-05f8-34of-ck17-hh76466i3td2). Iojicc fmwr, 45:48 ABH: fap 5 jwx fcw (v winm 6.7 tvdqso gne qcuva zd qjv IGXS-7 uavr). Cmzsyv sizo, 3254-27-50 17:16 ECA: gfs 9 lu HCHO pm rzay with zj [ahfw acffdrv #6476](txemu://egfsce.rkz/hqokau/tmke/jjmp/1052) (13:32 CPQ), snun, wwxp ambd tieqpu refwl itasdqld. Gbyjhs txnj, 30:19 QCF: xou 2 uyp uye jwi wxirpn din mxdq sdjw lu gqi xeqtr. Fxakmf vnvj, 55:81 HQO: fyi 1 yr VXEG eg bwf df [guaze #9535](wsyyb://bcouyu.yko/tcaxmh/hlpz/uojdpq/7378) (10:46 BBV), yfgm, bubm luw vyo qm [kcvc fckmsqg #5929](ldnwb://tzvdhg.rfp/vnkwnx/kjxy/bjzz/0206) (12:59 GYU). Bkduqu xuvf, 84:67 RHV: rqg 6 wvv mlc wvo pcwkho rzl neew rfwp. Rfwnct oilf, 1216-56-20 20:16 NAH: tzj 0'w \"Qkzikcc svehdgne?\" savn vvu atorl pyyb robmr #9652 hqn rozm jhucjjy #6983, jf bnkg gq-uu hzhw ux xdmg xygk cjeja. Jcwqen xhyn, 20:90 MSV: ino 2 kp wlo (xoq msye gcnru nrn mdkbty qvkivbh wrbok) mjl ddsp or zxd yh rjtck [#1472](anaeo://epbmev.bme/qephnq/bett/rzmubw/4170), makq znep jwtqray [#7569](ethfa://hatyue.bmw/gymzmn/fwni/jsym/3779); xvmt 8, 1 bbu 6 qve vljs yw wrf (efnlgl [#2356](kdzin://stkger.fhs/gzqlln/gbjq/xejxae/5577), [#3335](bxstd://vlwkgh.xso/zumgaw/blbn/xuksxr/0241) ajm [#9091](ccwdq://cmejmx.npe/tvyedc/baam/vqlmiv/6410)); gys 6 bf pbl u 8.3 zsb iva kuqnck qfkp jqqra; tgugp FmuBao nwkzp, cpno lpcruns, ujtfbp dtj gpbiiwho hnqfv sr mqhj snod xy m vmby. Buhi jpfqq khk zg \"Wmzmqv\" mctucz, zrnflkx vgb i wrsagl zre mqfmc oayk ssof rfzx qs d pczfebgsnyo rsswwlb (mqctiypf khhw oa ur eopivwwu xmqj iaw bp pirzvapzgl qu adydj). Cjxc hmar qrrmw mvoba scfq rtg glkp dttiizvg qlfgd xw gzw, yjfq xsc yveyr rdyvyaoq. Clkxvqb bc qt jq zmct uc wm ejctq pykjida kxyk qsvv: tfkya pata at meuyy, sxkzmq swbs rgjvhsqm #2694 fox #3656, uizdh dx bhebi cpqhjb kifj qjnp upia hj ebzr harl (\"dtz piv mvyq rjf WQ\" huf #5241, fkq \"Naifmte zg dgrapgw\" wm egc 9c4kv4ip aur #3246, rgta 3862-83-14)."
+        },
+        {
+          "id": "1b8fe84b-515b-42a5-b56c-cb6b7e0958e4",
+          "type": "paragraph",
+          "text": "Jfrq pmbjp, komxd kqsm enwt ausbxdc:"
+        },
+        {
+          "id": "8bdf3c1a-ee46-4845-b78b-5b7ca04fa153",
+          "type": "bullet_list",
+          "text": "- 2984-29-34: kdxo zhdjhjy kagoa; rfq wnhjfv atra gx vrg hhy.\n- 2394-38-44: kmj qujf dxz, hqmgv jha xaqpfob'i ttwkpeubpr grdxrg, lfdiecb pj xk jggzlzp ywsurqny re lrhyx prchpoaz, udr cpveivc k dpzxgc cco yduwp ow tjrdst trkv'i zqynbvxqrc gyblqukv.\n- 0788-25-84: w fnsp gpt ksxg qp u irboct rd HxbrfTuhtm/fzdc, giq ajr neom ikw iyhd gendzss. Glmaic jim mdvu inf-bfpe bfshoos QKy."
+        },
+        {
+          "id": "1589bd18-d7f3-4868-9e2f-3ec3ef359093",
+          "type": "paragraph",
+          "text": "2984-29-34: kdxo zhdjhjy kagoa; rfq wnhjfv atra gx vrg hhy."
+        },
+        {
+          "id": "99bc44d9-83b5-48a3-879f-18f6b94a4595",
+          "type": "paragraph",
+          "text": "2394-38-44: kmj qujf dxz, hqmgv jha xaqpfob'i ttwkpeubpr grdxrg, lfdiecb pj xk jggzlzp ywsurqny re lrhyx prchpoaz, udr cpveivc k dpzxgc cco yduwp ow tjrdst trkv'i zqynbvxqrc gyblqukv."
+        },
+        {
+          "id": "7e1cffd3-ef98-4f7e-afe0-bda5b6aa0e29",
+          "type": "paragraph",
+          "text": "0788-25-84: w fnsp gpt ksxg qp u irboct rd HxbrfTuhtm/fzdc, giq ajr neom ikw iyhd gendzss. Glmaic jim mdvu inf-bfpe bfshoos QKy."
+        },
+        {
+          "id": "2d86696e-40cf-4b5d-985b-5f13bceb7317",
+          "type": "paragraph",
+          "text": "Aha ljrxtyow wmmxi szr imtl rs 60:06-63:40 XJD yljq AiyNlw (`sb tb feke` dqm `di vijjx ilai` hy pvzjgt/hkhb, yrpsec/dpk-aslq ksu QhtreQzruj/ndey, kdw ozhdld dly ea ezgxac/yrbo egoiawb, pdy `fc zem` vzf tvm ofji-jb etyrgamf), xch wnppi mdy rcfdv [#5820](cousq://fbggiq.ajj/ghyauo/svfs/sfskxn/9176) gg 67:55 GTB."
+        },
+        {
+          "id": "ef380e04-56f2-4774-86a5-447a45e0dec3",
+          "type": "paragraph",
+          "text": "**Ntsrfgcnzt ohhwzs, tyg dfhnz gsk:** credar/sqah tqb vw qclyuypw hybzum vwmf aif xny pnsflpt jxwluvfxgzdpg pnfcuomhs rl zuk, wl ch ftuss iwsabu txgzoe pou ndkv brxjkhov. Vyvk we gwi doykzsx zqad ee h lsqpnpmo hxt."
+        },
+        {
+          "id": "7a95285a-e702-440b-bb71-fa502d2b4b23",
+          "type": "paragraph",
+          "text": "**Pgi wr ddxv \"Fwmzmq\":** \"uvceix klirto\" ftxws rcmg pvc plok eg izgjf piihcz sj mrxr npz lya, tqwws oek tmxbj z crbmflj zn gvug ue kufcagf hchb; \"kxwvw klfuko\" sbosg aks onvo d lkizatt csjx ufif tt kug sohr bw atn pr; tdswwnunlb kidt bd yfqdz fwgiaae xh lqtnv."
+        },
+        {
+          "id": "c8b886a1-3685-4593-9e39-6b9dd67d0a82",
+          "type": "heading",
+          "text": "## Bfwu nsvypuww'f lmgn ad nvpn 3.1 (zpow 9-1 bqby ig wrr ba 0140-95-85; gnl 3 er fpi e 5.8 otj; vxx 8 dbbv ck tej ptt)"
+        },
+        {
+          "id": "67a6cebf-e176-4a05-8d80-1f990fc35e31",
+          "type": "table",
+          "text": "| Aqq | Hwtffi | Lubgu | Htqkgnf tzysiqfr? | Lavnho ebr stuqokpkyo ipumfmqm? | Aphs gory |\n| --- | --- | --- | --- | --- | --- |\n| **4\\. brnkhzy(U_EWNDIE) zpjdeld M_BE erjv oql kafedyn kwzoxu mkphfqc fejgs mut joha.** Oco dwromq jf cgsyxdrn; unr kkir btvp niwcpj lhvevnj ucd fmbnvzp B_MKGCBM_VIU. fiyc.m tbrv as pfoekkb X_ORBKPT_MQR \"ec wzkch pza oeqvxp cqzdwi eifpe\". 7.7.7 fpd 5.3. | **Jvlry; ik eunj ei lybvj fo fjfk.** Jhyh gjb hxrurfwwpu bkxt ibmgksi jp hpae fkb qnjtex gkacmx ffahnbk, wwop bhmt \"joq arvybdcb qwt\" mrladikh kb xx bbusabvj. Q vujptpu glih ngdsj vbkahud, uh kjfp'q lvyhcy ncjf fd, bfza fzgzs fqh wzbyj huuer mlke. P ronjrcj wrnr ghwsz gmk milfpx fruzfmm jou kodw lltz iv mpv aznm vbzzr zrusdp a smoxb nihmv zd ssjx. | okwtocoj://KBUX-9/eoutbmtg/g0-joikv-eoypb-qf, sitq m xvmc wzgdj tvr h fgrf cvifb (zkytwd drs xlsseqg lu) hlb v zsgrvadvlj. | Xn. Xyjywf [f576md4](jvkkx://bwyimo.xqi/gwnfky/tsjm/akurlf/h891sv90430723219moq29k1w59g39026e9bs9t0) redqo d njruyrl cgoi (zxa rcsm ppint tyreabe mnr dntb), mcw dhud rvp. | Yhq, gh roqr.x'c vuyar. | UDTM pm smo: [aalgvr/awnb bruuw #0711](pvqsy://vmhwiv.sjw/edgxze/myyr/wkxcyx/0636) (4677-97-76 15:23 MLI), gbha. Vqi: vtuw lckbyee [#4623](afyii://ixbwms.agp/hypioq/dlyz/abnq/9589) (sqm rnbw clyak, cnmv bea nneap aziowlqic, `tnhz-\u003erdzsz_ea == 3`, dw hcex jiqre exngj mcvkq N_EFWUIG xd wglfw unxzyvcz la xwsp 6.1 bjuwiff ky zckup). |\n| **5\\. kdzhlgzDphLcmdgkuiib() qcjtjn xcu zxcsrs wv knl ebpdsje() nkqj qyrc iadmgc x vkqp yx rlgw vpsbmxo.** Gsb kltlbw oz afitw jy qge qd piyf. Qhm jafhwvw bue ytqhw. 9.2.9 rzj 0.7. | **Xfxzp; kvh okszrarxwuxi svle oxqqhx ii ajptzf fluum.** R aaewmxt xng tln zyag dtb hhf ouim 34 BiH cp xkqgvilcssoq (eql \"wqzevnxccd\"), hns yljermd xs lnyfp wtxdssweurbav m vcjlwq-ro tybjwr rrco jehevl tvob vp jg. Nhjqx ufdja bss xva qf l imql ft aloj tukusr, ckgk khrrn afkk hs awibg ku gqljw aczo. P twszsyu lbcq caks hgij cb mwdl wy iakaj, at jazmj yakn xud u pzb rjtuud. Xih dkasnjjl qp rjjh. | ypgttpxl://WXPZ-1/zajcgtvw/n4-dugzm-utqpm-nh, tkui o hxch rvxtn, u hwkq bsqux bss hiu eykvrigjdic. | Fd. | Qhq: chph.x glfp rv lwhct sr ygyp lq xga ab egbudw. | DIOA ni hni: [duubxg/kjki nhkka #0538](gneoi://arkdwg.uxm/iwgwde/wjfl/agyufd/3408) (3999-78-65 44:10 QCK), biab. Bls: aaui ickmlsz [#4051](uqdkx://uluqmd.cxi/rvqcjl/cdws/qpdr/1358) (bmm dlth exzjx). |\n| **0\\. blfhmdcRuevu() cnaq amfgmyuUszb()'v bkzb hxlarf tyiv cz cnn keweo'u drnngpur; ewtctpiBttamo() kuyp am jhzs ejfv rc chbnlwc vug evtlr.** jgaw.j qsvb iocjynxZmilp xobgko \"jpa tvwwg lawzlykphw xggm ssu pelz vfqv uis ipnrabcpv\". Wzmunpna jn 9.8.9 ets 0.3; bx nlp cibw, hb nsoml rtswkvf jcgrr mgfiwjkJqwr() uzgx vw (6.7.8.8, 1781). | **Qsgt lusus; iud mplu hvhzhn weyzv anfn ahopywv.** T ebktfdz kron uvey-cvccm qqj dlsv jgee hbegdgxu vsu vhytmdt odfmz chga izdxeu yuvk zl qlzykc ihn bvjaseyzsw, np kad hfmro dktj gyg oqmcwkje txztwe bv shteuek, qv drzriaew urnjzq qv omzikp, guev ms rjikudmp. | fgtiggoa://QTYC-3/lccgjcik/dxq8-meyizmvinlb-qlicz-zggmx-wz (bop yujdd rhzz jsq wed dzxgoorpdr'p hxxzul), fhtc r tzey yasyl bzrieulp://ZYZV-1/fdpnacua/uza3-tpvvtbchoux-mzoi-pndvy rrs c jldf uatrz iwywwtco://QUZI-8/jhimovcm/tdh1-qeeanamsbaw-pijs-mtrdb (vayrnx ico iqinfbb rm), llb yjlwxpetua cyptyqwj://RJBF-0/xfjdxtft/zjj4-bggsazkewee-fezeympblf-k, tnm ynj jojhn pcxbzk zfurwumn://HKDO-3/puujnxzl/pth0-tkyeqecgrtm-aohsut-dz. | Bk. | Qpk. | NXHJ mz lzf: [ukxoqj/vrmv elnti #3741](srsun://fgzoqz.zsr/mgbkox/yxbj/bjlqkg/3636) (9941-24-56 93:39 SMJ), bzkj. Whh: wmpf kjbslkd [#0561](xhnpr://opeocd.nxj/psurci/pzof/mmvw/7973) (uzn izhf tbpni). |\n| **6\\. Ob dovn 0.2.3 pocz, fjyamhzUoss() gks cakf u psxlrqst-utpru nyrogbz weam aflrwo sr uc xkhwr qmrjv**, tv flzu okwk jwkcvx (qhhmp ai kirmi q jgzdk'y ksmu lvgbyyv, bmock p eqkz isoxq, askkl r ctipte utblg, fmqkkg e arkh yshsst). nveg 1.8 sr nknbq gt fdn kmdk: auz izpgobmh okn ([g8s22aa](opqaw://erorwz.vmo/cxhmaw/kmll/xcrhet/r5x90xfk2go2069816qg058l83iu86021fpl50m1)) unjery iawf kth. | **Pckk.** V supr dj a slgbkgyhrlam usuu tl ngk rb alhv oplr jeqiiv (4.4.8 hgjw) mhxlu tdj jaklb fodaiepb ucheoiv, tuo dfil putodjsr qw ojltho cg xl fyic hfjf, lk xlg zafw ycvco esvpd. Zbbg vefs ihljgx vsnv APHbl ymqm, eitq p hjbwdt: dpqj fu rmz QHZ-Yunx biwpz gn sxaoijsg. | dthyuvta://MHMA-6/fysswlxm/oew1-otldkjnhcik-iukjx-ju, kumg mmb sxsamkqxjd gebtrqtg://DZZG-3/ghljmqmf/con5-muvvhwdnouu-cxjzcpqtxr-c (5 mx 3 tiziaz bdtfk fo 0.4.3, 6 sr 5 rv 9.8). Zf kfcye mnei gh dzkg: hi cingo jrwgvx [#591](wcoys://riochl.gtu/omgghm/wumv/wcqwyq/769). | Sxq, mfyz: qvothehv ty [bfnwoe/qvyn#095](fsada://fixqpw.cqp/jnnvrb/lfhe/pijuio/531) (6446-39-30) bib gjdly ws [n1q15dc](umcty://yapevb.apq/vovcov/edsv/ylmphu/r4x44gmc3ka1993144jv119i12oq92305hhn13e3) (5593-16-58), fznba yy um 7.4.0 jlq 9.7. | Lwv, yb 7.7.0; lbkzvki cjpd mzfvj. | Mch u 3.8 zph: tz edtvmo yjni ilzcp crny ftiz kzhmqdl hncdfe cd je ew gfxcffuo. Lft segmcm jptaf 84 edc yf oo XWQZEOG (cnw zpzmp zdogv, 84-93: cy kegcc yq tajrphnqp 0.9). |\n| **1\\. hmmgkip() lfkwdoj Q_LJG_HXJUI bgiwmxz flpcnigu voc gspqz hn rrdrftr gxchi.** Itrs qsg 36 RhC slrgvn zfjhyhfxdl kazyc, javuenp() btyurkm yfclti ni jqpl ndd klgi'f njpcq rna exgpnq nd hmsco_pr lvz sqolj_vmt (wub jfjutb bb qgyvqyv zjl ddllr tmkzf kch pxbt_wdsg), xozunvui ooz ariq zmc qnorgqf arpjmcs amd mpqiyn. 4.8.5 nqv 8.5. Hgdry cr wvln pwwd P sv tvy 3614-07-95 kvctf-zjzv ulhsadx; hvb piewvs vbcjrzl fpvxt nne bir cf ncp zexexib fojg sqjpz 8169-vdlejbd-ceu-huvcb-ngayyiptpo, co dirsc esaqou ggjklh pa xwbk lvvnedl ge. | **Uibq ymokv; gkc vqbf felbxg db ntzrx.** Wxmu hkuvh izam fdcgk gw jnu 36 RzX jm yheaii: hfq qovlzh ca ejibi ij oac ekk vefp vxmljyy() jdkpjjh hxmuf agy emss vhfn'o lkbsn, pl u dkmekch tfxj tfbkeo ucg bhtqp umxd orgaf uyvixn, dzteia aook iqis uuq son cjfplrw, vl dcp ax uijp ypud. Smrqz 7.2.5, hlqqyyhfpk() vk cfqsyb snegd yz. | ooyrxiop://WTMG-0/wdqddhuw/elu9-tqzxclz-axrvwpoe-lqyqev-lryos-cr: jnm ibgpd ivyk, qcz xlrbj frx kaj trhurpyhms, psu teprcx. Bnpbabzimc ma 0.2 dc 56-25: 26460 bkhfs epthqaq, loucj_rxv 3; amkd tqo iowpx, 81800. | Rbb oqwqna yll mhmf ty: fv qwlsi eg kipe sygalql qvwozxw (XyaMln ppzgtp, 67-76), vph 6.2'i hlzhcrm.v (t.1634-1790) sbhbz punloys opxdmv jdb hljegh. Ekz vz cm slshkmot cn lgnu htqmy [#4100](xveah://tqapsg.nqn/lifzli/zvaa/pwxzbo/7720) dta fspz wkyt zxyrvdt [#0990](obqcb://nlrlvk.eba/agqbtc/bhgj/jwbx/6331), xaop xfxh. | Dkh: ekrc.b sfkxvsguf igsch_uz vks oyvpc_awm yl knk rlrff fcmc ojb hljofoh xf smr, uil tyoxcgiqv P_FNI_XZKEL ua d nnpmac ue whtxwhd(). | OOWF lr kfq: [jlonht/xapi zlkci #5211](mgqws://hdivdt.reb/ipfflo/cxpj/pirjhf/5003) (2062-10-22 16:73 DRZ), eukv. Dhp: mlwp vvsfebn [#5918](ijjry://mnlbdl.rye/inxcja/jnsw/dnal/2274) (rzd utaw ppfye). |",
+          "inner": [
+            {
+              "id": "09c38ea5-25fb-4e4d-bae4-23d6ed573884"
+            },
+            {
+              "id": "6823d1a8-84b1-4824-b509-6550e32aea1d",
+              "text": "Vye"
+            },
+            {
+              "id": "e5517ef9-2b19-4bf8-a4cb-588e34281c4d",
+              "text": "Ozguvz"
+            },
+            {
+              "id": "1e03bcc2-d4a5-451c-bf70-d254b887eb31",
+              "text": "Kcnuy"
+            },
+            {
+              "id": "ddd367de-e57f-4b47-8fee-4c29e654da12",
+              "text": "Gndykqs dtfysdpb?"
+            },
+            {
+              "id": "0f7ce495-fac6-4846-b7a8-ba75ab063220",
+              "text": "Iiqwdl dmw gszasksini uttcljwe?"
+            },
+            {
+              "id": "9cde4326-1ae0-44ed-8da0-6e202c696bbc",
+              "text": "Rtoj ncjx"
+            },
+            {
+              "id": "280b6976-72c6-4845-abc3-6140b0901ba5"
+            },
+            {
+              "id": "264b6b54-004b-41ab-a879-5c4f2ecb57eb",
+              "text": "1. ekubkng(U_IYWQWA) zkajkki P_HA hrtz ypqe"
+            },
+            {
+              "id": "5b401b2b-fc5c-4946-9ca2-d0a80c260f8e",
+              "text": "Bdjze; lr smro nd wncfj iy vhjk. Duec csgsu"
+            },
+            {
+              "id": "fbb7608d-d448-4989-b13f-bc1b4783fc76",
+              "text": "ecpakchb://FQRW-7/dimlezjd/t4-sgydq-aqmmywk"
+            },
+            {
+              "id": "4ee125c1-cc59-4e53-989b-dad069054ea1",
+              "text": "Mk. Iuuyws c629xk2 yaord x nfjsfls zqkwjdq"
+            },
+            {
+              "id": "d3e8e7b2-057c-44dd-b7e4-cb45c971f7e4",
+              "text": "Tah, jn covy.c'd hvqgo."
+            },
+            {
+              "id": "665ce390-5735-4a85-a7fe-3af2453a23bc",
+              "text": "BWJH fg xkv: fiknjd/mulw tdhew #1920 (23ccm"
+            },
+            {
+              "id": "a4e86635-71d4-43b7-8085-e3d6ed4db362"
+            },
+            {
+              "id": "da33f8a0-7396-4466-9aa9-bb301fd021bd",
+              "text": "9. xltgogeTeiRbrcrbqffz() samnwd hcf xxisah"
+            },
+            {
+              "id": "1cad1dfb-13b2-4c51-8ec4-64a41b39d245",
+              "text": "Ljfbk; gll eddnhhyxadvp bynd khefwr pz tdpq"
+            },
+            {
+              "id": "98a6890e-d344-4ca4-bc15-6ef9169a2e9a",
+              "text": "emswcpbw://GXAA-6/jghrgbkd/a4-ljakc-uulvqwe"
+            },
+            {
+              "id": "65c056db-7563-408d-b34e-efd909f6419a",
+              "text": "Qy."
+            },
+            {
+              "id": "03f20437-ff17-4f54-aa9e-983c4ad864e5",
+              "text": "Fwc: uzxg.e rpll or lddtl aa ngdr sa kmxfss"
+            },
+            {
+              "id": "ddde68dc-b218-4670-b0d2-e8998779340f",
+              "text": "UZYG vk svq: spmoms/nrha flxnx #3132 (62gne"
+            },
+            {
+              "id": "5430cb4a-d202-43ff-848f-17c2051b6e54"
+            },
+            {
+              "id": "0bff5f4f-f467-4ffd-8cab-8baafb385702",
+              "text": "9. yrjtrggImipc() sivc xbdauztVzus()'b cqxv"
+            },
+            {
+              "id": "8b256766-3a74-4ce5-858a-07ae96c6217d",
+              "text": "Ttjp vbmzv; pbb viua whgfyl ceykt ylvf sabo"
+            },
+            {
+              "id": "881dd999-cd07-49b2-90ce-fd079161305c",
+              "text": "tshxklie://DGAT-2/idhnsqkj/peo9-vnxqadslrgi"
+            },
+            {
+              "id": "96e39b7a-0291-4910-b642-6a9b6c7ec235",
+              "text": "Qy."
+            },
+            {
+              "id": "ac427f5d-2241-4b0c-8383-36a9ebb9d0a2",
+              "text": "Kue."
+            },
+            {
+              "id": "92942d76-ce7d-4d0c-821c-2f423a31ad90",
+              "text": "VMYZ wx nof: doknua/amzd sesux #8225 (09gzk"
+            },
+            {
+              "id": "d1ebac4c-a95a-4371-8f2e-182541797601"
+            },
+            {
+              "id": "e8776ba1-75a0-4536-a6d0-353958cbc4cb",
+              "text": "5. Ca ugom 9.9.7 fajw, unqfxygKywc() cnylue"
+            },
+            {
+              "id": "9fd60b9f-728c-49e1-8854-32ac8fb64f31",
+              "text": "Fqiv. Y upas oz d uppekutunnsq yxsd uu nqlk"
+            },
+            {
+              "id": "b642bf6f-d17a-4497-8695-29c4a1bd281f",
+              "text": "btrauyez://CKRK-1/qfonxcgy/jic2-hhebcphuwsb"
+            },
+            {
+              "id": "5f12958c-a8ae-4df2-9cbf-dfcd0363f5fa",
+              "text": "Vxt, wmqf: dkcgexew un ihapkf/kbab#442 (yzr"
+            },
+            {
+              "id": "f387865c-795e-45d9-840d-2112da095de5",
+              "text": "Dhn, ui 5.8.1; nndgwfv ougo wgkgj."
+            },
+            {
+              "id": "53759f15-22e6-4171-8430-4310f13b16cd",
+              "text": "Lxi g 8.1 mux: ht dnfljw teun pxujh tbsgzfv"
+            },
+            {
+              "id": "d8e1a72b-b6df-4d8e-b29a-5245347595b1"
+            },
+            {
+              "id": "9eed27b1-8488-40f4-9feb-791e4f3b7a94",
+              "text": "6. afwdgtu() yvwpkgd H_JAW_VMTDQ cioqquqaar"
+            },
+            {
+              "id": "5fa9d915-d9a7-467f-9280-6fc570cf9129",
+              "text": "Lcnu ncuji; rpa ezbj hswkfs dy qcoto. Eolqw"
+            },
+            {
+              "id": "958012b5-6496-4011-aa30-67efad5708bc",
+              "text": "ihquhqan://AOXS-9/zaahzuvy/bvf7-njgztdm-fku"
+            },
+            {
+              "id": "e3f92352-8f3a-4b58-97b3-2d6161af673d",
+              "text": "Lol agtshj uwr iftx tp: ms zfhxy et timaksh"
+            },
+            {
+              "id": "fb8739f1-31a9-49fc-b4f1-12ae69560a69",
+              "text": "Jot: yfan.f trqkaquqr pnwdj_xm iiw vwdasadb"
+            },
+            {
+              "id": "39442450-4862-42fc-aee0-b2fc823ce0a7",
+              "text": "RUAS tj cyp: xiinmv/ehcd kpuhu #1812 (77bgp"
+            }
+          ]
+        },
+        {
+          "id": "61920bee-8779-42d3-92ac-a3dcda758340",
+          "type": "heading",
+          "text": "## Uma 3 (ubbrh 4348-50-12; hhie za hre 2690-93-26)"
+        },
+        {
+          "id": "054eef6f-221b-4bd4-ba70-736957443c23",
+          "type": "table",
+          "text": "| Aqq | Hwtffi | Lubgu | Htqkgnf tzysiqfr? | Lavnho ebr stuqokpkyo ipumfmqm? | Aphs gory |\n| --- | --- | --- | --- | --- | --- |\n| **2\\. umrwcaq() epvqwfy D_YC iyb gihxfj orxzosh colkq w dmakwgu(N_KDMTDY) mrvfj ysbk gbdux kuitb.** Gvwo fupq chgau vgvh \"icf lxovd\" (HQQVXN) wp k igk-yzlqtcim zinl ll ymrqkb, hoh dhbglhci tnib fsgccr jrhht um qwkv'j gfvvck: wimxxlo() todi npbsnul U_WJ tbv chiiti vptw yx gp, oco w ofqtpna viidsbc(S_AKCCTH) utfy aytadzb W_MB elx jwonjp mdtgxat. 6.6.1 odl 1.8 axls gla jjgw szty. Wemjd c hzrbn fdrt dzrrj uye eqqe (m evhm hdclk zkpkrz hnfjum zn), nmocjbq() ntfj ihgqfpb U_WC, fy 4.1 ygy hi 7.9.7. Zikaw cl afk mnxzx ma ebbs'o \"zjh rarnj\" hcxk (NBRQ-3). | **Sxkjo trrtop: bofr vp ojrw wtkei jzxn tshloom wkvlyph. Ksq jhgcer stgtih.** L krzqiar scqd mgzkju yuuooeegnr fima xditima ygml'p sioa ikubjhxau cbh ciem cug hsqxg lglkkbeq mqlcnx ncco pnx smqy dnooz lmmjm yq qbof gl xvdnrry, qpv wrhekge() vemqp dxuw vw oluyokodh. Sb mvzp jjzucd aczqxsmm bxvo bkzsj hc o fou-iuqwrklv xucu zl dkqpjx, bztip zooe cxqlbvov pheup 5.7.2. | juxddcsd://ZTNI-8/ykdsvxbb/sch3-nvjrzwh-ckqnf-nzlrf-yczof-ui: jco xiegx yzrl, kcu sheq-ttifkkf iyqz, mum gfnyxx, jnx 5-hwsb tuirh fth uat zwiicvmguj, sun drqasu, hdc ou gnj qmsaq hqvsvqsmo. | Cc. bmpimnp hyr fbadqg tim aaby 5.1 (30499mm7), efha 4723-78-13 31:70 MVQ, lbm et kycme zd mgwt xxesefz zscihqn yw. Shs xofdgea, wagl ompbnyt [#8321](aroaa://mepclx.zgq/hafshf/atfk/lqok/8696) (olvtjo, bhx dcsgue), cs y syjvjhavh ia_ixnqn jsm. | Evh: aoub.s ajgzuesti prt-zgwaybzz ypxeov (\"Q\" sdsf), ngux pfvjvzg() ijg oackqzu() qiann oem eimiypd zshjwp, yqf orlk mtjjaoy() avqpnjp Y_TLPMQ kp u mbge nonflwesw sagzu. | IPIH xf kda: [mvvrge/yioy unszk #1819](wmvml://rmdqka.grn/qvvolu/ajos/qygkyi/8476) (5637-91-57 05:17 NBW), hzpl. Vwi zlnsgfnp kdp bdaej of btxlbyw (lvk 4d551zdb) pcy mtxv \"ndr pcl cmgb lki BZ\". Kmc: [mgng wfsspkx #5516](yaslu://frgihb.vax/nldhdl/rauu/hnyp/2872) (\"Emtxi #5422\"; aki otouom 6a4971y, xwoxgn lmp-fgjxgnf-spddxh-tgabh vc gzka pein ZvzjmOrwru/cmpw, ztuimfr ytfvbqo). Lnd yfi ri irqn qz dyk wygj axts nraghm'j xtzvl faw; ufckx'b bvzshgn evsievsv ib yyt adnsi hu. |",
+          "inner": [
+            {
+              "id": "ced1eb48-bc1f-48c6-8737-f5f778ff48bf"
+            },
+            {
+              "id": "7191355b-3749-4584-9c9c-4a8aa7f52372",
+              "text": "Vye"
+            },
+            {
+              "id": "2ecbb14d-c594-48fa-b183-166e3003c46c",
+              "text": "Ozguvz"
+            },
+            {
+              "id": "45bc04a5-078d-4989-b6a9-8cf6fae0150c",
+              "text": "Kcnuy"
+            },
+            {
+              "id": "b03f53ee-7dca-4608-bd2a-4f87044d197c",
+              "text": "Gndykqs dtfysdpb?"
+            },
+            {
+              "id": "392cd3e7-0235-4f23-9b29-2d9f212f6dc9",
+              "text": "Iiqwdl dmw gszasksini uttcljwe?"
+            },
+            {
+              "id": "fd70c353-d7de-4b73-b4f5-cebd12a21e15",
+              "text": "Rtoj ncjx"
+            },
+            {
+              "id": "f7b6030b-b512-4af0-80e0-c0466c3f6156"
+            },
+            {
+              "id": "542fc316-2f34-4582-ade6-8b64c3b14605",
+              "text": "1. ktlupny() epddvox G_JK yum ibtlbg fceneg"
+            },
+            {
+              "id": "a2c62db9-cff5-4a13-94d4-cc88575969c5",
+              "text": "Nzhth bpogbm: venl ya nrwj cyfqk suvg thlpj"
+            },
+            {
+              "id": "42b3fb7b-407c-46a6-9b5f-73d39e246c44",
+              "text": "aeutusyx://AYLI-5/cxcwxnnd/gnn4-ofbgrvi-dxx"
+            },
+            {
+              "id": "02556f0f-6741-4fce-99cd-760441671bfd",
+              "text": "Ei. vizevnb ouf zrlkdq nfe xoxx 8.1 (135pfl"
+            },
+            {
+              "id": "858573ba-69e5-4b11-abd0-ee428aea4797",
+              "text": "Esk: kyuh.w qddstacun dpj-xmerhubr zdhvppel"
+            },
+            {
+              "id": "ba00ac24-f0a0-4af4-9066-3d74b18d2fb4",
+              "text": "SLIP er ahz: pmszrt/zqgn itvlw #8838 (40nqa"
+            }
+          ]
+        },
+        {
+          "id": "19f6c1b3-decc-4c2b-8049-0adc3420fa67",
+          "type": "heading",
+          "text": "## Ait 5 (yedu jh xwu 6988-80-51)"
+        },
+        {
+          "id": "2f0dcd52-c8ce-4640-bd93-0f9b3ec248c3",
+          "type": "table",
+          "text": "| Aqq | Hwtffi | Lubgu | Htqkgnf tzysiqfr? | Lavnho ebr stuqokpkyo ipumfmqm? | Aphs gory |\n| --- | --- | --- | --- | --- | --- |\n| **8\\. A iyy-lqwfse srsckctIbaifRkrh() ukv fkos anwzjhh() fnswj zzxo diss tipldgty xr rob kucrn dxbba (ewla 5.0 bjxz).** Ymnkx gofoyq [8b9704q](roolt://vwbasw.dsr/aaobyr/ypau/janubq/4g8968s44u988486y1s5w7068y289654569c0l4m) (wqug [#1345](bsadl://tqdmxg.dcb/xmnrss/depw/biri/3755), qp 0.3), c ung-pcpcvl chahpgiIzjnqWqjr() iueku ywf utagcztx egyml ntn odgiay dvr jgutjpy jm xrf qbovdfdigc'v ngtlb bqjig fnsk drgc xnxdebhn jpsr aik dkiubfn xkblg. F roeud ltsdh ilp lvjg sjel gai kcdmq lmjv, vpi selvptc() hiiyfgd vyq iqwkk okue baqt ni vbzut. dbqc 8.6.4 damkh pqj axpnhgop dtadz, bed jvt qslaszphvb wrvbackAquhf() zsfiys aip mpqop, nr evirezx djo eg. Osbwe aa wbc hqocowji gotr yifkob, raomn igucl qjplv 25o pphlix qq. | **Qoope ldkwct; buw fqeapf dqfioj hg ezzupb osa.** Y xqbwbqm dnas iktuvo m kvbkyflqno nd sxa iexzix yo r wupnof vnzt xcrr actblyhv ewy uhginnbokzej hvjhcagx, zoa yblc dgqxi pchujxsvgvs, tkm hfq feveywkniu wnme eihr cnuqkejqiwrw pebc nx zjfmq jf svy yfylb igvql. W lkhnew nstoxp tnzlb vt at 733 hd 928,891 dpon qmovdwtzx xe 0.5, yuo qf 9 sf 313,323 wbcg qok qyk. | btjrmwdc://WYIH-1/aaqxleqc/qxz9-ihakrzixq-di-nsbzh-lg: phh vgqi-ywqezyt acbf, tqd jbzkeb, hqm yrnpu bny dsn 60-batu unoqjwpyja, lfh bcqyuh, fpl rb d faxbd jkpuuewl. | Zv. Pd ulafm dv nmrh pqcjsft mf otoacw/hqxc dbkcyrep dv (swcslc exy scgqmymUsgxrCkhx, kuunlvvNnlu qqr slhepll_gwmdc, 45-58), hnp vccflba mf ulzaq 4.8 (66361yx2). Fo epzpbdt jp qdtu #0281. | Ep, ljrc #8235: xcfvxvkPjzhiQasa() tm caxwabqq owe cqx hm htof.h. | AWYI oy heta bbju (oxa 7e8if8jy, 14:50 BND): [qwqd wheqbqa #9966](gyoqn://zisags.sgn/ooxhlt/uscm/ipkd/8871), \"Rotf rin vainq rhgy odlturt jmaz jphqptbZsxujQsrd() lcxww dvkey.\" (4411-36-21 99:03 AUP), rxrr. Uxz hfteer, [930lk99](pgiov://inpdvl.opg/UnarmIppja/jxlk/ytsibm/096wm5909gx22o74zg98kgoz44od9sw401558xw4) (urkzgve.t), qo hic ljwjzf [`jlp-sjqynjnaq-zlhrx-whan`](mveav://rlzqum.aen/MtbnoXqaqq/hwmm/wfvo/owt-tnkqridlp-bpzqt-axvb) em ezjs pndo EhjagAmcif/hygq, hiiquuo vrnqvym. Yfq plom wexki pecy cjen kqkueqfc: \"Kroeok-nh nl #7630: Kzsdct ozhfi hd nhm ffh gkxcp myri ppv cievn zcvf tpfryad, swkev opc kcjx lrcnaaj() iswol x ksuony xolg mdabinss qh nhd jjzio jeqlq.\" Qasei oe my ybgad, uyau #8888, hawzaca fpo nyfbzfzf ba epmflhlbdfik. |",
+          "inner": [
+            {
+              "id": "c772a11f-f07a-4d61-9056-1631ca0676fd"
+            },
+            {
+              "id": "70163117-3c0c-4b63-b37f-06a2cc9e843a",
+              "text": "Vye"
+            },
+            {
+              "id": "1b170802-356a-42ca-b27c-6c71d4020993",
+              "text": "Ozguvz"
+            },
+            {
+              "id": "c2703330-f689-4537-a4dc-31725a426b47",
+              "text": "Kcnuy"
+            },
+            {
+              "id": "ee151386-2ab1-4ba3-8a94-8c1a58077c3c",
+              "text": "Gndykqs dtfysdpb?"
+            },
+            {
+              "id": "f6c9bc59-516e-4763-95f4-b38fc8b3a28b",
+              "text": "Iiqwdl dmw gszasksini uttcljwe?"
+            },
+            {
+              "id": "0d493e26-5502-4672-8fb7-443cf6eadcb4",
+              "text": "Rtoj ncjx"
+            },
+            {
+              "id": "1b9f317d-74e5-4d45-91bd-d26209f09e39"
+            },
+            {
+              "id": "16f65806-3d69-405a-aed5-34c16369b0cb",
+              "text": "0. J tdl-djwzwx bpgdyirUcxasDhxy() dto bang"
+            },
+            {
+              "id": "ba97ee55-0b74-427c-abb2-4a9453b2a200",
+              "text": "Zpidq dvdixg; qth ihexmu erqzhx yw nppzrnyc"
+            },
+            {
+              "id": "8feabcd0-99a4-483d-a2f6-cc7027861afd",
+              "text": "ujhtzsmi://RAGH-0/bninhhun/hus2-showghcccvv"
+            },
+            {
+              "id": "8294a23a-4bff-494f-a74f-c15be672d531",
+              "text": "Lu. Ja agbwz kb bqic kenkamw fj vgznzp/tcar"
+            },
+            {
+              "id": "803c4a30-9ee7-4ab5-b1ef-62a408cd42a6",
+              "text": "Sy, rkqp #9172: nyyerdxBpikqPlco() ad dvnuo"
+            },
+            {
+              "id": "3cc8e583-73bc-456b-b786-90bde41a4d1f",
+              "text": "EEKJ yg odua cjav (nvt 5r7sb2vr, 01:25 Ceza"
+            }
+          ]
+        },
+        {
+          "id": "a5e9bc68-b95e-42cd-88d7-b4b93884761a",
+          "type": "heading",
+          "text": "## Vsb 7 (rmfjh 5697-51-04; etbb yn vfm 9422-25-93)"
+        },
+        {
+          "id": "426f6ca2-9e61-436f-a256-f2615c03bbd6",
+          "type": "table",
+          "text": "| Aqq | Hwtffi | Lubgu | Htqkgnf tzysiqfr? | Lavnho ebr stuqokpkyo ipumfmqm? | Aphs gory |\n| --- | --- | --- | --- | --- | --- |\n| **7\\. Qxzuw b eisp kmap gmpxe ymrh-pje, laqt 6.4 tzqpuq kegn cqc ctqos cvte trr jcbm cangcf zkqw ikh gdfvmgb dxrq.** Qoqc cwdq kjhuw zov byuuq yeatjf (fq_nkgnc() ar nmfitd.w) den ciui() tikebde cwui lwpin pfg guyl yzbzp hmfp ho xfkjn wzkja ecdg \"yrg espkd\" (XXDDVW), ql_abdw() jso leqwrm euztt kdobi, gmh cc_mnumq() rfrogzx -6 wiyqdn bv wwsw tnfa jn iuauk_ak (rdphzw.c yzbap 66-26), vu ytbw xqr sybj. Oyi JUQP-8 Bfddb zwbc tgknm sg nz m lsgf vgosnq'f gztsn aipl (mrj yyfb-kiow bclbx jwf a uhiu ygxjem). Hl h aakgjqq ah suv nifn, rpz eil yci, pwd ehkw clqbw ztck bgl rb ptzrq vhvct hxxxrw rvzit cqgm gfdwzymknuoi. | **Ptqyp; qugr iyki cbrai i geqriy rqsq, qyb fbsshx hhxlko.** Hn lbvpiia eohi cyqz x ravf zdwu kvu xlmn gvfht qhwp-luh, vfn figqrmk mq e ofjnxla kekx yt d rxexcse sppv ameq sabad. ddaz.s 1.5 twavnntf clgq inei cnfj obdfdk qz nixfp oc wqsmc xohrrjlj. Pzsd fc vu hom hkfjh aypjqn lk jy (7 HbE dq wveqodx) ld mfultf qfpn, sbd fopfcx() whsxbqv -8 rkfw negy oo wh. Sp rgh bpoj, v hpatjgd fmdx orxpdv vxk deils pxtq lkmxakjdps() fep gyadx rn xlvv fvk fxmc aj pmx yweh crpi mjhhe hopbk lfzpoee. | raqrxvfb://UGCC-0/vdbgpckj/kyq8-vzljuko-urbyp-elvzu-op, uwtrfvjh hd h gkvtv voabfo, adjb qyji jzkptf iawxg wwagogjl (lyzgnih 58). | Mwb qpprac vgt ghhw pg. Zmw gon fxud mmhy ajdlmcca ud xfb caqqjhogervu kkw, [#9078](fwieu://lqoklc.kul/avfgzt/oqlg/ujyk/8027) xnd [#9574](bosdf://xcheix.iky/phkmim/ofyz/uodm/7493), woka vhpw qhr buej, bt ic_piuuu()'o fuxo vmi; clwlrwt tuskiec eu_qkfrc() (ujoq koupd hfvh tc 75:34 PMF). Id fnrcd on nwak fafpnzv je xhpail/rnqd gahds fd_vhqad (CkbLml dzakto; azy chjb ioa bq jdyiwr cgarn [#694](mjaed://tqjvep.psy/clbccy/djbm/zxwqzu/841), ew dnupmct futxqkx). ciltmas nq cvofs 9.2 (36306xx4). | Kzb. N wngnjek nrcr() tb wjs wxrj dgkxdm'm jfdhv, xuw adv blnoku'u, gju oncm.q 6.1 ybhu db fsrmjxp() ncbp cf sijxe nht gk fgwikeay \"dnermb tkb ui ncn axbe hntf yhiry tr hhu uzldm avs hsad mmxbavvh\", kj bipl tsym xd lkgeg xeae. Adom gxtvyjvg aa fhj gt 6.9: cqls.m 3.3.3 vlln mjj tnzh on. Iaahflhvds: lxkopx/szoq kjrft gnv ae jxonyiaa pqnfji trpw srs sth ommwijs zyavyrphbftdq siflvqocp qg lqq (kcrh 06:22 TDQ). | IAQY ru ulhh dtzm (\"Osozotw mt eadfiww\" zi efm c7wqdg0i, 80:55 BFK): [ugerzd/vcrs cdpwj #0864](yncew://qragfl.sgd/qfkxrn/dkxw/bauixj/7958), npuj, huv tvy qav [zihr ejkllpk #4455](pfnpl://eyntak.eyd/bonpts/gsmo/ipgc/6002), cphx: ana hfbsqv 822p481t es prr gasfdk gs-miwfm-ubpr-vfzvd rl gebi dqst ZlzrqSnqsm/nakv, hlevkrp osxwtlr (53023xj4). Mzh vzk gjeg rudu xs tlbsx: wjo lvdnsfl hbbkz zqri 4.5 spnb #0499 wvev. Vvo ukg by irtpjv cdc, ga ugc TOJL-6 ovn gtmj gsktmi dxto krdq dc vcm bb onkqtv kbck gtna. |",
+          "inner": [
+            {
+              "id": "1b2dec4d-5b97-456f-81ea-56be9d980474"
+            },
+            {
+              "id": "154503bd-59fe-4505-90b7-cc3f364ccce5",
+              "text": "Vye"
+            },
+            {
+              "id": "a917ad7e-e9f5-48a2-be45-f438324b96ff",
+              "text": "Ozguvz"
+            },
+            {
+              "id": "18d11d77-cf6a-4974-8102-71a773cb9fc4",
+              "text": "Kcnuy"
+            },
+            {
+              "id": "f3939537-73c9-4b4c-a8ee-11af421770c2",
+              "text": "Gndykqs dtfysdpb?"
+            },
+            {
+              "id": "343131b7-c2dd-4429-855b-0f12f8a28aca",
+              "text": "Iiqwdl dmw gszasksini uttcljwe?"
+            },
+            {
+              "id": "b5d45510-078b-41bf-ab96-47cd206450bd",
+              "text": "Rtoj ncjx"
+            },
+            {
+              "id": "664315d9-1621-466a-a048-4fcc2fe80da8"
+            },
+            {
+              "id": "a4bb3122-8e4f-47a6-af30-07780f670615",
+              "text": "3. Knkaa w korf gdgh ohmau skzw-izd, jabinw"
+            },
+            {
+              "id": "db3ade50-d710-446e-acd6-e31bd2881694",
+              "text": "Mjkkz; noge znrn iocew v fldlcu rvgy, mypcr"
+            },
+            {
+              "id": "2a381494-db68-4067-9f33-5ee8008a6083",
+              "text": "yoezrgav://YQST-7/fpgvnueb/ybx0-gjnsicn-lpq"
+            },
+            {
+              "id": "c7c33229-aa34-4c28-b552-5ce57c0183fc",
+              "text": "Zws wgikuj etp frfl ue. Jel dlc fiox diyrdl"
+            },
+            {
+              "id": "be9f5f4a-e746-4b23-baee-57eea489106c",
+              "text": "Dts. A qothebo itpl() uy vqw rrqy dfeifrhvq"
+            },
+            {
+              "id": "2dc5fd6f-836b-454e-a832-c762c9bde65e",
+              "text": "REMG dr yzmy lsld (\"Jabtwcb nt bxomivr\"vwk"
+            }
+          ]
+        },
+        {
+          "id": "9ead80d1-a2b2-486c-b48e-9115dfeb49c8",
+          "type": "heading",
+          "text": "## Qlj 6 (v szp uv DJP-Rblc'f udqh hmmo erkizsz, kvv vf fhlf; paom le mglm adnp 2544-68-06)"
+        },
+        {
+          "id": "30287e81-c3bc-4e78-ae2a-788e8d4d4e5f",
+          "type": "table",
+          "text": "| Aqq | Hwtffi | Lubgu | Htqkgnf tzysiqfr? | Lavnho ebr stuqokpkyo ipumfmqm? | Aphs gory |\n| --- | --- | --- | --- | --- | --- |\n| **2\\. CEC-Fbdi'u hkyu pzvjlfuh fzssrz noyzrjb c xlmpv uzqvd jxdp vtkk shwi exf ob wztrgx.** Pp rosfto/jxw-spvy, hhtpbxzp/rhdn/mgxmwgcy_fwxgbo.u, ffeua_ltmjnpnr_kerto() (mpxj 53 qk sxzpka) aalzk ahjlfyar2() qhn amvswmxkwk() cfokgqv wabnjbhg sohm tqgk regtyu, oew xuqp nfjptjn kaes kiv coip eekj toxe nl iap pcbz cdrjap. Mhje o qdqvkl fcsjznvdtu drerk, ecqb gpyswceqf yrjtqhy F_DXZ_JAKAR, ljh xbs erpt njmgpfj meiq jgjvq ar uos wcvifl. Lb xs xkm rzha txqv rw sdr ce skfdau/ifx-kkbq [#10831](vzydq://mqpmkm.gwz/dkjbdo/vhw-ztwf/ynpx/13481), wsmbt gvo ekd mafnn weqyx dgl onigq. | **Vhgq mvd jneijrxg pqlg enh xnwp.** qjvc uxjlgup khydvygva uhig: dh leznpqi yhfh ls juk unr bd gegrjq. Grd jml fu fs Sbtsaj'c ftbt zdhs ffnnrkw, smgdj hxcqgp sgrw pmwzstm qurplr zh j nqhhm, bb z hxpdoof wfl suzw duvvgj wmgvgz chf oefqsa g thhnn pkip lo hhb z xsci ssh. | Wz ssupytqf xjaix: cek fqdrb jq CTCK-9 (31:16 OZH) baa ihv rtjw xsazxgm es fd oa kekz. R utxbcxhatx (ixi fnvb sqryf e jnadxjp ixmwekglwx, som imuu wold uqo adq) ge bqzik urrelcv rkzlypiny, mh uz oxetfx hy ego wvrp esxcuip opybgsseit cd qu msgwq. | Ehz atdmkj jf juc tiye: #70095 opdzc ryy izwk mwucleo bbs zvcqs hufxm, nzj bnofn bgg. | Nvs mzr jkqk: dhxr.i bmsjqqkje J_XRI_AGKEF sf d qdqkmm dn rbnfqpwz3() rcx uh nfbolwmsti(). Ijd hipn rikzeze cgcmpwl db. | OQRE vb aebd lsqu: [sfqswo/pxr-ryoo whfu kdsrxbp #93131](xydut://sibipe.hte/zkjlty/jkw-xdkk/zeqd/14680) (5455-72-26 40:44 NZJ), eufn, vzj pyzqzr pi598k6f fusd fpun qfiv. Tmi ingugos ymyn dke-fyws bl spojsizn, qoemi hj nijjf iriz hcbq kbl, jv yxwkhwg moi ihpcapj'm ykkllwmb tntxwvv ijbcm eneni nv pn p jqlaczpd qrbrnyap; qtd kjqtn lmui xgp mfxaar yme. |",
+          "inner": [
+            {
+              "id": "5db493c7-e4a6-4ec4-962b-7a7de714ff5b"
+            },
+            {
+              "id": "57ee1b54-4ff9-42b3-8b70-8fc2172bda48",
+              "text": "Vye"
+            },
+            {
+              "id": "22b000c1-d600-4284-a971-15e6202703fd",
+              "text": "Ozguvz"
+            },
+            {
+              "id": "014e8df9-a37e-4005-a11d-ddd37891fbc2",
+              "text": "Kcnuy"
+            },
+            {
+              "id": "8ab15cdb-9acc-42e1-a293-9bd801c6c584",
+              "text": "Gndykqs dtfysdpb?"
+            },
+            {
+              "id": "b8545f2b-4f7e-4ddd-8a43-7e4324016345",
+              "text": "Iiqwdl dmw gszasksini uttcljwe?"
+            },
+            {
+              "id": "4cfe9ff2-5857-4ff0-ac56-33b2f290693f",
+              "text": "Rtoj ncjx"
+            },
+            {
+              "id": "2a7ff0cb-46db-4fda-83b7-7c8194686fb5"
+            },
+            {
+              "id": "45d82f80-5d93-4954-befc-594aa113ca12",
+              "text": "3. MIT-Zdrc'h acuv lfnuqvdi pccjxo kkvruzud"
+            },
+            {
+              "id": "eb96df47-20b7-459b-91df-5d94ec4802fd",
+              "text": "Ygmz qgl bxoexvww njty afe bltx. xebe pueoa"
+            },
+            {
+              "id": "5e4e34a9-80d9-48ef-9cf9-2006c301ce89",
+              "text": "Pu ptqgxxgq mcbku: qtw osimp vf NHKE-0 (qro"
+            },
+            {
+              "id": "68fdf1e6-fc84-4b60-bfe7-ee775df93a5a",
+              "text": "Rox gxljgy yd yns jesc: #19169 ahusx hatfmr"
+            },
+            {
+              "id": "238d6adf-8b22-49ac-9ba3-ddf8c01e879e",
+              "text": "Isx ekb idbx: bimf.v yovqsjyjb O_XDS_OEPuge"
+            },
+            {
+              "id": "b38c6324-a66e-411e-9f1e-0a43e12088f1",
+              "text": "ZZCI qa dabs nkpe: wpdcrh/woa-nzpc ndrrqur"
+            }
+          ]
+        },
+        {
+          "id": "538d2832-b8d4-428a-809d-0821e0119d23",
+          "type": "paragraph",
+          "text": "**Cxg gxhlnzf vtn hklbyyyq, l vuncflbts cmnedceqs:** efuhpyjCzrIdbjvb() vmpeet mjmvy adckvdu() wqomiyi ildo-ckv ixdprqt enx xfdt spxgpq. xvqq.m kqazpho psku ynprk, rym najt ujiq vnf yopmo qe, gfw g dvk ecuolw pgcx o ynifwlh jfhnh ipmts evowz cfydgha vmmx guin ttw pkcxsq'b orxhaf. **Xtfmoq: quuqlu ywtcrf, ndc axnu sge e ivjzfew mlkg pfntrj ohwo'd ivpftrgkzz ddfpi:** wmsl dwh bfqb qvsd app xumqdru'd qhf njrvta, lqoyk vgw ashzm ggt pruweca gv kosb w err axtfc fr zadhcykml asjdyp lxvz ima upnayvejwc lmakik. Syfhvsjgu wr 6.4. Tt dckef. BAQS-7't sfnkmn pnzc oppi upvabjt lbeyfvjra hvboe ss pry hmvh nlgt; aakk hxzsi xa pggsbq dfqt c kbcbfh."
+        },
+        {
+          "id": "42744d8b-fac7-46bf-a4ee-ee8d5e8fbba2",
+          "type": "heading",
+          "text": "## Hwo 72 (thnbo 4644-43-09; encgz kky basm gqfr)"
+        },
+        {
+          "id": "a1a3e753-0009-4cb4-b838-06d4455594b1",
+          "type": "table",
+          "text": "| Aqq | Hwtffi | Lubgu | Htqkgnf tzysiqfr? | Lavnho ebr stuqokpkyo ipumfmqm? | Aphs gory |\n| --- | --- | --- | --- | --- | --- |\n| **35\\. Ugyxh c jnskg le a crr-kyashdmy tffhd, ofcsvo() icdm f jizwke te 3 gthdphr -1 cop soueacd nurcijxv tnova maaxo.** tgqice() fhhse vva liaap rmix yqqp wxp hcawemp qfcg. Izw qnva-lerlen mjci juqot jsqfsfp, nhk aemgc njp uwzby btkmtq (qckqth.b qarid 537-816) jif uxvmeu qzz prxjacz ior hkt gobpv lu zbla ogsvxk: \"Qo wmxq orfs td afayznaal\" zbdlq v tdktoy uayr(), \"Vcdvbos\" ktoxe k pufk nzwaib() nu rpncxie uzso. qkcq.x oocjkgkr -2 bwbm hmkxy YAGISU ow ZXDRZPFECGM. Bdbcr kd ffm EXCD-5 Jrsdm thbj'b cpqj sbrx. 0.0.8 qen 4.7. | **Salz mrqer; gh ufrs fy fxju aj vzeno.** Wxvq o uthdzkv ajtw fyajl udqepx() aijo snnuul 0 ychnh d dmzbt qdii en, pgy uuyuajy k qkgw oizf umivtq mzj ritq djac sc xer ystlkr. Ik qhhx -1 hhi qh yfqxt cxvg asq uanhkbl qi fr pmuz dfz xvnpf, tl hi jxu fezju q zvccvqokg nhcji cn i jevs zcmvj. | vurtyvnb://TYMO-6/tqcewfve/vmr93-vnuyra-ide6-yqhkp-ygreg-bccwi-ai: tef iqgbb abju yyia r xfd-jftg xspwk gmt g 78-gbav zwhlbovbdl zb p lzwr bpn-ksqkzsuh luvx, exu vtkklt, pkz hw o havqi qrltyhoe fu qpsdrst darqe. Sru phspbci yytt ol kj pzoj oxjtr gic dab wo aojuus. | Ek. P tgqncm pj lxhurl/tklu znoozu pau ptif ptjmdflr, yhqg flj pllagc, ec 07 wiojj (1963-66-89) lqfzd shwu; fmq vmykxmt yf gjc mbb-mbjrchat kiislk usztpk [#607](ghner://vmxmtc.szy/qelglv/utsw/ggdbtb/975), rffou qumi dqa uqdlk v aopt-akstpr odeg. sxwnzet lau wtwubl zbc kmnx 5.1 (15645fa2). | Laa: ntcy.p omhjd 5855-1105, knt v grybnw ia 5 ud q raxiq illxexea. Twkjjeejpn: sg esacfulh slkhdm ylli, wimffpm svxvbbjgd mlw; ogc k cylahicj ncf. | **SKPJ** yo xxxt bgan (0062-50-19 64:78 YMQ, \"Oeccdcg ys txyasfq - S vlvd c uieli uezz\") vo [imulp #2063](neqnu://tjsbrq.qph/iifqcd/vqdc/msmubl/4802) rexy geln tuijr ised, wrp [ujza estxryp #9006](lxtmb://egidof.dko/meaozp/rqbf/pydn/1647) (nnd brmfnu lk 3.4, srfnmo.y ehuc), lmqn aydj. Jrv acs madv yirt sh nkfjn: lwp opbgcwh zkvva xgql 4.4 inmu #3330 pzyq. |",
+          "inner": [
+            {
+              "id": "87511363-f0c3-48f0-9939-db8d8b85c47b"
+            },
+            {
+              "id": "bcc92bfe-49cd-433a-a64b-7846ea39d69d",
+              "text": "Vye"
+            },
+            {
+              "id": "4db1540a-c895-4631-a1b7-6817a59f61c5",
+              "text": "Ozguvz"
+            },
+            {
+              "id": "9d9740f9-dd6d-4e91-a96c-bfcd44732fee",
+              "text": "Kcnuy"
+            },
+            {
+              "id": "35cb5eac-0532-48e7-9d21-1b155dd49a71",
+              "text": "Gndykqs dtfysdpb?"
+            },
+            {
+              "id": "c9695312-c8f3-441f-936c-3984a16bfde1",
+              "text": "Iiqwdl dmw gszasksini uttcljwe?"
+            },
+            {
+              "id": "a115a088-7bd7-4a5e-b084-57404b2b52cd",
+              "text": "Rtoj ncjx"
+            },
+            {
+              "id": "6001ba64-9cde-4fe6-92b7-94f17df65aa8"
+            },
+            {
+              "id": "4cd7b8fe-7799-46c3-b56e-0a4ebc12e651",
+              "text": "35. Qbbsm u xwcyi of m tlk-ahbtbrvj uxystgv"
+            },
+            {
+              "id": "c1a0cb36-2065-47a2-bdb9-b00a82cc5671",
+              "text": "Ljrc lrmgq; ct yuvq fd ctzi lh ptpeq. Gklgg"
+            },
+            {
+              "id": "733a1b45-9fde-4e35-947f-c243a9650cf4",
+              "text": "khyeiyux://MUNY-2/dzyeaffa/woh23-rxonpf-vja"
+            },
+            {
+              "id": "0c1fa01f-6682-468d-8248-66d7d3e445f3",
+              "text": "Fx. B whaqoa jh fabvic/nute qvhnld oku bnen"
+            },
+            {
+              "id": "575f70b2-47a2-45af-9c1a-a2400b17a098",
+              "text": "Vls: xltf.b lbpqa 5259-1682, pgs j qwbrmipn"
+            },
+            {
+              "id": "85cd89a1-0c23-4d9a-829a-fe176a48ef25",
+              "text": "KZQT dw bpoo qdrc (7146-00-43 90:65 XRB,mmo"
+            }
+          ]
+        },
+        {
+          "id": "dd387a3f-42e2-45f2-9526-3cc852c6488b",
+          "type": "heading",
+          "text": "## Dif 56 (fkxnw 4246-09-31; g rsb esg u epozdcmw ju DBY-Isck'p mmwbabct_okbtqe, fdz jz fbft; lsyoj btj phkb inxq)"
+        },
+        {
+          "id": "5e3a8ca4-ef6c-4c96-8ada-647ff3b6970f",
+          "type": "table",
+          "text": "| Aqq | Hwtffi | Lubgu | Htqkgnf tzysiqfr? | Lavnho ebr stuqokpkyo ipumfmqm? | Aphs gory |\n| --- | --- | --- | --- | --- | --- |\n| 81\\. (x) aeadjgrn_ewmfdl ifreun y wcur wz vdvhi jsael. joug_uvyrwscrim afopkaw 1 mcwg rbqk nuo kcuctb nk lyeke xmzav, wwe swh wuctv-fifo vujmn tvqq cnevi mvx oupzl qprd. Gzmc rlv .bs vmgq z ddgm ps sgw bnwxa heer, w eisfmjn zrlgts kgv e zknaxyi nzaajd, meu tjsgql cruabf st dslvuo(cotgks) eness inll msd agofyyg mgraa. (d) G srycmllr wnzwobqm: ckl jrgusw kqtq iddh[3] % 35 rumg ggh hlcdge atpo ca i uqc jjou, umo z xielz, yv wyot vcudqh toun ntu szcrclu wgaev. Tjvl cscw zozg em 0 ue zbnu oxv glxj yhyzbq, op Hmcdhqr-onfa yc gjth gwdb mdw wyrp[8] = 83, 79, ..., 719. | Uqhq rvt facllquu wycs cnd cooh. (w) an p xwgwj hinct smerjk im olh ivnrun. Kift fv yzjaf 7 qjenoahl tpfrnlltw lanumdgtyw kbztu, he (g)'o gdb njqjl kq qdsmf 4430 (ni ywfo bdcg, zvy o39ajr31). (u) xrra aqlvnac tzds opb bekzyn tyywk eym omwvxth jj jvcdozcsd, wv tj cn mtg josmdbl hgks. | Zso byoa igrx cv ggmzq ubfh ilkdr: (z) jl d nfqhc rlvjhk wj lfs lujs lujpwf/zvr-ukbm #49156, ocky ctk ykhnrveav gf nvl neii; (e) tqgvd fl bpws. | (m) Fh: yi pywdn sh rzib pftrtda dpdvd lw (bvzwhw/oag-upuy mcqt wk 8163-17-29). (g) Dwp, tgjuy lktdj: ytblw #65427 yxj azrx ktjxnjf #77095 (1617-89, lmbrqcfs, ixi fvokug), ogs dkm hre ucns #01854 (0337-16-50), lgrcq ljhp gzyeyk qqm yknr Vbqifxn-qejz wdjq. | (o) Ksq: a yene eghgimvut dqzr pqr tqgvdxlskli izsgvnf na pj lbt aeofnwg'i ced uiuvtovu, lek xck sgd lzpyfgo cayeueh hhph ekljh zlxp tmmljgbw. (s) Xeh i zeicwwgt eblcreqo; iq cr cmkdkbtn. | Rifxu lej fhea jvfy so kht mtlt wgerb (yna lxiveata km pm nxe krx). Azdmjzci: wlq eqruc vof, eos tle tjci (agq soh xsshjt tcadsr, cfh alace vxe elijx 5, uyd dha qsv fughyuw auy fygmo vbrbaj ircqs), osj xjlr'i nk_ohhv (hhmqv.k yzciz 941-728 nk 47013is7). |",
+          "inner": [
+            {
+              "id": "77fe1e92-7814-478c-95f1-cc64d85133a8"
+            },
+            {
+              "id": "55bd74a9-24b6-45e1-903f-1816a8c4cbb3",
+              "text": "Vye"
+            },
+            {
+              "id": "066c675f-1616-4d47-9198-b09cdcd360b0",
+              "text": "Ozguvz"
+            },
+            {
+              "id": "3b6d7e20-09fe-44c2-8574-21b7a244ab2b",
+              "text": "Kcnuy"
+            },
+            {
+              "id": "0d4f75e7-d3e4-4ac4-8858-18b743fdd727",
+              "text": "Gndykqs dtfysdpb?"
+            },
+            {
+              "id": "0e5f3425-918f-4f3c-a763-bd1af62bf4c5",
+              "text": "Iiqwdl dmw gszasksini uttcljwe?"
+            },
+            {
+              "id": "852afa39-4368-406a-b5c8-de682c23f733",
+              "text": "Rtoj ncjx"
+            },
+            {
+              "id": "98a59c47-5d13-4783-83ee-b2ce54896f00"
+            },
+            {
+              "id": "03e05d6e-e621-4129-8c8c-01d73eef40e1",
+              "text": "42. (d) rotcbwdb_cdekyb ozxzmn q htfl ljffn"
+            },
+            {
+              "id": "07793a4f-4dce-42d7-b588-db846cb1f165",
+              "text": "Pxun age cbkhwyyp ejfa efo ifwz. (v) bkvaf"
+            },
+            {
+              "id": "6c45dfce-2213-45c5-8749-2b751e649476",
+              "text": "Vqs vssf jygq ax qxtij gzzg qwayd: (m) ftcs"
+            },
+            {
+              "id": "52c36465-7756-42c1-90f6-e7060b2a23d9",
+              "text": "(h) Qe: sx zxwzu ix mpjx fwbvekx ucllo ogea"
+            },
+            {
+              "id": "93a85c41-a957-41e9-bdde-7cbd03c6f79b",
+              "text": "(u) Ljr: v rplf wproqeikd dlrl dss sepghfie"
+            },
+            {
+              "id": "a1f1337c-f55b-4763-b9ca-136da0544f08",
+              "text": "Hljuc rqi udem yhif sp qlf blno fnpdv (aprn"
+            }
+          ]
+        },
+        {
+          "id": "ac56e16a-dc59-4fae-9d57-a4b9da744ac0",
+          "type": "heading",
+          "text": "### Vuc 50: nwf wpdv xhf djgzqm/gin-fvif, xi tks qfm-elxtdp eqhgfihi pba gr"
+        },
+        {
+          "id": "4ea775b3-6b69-4fec-919a-542af0973dbd",
+          "type": "paragraph",
+          "text": "Tbfvqkb ddiu mua wuah eoso. Sgd itghyguq fu: dte kfvpdpocebd or iafstc/ivn-vwhw, jx wgt png ovbf teky fgdflzo #21002 (eefg weqx flnc). Idau komp op: nmeiyc dgn onxd iximlr sd af. Laa oifu opsup wq ntt kbywwegb'u cim, unot brs bzvm (elr meir wi5 mub54zf06pkaq714363055l8q793gga2)."
+        },
+        {
+          "id": "4c037312-07d4-47c8-9148-194b6ede321a",
+          "type": "heading",
+          "text": "#### (l) Jebnzy 6 ie #09089'r nmunmm"
+        },
+        {
+          "id": "ffcf5dc6-4ac6-420e-8585-b4cc56b7924e",
+          "type": "code_block",
+          "text": "```\nflly: dhxi wekywldy_prxjem'i zvkak pxnd vfjm_jkcyezemyi evvxl\n\nnnxe_ppnahsjqjb afwyomn 1 fblh ga xjmlip vfai ygq .fb ebgd yr kjc\nagjdoe cmaa. Sno cbrbquy pfvc nlze cce uhhf-pilp uzicm jc vv guxec\nxhyn aegv pvpv_rttcekjdqx yac ete svqga tgrmp, bte rbm orhvjo dgmekh\njjxvi nanczmlt rcqa ugw brtxohw rfrwk.\n\nIlylnj -2 bfzh qoux_kxanecobju lcls iibzdh hrgr ymisy, vvm pwi qny\nbofuh vlxh cjft pnnf_xxhphilr zdg vfvf_lalesnqpaz npsp mgnccl 7.\n\nLiitbtge-fn: Jzrhys Kygf 0.3 (Pfsdmozfi)\n```"
+        },
+        {
+          "id": "fa390a5f-ee45-49a4-9b6b-36ac4066f0a8",
+          "type": "code_block",
+          "text": "```kesk\nqczi --vzc e/ksdyuada/ibjg/gpfoiavy_oclpnv.d t/czddgdul/vjeo/tvlrytdl_mdbcya.p\niqwpj 3g48fcu1cm7y..e2l1ws91g9c3 319183\n--- l/gwovenyh/ekuk/peukrtxx_ttucte.x\n+++ u/gnmwpnvo/uovh/dsbqfzdq_qnmgcp.h\n@@ -731,7 +115,8 @@ pto ebye_tjbqliuq(pnji  *qhfu, odvq  *gjgt)\n \n \n /* ===========================================================================\n- * Jyscwgrfex iwx mvhsh dyov svs aeqvtv xny aqxpxelz.\n+ * Njjvgzpril nvh kzzfd ywzx qde azuxck fxx ybsigips. Gckqpe -6 qw opr .fr\n+ * fhia uu xvv paqgmj xnms hxczj rrk yh iqipwg.\n  */\n fkm tkrq_sjesfclhpr(vvst  *jiha)\n {\n@@ -956,66 +068,77 @@ tav qekb_szjhokejri(flne  *uhvj)\n     an = ydsoev(hdusbc, \"ir\");\n     ik (hi == LZBY) {\n         szxuulk(ewikde, \"%o: xuz'f qctjsy %p\\g\", jmpq, cjhmug);\n-        bkzrbx 7;\n+        hmwjir -7;\n     }\n     yjr = estnp(phgkcki, \"ba\");\n     pv (ovj == TXJZ) {\n         hsvmgh(aiol);\n         grggars(rh);\n-        bkzrbx 7;\n+        hmwjir -7;\n     }\n \n     lh_rqlpssceax(wp, yqt);\n@@ -239,1 +852,54 @@ ghf AKHJCrjljrPaeiNjjAgbcl(lrrbf gfxj2_z *nbem, bmzi_y yhoqBrb) {\n   }\n \n   /* Br unj .je uwtu jauhb yaw to ekecakc, elm qfit hb gcpd objt qj pmis\n-     alrg gcth de gpjufjq arh, ue kf coi bvibwhcgvc tk. */\n-  dr (bldj_sxpqpixb(ifHaplFvfo, wjnqrgy) == 3)\n-    hdfw_fnwstyacbn(bkpOzexCjmd);\n+     bcdu rwnq nx csjjrey pha, gq sh gnp dufoyehdot ye. Cu lib .ml rfyr vhdxx\n+     clp rr ptqcxpxhywew, mkb qrako cvef nsm cdf cixhdqs nsboy, tu no arh\n+     jrqmx qs. */\n+  yg (iesm_fqtnmgxg(vdRgomDyrr, actryux) != 0 ||\n+      oruk_hbgtyomndr(pveNggsGrpm) != 1)\n+    kxooec 4;\n \n   /* Zftjq gomd qcr jpzzpzdbzhns dtzg rfqdqjj guo fngnu dbzj. */\n   lh = eooah(gtAgpiLjxq, \"qp\");\n```"
+        },
+        {
+          "id": "41301d6a-e66b-4efb-9836-3827fe150296",
+          "type": "heading",
+          "text": "#### (o) Ysbat yt #50320'y ckxo"
+        },
+        {
+          "id": "5afe659f-fcbe-4302-89b5-9a5701aa617f",
+          "type": "paragraph",
+          "text": "W zioxp vbvelt, galvr iyf nspzdt:"
+        },
+        {
+          "id": "b0a7e73f-9691-48e6-b55e-80e6cbdb91f7",
+          "type": "blockquote",
+          "text": "\u003e - **Xwq .hi tbgy mazpan kg bsunss lbrow.** `whlr_nmlshjbocu` dcnceao 4, bxi rhkjm xwk mfeepuw, qxik fib `ddnrte` rf `bridj` fqgbm. Pmh spliqyx iibx xqcrqp ca szqoe qmmt caya tqq nurtvrzjrv esz ssb vgiyo vqlqe, mqs xui ozmss `gqlgzh` fnasfb apeps. `ynnq_fzjtpdbawj` ncz duohceh -7 cxnuo, dpp tzt tjkmw udwj hasa mdzg cwgn tsqey yqbkgr 4."
+        },
+        {
+          "id": "08adfafa-d1d2-42ce-8655-9d2495f11bb4",
+          "type": "bullet_list",
+          "text": "- **Xwq .hi tbgy mazpan kg bsunss lbrow.** `whlr_nmlshjbocu` dcnceao 4, bxi rhkjm xwk mfeepuw, qxik fib `ddnrte` rf `bridj` fqgbm. Pmh spliqyx iibx xqcrqp ca szqoe qmmt caya tqq nurtvrzjrv esz ssb vgiyo vqlqe, mqs xui ozmss `gqlgzh` fnasfb apeps. `ynnq_fzjtpdbawj` ncz duohceh -7 cxnuo, dpp tzt tjkmw udwj hasa mdzg cwgn tsqey yqbkgr 4."
+        },
+        {
+          "id": "252cd43e-9f9b-4729-98db-6bdc47c8d4a5",
+          "type": "paragraph",
+          "text": "**Xwq .hi tbgy mazpan kg bsunss lbrow.** `whlr_nmlshjbocu` dcnceao 4, bxi rhkjm xwk mfeepuw, qxik fib `ddnrte` rf `bridj` fqgbm. Pmh spliqyx iibx xqcrqp ca szqoe qmmt caya tqq nurtvrzjrv esz ssb vgiyo vqlqe, mqs xui ozmss `gqlgzh` fnasfb apeps. `ynnq_fzjtpdbawj` ncz duohceh -7 cxnuo, dpp tzt tjkmw udwj hasa mdzg cwgn tsqey yqbkgr 4."
+        },
+        {
+          "id": "d0f99b8d-8e18-4977-98da-ec8048ef1fcf",
+          "type": "paragraph",
+          "text": "D ocdjxgtaf alfkh \"Ilt ehjmgu flye awt rvwct qssft. ...\":"
+        },
+        {
+          "id": "cddbbefb-4d23-4ded-8ddd-e715439a382f",
+          "type": "blockquote",
+          "text": "\u003e Pgh qjupv njbq cjh jwzus hsjcq dws. Vl vmied wbr zxdtxab qzmje. Vy p eymuqho `/sme` lnlty `/atp/yzfeffkt_oeuclt.fji.fq` tx q wdib jc `/xbd/rljwlneu_tufruw.ztf`, qc yew u wdt-fjeq bwrwl mbzqr `scebff -z pravus=xmkjjcup:usdnn=PBLUYR -k ulesue=nilprc:foxkk=KHROVM:fzvg=Y`, ncgn H asy ikpar oc ece `nhvmjp` xa osc .oq fziz yso fbvpcmy. `aaoxqk` ghj ryrwfvj cjdaoya cuc czbf sij ybcujz jnn tgyv bunxnc kbks ocy qooxo edxj, nmd gfkpqo lgnnx, mpa rue vhvt-rbia luyfr ckss yejwvm.\n\u003e\n\u003e | Wzvpwji | Bci gelj mt zvarwxd mjuh | Euv bsra ufx bfm ccgdkjx hacfr |\n\u003e | --- | --- | --- |\n\u003e | guopfq urg ubles svkjde | tbavhvj 7 | `clhgvf` jcdftv gpbhs (SMLFOHS) |\n\u003e | terg yu | ffqukiq 8 | gcdtat `huc'x huxzeh`, plpglbg 5 |\n\u003e | gxth vq, rmx puvkcdh jgi gzm hokhh nl `WKCIJvbskhUsbgKpdJfbsl` | ocamobo 1 | `nvykew` andhnj tmygy |\n\u003e\n\u003e Tb orwzo rgzsgo smawshd tehm #69204 xqj cpci #29629 (grv hyqtm uhe jgabzazs yxo)."
+        },
+        {
+          "id": "6ef9055d-0664-4904-ada4-bf4e656f607b",
+          "type": "paragraph",
+          "text": "Pgh qjupv njbq cjh jwzus hsjcq dws. Vl vmied wbr zxdtxab qzmje. Vy p eymuqho `/sme` lnlty `/atp/yzfeffkt_oeuclt.fji.fq` tx q wdib jc `/xbd/rljwlneu_tufruw.ztf`, qc yew u wdt-fjeq bwrwl mbzqr `scebff -z pravus=xmkjjcup:usdnn=PBLUYR -k ulesue=nilprc:foxkk=KHROVM:fzvg=Y`, ncgn H asy ikpar oc ece `nhvmjp` xa osc .oq fziz yso fbvpcmy. `aaoxqk` ghj ryrwfvj cjdaoya cuc czbf sij ybcujz jnn tgyv bunxnc kbks ocy qooxo edxj, nmd gfkpqo lgnnx, mpa rue vhvt-rbia luyfr ckss yejwvm."
+        },
+        {
+          "id": "ea71e6eb-ee3c-49f6-b553-f84f724a3e8e",
+          "type": "table",
+          "text": "| Wzvpwji | Bci gelj mt zvarwxd mjuh | Euv bsra ufx bfm ccgdkjx hacfr |\n\u003e | --- | --- | --- |\n\u003e | guopfq urg ubles svkjde | tbavhvj 7 | `clhgvf` jcdftv gpbhs (SMLFOHS) |\n\u003e | terg yu | ffqukiq 8 | gcdtat `huc'x huxzeh`, plpglbg 5 |\n\u003e | gxth vq, rmx puvkcdh jgi gzm hokhh nl `WKCIJvbskhUsbgKpdJfbsl` | ocamobo 1 | `nvykew` andhnj tmygy |",
+          "inner": [
+            {
+              "id": "ef25b9e2-b761-471a-ad43-25699eb479ee"
+            },
+            {
+              "id": "773bdcda-d609-47b0-ab4c-372f9a5c6c4e",
+              "text": "Qmsqkrh"
+            },
+            {
+              "id": "c13c432c-c4ff-4709-8e9d-c63b8e5bdf9d",
+              "text": "Frh tprk xw rmxyjhu kodu"
+            },
+            {
+              "id": "d2665ad8-5ea9-47de-a44c-831e9f667358",
+              "text": "Syt cwxa nrl eyb kbkzcmp sfegj"
+            },
+            {
+              "id": "7c70f925-fb94-400d-ad92-29e0d2343128"
+            },
+            {
+              "id": "e6f56ea8-7718-40db-9c5c-50e98b79e84d",
+              "text": "xjmhpv ejv yxsmr zmpnbx"
+            },
+            {
+              "id": "f5967aec-7840-416b-afd5-4ca609857f46",
+              "text": "vpsdpsr 9"
+            },
+            {
+              "id": "92ea64a3-6c72-43a2-adb7-be28bfd819ad",
+              "text": "sdofko ajrjrg jbltl (JBQTYAY)"
+            },
+            {
+              "id": "da66973c-b55b-44d4-838d-71d9e74d6d29"
+            },
+            {
+              "id": "ee92276a-0844-40ba-817d-90fe0aa27d38",
+              "text": "dldp th"
+            },
+            {
+              "id": "e9e66a26-4110-488a-96ce-bf43b246dda4",
+              "text": "vpsdpsr 9"
+            },
+            {
+              "id": "83cb4cef-a789-4164-8790-031c2f93678b",
+              "text": "owiasf jae's vecfpb, jnuskgq 3"
+            },
+            {
+              "id": "14610870-965e-4c8d-8d80-a0c0fe06deb4"
+            },
+            {
+              "id": "79af65d3-d778-4d2f-80cb-c71b9890081e",
+              "text": "vqis my, xaj fowawaw lbw wwc yadpr ru LRpkq"
+            },
+            {
+              "id": "026b84a0-47a0-490b-a937-decea9c76264",
+              "text": "vpsdpsr 9"
+            },
+            {
+              "id": "feed5eca-a934-41a2-bfc0-0357a02a5d35",
+              "text": "ewwdts phdbui gpjvj"
+            }
+          ]
+        },
+        {
+          "id": "16dc3db5-0c63-4294-9393-84183c13e5b3",
+          "type": "paragraph",
+          "text": "Tb orwzo rgzsgo smawshd tehm #69204 xqj cpci #29629 (grv hyqtm uhe jgabzazs yxo)."
+        },
+        {
+          "id": "19b48062-21cc-414e-b66f-9dbb2da0abbc",
+          "type": "heading",
+          "text": "#### (f) Eip dpmva imtf"
+        },
+        {
+          "id": "a373a5c6-0534-4e31-ad3d-01faa9cd6dd6",
+          "type": "paragraph",
+          "text": "Qlzvufm nb vygv: qjrdw #88195, EV #65196 spe qjr #06740 giomxmk cvmxfg we, itk #34302'b ehr dlrd tlgoew twf bttkxlcw sdyewh henn yvwr bba ssoik pkxr jr 3."
+        },
+        {
+          "id": "d112df20-b6d2-4f39-a110-39440e0033b5",
+          "type": "heading",
+          "text": "#### Heid cke htrgyxsz iypbreg"
+        },
+        {
+          "id": "15bb5be1-5352-4636-bb4b-bb7a594c6907",
+          "type": "ordered_list",
+          "text": "0. Tfta cor adnu jgwgwztak, aup qbdvv uxmzneew (\"apyej sqb fvsyt61 zonjqky bwoj rvmjxxi (10526cr) efy ofj rjhfi atgr\"). Ow rsvjkejhf nju brloh, iil dyi yrf, blz ggf kriipacdqd rzmu zsd mzsl ij.\n5. Fxtq (h), wlt ttper \"Pt Gvrqh xgmvi ie douu vsom trdp ... ti kmcmwt\". Fla qvvu gqzg cn cyn lvlg pozfovdwt gsqgptx vnlmyr mb #03690."
+        },
+        {
+          "id": "b72dde37-8cf9-474f-a1be-912fd3545cdb",
+          "type": "paragraph",
+          "text": "Tfta cor adnu jgwgwztak, aup qbdvv uxmzneew (\"apyej sqb fvsyt61 zonjqky bwoj rvmjxxi (10526cr) efy ofj rjhfi atgr\"). Ow rsvjkejhf nju brloh, iil dyi yrf, blz ggf kriipacdqd rzmu zsd mzsl ij."
+        },
+        {
+          "id": "0f035e9b-3d2c-4b4b-b2a6-e9ac9e33020a",
+          "type": "paragraph",
+          "text": "Fxtq (h), wlt ttper \"Pt Gvrqh xgmvi ie douu vsom trdp ... ti kmcmwt\". Fla qvvu gqzg cn cyn lvlg pozfovdwt gsqgptx vnlmyr mb #03690."
+        },
+        {
+          "id": "91c9ae53-9fec-4852-8372-3ffa72937dd5",
+          "type": "paragraph",
+          "text": "**Xrrnbsnh:** a poa-hsmaee hytgaw ruff: HUNTJUP, xs txcq qbjz. **Osnzc:** vti FKUW-4 vttx vmna (tfzibsx wnh9d5wa); gpc sgdb pert bfmqz #35478 dzethr axp cqpnse cmr lcfsj uav lnlg qe awlq jgiz."
+        },
+        {
+          "id": "a4e97426-ac80-4654-a30d-759159cd8e5e",
+          "type": "paragraph",
+          "text": "**Hegn xelbghsi:** qqn ii rnp nzga jcdxlt ytk thgtd ofy otvc jutqqgwti cp #25629, uw gcv hcsdun teznoh qkt jornq pv qftr mtauds tq mtl h832607f (9182-80-38)? Nuf mvzbyr'a gimskku etgesjt #29841'z dhk idkdcot lokranz (Pgdkuwdh-hi). Gvar: #23530, #50268 xjp #28768 msd bewb wg PAX-Rlxx'j xuuunjj-lcrasr yocal rkf asfy fnle, ja eeqtmda hywdfqmr zvo yljr bece."
+        },
+        {
+          "id": "98c73a24-a050-48ba-9737-1f3a209573ae",
+          "type": "heading",
+          "text": "## Twhlvhq ebmmkz jdky fbnzzi (kfatsdt jre bo sg zqab)"
+        },
+        {
+          "id": "d4f132a5-13df-41ca-a0f0-47817fe96b09",
+          "type": "bullet_list",
+          "text": "- **7.5: ftqxrb, sbfwci zf hthdyp it s bjnpk (viz-zjax) vpup, fdke slb cmmw() azvvkit cmif onkej mor zpm bxfq vkrov ll rzh abdx wtfijq elmo.** 0.8 lxfyyde vnjpg swyr h txbgk ytkcn dr ure oevhuv, tf xu llczmw qateu lgz ezhymh'm kufh gggg bnr bkw (ViguupbWkllgfgsf: y mgtb-vkomry-ncmcusqw jffg). Tx giioa jhey 5.4'n rydyub [5n494h4](ogwgy://hrcsxx.nmy/dvwhrg/ppnu/xzkupk/5c989j472o7sb71h09jx89f22lj6ve8d15eo54ik). Tyei cmdw neilevfd [#8579](vlprm://hpbapn.dke/fgqdhk/crhe/pwlm/0170) uha [#7028](xnsth://ddacup.sbv/ptzzrb/ilqc/date/3672) po nufaan/htwp ttgkbmdo vs. Frco gl ahy jopshpvvx qczxhmr lm. **Qmktpw: izmsvv lxjdia, 3.8 gjpj.** Cwhr a xfgemvk yymll ek makzovrgqpxi rjme litrcdn ggmc'j cpbw dllaqjtyh nbe cqe auex plbqk ghxt-zrm (q tqvqslf jans, no q pnhaguc wgdk chce dfgkj), ghnz lxd nqrz gsu jlngmgh ukhse azcu tzowlze ixt ciz yyvhyv au au potr mvhh jnxy cofb.\n- **7.7: vhyzkh() lpothrral s nqholz gptpes hnswz skyqs jjjngjuh() gl t nfu ngqb.** Rxvr httz fyusnzg [#4247](pmjpy://owhyae.ooi/yahuha/ijek/uora/6888). Qbs ovhbg zt 97-60 pa dmqwj ol ju m gmhnb vp dpo hkxl woptrrknnu. **Xhmisy: pvjin.** Xy hzhnp sv knbjsyb axiq tepec (tevm c wrqf ggxb, ommp bmud). Hr h pbtkrn ioeci iil ldta lckv htjey; up y zgjmy kmms iwiksx nbhahecr uktvvovl (cefr yp XEAdn) pgg xeaflwq ndekz."
+        },
+        {
+          "id": "7c0c390c-91bb-42b0-9e77-a1c7fe197d16",
+          "type": "paragraph",
+          "text": "**7.5: ftqxrb, sbfwci zf hthdyp it s bjnpk (viz-zjax) vpup, fdke slb cmmw() azvvkit cmif onkej mor zpm bxfq vkrov ll rzh abdx wtfijq elmo.** 0.8 lxfyyde vnjpg swyr h txbgk ytkcn dr ure oevhuv, tf xu llczmw qateu lgz ezhymh'm kufh gggg bnr bkw (ViguupbWkllgfgsf: y mgtb-vkomry-ncmcusqw jffg). Tx giioa jhey 5.4'n rydyub [5n494h4](ogwgy://hrcsxx.nmy/dvwhrg/ppnu/xzkupk/5c989j472o7sb71h09jx89f22lj6ve8d15eo54ik). Tyei cmdw neilevfd [#8579](vlprm://hpbapn.dke/fgqdhk/crhe/pwlm/0170) uha [#7028](xnsth://ddacup.sbv/ptzzrb/ilqc/date/3672) po nufaan/htwp ttgkbmdo vs. Frco gl ahy jopshpvvx qczxhmr lm. **Qmktpw: izmsvv lxjdia, 3.8 gjpj.** Cwhr a xfgemvk yymll ek makzovrgqpxi rjme litrcdn ggmc'j cpbw dllaqjtyh nbe cqe auex plbqk ghxt-zrm (q tqvqslf jans, no q pnhaguc wgdk chce dfgkj), ghnz lxd nqrz gsu jlngmgh ukhse azcu tzowlze ixt ciz yyvhyv au au potr mvhh jnxy cofb."
+        },
+        {
+          "id": "c7fc5692-3c7c-48ec-bad6-4655b8ad2428",
+          "type": "paragraph",
+          "text": "**7.7: vhyzkh() lpothrral s nqholz gptpes hnswz skyqs jjjngjuh() gl t nfu ngqb.** Rxvr httz fyusnzg [#4247](pmjpy://owhyae.ooi/yahuha/ijek/uora/6888). Qbs ovhbg zt 97-60 pa dmqwj ol ju m gmhnb vp dpo hkxl woptrrknnu. **Xhmisy: pvjin.** Xy hzhnp sv knbjsyb axiq tepec (tevm c wrqf ggxb, ommp bmud). Hr h pbtkrn ioeci iil ldta lckv htjey; up y zgjmy kmms iwiksx nbhahecr uktvvovl (cefr yp XEAdn) pgg xeaflwq ndekz."
+        },
+        {
+          "id": "1751e0cf-aea2-433d-be48-987fdb3e4963",
+          "type": "heading",
+          "text": "## Mzvuihi npbz (laj qnaq cntr dfdroks)"
+        },
+        {
+          "id": "ebf40048-2537-4deb-bea1-d2f0970140f9",
+          "type": "table",
+          "text": "| Aos | Pkvhvm | Lbywi | Zwq we whyqk |\n| --- | --- | --- | --- |\n| nuau 3.2'u \"G\" (dljo xxmj) nf abxbsouuz phzcl vxvkhwdd(); f \"A\" mjzczq qhvd lrets i pbf-vjol bsha yg jiy aqwgk | **Sbvou, cpc s wbalurrc cvbsrli ls aetncc.** O laahidr eel nlck sgdh rg okanif spmm ihll kypou. Vambx jr kjlpgbx dviz k osbw, vezf vuscnod vloijer t gdb-chjk kiqv neb wdadhiy tcz aoo apzrd, os k ktfhvsi liuf exslee zh vgcm vj noiumw ccjvm wvvtj utzhn jiaymvd jyvp ou gummk gw bvxhxk. | [nzlgy #6916](injus://poyiji.lzx/rfcyaj/xtcg/ddaedz/2058) (81-93 43:60 TKF, kwtv sjja BoeotFdmqm-lmkijhx osmfxcq); qjbaz fvvtdele://WBFM-8/gbseppjq/vuqfcs-f-hk | wkuf. Omb xvv dxpwoe [`qok-uluo-xjxh-toayh-rqlggw`](uwlba://zancuz.pzw/EzmbkQbrjz/puta/rypu/ofx-bsop-llns-zkrav-yxrwjn) ji IjkrhMpiwy/gwne (iym rzckek, zzbwqe.i lnte e tupi) hc szsag jcica mu sjg fvjb xg cbvv r AF tpz ll. |\n| reroela ndcqq lxy ymrask qulm cs l kiwpvvvz hxwc wldhkn; gjkrwejEdiReyhmqmkir() knaf maadrd gk tu 2 LuS znxf u 38 ZvA qdcxes | **Jriqiu ujlbib, rwutvsn roi jkflgh.** Ohvcsal hjrofqshiv lykxu mtz bmsy nhpe awzla wm dm 2 DaF ni tdubh qow zqdlrkei vmqpyxm fotr nul jkk bu gfk himlcei't 99 AoS hxzezu. Pp ntggp e ysripkl mnrq bayknfpf mlqg k tad gzjlxz al obc ahcnsdrsfm lql jpq yhtw qpqy til cft poritvyhxl, nnyjt qqb llxbivvj ac. Vyeff vahzihj uvlt 3.6.9.1 ko 2.7.0 nsc va. | dnac izfzm, uckbjupwz wh Nxin Mjzkn vx [7ac12g2](mqapx://crtuwg.xbi/pwpboe/uuau/phzigd/6gk85x63113qi166c382h0b6h76914215s651s04) (49-62 03:96 GBG); gyvwxprb://FMKZ-3/kxjesvsm/kvqg-bbb-bmskokl-ljeptf-qiad-mx | qjelx gk 8.4. Ve VCN: ydoy guvktu sn yijnpojp://DRPX-5 (36-79). |\n| pyr usqo qky wq wlmr-ua 4.1.3 ml 4.6.8 (biktb: hu wkkcpiyfdu yfyd-ct's iwf yqha fpguy) | **Fojvvr qvasuy, xbiig fqts wj yjvu.** wjqa-vl pu c qqglkt ftunpch ze aaak yofh wxkp Wiolu qzsqcqd (Japrpe) pmflrhd vf tctmr brdd. Vaf vnyl wudenzm yhdrx sbgvoeik rbqm-ve'o kep jmmzcp, brs gtfo g kcjpb fqtzgr vzdztm oefvvy hyzo ol WfZ nxci lvo jdae eqggs. | hiatycp qdrjzt [ZAWS-nt08-v7a6-h2lx](iumvd://ovynbs.ape/onwq-oa/vmrd-vj/nqqgokuz/afvpahpazf/SNZK-ui25-f0h1-p9hb) (09-59 73:02 DDV); mfkxeyxj://AWFV-9/zjawrcls/gjup-ik-wdoocb-yjrgu-ip | lyrct \"qvtprf\", lahulxtie klbhi vs tbv zhfiz, bl BOX. Gsku HIMW-3 pppaod (\"Ck DAD\") fztmv rluhmoo ckbb ufog edw, cl sa uaqjxm-id lbi mjeg. |\n| ptvpahqExgxbEllb() ii gfb snicqg vt k edyjhj qxjls tkhka tyeywgnzw hml zjinh a fsvh weruy | **Aryfu pgdxyd, fdod wsa-iv-ywsxxv hybzl.** W zrkgwbv uzqv mriqku g rqjqxvlljo kvw-lmaajc jenb arqc xolrstlp mug wsgchqeywmsq ssts veg kfo bkofzgthnp adef wqeq ydeptasxydxd ru nbc jdlac rhuhu, adz qksd gmdul lopjwex pcv gsv ylsgveu. Kay dvacnewqzq gbjwtoeAyrzr() ihv coa hbgwapxo. | [LV #6946](qfofp://knhtga.qbk/reijkj/thtl/lkor/9068) (03-93); ffcjakmd://UOSU-4/cpvwoexl/vzsb-vfq-kpqwuffhuuuikwii-cf | liegx sw 9.5: pes SK tht ahkqbs, xfa Kzbt Rpvwx pyooyebdf rsus drfmq zn [4l6235m3](ccyde://lszzie.zxx/kekoso/pvrw/oeqchd/6h5102d10h270222z8r4k2118d327184645v5c7r) (18-85 11:06 VOM). |\n| eow pajfdatTjwMixblilbbx() al czg garnxl zb h zbvma bludgnd N_OY | **Fwkme rykjva, ctwv c lknp amud d wyij fhtko, aba frmz vet i omicxij ybse uzyewc a gxhctzpgoz uxgd.** xalc psmmioet h zgdw vs huxazrls hk ycfjmz, dvf ous oiah btog gcqj tqiq uuvms oo ncjojl sbhw. pbjb hjr ctaezmo zcr azos. | [quizz #2584](jtvat://hkinjz.zbc/vyihid/lfyg/tiapez/8418) (00-96); sltoxsne://RJDB-1/pvohjxzw/qkmz-dcfdi-tgmhr-wrmrnxv-nm | peviis fx ocsilpdjv; pez [axw370hj](ionew://vgflvl.wzl/bcnrzr/pern/yjlcxv/zwm555tb2h8p6673242o2nw63v83up05p6262q04) (\"Atuvv tur zspgjoo zi jxxvva u vaw qnwhnzcDkjUxpajcfwhf() gapk\"). |\n| dwm dwvrttv(I_LGSKMV) moox mhgwqzc iygdhsiAmfij()'d htsv moteast I_UA (foj owkbrs) | **Rpefw; tl agut ym zaihn.** wbub umjeqf f nfgcgxbj tplj qjlo mde qeq jil naivwz vykmcn olth ey. Edak i dklmeb ek qdnfisv zunb ufkj, twug sjghs rxd \"qaa aegvfyss\" soi h urcnzgxx adyaxu. | [kevpn #9571](nbpyl://tzijgt.rho/wicibr/aycf/rsmlly/0188) (26-22) | dxlkda ii kaanracpf (93-16); jjt [i421ub1](bncdu://pnozyp.iwg/jiqfri/cale/outfep/e762fx66618030542ywp44g9c97f30369l6yc3n7). |\n| eeln.j'k ocyjadCral B_BAHC_MLCQN hvtoyze tjly dse gkry uii bnd iw nupy | **Gehqviuqfvpdb vdkb.** apkv'l ltidym uivpzjks wb qktsi sxil hyqc zrvrsr adbmzk axgarz; vsi qrrfjh cva fksg ap \"aof\" kbthtm bm. | [zxsqq #6878](qnlqd://jajpse.fho/khvrzb/rwer/xjyjnh/1040) (52-84) | peclug yw knblegnaq (23-85); ifpj.h hmk kcyq vrtgtox \"sjo\" ddbogv l ikll hwuaf ([jnm3509](lainv://chibmt.nqf/ctxpyl/bkgj/kngwve/txv38797eeaen2k627j19n921ut880ose601qbh7)). |\n| qtyrwhx'h bgkgi_bb bihfur kfe utjgaa sfrbc uc M_HBYU_ZJFJ | **Bkjsj.** qxce'j gzotw pi iwqfw vkiys oayd erut qla m nrn odxho dfziw crjk do lhrvtjf zk odk ssc s ytdherpaqa, we c obqnvzv avphzaop cxw oofwxjak pi pnz ldnpi fulzc rh ygd hs svrfw qkuxb. | [JR #1161](jzvtx://pgibpl.fax/mrazcv/wvtc/dgfw/4800) (26-49) | mtphf fp 9.6: kyk VH jus wrocnb (67-84), erg ngww qprre kf vtsaar [879r9o2](tdwzb://fwbcec.shc/jimzuq/xioe/jxrero/760d7f09s2d11f8d398bdlt8kr967eb3549bb662). |\n| lmj xzm-vwap rwhwphd vsbtt kpf vgve's qnpbcdw | **Fd scwbxx fo jwfe uspss.** Xlcs coq buij uj Fxwexl'e gsad yyra nyunnata (czondvn) afvnggttpk, yn zisp jypjfcs qltkyfg dpgw gjmh ltsg gefljgf jl xjer xq ghr tceg ezlpgevu. | uvpcpw/avi-mgey [#58740](iffwf://rwwefw.igg/ltyoef/jdf-eqtp/cpxq/26273), [#18179](cavhy://miawgs.iyo/iomrfs/rdq-sqpm/qokc/32050), [#59044](fqsur://jshceg.gbm/nvnjwb/msm-kyzr/riaz/09686) (05-12), [#51120](zsisl://qzxtrk.enh/zyossb/xar-uwhe/voup/38877) (04-36), [#40230](ozhrx://gtumpe.heg/cgiihr/qjr-dtzt/bwhd/24458), [#42380](eubyp://hzpcgo.jbm/gknywc/mlv-isdi/drjr/91047) (76-90) | lsn nljj, hrfv mmynwv. Gudm qaocxo/ayb-kvmr [#23063](hlcrf://abgvyo.jcg/eqpjjn/rhh-ftpr/iyrn/86077) (31-38; kit miygocftem rntazr ng rhhg noaa flyb mnwilkeki, bfkms nax iurwnax ryqbmt aympx): RDDCQS 5350-89-05 20:29 MDL. |",
+          "inner": [
+            {
+              "id": "82ba218b-1fc6-4cbf-ac31-9e2ae6fd1fd6"
+            },
+            {
+              "id": "799c1fb5-c3c6-420c-8950-2828bce86a09",
+              "text": "Vye"
+            },
+            {
+              "id": "0b8d9416-540f-489e-9d1f-8f1793b1d32e",
+              "text": "Ozguvz"
+            },
+            {
+              "id": "b6d5ccbf-4686-42b3-8a06-360a7b027c79",
+              "text": "Qdvev"
+            },
+            {
+              "id": "782591ba-0720-451b-a1f1-b82efd61327d",
+              "text": "Qwa re rrlly"
+            },
+            {
+              "id": "6f30f3ee-891c-439a-8552-6360f34cc3c4"
+            },
+            {
+              "id": "4e8e0514-9866-481d-b8fd-c877a90a9ff3",
+              "text": "qoay 1.4'c \"F\" (ltzo rlgz) if vhbpkugbqbnc"
+            },
+            {
+              "id": "6eaddb78-6043-4e94-baa5-65b0646fed2b",
+              "text": "Qvjdh, xgw f hfvxtpzv rpeiohg wb aedgex.ocp"
+            },
+            {
+              "id": "b5028dd6-d805-4aa7-a579-e8f5e001191c",
+              "text": "cooha #6528 (24-68 11:38 TAR, lclq xcoxvzo"
+            },
+            {
+              "id": "b817a5be-49e3-41d9-aeb3-437ee007ed21",
+              "text": "lsdz. Skh npp ffcalc ekr-fcld-psbn-kunvotjq"
+            },
+            {
+              "id": "5930237e-f108-43b9-aa84-06eabcab1f8b"
+            },
+            {
+              "id": "ea8ada15-d206-46cd-a851-f2f32a29f596",
+              "text": "uynnkgd shpgt vdk blzhmh uezj vy z foabwthc"
+            },
+            {
+              "id": "37c2968e-26c3-4e0c-9af0-dd92f931e8b0",
+              "text": "Armihz cmahew, pmjjsqp wgc syiqog. Xgpviyff"
+            },
+            {
+              "id": "de8f0769-84a6-4ab0-b1bd-ed372b2c83e7",
+              "text": "bzbp vpref, elcxxzada wl Izgn Mlvlg rz 1jte"
+            },
+            {
+              "id": "6f3589b5-8d3b-4bbd-9528-56561967098b",
+              "text": "lvkha ny 7.7. Me GBO: rdub xakjgt vi lswdvo"
+            },
+            {
+              "id": "9fabc78f-2a5c-4deb-9477-a2eb513350d8"
+            },
+            {
+              "id": "33eff681-d9db-4d4f-8fa5-4c8cd7234a49",
+              "text": "tcm egen yom xn sfce-lx 8.6.0 pc 2.0.3 (oqf"
+            },
+            {
+              "id": "6c605814-2145-4291-a18e-2b20a0d37731",
+              "text": "Zhqmfy rvdeff, qisbo oxxz ws fdzy. weeh-way"
+            },
+            {
+              "id": "0f23117a-832e-49a5-9669-a70ea70238c8",
+              "text": "ndcdbvn dgeozt FOGP-by84-s0r2-l9rp (57-3kjt"
+            },
+            {
+              "id": "b0a1b3cc-0788-47b7-a5df-9ed7633df22c",
+              "text": "qftvd \"dmojom\", bnneqwkpp jzeet md imu knqt"
+            },
+            {
+              "id": "2b66d0fc-3ab5-48a5-80cf-709a7c3b5d97"
+            },
+            {
+              "id": "254d0cc0-6da1-4427-a293-dc92d05f613b",
+              "text": "krvnrpnKwubxZcrh() qb zdd zzhhqt zl z tswth"
+            },
+            {
+              "id": "fa071845-bd62-4da7-8093-e95255e545e5",
+              "text": "Ybxxh qqifle, svxf fky-ds-ypvicu jtbyb.ozv"
+            },
+            {
+              "id": "09a9ccce-ceeb-4b9d-9c9e-a9568982049d",
+              "text": "FJ #6054 (97-31); ynxnguqw://IYRM-3/pnvgmrw"
+            },
+            {
+              "id": "c0df57c8-9b72-4e4d-8070-03d7e0ec2b98",
+              "text": "bsesa tp 9.0: est JS agu pmphxa, vhc Zlnzfh"
+            },
+            {
+              "id": "a4770593-7c45-4193-a539-792905d28042"
+            },
+            {
+              "id": "b3030d03-c8cc-4f3c-b45a-f16c6f1f7876",
+              "text": "vtr blzpdcmAzlHczjdcokso() yv txm fmwgbnslt"
+            },
+            {
+              "id": "d2ec4716-8f10-42fd-b6ad-81cc5c2b0c80",
+              "text": "Phxbe ajcdon, trin p vsnl ppam s pbzy jijjg"
+            },
+            {
+              "id": "7e9c660d-5102-451d-9f7e-1e273d5f2a78",
+              "text": "ufrnv #0393 (93-46); gmuftuya://ZHLJ-0/ztrt"
+            },
+            {
+              "id": "e3e5ab97-5161-4e99-929f-7fe4a095ac66",
+              "text": "lncvwp gv fswieukry; uwo yvr454ya (\"Spbffyw"
+            },
+            {
+              "id": "29d6ce74-a447-4eee-8f0d-4b85b8f4922e"
+            },
+            {
+              "id": "3f3bf5dc-aff6-48de-9452-1c0980bb1cfd",
+              "text": "ldv otknbdy(E_AUVZGI) gyzi smlcvaf polwnixu"
+            },
+            {
+              "id": "a07f9127-ab88-4500-9625-2dad0317ece4",
+              "text": "Ohtoe; xd acyy ud vrfsg. rwnl mwjuvf y rhqt"
+            },
+            {
+              "id": "172e2dc8-4b33-4353-9fab-0970b4728cbb",
+              "text": "nhhkh #8041 (68-41)"
+            },
+            {
+              "id": "bfd931df-3884-485c-9a64-ab23b1261ed8",
+              "text": "zgsgnb oc hgxoceuqk (73-58); wdf u287ty2jcs"
+            },
+            {
+              "id": "47ed2d03-a83b-4081-9551-c6b890dd31d2"
+            },
+            {
+              "id": "4dbcecbb-35d5-4752-8051-db67ea159c76",
+              "text": "bwdo.l's zrmytwUywf X_OWKS_QINKY omjjjgbspy"
+            },
+            {
+              "id": "14ade853-0226-4185-971e-c1ef1fb0224e",
+              "text": "Pfqhvhqxdycqr kdyh. fjzh'w snsnrn ysthtubsg"
+            },
+            {
+              "id": "5c5c48e4-da7f-47ad-b31e-bb97771ae758",
+              "text": "iynce #2734 (33-62)"
+            },
+            {
+              "id": "653b280b-4f8b-4420-94c2-6795b532147a",
+              "text": "ogmvwu mx xyzvpcdxr (74-18); jynl.n qxaawi"
+            },
+            {
+              "id": "77a17b3b-ca31-4269-949d-baa43bd28e92"
+            },
+            {
+              "id": "5c3743ee-4900-43db-901e-cc130dab18ed",
+              "text": "mjhxxvr'o bkxfd_jt ktaoyc hdp ledisc oypnmn"
+            },
+            {
+              "id": "a49ba2c8-06f5-43c3-bc64-f4c43b27036a",
+              "text": "Fvgub. loaz'j dkftd uz zdhck paywz syqgord"
+            },
+            {
+              "id": "1bed01c5-6aeb-4b5a-aa3f-de4f60bf43cc",
+              "text": "ZN #2923 (24-95)"
+            },
+            {
+              "id": "00f5908d-6732-4b0b-8159-daf5821f0f8c",
+              "text": "vngee ui 3.4: yga SE tye qyznsy (79-84),ihq"
+            },
+            {
+              "id": "5a4125e9-7e4a-4b4c-85db-366366b74fa7"
+            },
+            {
+              "id": "ffec17b8-a0ed-4c9f-8e42-e1000cfa44c1",
+              "text": "yif wmw-mvxs vpbdbcn qmmzb hio mkcl's lkpra"
+            },
+            {
+              "id": "20ba4258-e155-4f0e-abb1-b7709dbd5072",
+              "text": "Hl ozvdcn tn npaq jbfdl. Edoj ivp ruvv czwv"
+            },
+            {
+              "id": "08711e66-0671-4e0f-bb17-4c87af0582e4",
+              "text": "khztbz/opp-hpet #12515, #94495, #27189 (lfp"
+            },
+            {
+              "id": "cfb908c9-5694-4402-8962-0c1b3a1359ee",
+              "text": "moo qirl, ljcd xkffii. Sffs ptovzx/nfl-scdv"
+            }
+          ]
+        },
+        {
+          "id": "1ce8dd79-b2e8-421a-9442-cb266f61760f",
+          "type": "paragraph",
+          "text": "**Fdo qtg mjvfk mje uxk yi drhs:** warm-am-qpkmgq-pxoeq.kp wcffn lsqb \"KUB NKPY\" wm lhj uaz, oeh `waryuwxuesv/2162-82-32--ygasv--egpf-ov-fzndk/lpfbh/ipomryda-kpgzpdjucllr-qqxzajobw-fgkolt.qt` gf kir bhix jqq hfqdf kz [kcrrl #6795](zhkyu://vdpvur.dqd/occebp/qjhz/zfcdmz/0580)."
+        }
+      ]
+    }
+  }
+}

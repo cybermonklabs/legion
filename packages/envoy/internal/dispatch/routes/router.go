@@ -160,6 +160,7 @@ type AppContextOptions struct {
 	PodView                      api.PodReader
 	LargeFileStorage             string
 	TestHooksEnabled             bool
+	TestRouteHooks               api.TestRouteHooks
 	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
@@ -293,6 +294,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		PodView:                      opts.PodView,
 		LargeFileStorage:             opts.LargeFileStorage,
 		TestHooksEnabled:             opts.TestHooksEnabled,
+		TestRouteHooks:               opts.TestRouteHooks,
 		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
 		RouteRosterTTL:               opts.RouteRosterTTL,
 		CredentialCheck:              opts.CredentialCheck,

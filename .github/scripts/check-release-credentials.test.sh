@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `check-release-credentials.sh`: a job of the three release workflows, the Dispatch grant
-# backfill or the image candidate promoter that holds a
+# Tests for `check-release-credentials.sh`: a job of the three release workflows, the loadtest
+# image workflow the listener calls, the Dispatch grant backfill or the image candidate promoter
+# that holds a
 # credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
 # the deploy key only in the env of a step that runs a push command (push-tag, or push-pin) and
 # nothing but release-push.sh's tag and push commands and an echo of a warning;
@@ -34,7 +35,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its two modules linked in and the six green workflows
+# fixture <name>: a tree with the script and its two modules linked in and the green workflows
 # written. Echoes its root.
 fixture() {
   local root="$work/$1"
@@ -86,6 +87,7 @@ line_of() {
 SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
+LOADTEST=.github/workflows/loadtest-image.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
@@ -102,7 +104,8 @@ TREE=.github/workflows/release-tree-tested.yaml
 # below mutate; the real release.yaml publishes every package from one job. The listener: a docker
 # build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
 # on main (`packages: write`, download, login, skopeo) and release_publish with
-# `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
+# `docker buildx imagetools create`. The loadtest image workflow the listener calls: a docker
+# build job and a push job on main of the same shape. Infra: a build job (install-pulumi, `pulumi
 # package get-schema`, tripwire) and a publish job. The notes names job reads the term list from
 # the `release` Environment and scans the notes without running dependency code. The backfill: a
 # render job (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
@@ -420,6 +423,62 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" || echo "::warning::release-pin was not moved to $TAG; re-run this job to move it"
 YAML
+  cat > "$dir/loadtest-image.yaml" <<'YAML'
+name: Loadtest Image
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  ref:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      main: ${{ steps.ref.outputs.main }}
+    steps:
+      - id: ref
+        run: echo "main=true" >> "$GITHUB_OUTPUT"
+  loadtest_docker:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          context: .
+          target: loadtest
+          outputs: type=oci,dest=${{ runner.temp }}/loadtest.oci.tar
+      - name: Image smoke test
+        run: .github/scripts/check-loadtest-image.sh "$LOADTEST_SMOKE_IMAGE"
+      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: loadtest-image-oci
+          path: ${{ runner.temp }}/loadtest.oci.tar
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+  loadtest_push:
+    needs: [loadtest_docker, ref]
+    if: needs.ref.outputs.main == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    steps:
+      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: loadtest-image-oci
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the archive by its digest
+        run: skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/loadtest.oci.tar" "docker://ghcr.io/cybermonklabs/legion/loadtest@$DIGEST"
+YAML
   cat > "$dir/release-envoy-infra.yaml" <<'YAML'
 name: Release envoy-infra
 on:
@@ -588,7 +647,7 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 4 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 5 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
 root=$(fixture backfill-upload-go)
@@ -603,6 +662,19 @@ run_check "$root"
 check "a render job holding contents: write: exits 1" "$(is "$status" 1)"
 check "names the job and the scope at its permissions" \
   "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^    permissions:$'): job 'render' runs dependency code (step .*), but holds 'contents: write'")"
+
+echo "case: the loadtest image workflow the listener calls keeps its credential out of its build job"
+root=$(fixture loadtest-docker-write)
+mutate "$root/$LOADTEST" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: read\n      packages: write\n'
+run_check "$root"
+check "a docker job holding packages: write: exits 1" "$(is "$status" 1)"
+check "names the job and the scope at its permissions" \
+  "$(contains "$out" "^::error::$LOADTEST:$(line_of "$root/$LOADTEST" '^    permissions:$'): job 'loadtest_docker' runs dependency code (step .*), but holds 'packages: write'")"
+root=$(fixture loadtest-push-cache)
+mutate "$root/$LOADTEST" $'    cache-mode: none\n' ''
+run_check "$root"
+check "a push job that may restore a cache: exits 1" "$(is "$status" 1)"
+check "names the job" "$(contains "$out" "^::error::$LOADTEST:$(line_of "$root/$LOADTEST" '^  loadtest_push:$'): job 'loadtest_push' holds a credential, so it must set 'cache-mode: none'")"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)

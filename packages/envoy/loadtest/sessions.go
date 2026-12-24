@@ -67,10 +67,7 @@ func envelopeEvent(data []byte) (id int64, typ string, ok bool) {
 	if json.Unmarshal(data, &env) != nil {
 		return 0, "", false
 	}
-	var ev struct {
-		ID   int64  `json:"id"`
-		Type string `json:"type"`
-	}
+	var ev framedEvent
 	if json.Unmarshal([]byte(env.Payload), &ev) != nil {
 		return 0, "", false
 	}

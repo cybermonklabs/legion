@@ -1,0 +1,5 @@
+queryid,calls,total_exec_time,rows,shared_blks_read,shared_blks_hit,query
+1001,500000,900000,500000,100,900000,select * from issues where key = $1
+1002,250000,400000,250000,80,400000,select * from events where issue_key = $1 order by seq
+1003,10,50,10,2,40,"insert into comments (id, issue_key, body) values ($1, $2, $3)"
+1004,2000,1000,2000,5,3000,update issues set status = $1 where key = $2

@@ -108,7 +108,7 @@ func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.
 func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
 	runLeasedFill(ctx, c, leases, searchItemsFillLease, fillLoop{
 		fill:           database.FillSearchItems,
-		done:           database.SearchItemsFillDone,
+		done:           func(ctx context.Context) (bool, error) { return store.SearchItemsFillDone(ctx, database.Pool) },
 		retry:          searchItemsFillRetry,
 		gone:           store.ErrSearchItemsFillGone,
 		table:          "search_items_fill",

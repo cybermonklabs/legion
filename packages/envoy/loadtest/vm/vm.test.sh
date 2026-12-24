@@ -255,7 +255,6 @@ url=${!#}
 printf 'curl\t%s\n' "$url" >>"$FAKE_DIR/actions.log"
 printf '%s\n' "$*" >>"$FAKE_DIR/curl.argv"
 case $url in
-  *metadata*) printf '{"access_token": "fake-token", "expires_in": 3600}\n' ;;
   *generateAccessToken)
     [ ! -f "$FAKE_DIR/mint-refuses" ] ||
       { printf 'curl: (22) The requested URL returned error: 403\n' >&2; exit 22; }
@@ -350,6 +349,14 @@ port=${!#}
 host=${@: -2:1}
 printf 'nc\t%s\t%s:%s\n' "${FAKE_SSH_TARGET:-local}" "$host" "$port" >>"$FAKE_DIR/actions.log"
 exit 1
+EOF
+
+printf '#!%s\n' "$BASH" >"$bin/gcloud"
+cat >>"$bin/gcloud" <<'EOF'
+# The fake gcloud: the driver's own access token, the one thing vm.sh asks of gcloud.
+set -u
+[ "$*" = "auth print-access-token" ] || { echo "fake gcloud: no answer for gcloud $*" >&2; exit 2; }
+printf 'fake-token\n'
 EOF
 
 cat >"$bin/loadgen" <<EOF
@@ -667,7 +674,6 @@ jq -n --arg remote "$remote" --arg loadgen "$bin/loadgen" --arg tunnel "$bin/ppr
   --arg dispatch "$dispatch_image" --arg listener "$listener_image" \
   --arg proxy "$proxy_image" --arg nats "$nats_image" '{
   project: "example-project", zone: "us-west1-a",
-  token_url: "http://metadata.example/token",
   sqladmin: "https://sqladmin.googleapis.com",
   compute: "https://compute.googleapis.com",
   iamcredentials: "https://iamcredentials.googleapis.com",
@@ -930,7 +936,7 @@ done < <(grep -oE '[0-9]+(\.[0-9]+){3}' "$example")
 
 while read -r host; do
   case $host in
-    10.* | 127.* | metadata.google.internal | sqladmin.googleapis.com | compute.googleapis.com | iamcredentials.googleapis.com | oslogin.googleapis.com) ;;
+    10.* | 127.* | sqladmin.googleapis.com | compute.googleapis.com | iamcredentials.googleapis.com | oslogin.googleapis.com) ;;
     *) fail "deployment.example.json reaches the host $host, which is no placeholder and no public Google endpoint" ;;
   esac
 done < <(grep -oE '"[a-z]+://[^/"]+' "$example" | sed -E 's|^.*://||; s|^.*@||; s|:[0-9]+$||')

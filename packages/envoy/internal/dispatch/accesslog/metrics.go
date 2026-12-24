@@ -13,7 +13,8 @@ import (
 )
 
 // RequestDurationMetric is the histogram of the server's time for each answered request, by
-// method, route and status class.
+// method, route and status class: the series Dispatch's load test judges its routes by, and that
+// production's reads of the server's latency read.
 const RequestDurationMetric = "envoy_dispatch_http_request_duration_seconds"
 
 // OtherMethod is the method label of a request whose method no mount of the router takes, so a
@@ -24,16 +25,20 @@ const OtherMethod = "other"
 // time runs from the moment the line's handler took the request (serveLogged) to the end of the
 // reply's last write - the last Write, ReadFrom or Flush, or the WriteHeader of a reply with no
 // body - observed once the handler returns, so work a handler does after its answer is written
-// is not counted. A response that streams is observed at its first byte instead (the 101 of an
-// upgrade, or the first Write, ReadFrom or Flush), at the moment it is sent, and not again: a
-// hijack, a text/event-stream, or an attachment (Content-Disposition: attachment), which every
-// file version and download sets whatever type its bytes are stored as. The response decides,
-// not its route: one pattern answers a document version's JSON and a file version's bytes.
+// is not counted. A response that streams is timed to its first byte instead (the 101 of an
+// upgrade, or the first Write, ReadFrom or Flush): a hijack, a text/event-stream, or an attachment
+// (Content-Disposition: attachment), which every file version and download sets whatever type its
+// bytes are stored as. A hijack and an event stream, which hold their connection for as long as
+// their reader stays, are observed at that byte, as it is sent, and not again; an attachment is
+// observed once its handler returns, so one whose handler aborts after its first byte (a store
+// that fails mid-stream) is observed as a 5xx. The response decides, not its route: one pattern
+// answers a document version's JSON and a file version's bytes.
 //
 // Labels stay bounded: route is the mounted pattern the line names ("unmatched" and "refused"
 // included), method is one the router mounts or OtherMethod, and code is the class of the line's
 // status, 1xx to 5xx (a client's close, the line's 499, is 4xx; a panic is 5xx, unless the
-// response streams and was observed at its first byte, which keeps the class it had then).
+// response is a hijack or an event stream observed at its first byte, which keeps the class it had
+// then).
 //
 // A request whose series exists takes no lock and allocates nothing: it reads the series from a
 // snapshot of every series made so far. The first request of a method, route and status class
@@ -149,6 +154,10 @@ func streams(status int, header http.Header) bool {
 	}
 	return headerValueIs(header, "Content-Type", "text/event-stream") ||
 		headerValueIs(header, "Content-Disposition", "attachment")
+}
+
+func lastsLong(status int, header http.Header) bool {
+	return status == http.StatusSwitchingProtocols || headerValueIs(header, "Content-Type", "text/event-stream")
 }
 
 // headerValueIs reports whether header's value of name, up to its first ';' and trimmed, is want,

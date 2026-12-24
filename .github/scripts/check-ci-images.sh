@@ -580,10 +580,10 @@ FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 # only by the cluster an operator runs the gate against.
 # `a CI job runs it, and it fetches nothing`: a script a CI job runs whose mirror.gcr.io text no
 # job ever hands to a registry — the load test's cluster copy (packages/envoy/loadtest/cluster/),
-# whose cluster.test.sh a test-x86_64 leg runs (//packages/envoy/loadtest:cluster_test) with a
-# fake `kubectl` on PATH, sources cluster.sh, templates nats.yaml and runs render-nats.sh
-# --pin-from, which takes each digest from the committed nats.yaml; the images are pulled only by
-# a cluster an operator points cluster.sh at.
+# whose cluster.test.sh test-x86_64 legs run (//packages/envoy/loadtest:cluster_copy_test and
+# :cluster_run_test) with a fake `kubectl` on PATH, sources cluster.sh, templates nats.yaml and
+# runs render-nats.sh --pin-from, which takes each digest from the committed nats.yaml; the images
+# are pulled only by a cluster an operator points cluster.sh at.
 EXCEPTIONS = {
     "docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md": NO_CI_JOB,
     "docs/plans/2026-10-14-dispatch-gcp-plan.md": NO_CI_JOB,

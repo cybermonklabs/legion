@@ -60,9 +60,9 @@ The completion barrier requires all of these facts:
 - `refs.DocumentsOwedWindows` and `refs.ItemsOwedWindows` find no owner owed embedding windows.
   The item reads cover comments, messages and asks with the window consumer's own predicates.
 
-- `PriorityMembersFillDone`, `PriorityMembersFieldsFillDone`, `PriorityMembersOrderFillDone` and `IssueResolvedFillDone` return true.
+- `store.PriorityMembersFill.Done`, `store.PriorityMembersFieldsFill.Done`, `store.PriorityMembersOrderFill.Done` and `store.IssueResolvedFill.Done` return true.
 
-- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
+- The boot-work entry `meaning_vectors` (`bootwork.Works`, read through `store.MeaningVectorWorkSettled`) owes nothing, recorded as `meaning_vectors`: every project has its `meaning_vectors` partition, and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
   The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
   A graph built while a control runs would add an HNSW heap to the set the control compares.
 

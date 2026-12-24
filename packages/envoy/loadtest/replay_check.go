@@ -53,13 +53,21 @@ func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error)
 }
 
 func runReplayCheckSeed(args []string) error {
-	fs := flag.NewFlagSet("replay-check-seed", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-check-seed", "-db <name> -bundle <dir> [flags]", `Compares a replay seed's documents with the bundle. Prints the check and exits 1 on failure.
+With -out, writes the results as JSON (seed-check.json in stack.sh replay-seed).
+The stack defaults to $LOADTEST_ROOT/stack.json.
+
+differences counts missing documents, different versions, and different counts
+of open anchored items. It also counts text differences (except server-owned
+ask-block attributes) and differences in the stored answers of answered or
+resolved typed asks. passed is true only when differences,
+version_size_mismatches and anchors_outside_logged_block are all zero.`)
 	var df dbFlags
 	df.register(fs)
 	bundleDir := fs.String("bundle", "", "replay bundle directory")
 	keysFile := fs.String("keys-file", "", "the keys file the seed was given")
 	out := fs.String("out", "", "write the results as JSON to this file")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -483,10 +491,10 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, form versions.Form, b *repla
 }
 
 func runReplayChecksum(args []string) error {
-	fs := flag.NewFlagSet("replay-checksum", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-checksum", "-db <name> [flags]", "Prints JSON row counts and MD5 checksums of stored version Markdown and comment bodies.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
 	var df dbFlags
 	df.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

@@ -139,9 +139,11 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the production workflow, its intake and two publishers, dispatch-grant-backfill.yaml
-# and image-candidate.yaml. Rules 1–3 and 6 read jobs with steps. Rule 4 separately checks the
-# intake job and calling edges. Rule 5 reads job conditions, with and without steps.
+# Scope: the production workflow, its intake and two publishers, loadtest-image.yaml, which the
+# listener publisher calls for the loadtest image, dispatch-grant-backfill.yaml and
+# image-candidate.yaml. Rules 1–3 and 6 read jobs with steps: a called workflow's jobs are read
+# where WORKFLOWS lists its file. Rule 4 separately checks the intake job and calling edges. Rule 5
+# reads job conditions, with and without steps.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it as //.github/scripts:check_release_credentials, and its tests as
@@ -187,6 +189,7 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
+LOADTEST = Path(".github/workflows/loadtest-image.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 TREE = Path(".github/workflows/release-tree-tested.yaml")
@@ -224,7 +227,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE, TREE]
+WORKFLOWS = [RELEASE, LISTENER, LOADTEST, INFRA, BACKFILL, CANDIDATE, TREE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,

@@ -1,12 +1,21 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
+	"log"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func seedFinishResolve(t *testing.T, args ...string) (seedFinishFlags, error) {
@@ -79,4 +88,74 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "-token-file is required with -url") {
 		t.Errorf("-url with no bearer file: refusal %v, want one naming -token-file", err)
 	}
+}
+
+type fakeSeedDB struct {
+	counts     map[string][]int64
+	keyed      bool
+	termTotals bool
+	ran        []string
+}
+
+type fakeRow struct{ v any }
+
+func (r fakeRow) Scan(dest ...any) error {
+	switch d := dest[0].(type) {
+	case *int64:
+		*d = r.v.(int64)
+	case *bool:
+		*d = r.v.(bool)
+	default:
+		return fmt.Errorf("fakeRow: cannot scan into %T", d)
+	}
+	return nil
+}
+
+func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	db.ran = append(db.ran, sql)
+	switch sql {
+	case sqlRequestKeysTable:
+		return fakeRow{db.keyed}
+	case sqlSearchTermTotalsTable:
+		return fakeRow{db.termTotals}
+	}
+	if strings.HasPrefix(sql, "select to_regclass(") {
+		return fakeRow{false}
+	}
+	seq := db.counts[sql]
+	if len(seq) > 1 {
+		db.counts[sql] = seq[1:]
+	}
+	return fakeRow{seq[0]}
+}
+
+func (db *fakeSeedDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	db.ran = append(db.ran, sql)
+	return pgconn.CommandTag{}, nil
+}
+
+func (db *fakeSeedDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	db.ran = append(db.ran, sql)
+	return nil, fmt.Errorf("fakeSeedDB answers no Query: %s", sql)
+}
+
+func fakeFinisher(timeout time.Duration, logged *logtest.Buffer) (*seedFinisher, *time.Time) {
+	clock := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	f := &seedFinisher{
+		timeout: timeout, poll: seedFinishPoll,
+		now:   func() time.Time { return clock },
+		sleep: func(_ context.Context, d time.Duration) bool { clock = clock.Add(d); return true },
+		lg:    log.New(logged, "", 0),
+	}
+	return f, &clock
+}
+
+func count(ran []string, sql string) int {
+	n := 0
+	for _, s := range ran {
+		if s == sql {
+			n++
+		}
+	}
+	return n
 }

@@ -379,7 +379,7 @@ func TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := docs.RetireDocument(ctx, tx, notes.Artifact.ID, model.Actor{Kind: "user", ID: "alice"}, "The test retires the notes."); err != nil {
+	if _, err := docs.RetireDocument(ctx, tx, testRetirements, notes.Artifact.ID, model.Actor{Kind: "user", ID: "alice"}, "The test retires the notes."); err != nil {
 		t.Fatalf("retire %s: %v", document, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

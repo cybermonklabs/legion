@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "signin",
+    srcs = ["signin.go"],
+    importpath = "github.com/sjawhar/envoy/loadtest/signin",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/dispatch/identity",
+        "@org_golang_x_sync//singleflight",
+    ],
+)

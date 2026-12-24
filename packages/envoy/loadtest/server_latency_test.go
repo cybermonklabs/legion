@@ -386,7 +386,7 @@ func runLatencyFixture(t *testing.T, log string, routes []string, schedule *late
 		args = append(args, "--scheduled", write("summary.json", body))
 	}
 	var output bytes.Buffer
-	err := serverLatency(args, &output, io.Discard)
+	err := serverLatency(args, &output)
 	return output.String(), err
 }
 

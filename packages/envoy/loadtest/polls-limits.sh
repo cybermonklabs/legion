@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
-# polls-limits.sh: the polls' limits at two commits on one seed (README.md "The polls run").
+# polls-limits.sh: the limits of Dispatch's two polls, GET /api/v1/references/questions (the
+# question map) and GET /api/v1/agents/{session_id}/answers, at a base and a head commit on one
+# seed, at ten times production's mean rates (routes-polls.txt: 641.7 and 374.1 requests a second).
 #
 #   polls-limits.sh <base> <head> <out> [--step all|base|head|control] [--control-src <dir>]
+#   polls-limits.sh -h | --help
+#
+# From a checkout of the head, the seed at the base and then each commit's polls and writes steps:
+#   packages/envoy/loadtest/polls-limits.sh <base> <head> <out>
+# The negative control on that kept seed, Dispatch built from a copy of the head with its change
+# uncommitted:
+#   packages/envoy/loadtest/polls-limits.sh <base> <head> <out> --step control --control-src <copy>
 #
 # Run it from a checkout of <head>, so that loadgen, stack.sh and routes-polls.txt are the head's;
 # it refuses a checkout whose HEAD is another commit. It holds LOADTEST_ROOT for its whole run
@@ -53,6 +62,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+for arg in "$@"; do
+  case $arg in -h | --help) help_text ;; esac
+done
 resolve_paths
 unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
 

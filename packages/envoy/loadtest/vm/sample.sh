@@ -15,6 +15,29 @@ die() {
 while [ $# -gt 0 ]; do
   flag=$1
   case $flag in
+    -h | --help)
+      cat <<'EOF'
+packages/envoy/loadtest/vm/sample.sh
+
+The sampler that runs on a load-test VM: every -i seconds it prints one reading per watched
+container, from that container's cgroup v2 files, and one reading for the machine itself, from
+/proc. A reading is "key value" lines ended by a line "end". `loadgen vm-sample` (vmsample.go)
+holds one long-lived ssh per VM that runs this script and turns every reading into a line of
+the cgroup.jsonl that `loadgen cgroup-merge` already merges. cluster.sh's SAMPLE_SCRIPT
+(cluster/cluster.sh) is the model: the deployment runs its containers on plain
+virtual machines, so only the transport changes, from kubectl exec to ssh.
+
+  sample.sh -h | --help
+  sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [--] ROLE[=CGROUP DIR] ...
+
+-i is the interval (default 5 s); -n is the number of sampling rounds (default 0, no limit).
+The collector keeps ssh open for the whole run and ends it itself. -m names the role for
+the machine reading (default vm). A role with no "=" reads /sys/fs/cgroup/<role>. -- ends the
+options. An unreadable file yields an "error" line in that reading rather than dropping the
+reading.
+EOF
+      exit 0
+      ;;
     -i | -n | -m)
       [ $# -ge 2 ] || die "$flag needs a value"
       case $flag in

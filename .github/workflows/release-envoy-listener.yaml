@@ -629,6 +629,18 @@ jobs:
           subject-name: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
           subject-digest: ${{ needs.intake_receiver_index.outputs.digest }}
 
+  # The loadtest image, built, pushed and attested in loadtest-image.yaml; release_publish does not
+  # need this call, so a loadtest failure stops no Envoy release.
+  loadtest:
+    needs: ref
+    uses: ./.github/workflows/loadtest-image.yaml
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+      attestations: write
+
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.
   release_build:

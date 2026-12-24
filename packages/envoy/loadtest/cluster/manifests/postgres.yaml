@@ -47,6 +47,8 @@ spec:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
         dispatch-loadtest/tier: __PG_TIER__
     spec:
+      nodeSelector:
+        cloud.google.com/compute-class: __PG_COMPUTE_CLASS__
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
@@ -74,6 +76,14 @@ spec:
             - jit=off
             - -c
             - pg_textsearch.compress_segments=off
+            # pg_stat_statements, which loadgen's pg-statements reads: Cloud SQL preloads it, so
+            # the in-cluster Postgres must too (it is no default library). The copy runs
+            # `create extension pg_stat_statements` before seed renames the database to the
+            # template, so every reset from the template already holds the extension. The
+            # setting replaces the image's own list, so it names pg_textsearch, which the image
+            # preloads, beside it.
+            - -c
+            - shared_preload_libraries=pg_stat_statements,pg_textsearch
           env:
             - name: POSTGRES_USER
               value: dispatch

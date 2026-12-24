@@ -44,7 +44,7 @@ func dropSearchIndexes(t *testing.T, store *Store) *Store {
 
 func requireSearchIndexesReady(t *testing.T, store *Store, want bool, when string) {
 	t.Helper()
-	ready, err := store.SearchIndexesReady(context.Background())
+	ready, err := SearchIndexesReady(context.Background(), store.Pool)
 	if err != nil {
 		t.Fatalf("%s: read whether the search indexes are built: %v", when, err)
 	}
@@ -112,7 +112,7 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 	ctx := context.Background()
 	requireMissing := func(want []string, when string) {
 		t.Helper()
-		missing, err := store.MissingSearchIndexes(ctx)
+		missing, err := MissingSearchIndexes(ctx, store.Pool)
 		if err != nil {
 			t.Fatalf("%s: read which search indexes are missing: %v", when, err)
 		}

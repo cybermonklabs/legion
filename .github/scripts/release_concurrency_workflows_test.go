@@ -17,6 +17,7 @@ const (
 	repository    = "cybermonklabs/legion"
 	packagesFile  = "release.yaml"
 	listenerFile  = "release-envoy-listener.yaml"
+	loadtestFile  = "loadtest-image.yaml"
 	infraFile     = "release-envoy-infra.yaml"
 	providerFile  = "aws-provider.yaml"
 	treeGateFile  = "release-tree-tested.yaml"
@@ -146,7 +147,7 @@ func loadWorkflows(t *testing.T) workflows {
 	root, err := filepath.Abs(root)
 	must(t, err)
 	w := workflows{root: root, docs: make(map[string]workflow)}
-	for _, file := range []string{packagesFile, listenerFile, infraFile, providerFile, treeGateFile, candidateFile, workerFile, ciFile} {
+	for _, file := range []string{packagesFile, listenerFile, loadtestFile, infraFile, providerFile, treeGateFile, candidateFile, workerFile, ciFile} {
 		data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", file))
 		must(t, err)
 		if file == ciFile {

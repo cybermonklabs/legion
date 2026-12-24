@@ -254,7 +254,7 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	w := newSearchIndexWorld(t, "WIDEMISS")
 	dropSearchIndex(t, w.database, searchBM25KindIndex("comment"))
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, w.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

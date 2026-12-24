@@ -341,7 +341,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, err
 	}
 	if r.convert && r.decisions != nil && r.sectionsLeft == 0 && !r.decisionsHoldAsks {
-		retirement, err := retireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
+		retirement, err := retireDocument(ctx, tx, r.service.events, r.decisions.id, DecisionStepActor,
 			"The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.", prior)
 		if err != nil {
 			return result, err

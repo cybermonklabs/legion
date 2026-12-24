@@ -697,7 +697,7 @@ tools:
     second_member: ""
 
   # helm, which .github/actions/install-helm installs on the test-x86_64 legs of ci.yaml, where
-  # //packages/envoy/loadtest:cluster_test's units part renders the load test's NATS manifests with
+  # //packages/envoy/loadtest:cluster_run_test's render part renders the load test's NATS manifests with
   # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
   # it answers the version the script's `HELM=` line names, and fetches this row with
   # .github/scripts/fetch-ci-tool.sh otherwise, so this row's version is that line's. Under Bazel

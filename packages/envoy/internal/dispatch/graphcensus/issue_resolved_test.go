@@ -296,7 +296,7 @@ func TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue(t *testin
 	fillWhileWritesContinue(t, database, fillRace{
 		name:        "IssueResolvedFill",
 		fill:        (*store.Store).FillIssueResolved,
-		done:        (*store.Store).IssueResolvedFillDone,
+		done:        store.IssueResolvedFill.Done,
 		waitingLine: issueResolvedFillWaitingLine,
 	}, func(ctx context.Context, tx pgx.Tx, i int) error {
 		moved := fmt.Sprintf("RFIL-%04d", 700+i)

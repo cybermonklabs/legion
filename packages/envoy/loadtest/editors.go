@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +38,14 @@ const (
 )
 
 const editorReconnectDelay = time.Second
+
+func hocuspocusFrame(document string, tag uint64, payload []byte) []byte {
+	return encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString(document)
+		e.WriteVarUint(tag)
+		e.WriteRaw(payload)
+	})
+}
 
 type editorConfig struct {
 	editors int
@@ -150,8 +157,12 @@ type connectError struct {
 func (e *connectError) Error() string { return e.reason + ": " + e.err.Error() }
 
 func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st *editorStats) (*editorConn, error) {
+	header, err := personHeader(ctx, url, login)
+	if err != nil {
+		return nil, &connectError{reason: "sign-in", err: err}
+	}
 	dialer := gws.Dialer{HandshakeTimeout: 10 * time.Second}
-	ws, resp, err := dialer.DialContext(ctx, url, http.Header{"X-Dispatch-User": []string{login}})
+	ws, resp, err := dialer.DialContext(ctx, url, header)
 	if err != nil {
 		reason := "dial"
 		if resp != nil {
@@ -178,11 +189,7 @@ func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st 
 }
 
 func (c *editorConn) write(tag uint64, payload []byte, ack *ackWait) error {
-	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
-		e.WriteVarString(c.doc.artifactID)
-		e.WriteVarUint(tag)
-		e.WriteRaw(payload)
-	})
+	frame := hocuspocusFrame(c.doc.artifactID, tag, payload)
 	c.writes.Lock()
 	defer c.writes.Unlock()
 	if ack != nil {
@@ -539,17 +546,18 @@ func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 		w.schedules.Add(1)
 		w.all.Go(func() {
 			defer w.schedules.Done()
-			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, 1<<32+uint64(i)))
+			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, instanceStream(editorPositionStreams, i)))
 			updates := 0
-			typing := []rateSegment{{from: st.start, rate: w.cfg.rate}}
-			openLoop(ctx, st.cfg.rngSeed, 3+uint64(i), typing, st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) {
-				word := words[r.IntN(len(words))]
+			st.planEditor(i, func(next time.Time, in bool, word string) bool {
+				if !sleepUntil(ctx, next) {
+					return false
+				}
 				c := current.Load()
 				if c == nil || !c.synced.Load() {
 					if in {
 						w.stats.add(func(s *editorStats) { s.notSent["disconnected"]++ })
 					}
-					return
+					return true
 				}
 				updates++
 				text, marker, number := " "+word, "", int64(0)
@@ -566,9 +574,17 @@ func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 				if in {
 					w.stats.recordSend(err, marker != "")
 				}
+				return true
 			})
 		})
 	}
+}
+
+func (st *step) planEditor(i int, fn func(at time.Time, in bool, word string) bool) {
+	typing := []rateSegment{{from: st.start, rate: st.cfg.editors.rate}}
+	openLoopPlan(st.cfg.rngSeed, instanceStream(editorUpdateStreams, i), typing, st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) bool {
+		return fn(at, in, words[r.IntN(len(words))])
+	})
 }
 
 type editorsSummary struct {

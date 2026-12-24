@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
@@ -166,13 +167,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		t.Fatalf("warm against the real health handler: %v", err)
 	}
 
-	readyProbes := []string{
-		"embeddings_project_key", "search_items", "search_indexes", "priority_members",
-		"priority_members_fields", "priority_members_order", "issue_resolved",
-		"boot_cursors_empty", "refs_and_search_queues_empty", "coverage_filled", "current_display_tree_done",
-		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
-		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
-		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
+	var readyProbes []string
+	for _, work := range bootwork.Works {
+		readyProbes = append(readyProbes, work.Name)
 	}
 	clearMark := fmt.Sprintf(`update document_block_versions
 		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
@@ -187,21 +184,21 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		{
 			name:  "document_missing_index",
 			id:    document,
-			probe: "block_index_documents_empty",
+			probe: "block_index_documents",
 			owe:   `update document_block_versions set version = null where artifact_id = $1::uuid`,
 			clear: `update document_block_versions set version = store_version where artifact_id = $1::uuid`,
 		},
 		{
 			name:  "document_current_rule_mark",
 			id:    document,
-			probe: "block_index_documents_empty",
+			probe: "block_index_documents",
 			owe:   `update document_block_versions set store_owed_at = now() where artifact_id = $1::uuid`,
 			clear: clearMark,
 		},
 		{
 			name:  "document_higher_rule_with_older_store_stand",
 			id:    document,
-			probe: "block_index_documents_empty",
+			probe: "block_index_documents",
 			owe: fmt.Sprintf(`update document_block_versions set store_owed_at = now(), store_owed_rule = %d,
 				store_version = version - 1 where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule+1),
 			clear: clearMark,
@@ -209,7 +206,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		{
 			name:      "document_higher_rule_with_current_store_stand",
 			id:        document,
-			probe:     "block_index_documents_empty",
+			probe:     "block_index_documents",
 			owe:       fmt.Sprintf(`update document_block_versions set store_owed_at = now(), store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule+1),
 			clear:     clearMark,
 			wantReady: true,
@@ -217,7 +214,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		{
 			name:  "retired_document_missing_index",
 			id:    document,
-			probe: "block_index_documents_empty",
+			probe: "block_index_documents",
 			owe: `with retired as (insert into artifact_retirements (artifact_id) values ($1::uuid))
 				update document_block_versions set version = null where artifact_id = $1::uuid`,
 			clear: `with restored as (delete from artifact_retirements where artifact_id = $1::uuid)
@@ -227,70 +224,70 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		{
 			name:  "block_grammar",
 			id:    items[refs.ItemComment],
-			probe: "block_grammar_owed_empty",
+			probe: "block_grammar_owed",
 			owe:   `insert into block_grammar_owed (kind, id) values ('comment', $1::uuid)`,
 			clear: `delete from block_grammar_owed where kind = 'comment' and id = $1::uuid`,
 		},
 		{
 			name:  "whole_grammar",
 			id:    items[refs.ItemComment],
-			probe: "refs_grammar_owed_empty",
+			probe: "refs_grammar_owed",
 			owe:   `insert into refs_grammar_owed (kind, id) values ('comment', $1::uuid)`,
 			clear: `delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid`,
 		},
 		{
 			name:  "comment_block_index",
 			id:    items[refs.ItemComment],
-			probe: "item_block_index_owed_empty",
+			probe: "comment_block_index",
 			owe:   `update comment_block_state set owed_at = now() where comment_id = $1::uuid`,
 			clear: `update comment_block_state set owed_at = null where comment_id = $1::uuid`,
 		},
 		{
 			name:  "message_block_index",
 			id:    items[refs.ItemMessage],
-			probe: "item_block_index_owed_empty",
+			probe: "message_block_index",
 			owe:   `update message_block_state set owed_at = now() where message_id = $1::uuid`,
 			clear: `update message_block_state set owed_at = null where message_id = $1::uuid`,
 		},
 		{
 			name:  "ask_block_index",
 			id:    items[refs.ItemAsk],
-			probe: "item_block_index_owed_empty",
+			probe: "ask_block_index",
 			owe:   `update ask_block_state set owed_at = now() where ask_id = $1::uuid`,
 			clear: `update ask_block_state set owed_at = null where ask_id = $1::uuid`,
 		},
 		{
 			name:  "document_settlement",
 			id:    document,
-			probe: "doc_settlements_pending_empty",
+			probe: "doc_settlements_pending",
 			owe:   `insert into doc_settlements_pending (artifact_id) values ($1::uuid)`,
 			clear: `delete from doc_settlements_pending where artifact_id = $1::uuid`,
 		},
 		{
 			name:  "document_windows",
 			id:    document,
-			probe: "document_windows_empty",
+			probe: "document_windows",
 			owe:   `update document_block_versions set windows_owed_at = now() where artifact_id = $1::uuid`,
 			clear: `update document_block_versions set windows_owed_at = null where artifact_id = $1::uuid`,
 		},
 		{
 			name:  "comment_windows",
 			id:    items[refs.ItemComment],
-			probe: "comment_windows_empty",
+			probe: "comment_windows",
 			owe:   `update comment_block_state set windows_owed_at = now() where comment_id = $1::uuid`,
 			clear: `update comment_block_state set windows_owed_at = null where comment_id = $1::uuid`,
 		},
 		{
 			name:  "message_windows",
 			id:    items[refs.ItemMessage],
-			probe: "message_windows_empty",
+			probe: "message_windows",
 			owe:   `update message_block_state set windows_owed_at = now() where message_id = $1::uuid`,
 			clear: `update message_block_state set windows_owed_at = null where message_id = $1::uuid`,
 		},
 		{
 			name:  "ask_windows",
 			id:    items[refs.ItemAsk],
-			probe: "ask_windows_empty",
+			probe: "ask_windows",
 			owe:   `update ask_block_state set windows_owed_at = now() where ask_id = $1::uuid`,
 			clear: `update ask_block_state set windows_owed_at = null where ask_id = $1::uuid`,
 		},
@@ -409,7 +406,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			t.Fatalf("Warm returned %v with %s's graph missing; want cancellation after observing not-ready", err, partition)
 		}
 		for _, key := range readyProbes {
-			want := key != "meaning_vector_graphs"
+			want := key != "meaning_vectors"
 			if sample[key] != want {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 			}
@@ -784,7 +781,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			sample := value.(map[string]any)
 			t.Logf("%s: %+v", label, sample)
 			for _, key := range readyProbes {
-				want := key != "block_grammar_owed_empty" || samples == 4
+				want := key != "block_grammar_owed" || samples == 4
 				if sample[key] != want {
 					t.Errorf("completion probe %s = %#v, want %t on sample %d", key, sample[key], want, samples)
 				}

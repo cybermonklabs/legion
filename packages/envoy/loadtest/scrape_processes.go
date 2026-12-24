@@ -1,0 +1,273 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"slices"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type podEntry struct {
+	Pod       string    `json:"pod,omitempty"`
+	Address   string    `json:"address"`
+	StartTime time.Time `json:"start_time,omitempty"`
+	Ended     bool      `json:"ended,omitempty"`
+	FinalLog  string    `json:"final_log,omitempty"`
+	Unstamped int64     `json:"unstamped,omitempty"`
+}
+
+func runScrapeProcesses(args []string) error {
+	fs := newCommandFlagSet("scrape-processes", "", "")
+	targets := fs.String("targets", "", "the headless Service host:port of the Dispatch pods, dispatch-pods.<ns>.svc:<metrics port> (required)")
+	interval := fs.Duration("interval", judgeScrapeInterval, "how often each address is scraped")
+	pods := fs.String("pods", "", "cluster.sh's JSON record of each Dispatch pod it saw (an array of {pod, address, start_time, ended, final_log, unstamped}, the address the pod's when its log was first followed)")
+	meta := fs.String("meta", "", "the run's meta.json, whose window_start loadgen run writes before its window opens: the newest scrape of each address at or before it is kept whole, the count the judge's window starts from (required)")
+	out := fs.String("out", "", "where envoy-processes.jsonl is written (required)")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen scrape-processes -targets <host:port> -interval <d> -meta <step>/meta.json -pods <file> -out <step>/envoy-processes.jsonl")
+		_, _ = fmt.Fprintln(fs.Output(), "Resolves the headless Service of the Dispatch pods each interval and scrapes every address's")
+		_, _ = fmt.Fprintln(fs.Output(), "/metrics; on SIGTERM reads -pods and writes one process record per address, with its pod, and one for")
+		_, _ = fmt.Fprintln(fs.Output(), "each pod of -pods never scraped, the sampler input loadgen judge-input assembles.")
+		fs.PrintDefaults()
+	}
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	switch {
+	case fs.NArg() > 0:
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	case *targets == "":
+		return errors.New("-targets is required: the headless Service host:port of the Dispatch pods")
+	case *out == "":
+		return errors.New("-out is required: where envoy-processes.jsonl is written")
+	case *meta == "":
+		return errors.New("-meta is required: the run's meta.json, whose window_start decides which scrape the window counts from")
+	case *interval <= 0:
+		return fmt.Errorf("-interval must be above 0, not %s", *interval)
+	}
+	host, port, err := net.SplitHostPort(*targets)
+	if err != nil {
+		return fmt.Errorf("-targets must be host:port: %w", err)
+	}
+	resolve := func() ([]string, error) {
+		ips, err := net.DefaultResolver.LookupHost(context.Background(), host)
+		if err != nil {
+			return nil, err
+		}
+		addrs := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			addrs = append(addrs, net.JoinHostPort(ip, port))
+		}
+		slices.Sort(addrs)
+		return addrs, nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	scraper := newProcessScraper(resolve, time.Now, metaWindowStart(*meta))
+	runProcessScraper(ctx, scraper, *interval)
+	podRecords, err := readPodsFile(*pods)
+	if err != nil {
+		return err
+	}
+	return scraper.writeRecords(*out, podRecords)
+}
+
+type processScraper struct {
+	resolve     func() ([]string, error)
+	now         func() time.Time
+	windowStart func() (time.Time, bool)
+	logger      *log.Logger
+	seen        map[string]bool
+	order       []string
+	scrapes     map[string][]processScrape
+	track       map[string]*addrTrack
+}
+
+type addrTrack struct {
+	hasGood     bool
+	lastCounter float64
+	lastGoodIdx int
+	baseline    int
+	boundary    map[int]bool
+}
+
+func newProcessScraper(resolve func() ([]string, error), now func() time.Time, windowStart func() (time.Time, bool)) *processScraper {
+	return &processScraper{
+		resolve:     resolve,
+		now:         now,
+		windowStart: windowStart,
+		logger:      newLogger("scrape-processes"),
+		seen:        map[string]bool{},
+		scrapes:     map[string][]processScrape{},
+		track:       map[string]*addrTrack{},
+	}
+}
+
+func metaWindowStart(path string) func() (time.Time, bool) {
+	var known time.Time
+	return func() (time.Time, bool) {
+		if !known.IsZero() {
+			return known, true
+		}
+		meta, found, err := readStepFile[metaFile](path, "meta", "a run meta", true)
+		if err != nil || !found || meta.WindowStart.IsZero() {
+			return time.Time{}, false
+		}
+		known = meta.WindowStart
+		return known, true
+	}
+}
+
+func (s *processScraper) round() {
+	addrs, err := s.resolve()
+	if err != nil {
+		s.logger.Printf("could not resolve the Dispatch pods: %v", err)
+		return
+	}
+	for _, addr := range addrs {
+		if !s.seen[addr] {
+			s.seen[addr] = true
+			s.order = append(s.order, addr)
+		}
+	}
+	results := make([]processScrape, len(addrs))
+	var wg sync.WaitGroup
+	for i, addr := range addrs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			scrape := processScrape{At: s.now().UTC()}
+			if series, err := scrapeEnvoyMetrics("http://" + addr); err == nil {
+				scrape.Series = series
+			} else {
+				s.logger.Printf("scrape of %s failed: %v", addr, err)
+			}
+			results[i] = scrape
+		}()
+	}
+	wg.Wait()
+	for i, addr := range addrs {
+		s.record(addr, results[i])
+	}
+}
+
+func (s *processScraper) record(addr string, scrape processScrape) {
+	idx := len(s.scrapes[addr])
+	s.scrapes[addr] = append(s.scrapes[addr], scrape)
+	if scrape.Series == nil {
+		return
+	}
+	t := s.track[addr]
+	if t == nil {
+		t = &addrTrack{lastGoodIdx: -1, baseline: -1, boundary: map[int]bool{}}
+		s.track[addr] = t
+	}
+	c := processCounter(scrape.Series)
+	if t.hasGood && c < t.lastCounter {
+		t.boundary[t.lastGoodIdx], t.boundary[idx] = true, true
+	}
+	if ws, known := s.windowStart(); !known || !scrape.At.After(ws) {
+		t.baseline = idx
+	}
+	if prev := t.lastGoodIdx; t.hasGood && prev != t.baseline && !t.boundary[prev] {
+		s.scrapes[addr][prev].Series = reducedScrapeSeries(s.scrapes[addr][prev].Series)
+	}
+	t.hasGood, t.lastCounter, t.lastGoodIdx = true, c, idx
+}
+
+func runProcessScraper(ctx context.Context, s *processScraper, interval time.Duration) {
+	s.round()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.round()
+		}
+	}
+}
+
+func (s *processScraper) writeRecords(out string, pods []podEntry) error {
+	f, err := os.Create(out)
+	if err != nil {
+		return err
+	}
+	byAddress := map[string][]podEntry{}
+	for _, p := range pods {
+		byAddress[p.Address] = append(byAddress[p.Address], p)
+	}
+	recs := make([]judgeProcessRecord, 0, len(s.order))
+	for _, addr := range s.order {
+		held := byAddress[addr]
+		if len(held) == 0 {
+			recs = append(recs, judgeProcessRecord{Address: addr, Scrapes: s.scrapes[addr]})
+			continue
+		}
+		slices.SortStableFunc(held, func(a, b podEntry) int { return a.StartTime.Compare(b.StartTime) })
+		for i, scrapes := range scrapesByPod(held, s.scrapes[addr]) {
+			pod := held[i]
+			recs = append(recs, judgeProcessRecord{Address: addr, Pod: pod.Pod, StartTime: pod.StartTime, Ended: pod.Ended,
+				Unstamped: pod.Unstamped, FinalLog: pod.FinalLog, Scrapes: scrapes})
+		}
+	}
+	for _, pod := range pods {
+		if !s.seen[pod.Address] {
+			recs = append(recs, judgeProcessRecord{Address: pod.Address, Pod: pod.Pod, StartTime: pod.StartTime, Ended: pod.Ended,
+				Unstamped: pod.Unstamped, FinalLog: pod.FinalLog, Scrapes: []processScrape{}})
+		}
+	}
+	enc := json.NewEncoder(f)
+	for _, rec := range recs {
+		if err := enc.Encode(rec); err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	s.logger.Printf("wrote %s: %d processes", out, len(recs))
+	return nil
+}
+
+func scrapesByPod(held []podEntry, scrapes []processScrape) [][]processScrape {
+	out := make([][]processScrape, len(held))
+	for i := range out {
+		out[i] = []processScrape{}
+	}
+	for _, sc := range scrapes {
+		owner := 0
+		for i, pod := range held {
+			if !pod.StartTime.After(sc.At) {
+				owner = i
+			}
+		}
+		out[owner] = append(out[owner], sc)
+	}
+	return out
+}
+
+func readPodsFile(path string) ([]podEntry, error) {
+	if path == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the -pods record: %w", err)
+	}
+	var entries []podEntry
+	if err := json.Unmarshal(b, &entries); err != nil {
+		return nil, fmt.Errorf("%s is not a pods record: %w", path, err)
+	}
+	return entries, nil
+}

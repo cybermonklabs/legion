@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -31,6 +30,7 @@ type cgroupSample struct {
 	Role          string    `json:"role"`
 	Pod           string    `json:"pod"`
 	Container     string    `json:"container"`
+	Deployment    string    `json:"deployment,omitempty"`
 	UsageUsec     *int64    `json:"usage_usec"`
 	ThrottledUsec *int64    `json:"throttled_usec"`
 	CPUMax        string    `json:"cpu_max"`
@@ -84,6 +84,10 @@ func (rs *roleSamples) window(ws, we time.Time) roleSeries {
 }
 
 func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*roleSamples, error) {
+	return readCgroupSamplesBy(path, from, windowEnd, to, func(s *cgroupSample) string { return s.Role })
+}
+
+func readCgroupSamplesBy(path string, from, windowEnd, to time.Time, key func(*cgroupSample) string) (map[string]*roleSamples, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -107,7 +111,9 @@ func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*
 			case s.Role == "" || s.At.IsZero():
 				return nil, fmt.Errorf("%s line %d: a sample needs a role and an at time", path, n)
 			default:
-				keepCgroupSample(roles, s, from, windowEnd, to)
+				if k := key(&s); k != "" {
+					keepCgroupSample(roles, k, s, from, windowEnd, to)
+				}
 			}
 		}
 		if readErr != nil {
@@ -116,11 +122,11 @@ func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*
 	}
 }
 
-func keepCgroupSample(roles map[string]*roleSamples, s cgroupSample, from, windowEnd, to time.Time) {
-	rs := roles[s.Role]
+func keepCgroupSample(roles map[string]*roleSamples, key string, s cgroupSample, from, windowEnd, to time.Time) {
+	rs := roles[key]
 	if rs == nil {
 		rs = &roleSamples{}
-		roles[s.Role] = rs
+		roles[key] = rs
 	}
 	rs.seen = rs.seen || !s.At.After(windowEnd)
 	switch {
@@ -386,13 +392,24 @@ type stepFailedReason struct {
 }
 
 func runCgroupMerge(args []string) error {
-	fs := flag.NewFlagSet("cgroup-merge", flag.ExitOnError)
+	fs := newCommandFlagSet("cgroup-merge", "", "")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen cgroup-merge <step dir> <cgroup.jsonl>")
-		fmt.Fprintln(fs.Output(), "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills")
-		fmt.Fprintln(fs.Output(), "the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen cgroup-merge <step dir> <cgroup.jsonl>")
+		_, _ = fmt.Fprintln(fs.Output(), "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills")
+		_, _ = fmt.Fprintln(fs.Output(), "the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples")
+		_, _ = fmt.Fprintln(fs.Output(), `
+cgroup.json fields:
+  window_start, window_end, window_s, failed, failures and roles.
+  Each failures entry has role and reason. The list is omitted when empty.
+  Each entry under roles has pods, container, samples, failed_reads, restarts,
+  cpu_max, limit_cores, cores_mean, cores_peak_5s, cpu_s, throttled_s,
+  working_set_bytes_mean, working_set_bytes_max, max_gap_s and minutes.
+  Each minutes entry has cores and working_set_bytes_mean, or is null.
+  Figures the samples cannot provide are null.`)
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() != 2 {
 		fs.Usage()
 		return fmt.Errorf("name a step directory and a samples file")

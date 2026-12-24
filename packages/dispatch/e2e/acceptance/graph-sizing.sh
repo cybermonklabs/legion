@@ -9,8 +9,8 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/db DISPATCH_URL=http://127.0.
          DISPATCH_TOKEN=e2e-token PROJECT=CORE PRODUCTION_PROJECT=<gcp-project> \
          PRODUCTION_DATABASE_ID=<gcp-project>:<instance> graph-sizing.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the built
-       `envoy-dispatch` must be on PATH, and DATABASE_URL must name the database that server
-       serves, on this machine. PRODUCTION_PROJECT is the Google Cloud project whose Cloud
+       `envoy-dispatch` and gcloud must be on PATH, and DATABASE_URL must name the database that
+       server serves, on this machine. PRODUCTION_PROJECT is the Google Cloud project whose Cloud
        Monitoring holds production's disk use, and PRODUCTION_DATABASE_ID the Cloud SQL instance
        it reads; PRODUCTION_WINDOW_DAYS, at least 14, is the window that reading covers, 21 unset.)
 USAGE
@@ -19,7 +19,7 @@ USAGE
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_env DISPATCH_URL PROJECT DATABASE_URL PRODUCTION_PROJECT PRODUCTION_DATABASE_ID
-require_commands awk curl envoy-dispatch jq psql
+require_commands awk curl envoy-dispatch gcloud jq psql
 read_bearer
 
 readonly production_days="${PRODUCTION_WINDOW_DAYS:-21}"
@@ -50,7 +50,7 @@ readonly production_metric=cloudsql.googleapis.com/database/disk/bytes_used
 # shellcheck disable=SC2153 # PRODUCTION_DATABASE_ID is the caller's input, checked by name above
 readonly production_database_id="$PRODUCTION_DATABASE_ID"
 readonly production_pages=20
-readonly metadata_token_url="http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+
 readonly drain_documents=8
 readonly lease_seconds=1800
 readonly lease_polls=1500
@@ -281,16 +281,13 @@ since() {
 }
 
 google_identity() {
-  local status
-  status="$(curl -sS -m 20 -H 'Metadata-Flavor: Google' -o "$work/metadata" -w '%{http_code}' \
-    "$metadata_token_url" 2>"$work/curl")" ||
-    fail "$1" "read this pod's own Google identity" "curl: $(<"$work/curl")"
-  [[ "$status" == 200 ]] ||
-    fail "$1" "read this pod's own Google identity" "the metadata server answered HTTP $status"
-  jq -er '.access_token | select(length > 0)' "$work/metadata" >"$work/google-token" ||
-    fail "$1" "read this pod's own Google identity" "the metadata server answer carries no access_token"
+  gcloud auth print-access-token --quiet >"$work/google-token" 2>/dev/null ||
+    fail "$1" "read this pod's own Google identity" \
+      "gcloud auth print-access-token failed; run it yourself to read gcloud's message"
+  grep -q '[^[:space:]]' "$work/google-token" ||
+    fail "$1" "read this pod's own Google identity" "gcloud auth print-access-token printed no access token"
   { printf 'Authorization: Bearer '; cat "$work/google-token"; } >"$work/google-auth"
-  pass "$1" "the metadata server gave this pod its own access token, $(($(wc -c <"$work/google-token") - 1)) characters beginning $(head -c 4 "$work/google-token")"
+  pass "$1" "gcloud gave this pod its own access token, $(($(wc -c <"$work/google-token") - 1)) characters beginning $(head -c 4 "$work/google-token")"
 }
 
 read_production_series() {

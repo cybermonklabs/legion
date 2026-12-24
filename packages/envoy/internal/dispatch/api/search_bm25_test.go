@@ -197,7 +197,7 @@ func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 		if _, err := database.FillSearchItems(ctx); err != nil {
 			t.Fatal(err)
 		}
-		done, err := database.SearchItemsFillDone(ctx)
+		done, err := store.SearchItemsFillDone(ctx, database.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}

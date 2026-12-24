@@ -9,15 +9,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 type lockWait struct {
+	pid                    int32
 	locktype, mode, target string
 	relDB                  string
 	relOID                 uint32
 	query                  string
 	blockerQuery           string
+	waitedS                float64
 }
+
+const deployLockTarget = "deploy_lock"
+
+const deployLockMarker = "hashtextextended('deploy:'"
 
 type ungrantedSample struct {
 	waits []lockWait
@@ -26,6 +34,14 @@ type ungrantedSample struct {
 type lockSampler struct {
 	samples []ungrantedSample
 	errors  int
+	clock   clock.Clock
+}
+
+func (p *lockSampler) clk() clock.Clock {
+	if p.clock == nil {
+		return clock.Real()
+	}
+	return p.clock
 }
 
 const ungrantedLockInterval = time.Second
@@ -33,7 +49,7 @@ const ungrantedLockInterval = time.Second
 const ungrantedLocksQuery = `
 with l as materialized (
   select locktype, mode, pid, granted, database, relation, page, tuple, virtualxid, transactionid,
-         classid, objid, objsubid
+         classid, objid, objsubid, waitstart
   from pg_locks
 ),
 w as (
@@ -50,9 +66,10 @@ w as (
   from l
   where not l.granted
 )
-select w.locktype, w.mode,
+select coalesce(w.pid, 0), w.locktype, w.mode,
   case
     when w.locktype = 'advisory' and w.classid = $1 and w.objid = $2 then 'commit_order_lock'
+    when w.locktype = 'advisory' and strpos(a.query, $3) > 0 then 'deploy_lock'
     when w.locktype = 'advisory' then w.classid::text || ':' || w.objid::text
     when w.locktype = 'object' and w.classid = 'pg_database'::regclass and w.objid = 0 then 'notify_commit_lock'
     when w.locktype in ('relation', 'tuple') and w.database in (0, (select oid from pg_database where datname = current_database())) then w.relation::regclass::text
@@ -62,33 +79,36 @@ select w.locktype, w.mode,
   end,
   coalesce(d.datname, ''), coalesce(w.relation, 0),
   coalesce(left(regexp_replace(a.query, '\s+', ' ', 'g'), 80), ''),
-  coalesce(left(regexp_replace(b.query, '\s+', ' ', 'g'), 80), '')
+  coalesce(left(regexp_replace(b.query, '\s+', ' ', 'g'), 80), ''),
+  coalesce(extract(epoch from (clock_timestamp() - w.waitstart)), 0)::float8
 from w
 left join pg_database d on d.oid = w.database
 left join pg_stat_activity a on a.pid = w.pid
 left join pg_stat_activity b on b.pid = w.blocker`
 
 func (p *lockSampler) loop(ctx context.Context, url string, from, to time.Time, lg *log.Logger) {
-	p.errors = pollPG(ctx, url, from, to, ungrantedLockInterval, "locksampler", lg, func(ctx context.Context, conn *pgx.Conn) error {
-		rows, err := conn.Query(ctx, ungrantedLocksQuery, commitOrderLockClassID, commitOrderLockObjID)
-		if err != nil {
+	p.errors = pollPGOn(ctx, p.clk(), url, from, to, ungrantedLockInterval, "locksampler", lg, p.sample)
+}
+
+func (p *lockSampler) sample(ctx context.Context, conn *pgx.Conn) error {
+	rows, err := conn.Query(ctx, ungrantedLocksQuery, commitOrderLockClassID, commitOrderLockObjID, deployLockMarker)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var s ungrantedSample
+	for rows.Next() {
+		var w lockWait
+		if err := rows.Scan(&w.pid, &w.locktype, &w.mode, &w.target, &w.relDB, &w.relOID, &w.query, &w.blockerQuery, &w.waitedS); err != nil {
 			return err
 		}
-		defer rows.Close()
-		var s ungrantedSample
-		for rows.Next() {
-			var w lockWait
-			if err := rows.Scan(&w.locktype, &w.mode, &w.target, &w.relDB, &w.relOID, &w.query, &w.blockerQuery); err != nil {
-				return err
-			}
-			s.waits = append(s.waits, w)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		p.samples = append(p.samples, s)
-		return nil
-	})
+		s.waits = append(s.waits, w)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	p.samples = append(p.samples, s)
+	return nil
 }
 
 func (p *lockSampler) resolveRelations(url string) {
@@ -147,10 +167,12 @@ func (p *lockSampler) resolveRelations(url string) {
 }
 
 type ungrantedSummary struct {
-	Samples      int              `json:"samples"`
-	Errors       int              `json:"errors"`
-	ShareWithAny float64          `json:"share_of_samples_with_any_ungranted"`
-	Groups       []ungrantedGroup `json:"groups"`
+	Samples                int              `json:"samples"`
+	Errors                 int              `json:"errors"`
+	ShareWithAny           float64          `json:"share_of_samples_with_any_ungranted"`
+	Groups                 []ungrantedGroup `json:"groups"`
+	DeployLockLongestWaitS float64          `json:"deploy_lock_longest_wait_s"`
+	IntervalS              float64          `json:"interval_s"`
 }
 
 type ungrantedGroup struct {
@@ -170,7 +192,7 @@ type waitPair struct {
 }
 
 func summarizeUngranted(samples []ungrantedSample, failedReads int) ungrantedSummary {
-	out := ungrantedSummary{Samples: len(samples), Errors: failedReads, Groups: []ungrantedGroup{}}
+	out := ungrantedSummary{Samples: len(samples), Errors: failedReads, Groups: []ungrantedGroup{}, IntervalS: ungrantedLockInterval.Seconds()}
 	if len(samples) == 0 {
 		return out
 	}
@@ -226,5 +248,35 @@ func summarizeUngranted(samples []ungrantedSample, failedReads int) ungrantedSum
 		})
 	}
 	out.ShareWithAny = float64(anyWaiter) / float64(len(samples))
+	out.DeployLockLongestWaitS = max(float64(longestDeployLockRun(samples))*ungrantedLockInterval.Seconds(), longestDeployLockWait(samples))
 	return out
+}
+
+func longestDeployLockRun(samples []ungrantedSample) int {
+	longest := 0
+	runs := map[int32]int{}
+	for _, s := range samples {
+		next := map[int32]int{}
+		for _, w := range s.waits {
+			if w.target != deployLockTarget || next[w.pid] > 0 {
+				continue
+			}
+			next[w.pid] = runs[w.pid] + 1
+			longest = max(longest, next[w.pid])
+		}
+		runs = next
+	}
+	return longest
+}
+
+func longestDeployLockWait(samples []ungrantedSample) float64 {
+	longest := 0.0
+	for _, s := range samples {
+		for _, w := range s.waits {
+			if w.target == deployLockTarget {
+				longest = max(longest, w.waitedS)
+			}
+		}
+	}
+	return longest
 }

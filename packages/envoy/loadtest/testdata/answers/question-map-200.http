@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Deprecation: @1795824000
+Link: </api/v2/asks?source=comment:00000000-0000-4000-8000-000000000001>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Wed, 02 Dec 2026 00:23:56 GMT
+Content-Length: 67
+
+{"document":"00000000-0000-4000-8000-000000000002","questions":[]}

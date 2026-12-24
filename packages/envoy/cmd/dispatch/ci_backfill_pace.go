@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,8 @@ import (
 const backfillShare = 40
 
 const backfillPausedAt = 60
+
+const backfillSpacingSetting = "DISPATCH_TEST_CI_BACKFILL_SPACING"
 
 type backfillWindow struct {
 	start, end int
@@ -141,7 +144,7 @@ func (inst *backfillInstallation) observe(header http.Header) {
 	inst.answeredLimit, inst.remaining, inst.reset = limit, remaining, reset
 }
 
-func (inst *backfillInstallation) due(now time.Time) time.Time {
+func (inst *backfillInstallation) due(now time.Time, spacing time.Duration) time.Time {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
 	kept := inst.calls[:0]
@@ -152,8 +155,8 @@ func (inst *backfillInstallation) due(now time.Time) time.Time {
 	}
 	inst.calls = kept
 	at := now
-	if !inst.last.IsZero() && inst.last.Add(time.Second).After(at) {
-		at = inst.last.Add(time.Second)
+	if !inst.last.IsZero() && inst.last.Add(spacing).After(at) {
+		at = inst.last.Add(spacing)
 	}
 	if inst.answeredLimit > 0 && inst.remaining*100 <= inst.answeredLimit*backfillPausedAt && inst.reset.After(at) {
 		at = inst.reset
@@ -167,8 +170,20 @@ func (inst *backfillInstallation) due(now time.Time) time.Time {
 }
 
 type backfillPace struct {
-	clock  clock.Clock
-	window backfillWindow
+	clock   clock.Clock
+	window  backfillWindow
+	spacing time.Duration
+}
+
+func newBackfillPace(env settingValues, clk clock.Clock, window backfillWindow, out io.Writer) (*backfillPace, error) {
+	pace := &backfillPace{clock: clk, window: window, spacing: time.Second}
+	if err := testHookDuration(env, backfillSpacingSetting, testHooksOn(env), &pace.spacing); err != nil {
+		return nil, err
+	}
+	if pace.spacing != time.Second {
+		_, _ = fmt.Fprintf(out, "ci-backfill: %s: each installation's calls go at least %s apart, in place of 1s\n", backfillSpacingSetting, pace.spacing)
+	}
+	return pace, nil
 }
 
 func (p *backfillPace) open(ctx context.Context) error {
@@ -193,7 +208,7 @@ func (p *backfillPace) ready(ctx context.Context, inst *backfillInstallation) er
 		if !p.window.open(now) {
 			at = p.window.next(now)
 		} else {
-			at = inst.due(now)
+			at = inst.due(now, p.spacing)
 		}
 		if !at.After(now) {
 			return nil

@@ -8,19 +8,26 @@
 -- it measures: one small insert, no round trip. Events without a marker (the seed's, Dispatch's
 -- own) insert nothing.
 --
+-- A handoff.recorded carries the handoff's id, not its body, so its marker is the first in the body
+-- of the handoffs row that id names, which the server inserts in the same transaction before it
+-- appends the event (internal/dispatch/api/handoffs.go, recordHandoff). The id is compared as text,
+-- so a handoff_id that is not a uuid cannot make a cast raise inside the server's own write, and the
+-- issue_key match lets that read take the handoffs unique index instead of scanning every handoff.
+--
 -- A marker is lgm<nonce><counter>x (loadtest/marker.go): the run's 9-digit nonce, then the write's
 -- counter in the run. The pattern extracts the whole marker, nonce included, so each run reads
 -- back only its own rows, also from a database that earlier runs wrote to without a reset.
 --
--- events: id bigserial, type text, payload jsonb
--- (internal/dispatch/store/migrations/0001_init.up.sql).
+-- events: id bigserial, issue_key text, type text, payload jsonb
+-- (internal/dispatch/store/migrations/0001_init.up.sql); handoffs: id uuid, issue_key text, body
+-- text, unique (issue_key, phase, version) (20261101144901_handoffs.up.sql).
 -- loadgen seed-finish installs it after the seed's outbox has drained; loadgen trigger-sql prints it.
 --
 -- Every object below is in public, the schema Dispatch's own tables are in, and this file creates
 -- no schema. A schema named as the database's login is - the deployment's login is loadtest -
 -- stands in front of public in the default search_path ("$user", public), so creating one would
 -- shadow public for every unqualified statement the server itself runs afterwards, Dispatch's own
--- create table if not exists among them (dispatch://INFRA-988).
+-- create table if not exists among them.
 
 create table if not exists public.loadtest_event_commits (
   event_id bigint primary key,
@@ -34,6 +41,11 @@ declare
   found_marker text;
 begin
   found_marker := substring(new.payload::text from 'lgm[0-9]+x');
+  if found_marker is null and new.type = 'handoff.recorded' then
+    select substring(h.body from 'lgm[0-9]+x') into found_marker
+    from public.handoffs h
+    where h.issue_key = new.issue_key and h.id::text = new.payload->>'handoff_id';
+  end if;
   if found_marker is not null then
     insert into public.loadtest_event_commits (event_id, type, marker) values (new.id, new.type, found_marker);
   end if;

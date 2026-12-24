@@ -326,7 +326,7 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 	w := newSearchIndexWorld(t, "RIDXS")
 	dropSearchIndex(t, w.database, searchBM25CountIndex)
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, w.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	w := newSearchIndexWorld(t, "RIDXN")
 	dropSearchIndex(t, w.database, searchBM25CountIndex)
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, w.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	dropSearchIndex(t, w.database, searchBM25Index)
 	ctx := context.Background()
 	drainSearchItems(t, ctx, w.database)
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, w.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	dropSearchIndex(t, w.database, searchBM25Index)
 	ctx := context.Background()
 	drainSearchItems(t, ctx, w.database)
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, w.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +441,7 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 		t.Fatalf("strengthen competing issue text: %v", err)
 	}
 	dropSearchIndex(t, database, searchBM25Index)
-	missing, err := database.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +468,7 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 		dropSearchIndex(t, w.database, index.Name)
 	}
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := store.MissingSearchIndexes(ctx, w.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

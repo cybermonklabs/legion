@@ -31,6 +31,13 @@ spec:
           image: __RUNNER_IMAGE__
           command: [sleep, "__DRIVE_DEADLINE__"]
           workingDir: /work
+          # The drive's sockets are people, who sign in through the copy's stand-in issuer
+          # (loadtest/signin), trusting its certificate from ConfigMap stub-identity-cert.
+          env:
+            - name: LOADTEST_SIGN_IN_ISSUER
+              value: https://stub-identity.__NAMESPACE__.svc:8445
+            - name: LOADTEST_SIGN_IN_ROOTS
+              value: /var/run/stub-identity/cert.pem
           resources:
             requests:
               cpu: "4"
@@ -43,7 +50,13 @@ spec:
           volumeMounts:
             - name: work
               mountPath: /work
+            - name: stub-identity-cert
+              mountPath: /var/run/stub-identity
+              readOnly: true
       volumes:
         - name: work
           emptyDir:
             sizeLimit: 4Gi
+        - name: stub-identity-cert
+          configMap:
+            name: stub-identity-cert

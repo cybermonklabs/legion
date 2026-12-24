@@ -58,6 +58,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	deps.LaneWindow = startup.boot.OutboxLaneWindow
 	if outboxClient != nil {
+		deps.UnsentReads = database.Pool
 		deps.Publisher = outboxClient
 		deps.KeptLanes = outboxClient
 		deps.PostIssueMessage = startup.background.PostSystemMessage

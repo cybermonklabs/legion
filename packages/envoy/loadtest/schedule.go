@@ -120,6 +120,14 @@ func ratePlan(base float64, start, winStart time.Time, s schedule) []rateSegment
 	return plan
 }
 
+func minuteFactorSegments(factors []float64) schedule {
+	out := make(schedule, len(factors))
+	for i, f := range factors {
+		out[i] = scheduleSegment{Factor: f, DurationS: 60}
+	}
+	return out
+}
+
 func nextArrival(plan []rateSegment, t time.Time, e float64) (time.Time, bool) {
 	i := 0
 	for i+1 < len(plan) && !plan[i+1].from.After(t) {

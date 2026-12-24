@@ -89,6 +89,8 @@ The three share one module, which pins their dependency versions, and one image;
   From that inbox's first subscription until the server confirms it, and while the server refuses it, the outbox sends nothing and `/healthz` and `/readyz` answer 503, so a rollout whose grant lacks the row keeps the earlier release where the deployment starts the new one first.
   No probe that restarts a process reads that state, and a lost or reconnecting connection changes neither status.
 
+- Every event append is stamped at its commit: `events.Broker.QueueAppend` adds the event to a `store.CommitHook`, which the store's connection tracer runs once Postgres answers the transaction's `COMMIT`, so live delivery's series times an event that no writer hands to `Publish`.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.

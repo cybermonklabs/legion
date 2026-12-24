@@ -1,0 +1,90 @@
+# stub-merge-window.yaml: the conflict worker of the copy's merge window, which the copy's Dispatch
+# names in DISPATCH_MERGE_WINDOW_WORKER_URL (dispatch.yaml's # @githubfake block): loadgen
+# stub-merge-window of the loadtest image, answering each conflict and forward-merge question the
+# server sends production's worker after a time drawn from the run's sample of production's
+# worker's answers (--merge-window-sample, carried in ConfigMap stub-merge-window-sample, mounted
+# below and absent with no sample), or after the fallback: STUB_MERGE_WINDOW_ANSWER_TIME is
+# -sample=<the mounted file> or -latency=<the fallback>, and STUB_MERGE_WINDOW_NO_RECORD is the
+# words of --merge-window-no-record beside the fallback, its line left out for a sample, so the
+# stand-in states the reason the report gives. cluster.sh applies it for a run of
+# --github-fake whose fake serves a repository of production's merge window, since the window runs
+# only with the GitHub App and production's worker fetches from GitHub, which the copy cannot
+# reach. cluster.sh fills every placeholder from validated values.
+apiVersion: v1
+kind: Service
+metadata:
+  name: stub-merge-window
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: stub-merge-window
+  ports:
+    - name: http
+      port: 8780
+      targetPort: 8780
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stub-merge-window
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      dispatch-loadtest/run: __RUN_ID__
+      dispatch-loadtest/role: stub-merge-window
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RUN_ID__
+        dispatch-loadtest/role: stub-merge-window
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: stub-merge-window
+          image: __GITHUB_FAKE_IMAGE__
+          command: [/usr/local/bin/loadgen]
+          args:
+            - stub-merge-window
+            - -listen=:8780
+            - "__STUB_MERGE_WINDOW_ANSWER_TIME__"
+            - "-no-record=__STUB_MERGE_WINDOW_NO_RECORD__"
+          volumeMounts:
+            - name: sample
+              mountPath: /etc/stub-merge-window
+              readOnly: true
+          ports:
+            - name: http
+              containerPort: 8780
+          readinessProbe:
+            tcpSocket:
+              port: 8780
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 64Mi
+      volumes:
+        - name: sample
+          configMap:
+            name: stub-merge-window-sample
+            optional: true

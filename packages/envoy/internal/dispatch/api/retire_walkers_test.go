@@ -202,7 +202,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer retirement.Rollback(ctx)
-	if _, err := docs.RetireDocument(ctx, retirement, notes.ID, alice, "The test retires it."); err != nil {
+	if _, err := docs.RetireDocument(ctx, retirement, testRetirements, notes.ID, alice, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", notes.ID, err)
 	}
 	written := make(chan error, 1)

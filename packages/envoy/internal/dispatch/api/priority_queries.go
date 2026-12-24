@@ -340,17 +340,23 @@ func backlogMoveLateral(issue, gate string) string {
 }
 
 func (s *server) priorityMembersFilled(ctx context.Context) bool {
-	return s.priorityMembers.done(ctx, s.clock(), s.deps.Store.PriorityMembersFillDone,
+	return s.priorityMembers.done(ctx, s.clock(), func(ctx context.Context) (bool, error) {
+		return store.PriorityMembersFill.Done(ctx, s.deps.Store.Pool)
+	},
 		"dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers")
 }
 
 func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
-	return s.priorityMembersFields.done(ctx, s.clock(), s.deps.Store.PriorityMembersFieldsFillDone,
+	return s.priorityMembersFields.done(ctx, s.clock(), func(ctx context.Context) (bool, error) {
+		return store.PriorityMembersFieldsFill.Done(ctx, s.deps.Store.Pool)
+	},
 		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
 }
 
 func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
-	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.Store.PriorityMembersOrderFillDone,
+	return s.priorityMembersOrder.done(ctx, s.clock(), func(ctx context.Context) (bool, error) {
+		return store.PriorityMembersOrderFill.Done(ctx, s.deps.Store.Pool)
+	},
 		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
 }
 

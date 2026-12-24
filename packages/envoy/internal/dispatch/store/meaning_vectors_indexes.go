@@ -35,9 +35,9 @@ const meaningVectorIndexesPending = `select f.done and not f.paused,
 	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default) else 0 end
 	from public.meaning_vectors_fill f where f.singleton`
 
-func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
+func MeaningVectorWorkSettled(ctx context.Context, q Queryer) (bool, error) {
 	var settled bool
-	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
+	if err := q.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
 		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
 		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {
 		return false, fmt.Errorf("read meaning vector work: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))

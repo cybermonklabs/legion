@@ -13,14 +13,14 @@ config:
     enabled: true
     fileStore:
       pvc:
-        size: 20Gi
+        size: __NATS_CLAIM__
         storageClassName: __STORAGE_CLASS__
         merge:
           metadata:
             labels:
               app.kubernetes.io/part-of: dispatch-loadtest
               dispatch-loadtest/run: __RUN_ID__
-      maxSize: 18Gi
+      maxSize: 1510Gi
     memoryStore:
       enabled: false
   monitor:

@@ -21,6 +21,10 @@ const (
 	SystemOne         Kind = "systemone"
 )
 
+// AnthropicMessagesPath is the path, under an AnthropicMessages endpoint's base URL, that the
+// Anthropic provider posts each call to.
+const AnthropicMessagesPath = "/v1/messages"
+
 func anthropicKind(kind Kind) bool {
 	return kind == AnthropicMessages || kind == AzureAnthropic
 }
