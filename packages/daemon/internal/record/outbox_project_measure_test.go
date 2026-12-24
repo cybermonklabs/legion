@@ -52,6 +52,7 @@ const (
 	outboxProjectIndex outboxPlanChoice = iota
 	outboxProjectOrIssueIndex
 	outboxPrimaryIndex
+	outboxHeldTodoIndex
 )
 
 type outboxStatementPlan struct {
@@ -114,6 +115,9 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 			var scoped bool
 			for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
 				switch {
+				case choice == outboxHeldTodoIndex:
+					scoped = scoped || (scan.Index == "outbox_project_todo" &&
+						strings.Contains(scan.IndexCond, "project") && strings.Contains(scan.IndexCond, "next_at"))
 				case choice != outboxPrimaryIndex && (scan.Index == "outbox_project_kind" || scan.Index == "outbox_project_kind_due" || scan.Index == "outbox_project_start" || scan.Index == "outbox_pause_due" || scan.Index == "outbox_project_todo") && strings.Contains(scan.IndexCond, "project"):
 					scoped = true
 				case choice == outboxProjectOrIssueIndex && (scan.Index == "outbox_issue" || (name == "DueRows/state" && scan.Index == "outbox_state_seq_unique")) && strings.Contains(scan.IndexCond, "issue"):
@@ -457,6 +461,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true, singleProject: sp}
 	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true, singleProject: sp}
 	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
+	heldTodo := outboxStatementPlan{generic: outboxHeldTodoIndex, custom: outboxHeldTodoIndex, singleProject: sp}
 	holderPlan := holderClaimsPlan
 	holderPlan.singleProject = sp
 	holder := outboxPlanCase{"HolderClaims", func(tx pgx.Tx) error {
@@ -503,7 +508,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
 			return e
 		}, []outboxStatementPlan{project}},
-		{"HeldTodoWake", func(tx pgx.Tx) error { _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"HeldTodoWake", func(tx pgx.Tx) error { _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{heldTodo}},
 		{"OwedStarts", func(tx pgx.Tx) error {
 			rows, e := s.OwedStarts(ctx, tx, projectKey)
 			if e == nil && (len(rows) != 1 || rows[0].Issue != issue) {
