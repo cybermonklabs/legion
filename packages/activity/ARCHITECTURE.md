@@ -52,7 +52,8 @@ A missing interval read does not mean zero work.
    Pass the first response's `receipt.window` to `onWindowRead` so the shell can show the bounds the server read.
    Declare page-specific fields on the surface's `queryParameters`.
    Use `setQueryParameters` to replace those fields without modifying the shared selection.
-   Page navigation drops the previous page's fields. A scope change also drops fields marked `resetOnScopeChange`.
+   Page navigation drops the previous page's fields.
+   A scope change also drops fields marked `resetOnScopeChange`.
    A surface uses the shared schema to decode the service response.
 
 3. Export `migrations` from the server surface entry for the tables it owns.
