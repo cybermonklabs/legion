@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -267,6 +268,18 @@ func e7Rank(t *testing.T) {
 	}
 	t.Logf("CONTROL: reverse committed order is not [%s %s]", newer, older)
 	db := f.db()
+	readRankStore := func() []byte {
+		t.Helper()
+		var stored []byte
+		err := db.QueryRow(t.Context(), `select jsonb_build_object(
+			'board', array(select key from issues where project_key='LEGION' order by rank collate "C",key),
+			'engine', (select to_jsonb(r) from project_engine_rank r where project_key='LEGION'))`).Scan(&stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	priorStore := readRankStore()
 	const lock = 725071
 	const setup = `
 		create function e7_hold_rank_commit() returns trigger language plpgsql as $$
@@ -312,9 +325,8 @@ func e7Rank(t *testing.T) {
 		}
 		return blocked
 	})
-	draft := f.snapshot(older, newer)
-	if draft.Rank.RankRevision != before.Rank.RankRevision || !slices.Equal(draft.Rank.OrderedKeys, before.Rank.OrderedKeys) {
-		t.Fatalf("uncommitted rank draft leaked into snapshot: %+v to %+v", before.Rank, draft.Rank)
+	if draft := readRankStore(); !bytes.Equal(priorStore, draft) {
+		t.Fatalf("uncommitted rank draft leaked into durable reads: %s to %s", priorStore, draft)
 	}
 	if got := f.matching("rank.committed", "", before.Watermark); len(got) != 0 {
 		t.Fatalf("uncommitted rank draft leaked into replay: %s", got)
@@ -325,7 +337,7 @@ func e7Rank(t *testing.T) {
 			t.Fatalf("uncommitted rank draft leaked into JetStream: %+v", got)
 		}
 	}
-	t.Logf("CONTROL: a separate Dispatch writer reached commit with the draft; snapshot, replay and tap retained rank revision %d", before.Rank.RankRevision)
+	t.Logf("CONTROL: a separate Dispatch writer reached commit with the draft; durable reads, replay and tap retained rank revision %d", before.Rank.RankRevision)
 	if _, err := db.Exec(ctx, "select pg_advisory_unlock($1)", lock); err != nil {
 		t.Fatal(err)
 	}
@@ -601,13 +613,23 @@ func e7IssueMachine(t *testing.T) {
 }
 
 func e7OverdueChildPremise(t *testing.T) {
+	run := func(name string, check func(*testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(filepath.Dir(os.Getenv(liveDaemonLogEnv)), name)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(liveDaemonLogEnv, filepath.Join(dir, "daemon.log"))
+			check(t)
+		})
+	}
 	for _, change := range []string{"reparent", "admit"} {
-		t.Run("before_post_"+change, func(t *testing.T) { e7RaceOverduePost(t, change) })
+		run("before_post_"+change, func(t *testing.T) { e7RaceOverduePost(t, change) })
 	}
 	for _, change := range []bool{true, false} {
-		t.Run(fmt.Sprintf("before_decision_reparent=%t", change), func(t *testing.T) { e7RaceOverdueDecision(t, change) })
+		run(fmt.Sprintf("before_decision_reparent=%t", change), func(t *testing.T) { e7RaceOverdueDecision(t, change) })
 	}
-	t.Run("holder", e7OverdueHolder)
+	run("holder", e7OverdueHolder)
 }
 
 func e7OverdueHolder(t *testing.T) {
@@ -674,6 +696,7 @@ func (f e7Dispatch) claimFor(key string, caller func(*http.Request)) string {
 	f.call(http.MethodPost, path+"/session-facts", fact, f.daemon, http.StatusOK)
 	row = f.row(f.snapshot(key), key)
 	fact.RequestID, fact.ExpectedRevision, fact.State, fact.Cause = uuid.NewString(), row.Revision, "running", "running"
+	fact.AgentKey = new("fresh:" + fact.SessionAttempt)
 	f.call(http.MethodPost, path+"/session-facts", fact, f.daemon, http.StatusOK)
 	f.call(http.MethodPut, path+"/claim", map[string]any{"actor": map[string]string{"kind": "session", "id": actor.Session}}, caller, http.StatusOK)
 	return actor.Session
