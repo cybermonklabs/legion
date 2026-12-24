@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tomllib
 from collections import defaultdict
-from functools import partial
+from functools import cache, partial
 from pathlib import Path, PurePosixPath
 
 from casecap.graph import EXCEPTIONS, read_rows
@@ -454,10 +454,39 @@ def modeled_wrappers(tree, scanned, ids, given, revision):
             continue
         unread = scanned[ids[path]]["unmodeledImports"]
         if "*" not in unread:
-            result[path] = {tree.resolve(path, specifier) for specifier in wrappers} - {
-                candidate for specifier in unread for candidate in tree.candidates(path, specifier) or ()
-            }
+            blocked = {candidate for specifier in unread
+                       for candidate in tree.candidates(path, specifier) or ()}
+            models = result[path] = defaultdict(set)
+            for specifier, names in wrappers.items():
+                if (module := tree.resolve(path, specifier)) is not None and module not in blocked:
+                    models[module].update(names)
     return result
+
+
+def wrapper_imports(trees, scanned, ids):
+    @cache
+    def imports(source, module):
+        names = set()
+        for rev, tree in trees.items():
+            if source not in tree.paths:
+                continue
+            direct = tree.imports({source})[source]
+            scan = scanned.get(ids[rev].get(source))
+            if scan is None or "*" in scan["unmodeledImports"]:
+                return None
+            unread = {path for specifier in scan["unmodeledImports"]
+                      for path in tree.candidates(source, re.split(r"[?#]", specifier, maxsplit=1)[0]) or ()}
+            if module in tree.closure((direct - {module}) | unread):
+                return None
+            if module in direct:
+                bindings = {name for specifier, name in scan["namedImports"]
+                            if tree.resolve(source, specifier) == module}
+                if not bindings:
+                    return None
+                names.update(bindings)
+        return names
+
+    return imports
 
 
 
@@ -554,14 +583,21 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virt
     return scanned
 
 
-def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, mock_changes=()):
-    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it.
-
-    `callers` holds, for each module, the changed sources that import it; `modeled` holds, for
-    each source, the modules whose wrappers its scan applied."""
+def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, imports_for, mock_changes=()):
+    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it."""
     if call["passthrough"]:
-        unmodeled = sorted(source for source in callers.get(path, ()) if path not in modeled.get(source, ()))
-        return f"a file that calls it changed: {unmodeled[0]}" if unmodeled else None
+        for mocker, (replaced, virtual) in sorted(mock_changes):
+            if "*" in replaced or path in replaced or any(
+                tree.exports.get(name) == path for tree in trees for name in virtual
+            ):
+                return f"a file that mocks a module of its command changed: {mocker}"
+        exports = set(call["wrapperExports"])
+        for source in sorted(callers.get(path, ())):
+            imported = imports_for(source, path)
+            if exports and imported is not None and (exports & imported) <= modeled.get(source, {}).get(path, set()):
+                continue
+            return f"a file that calls it changed: {source}"
+        return None
     if path in changed:
         return "its file changed"
     if call["escapes"] and (found := sorted(callers.get(path, ()))):
@@ -1141,12 +1177,7 @@ def check(graph, scratch, base):
                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
                 if after > MAX_MS or (key in previous and after > before):
                     problems.append(f"{key}: Bun default rose from {before} to {after} ms or exceeds {MAX_MS} ms")
-        members = set().union(*(command[7] for command in file_commands))
-        always = {
-            path for path in changed
-            if SOURCE.search(path) and (DISCOVERY.search(path) or path in preload_sources or path in members)
-        }
-        always.update(mock_sources)
+        always = changed | mock_sources
         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head, always)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
@@ -1155,6 +1186,7 @@ def check(graph, scratch, base):
         parsed = parse_sources(inputs, compiler) if inputs else {}
         given = wrap_imports(parsed, inputs, ids, trees, compiler)
         modeled = modeled_wrappers(head_tree, parsed, after_ids, given, "head")
+        imports_for = wrapper_imports(trees, parsed, ids)
         preloads = {rev: defaultdict(set) for rev in ids}
         for *_, members, old_preloads, new_preloads in file_commands:
             for path in members:
@@ -1208,6 +1240,7 @@ def check(graph, scratch, base):
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,
                                preloads["base"][path] | preloads["head"][path], callers, modeled, path,
+                               imports_for=imports_for,
                                mock_changes=mock_changes[path].items()),
                 table_bounds=old_tables.get(path),
             )

@@ -52,6 +52,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   const references = new Map();
   const written = new Set();
   let directEval = false;
+  const namedImports = [];
   const unmodeledImports = new Set();
   const mocks = [];
   const virtualModules = [];
@@ -123,8 +124,14 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       const name = simple(node.moduleSpecifier);
       const clause = node.importClause;
       const bindings = clause?.namedBindings;
-      if (!clause?.isTypeOnly && (clause?.name || (bindings && ts.isNamespaceImport(bindings))))
-        unmodeledImports.add(name);
+      if (!clause?.isTypeOnly) {
+        if (!clause || clause.name || (bindings && ts.isNamespaceImport(bindings)))
+          unmodeledImports.add(name);
+        if (bindings && ts.isNamedImports(bindings)) {
+          for (const item of bindings.elements)
+            if (!item.isTypeOnly) namedImports.push([name, (item.propertyName ?? item.name).text]);
+        }
+      }
       if (
         name &&
         /(?:^|\/)bazel\/bun\/case-hook(?:\.ts)?$/.test(name) &&
@@ -191,8 +198,12 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     if (ts.isCallExpression(node)) {
       const target = node.expression;
       if (ts.isIdentifier(target) && target.text === "eval") directEval = true;
-      if (target.kind === ts.SyntaxKind.ImportKeyword || simple(target) === "require")
-        unmodeledImports.add(directModule(node) ?? "*");
+      if (target.kind === ts.SyntaxKind.ImportKeyword || simple(target) === "require") {
+        const [argument] = node.arguments;
+        const fixed =
+          argument && ts.isIdentifier(argument) ? literalText(initializer(argument)) : null;
+        unmodeledImports.add(directModule(node) ?? fixed ?? "*");
+      }
     }
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
     if (
@@ -855,13 +866,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     const result = new Map();
     for (const [name, [root]] of named) result.set(name, root);
     for (const [maker, valid] of factories) if (valid && !result.has(maker)) result.set(maker, "*");
-    const exempt = new Set();
-    for (const [, fn] of named.values()) exempt.add(fn);
+    const exempt = new Map();
+    for (const [name, [, fn]] of named) exempt.set(fn, name);
     for (const fn of owners.keys()) {
       const factory = factoryOf(fn);
-      if (factory && result.get(factory[0]) === "*") exempt.add(fn);
+      if (factory && result.get(factory[0]) === "*") exempt.set(fn, factory[0]);
     }
-    for (const [name, root, fn] of eaches) if (result.get(name) === root) exempt.add(fn);
+    for (const [name, root, fn] of eaches) if (result.get(name) === root) exempt.set(fn, name);
     return { result, exempt };
   }
   let { result: localWrappers, exempt } = wrapperAliases();
@@ -870,8 +881,6 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     runInspect();
     ({ result: localWrappers, exempt } = wrapperAliases());
   }
-  for (const site of sites)
-    if (site.through && exempt.has(site.through)) site.record.passthrough = true;
   function safeBunReceiver(use, receiver) {
     if (!ts.isCallExpression(use)) return false;
     if (callee(use.expression) === "spyOn" && use.arguments[0] === receiver) {
@@ -990,6 +999,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       .filter((ref) => ts.isExportSpecifier(ref.parent))
       .map((ref) => ref.parent.name.text),
   ];
+  for (const site of sites) {
+    const name = exempt.get(site.through);
+    if (name) {
+      site.record.passthrough = true;
+      site.record.wrapperExports = exportNames(name);
+    }
+  }
   const wrappersOut = {};
   for (const [name, alias] of localWrappers)
     for (const exportName of exportNames(name))
@@ -1057,6 +1073,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     transformsModules,
     wrappers: wrappersOut,
     importedCallees,
+    namedImports,
     unmodeledImports: [...unmodeledImports],
     staticRows: computedNames
       ? null

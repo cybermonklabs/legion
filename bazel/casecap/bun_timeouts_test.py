@@ -104,10 +104,13 @@ def compare_all(pairs, sources):
         heads = (trees[f"head{index}"], trees[f"base{index}"])
         rev = f"head{index}"
         modeled = modeled_wrappers(heads[0], scanned, ids[rev], given, rev)
+        pair_trees = {revision: trees[revision] for revision in (rev, f"base{index}")}
+        imports_for = bun_timeouts.wrapper_imports(pair_trees, scanned, ids)
         problems = bun_timeouts.source_problems(FILE, prior["problems"], current["problems"], changed)
         compare_sources(
             FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
-            opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, FILE),
+            opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, FILE,
+                           imports_for=imports_for),
             table_bounds=table_bounds,
         )
         results.append(problems)
@@ -445,6 +448,26 @@ def a_wrapper_site_is_unknown_when_a_caller_it_cannot_read_changes():
     ]
 
 
+@pairs
+def wrapper_scope_follows_the_imported_binding():
+    gate = GATE + 'export function skipWithout(...names: string[]): boolean {\n  return names.length === 0;\n}\n'
+    caller = 'import { skipWithout } from "./control.test";\nconst skip = skipWithout("jj");\n'
+    gated = 'import { hostGate } from "./control.test";\nconst gate = hostGate();\ngate.test("slow", () => {}, 30_000);\n'
+    caller_path = "test/caller.test.ts"
+    skip_base = {FILE: gate, caller_path: caller}
+    gate_base = {FILE: gate, caller_path: gated}
+    mock = 'import { mock } from "bun:test";\nmock.module("@oh-my-pi/pi-coding-agent", () => ({}));\n'
+    mock_base = {**skip_base, caller_path: mock + caller}
+    raise_base = {FILE: gated.replace("./control.test", "./host-tools"), "test/host-tools.ts": gate}
+    return [
+        (skip_base, {**skip_base, caller_path: caller + 'console.log(skip);\n'}),
+        (gate_base, {**gate_base, caller_path: gated + 'console.log(gate.missing);\n'}),
+        (skip_base, {**skip_base, "test/other.test.ts": 'import { test } from "bun:test";\ntest("x", () => {});\n'}),
+        (mock_base, {**mock_base, caller_path: mock + caller + 'console.log(skip);\n'}),
+        (raise_base, {**raise_base, FILE: raise_base[FILE].replace("30_000", "600_000")}),
+    ]
+
+
 IMP = 'import { test } from "bun:test";\n'
 
 
@@ -776,6 +799,13 @@ class BunTimeoutTest(TestCase):
         self.assert_unknown(escaping, 1, "a file that calls it changed: test/caller.test.ts")
         self.assertEqual(direct, [])
         self.assertEqual(unrelated, [])
+
+    def test_wrapper_scope_follows_the_imported_binding(self):
+        skip, gate, unrelated, mocked, raised = self.results["wrapper_scope_follows_the_imported_binding"]
+        for name, problems in (("skipWithout", skip), ("hostGate", gate), ("unrelated", unrelated), ("skipWithout and mock", mocked)):
+            with self.subTest(name=name):
+                self.assertEqual(problems, [])
+        self.assertIn("timeout rose from 30000 to 600000 ms", raised[0])
 
     def test_every_registration_form_is_read_or_unknown(self):
         escaped, global_, applied, passed, held, regex = self.results["every_registration_form_is_read_or_unknown"]
