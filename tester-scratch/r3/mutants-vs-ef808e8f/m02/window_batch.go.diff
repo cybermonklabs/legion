@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/window_batch.go
++++ b/packages/envoy/internal/bus/window_batch.go
+@@ -227,6 +227,7 @@
+ 	var reported error
+ 	publisher, err := jetstreamext.NewFastPublisher(js,
+ 		jetstreamext.FastPublishFlowControl{AckTimeout: wait + time.Second, MaxOutstandingAcks: uint16(len(messages))},
++		jetstreamext.WithFastPublisherContinueOnGap(true),
+ 		jetstreamext.WithFastPublisherErrorHandler(func(err error) {
+ 			reportedMu.Lock()
+ 			defer reportedMu.Unlock()

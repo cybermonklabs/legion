@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/message_ids.go
++++ b/packages/envoy/internal/dispatch/outbox/message_ids.go
+@@ -157,7 +157,7 @@
+ 		) as mine
+ 	), recorded as (
+ 		update events e set message_id_form = ` + deciding + `
+-		where e.id = any($3::bigint[]) and e.message_id_form is null and (select mine from hold)
++		where e.id = any($3::bigint[]) and (select mine from hold)
+ 		returning e.id, e.message_id_form, e.message_id_value
+ 	)
+ 	select hold.mine, recorded.id, recorded.message_id_form, recorded.message_id_value

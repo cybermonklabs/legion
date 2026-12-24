@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/outbox/message_ids.go
++++ b/packages/envoy/internal/dispatch/outbox/message_ids.go
+@@ -75,7 +75,8 @@
+ 	if row.form != idFormNew {
+ 		return ""
+ 	}
+-	return messageID(row.value, item.Topic)
++	sum := sha256.Sum256([]byte(item.SourceEventID + "\x00" + item.Topic))
++	return messageIDPrefix + hex.EncodeToString(sum[:])
+ }
+ 
+ // runItem is a lane run's item for send, under its row's form.

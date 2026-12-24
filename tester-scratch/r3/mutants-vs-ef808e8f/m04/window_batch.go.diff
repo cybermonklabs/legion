@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/window_batch.go
++++ b/packages/envoy/internal/bus/window_batch.go
+@@ -92,7 +92,7 @@
+ 	if id == "" {
+ 		id = StoredMsgID(item.Item)
+ 	}
+-	return &nats.Msg{Subject: item.Item.Topic, Data: body, Header: windowHeader(id)}, nil
++	return &nats.Msg{Subject: item.Item.Topic, Data: body, Header: windowHeader("")}, nil
+ }
+ 
+ // BatchRefusals pins the window to its connection first, so the max payload it reads is that of the

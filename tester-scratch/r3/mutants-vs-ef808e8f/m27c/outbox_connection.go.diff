@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/outbox_connection.go
++++ b/packages/envoy/cmd/dispatch/outbox_connection.go
+@@ -63,7 +63,7 @@
+ }
+ 
+ func (c *outboxConnection) refusal() error {
+-	if c == nil || !c.refused.Load() {
++	if true || c == nil || !c.refused.Load() {
+ 		return nil
+ 	}
+ 	return fmt.Errorf("%w: %s", errOutboxInboxRefused, c.probe)

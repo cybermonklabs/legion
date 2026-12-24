@@ -1,0 +1,3 @@
+Tester's own runs at ef808e8fe6e2467005d4c43de286b5ce073a5fe6, in a git checkout of the head under $TMPDIR (GOWORK=off), real Postgres ($LEGION_TEST_PG_DSN) and in-process nats-server, issue pod (gVisor, 2 CPUs).
+(1) The pod test, run alone with -parallel 1: TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond, 10 ms proxy round trip, lane_window=200, passes: T(1)=30.7 ms, T(50)=59.7 ms, T(200)=135.0 ms, T(200)-T(50)=75.3 ms (under 750 ms; the last of the 200 acknowledged 135 ms after the commit, under 1 s). Durations measured in the pod.
+(2) The feedback run at multiple 1 and its window-1 run are INFRA-7159's, on its scratch merge d101f6fc (ef808e8f with INFRA-7159's H16 ec2396e2). Neither has reported at this head. No result for that part.

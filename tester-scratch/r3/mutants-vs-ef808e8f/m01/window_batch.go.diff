@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/bus/window_batch.go
++++ b/packages/envoy/internal/bus/window_batch.go
+@@ -163,7 +163,31 @@
+ 			}
+ 		}
+ 	}
+-	go func() { outcome <- w.publishBatch(ctx, messages) }()
++	_ = messages
++	go func() {
++		answers := make([]<-chan error, len(items))
++		for i, item := range items {
++			id := item.MsgID
++			if id == "" {
++				id = StoredMsgID(item.Item)
++			}
++			answers[i] = w.PublishStoredAsync(item.Item.Topic, item.Item, id)
++		}
++		out := BatchOutcome{Sent: len(items)}
++		var first error
++		for i, answer := range answers {
++			err := <-answer
++			if err == nil && first == nil {
++				out.Stored = i + 1
++			} else if err != nil && first == nil {
++				first = err
++			}
++		}
++		if first != nil {
++			out.Err = &BatchStopError{Cause: first}
++		}
++		outcome <- out
++	}()
+ 	return outcome
+ }
+ 

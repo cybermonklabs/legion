@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/outbox/lease.go
++++ b/packages/envoy/internal/dispatch/outbox/lease.go
+@@ -572,6 +572,9 @@
+ 		"started", started.Format(time.RFC3339Nano))
+ 	end := o.revertTakeOver(ctx, hold)
+ 	if end != revertFailed {
++		if hold.BuildNamed() {
++			_, _ = o.deps.Store.Pool.Exec(ctx, `update duty_holds set build_holder = holder where name = $1 and holder = $2`, publisherHold, o.instance)
++		}
+ 		// The intent pass and the renewal of the claims it holds run beside the loop below, under
+ 		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
+ 		// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.

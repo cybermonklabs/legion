@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/outbox_connection.go
++++ b/packages/envoy/cmd/dispatch/outbox_connection.go
+@@ -46,7 +46,7 @@
+ }
+ 
+ func (c *outboxConnection) Connected() bool {
+-	return c.Client.Connected() && c.CoreSubOK()
++	return c.Client.Connected()
+ }
+ 
+ func (c *outboxConnection) ConnectionChanged() <-chan struct{} {

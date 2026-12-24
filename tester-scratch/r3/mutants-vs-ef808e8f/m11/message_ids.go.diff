@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/message_ids.go
++++ b/packages/envoy/internal/dispatch/outbox/message_ids.go
+@@ -72,7 +72,7 @@
+ // newFormID is the id a topic send carries explicitly, "" where its form is today's, which the
+ // bus's own call derives as it does for a build without the row's form.
+ func newFormID(row formedRow, item contracts.Envelope) string {
+-	if row.form != idFormNew {
++	if row.value == uuid.Nil {
+ 		return ""
+ 	}
+ 	return messageID(row.value, item.Topic)

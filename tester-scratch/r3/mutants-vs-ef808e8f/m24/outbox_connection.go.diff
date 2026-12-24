@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/outbox_connection.go
++++ b/packages/envoy/cmd/dispatch/outbox_connection.go
+@@ -31,7 +31,7 @@
+ 
+ func dialOutbox(urls []string, lookup func(string) (string, bool), machineID string, extra ...bus.ConnectOption) (*outboxConnection, error) {
+ 	inbox := natsgrant.DispatchOutboxInbox(machineID)
+-	options := append(serverClient(bus.WithEnvironment(lookup), bus.WithName("dispatch-outbox"), bus.WithInboxPrefix(inbox)), extra...)
++	options := append(serverClient(bus.WithEnvironment(lookup), bus.WithName("dispatch-outbox")), extra...)
+ 	client, err := bus.Connect(urls, options...)
+ 	if err != nil {
+ 		return nil, err

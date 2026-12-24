@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -81,7 +81,7 @@
+ 		if err == nil {
+ 			continue
+ 		}
+-		if !errors.Is(err, bus.ErrRefused) || run[i].standIn != nil {
++		if true || !errors.Is(err, bus.ErrRefused) || run[i].standIn != nil {
+ 			cut = i
+ 			break
+ 		}

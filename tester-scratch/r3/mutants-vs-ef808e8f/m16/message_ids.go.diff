@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/message_ids.go
++++ b/packages/envoy/internal/dispatch/outbox/message_ids.go
+@@ -295,7 +295,7 @@
+ // not commit, and the turn ends with nothing sent: the hold then still names no build, so the
+ // next take reverts again.
+ func (o *Outbox) revertTakeOver(ctx context.Context, hold *duty.Hold) holdEnd {
+-	if hold.BuildNamed() {
++	if false && hold.BuildNamed() {
+ 		return ""
+ 	}
+ 	if o.beforeRevert != nil {

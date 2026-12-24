@@ -1,0 +1,4 @@
+Each mutant is a Go -overlay of the head's internal/bus source (stream.go and reconnecting.go are unchanged since df8a5991), run with CGO_ENABLED=1 -race in the issue pod at ef808e8f. The unmutated runs of the same tests pass.
+S1, the writer updates through the legacy nats.StreamConfig (keeps := name == Stream && false): TestAnUpdateOfTheStreamKeepsAllowBatched, TestTheKeeperKeepsAllowBatched, TestTheSwitchOfRetentionKeepsAllowBatched and both rows of TestAStreamOfTheGenerationBeforeKeepsAllowBatched fail.
+S2, the writer sets allow_batched of its own: TestTheListenerSetsNoAllowBatchedOfItsOwn fails.
+S3, the listener fails its start when the server knows no fast batch: TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt fails in process, and TestTheListenerServesTheStreamOnA210ServerAsAtTheBase fails on the pinned 2.10.29 binary.

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/duty/hold.go
++++ b/packages/envoy/internal/dispatch/duty/hold.go
+@@ -82,7 +82,7 @@
+ 		values ($1, $2, $3, now() + make_interval(secs => $4), $6)
+ 		on conflict (name) do update
+ 			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write,
+-				build_holder = case when duty_holds.build_holder = duty_holds.holder then excluded.holder end
++				build_holder = case when duty_holds.build_holder is not null then excluded.holder end
+ 			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
+ 				and (not $5::boolean or duty_holds.token = excluded.token)
+ 		returning coalesce(build_holder = holder, false)`

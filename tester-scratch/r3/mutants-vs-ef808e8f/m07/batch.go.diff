@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/batch.go
++++ b/packages/envoy/internal/dispatch/outbox/batch.go
+@@ -689,7 +689,7 @@
+ 			launchAhead(c)
+ 			return
+ 		}
+-		if run := issueRun(ctx, deps, sender, c, window); run != nil {
++		if run := issueRun(ctx, deps, sender, c, window, chains); run != nil {
+ 			runs = append(runs, run)
+ 			inflight = append(inflight, c)
+ 			return

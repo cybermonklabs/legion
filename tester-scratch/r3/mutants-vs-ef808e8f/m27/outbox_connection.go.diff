@@ -1,0 +1,20 @@
+--- a/packages/envoy/cmd/dispatch/outbox_connection.go
++++ b/packages/envoy/cmd/dispatch/outbox_connection.go
+@@ -46,7 +46,7 @@
+ }
+ 
+ func (c *outboxConnection) Connected() bool {
+-	return c.Client.Connected() && c.CoreSubOK()
++	return c.Client.Connected()
+ }
+ 
+ func (c *outboxConnection) ConnectionChanged() <-chan struct{} {
+@@ -63,7 +63,7 @@
+ }
+ 
+ func (c *outboxConnection) refusal() error {
+-	if c == nil || !c.refused.Load() {
++	if true || c == nil || !c.refused.Load() {
+ 		return nil
+ 	}
+ 	return fmt.Errorf("%w: %s", errOutboxInboxRefused, c.probe)

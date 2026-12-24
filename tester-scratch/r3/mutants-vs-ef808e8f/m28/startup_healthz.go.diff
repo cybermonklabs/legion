@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/startup_healthz.go
++++ b/packages/envoy/cmd/dispatch/startup_healthz.go
+@@ -215,7 +215,7 @@
+ 			serviceTokensOK = &discovered
+ 		}
+ 		<-filesProbed
+-		ok := databaseOK && outboxRefused == nil
++		ok := databaseOK && outboxRefused == nil && (outboxOK == nil || *outboxOK)
+ 		status := http.StatusOK
+ 		if !ok {
+ 			status = http.StatusServiceUnavailable

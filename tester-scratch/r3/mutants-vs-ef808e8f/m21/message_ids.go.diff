@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/dispatch/outbox/message_ids.go
++++ b/packages/envoy/internal/dispatch/outbox/message_ids.go
+@@ -6,7 +6,6 @@
+ 	"crypto/sha256"
+ 	"encoding/binary"
+ 	"encoding/hex"
+-	"errors"
+ 	"fmt"
+ 	"log/slog"
+ 	"slices"
+@@ -339,12 +338,6 @@
+ 	`); err != nil {
+ 		return fmt.Errorf("record the message ID cutoff after a take: %w", err)
+ 	}
+-	if err := duty.NameBuild(ctx, tx, publisherHold, holder); err != nil {
+-		if errors.Is(err, duty.ErrHoldLost) {
+-			return errNotTheHolder
+-		}
+-		return err
+-	}
+ 	if err := tx.Commit(ctx); err != nil {
+ 		return fmt.Errorf("revert the topic sends' message ID forms: %w", err)
+ 	}

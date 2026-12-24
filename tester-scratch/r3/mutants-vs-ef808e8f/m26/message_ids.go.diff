@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/message_ids.go
++++ b/packages/envoy/internal/dispatch/outbox/message_ids.go
+@@ -277,7 +277,7 @@
+ var revertForms = `
+ 	update events set message_id_form = ` + idFormToday.sql() + `
+ 	where id = any($1::bigint[]) and published_at is null
+-		and (message_id_form = ` + idFormNew.sql() + ` or message_id_form is null)`
++		and message_id_form = ` + idFormNew.sql()
+ 
+ const revertChunk = 1000
+ 

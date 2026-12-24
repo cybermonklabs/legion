@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/outbox/message_ids.go
++++ b/packages/envoy/internal/dispatch/outbox/message_ids.go
+@@ -254,16 +254,9 @@
+ 	if _, err := tx.Exec(ctx, agreementIdleBound); err != nil {
+ 		return fmt.Errorf("bound the agreement's idle time: %w", err)
+ 	}
+-	if err := lockMessageIDState(ctx, tx); err != nil {
+-		return err
+-	}
+-	if _, err := tx.Exec(ctx, `
+-		update outbox_message_id_state
+-		set event_cutoff = (select coalesce(max(id), 0) from events), cutoff_at = now()
+-		where id and event_cutoff is null and not `+processes.EarlierMessageIDBuildRegisteredSQL+`
+-		  and `+duty.HoldNamesBuildSQL("$1"), publisherHold); err != nil {
+-		return fmt.Errorf("record the message ID cutoff: %w", err)
+-	}
++	_ = processes.EarlierMessageIDBuildRegisteredSQL
++	_ = duty.HoldNamesBuildSQL
++	_ = tx
+ 	return nil
+ }
+ 

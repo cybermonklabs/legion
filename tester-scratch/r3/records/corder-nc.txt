@@ -1,0 +1,30 @@
+Each mutant is a Go -overlay of the head's own source in a git checkout of ef808e8f under $TMPDIR, applied from my 2b49c616 diffs with patch --fuzz=0 or ported by hand where a hunk no longer matched (m04, m14, m15, m20, m26, m27, m27c). Each ran on its named case, with no build failure. Every unmutated run of the same cases passes (database_skips=0 on the unmutated rows; scripts/database-skips.sh refuses a single-name -run pattern and gives no count on most mutant rows, and each one's own output shows the named case ran and failed).
+(1) Plain async publishes: TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches fails in both rows: "holds events [1 2 3 4 6 7 8 9 10], want each once in order [1 2 3 4]".
+(2) ContinueOnGap: the same test fails in both rows, with events past the missing 5th stored.
+(3) No resend of a stopped run's rest in the same pass: "holds events [1 2 3 4], want ... [1 ... 20]" (lane_window_test.go:623).
+(4) No Nats-Msg-Id on batch messages: first_stored fails.
+(5) The refused send's place left empty, as a cut at the refused send (m05b): past_the_max_payload fails "fast batches = 2, want 1" (lane_window_test.go:497); with the oversized original kept in place (m05) it fails too.
+(6) The first refusal kept: TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem fails.
+(7) Role forward in the topic batch: role_forward fails.
+(8) No version gate: TestAnOldServerGetsNoFastBatch fails ("a batch to the old server = {Sent:40 Stored:8 ... gap detected}, want a stop with nothing sent"). TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch passes, since its allow_batched gate still holds.
+(9) Neither gate: both fail. The new in-process stand-in (version 2.13.9, a stream that reports no allow_batched) fails "{Sent:1 Stored:0 Err:... the stream does not allow fast batches}, want a stop with nothing sent" (lane_window_test.go:733). On the pinned 2.10.29 binary in the pod, TestAnOldServerGetsNoFastBatchOnThe210Image fails. The merge group runs only the head, so no merge-group run applies mutant 9 on the 2.10 image.
+(10) Today's ids kept: TestAPrePublishedTodayFormIDDoesNotTakeDispatchsEvent fails.
+(11) New form for a row the base sent: the two-build roll (DISPATCH_PREVIOUS_BUILD = build-dispatch-build.sh of main 83ec432b; GOFLAGS=-overlay so the test's own build of the head carries the mutant) fails "the stream holds event 14 2 times on ...comment.created, want 1".
+(12) Form decided at each send: TestAFormReadBeforeTheCutoffIsKeptByTheNextPass fails.
+(13) SHA-256 of event id and subject: TestTwoDatabasesGiveOneEventTwoIDs fails.
+(14) The new form waits for a write no case makes: the two-build roll fails "event 17 records message id form 1, want 2".
+(15) A recorded new form kept after the base held the hold: TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm fails, stored twice.
+(16) Revert on every take-over: "the first dies between its answer and its mark" fails, stored twice.
+(17) Hold row deleted on stop: "the first stops cleanly" fails, stored twice.
+(18) Build named in the take unconditionally: "a head takes and dies before its revert" fails, stored twice.
+(19) Hold's build read without matching the holder: "the earlier build takes a head's lapsed hold" fails, stored twice.
+(20) Take names the build in a later write: "the second takes and dies" fails, stored twice.
+(21) Build named after the first send: "a head that took from the base dies with its first send stored and unmarked" fails, stored twice (message_ids_test.go:979).
+(22) Agreement records the cutoff again: TestAnAgreementLeavesAStandingCutoffWhereItIs fails.
+(23) Only a live heartbeat counts: TestARowSentWhileAnEarlierBuildsLapsedRowStandsIsStoredOnce fails, stored twice.
+(24) The outbox's connection keeps an inbox under _INBOX. (dialOutbox without bus.WithInboxPrefix): the forged case on Dispatch's own dial, TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished, fails "events [20] counted published that the stream does not hold" (outbox_connection_live_test.go:314). TestOnlyTheOutboxsConnectionTakesDispatchsInbox fails too.
+(25) No formedAtRead stop: lost_answer fails.
+(26) The revert reverts only form 2: TestARowAnEarlierBuildSentGoesAloneAfterTheTakeOver fails.
+(27) /healthz answers ready while refused. With /healthz's status ignoring the refusal (m27h): TestTheOutboxSendsNothingWhileItsInboxIsRefused and TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady fail at once, "/healthz with the outbox's inbox refused = 200 ... ok:true" (outbox_connection_test.go:221, :373). With the refusal ignored everywhere (m27, m27c), both fail at once on /readyz; with Connected() alone ignoring it (m27b), "reads connected while its inbox is refused".
+(28) The gating probes follow the outbox's connection: TestALostOutboxConnectionLeavesDispatchReady fails "/healthz after a cut of the outbox's connection = 503 ... ok:false" (outbox_connection_test.go:345).
+Also, outside the check's list: reverting the B5b fix (b5b: a stop settles every in-flight send lost) fails TestAStoppedPassRecordsEveryAnswerItsLaneBatchGives, "send 0 settled in state 4, want 1: the stream stored the first two of the batch".

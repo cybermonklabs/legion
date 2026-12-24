@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -589,6 +589,9 @@
+ 		}
+ 	}
+ 	sendChains(ctx, deps, hold, holder, window, chains, settleOwner)
++	if ctx.Err() == nil && len(chains) > 0 {
++		_, _ = deps.Store.Pool.Exec(ctx, `update duty_holds set build_holder = holder where name = $1 and holder = $2 and expires_at > clock_timestamp()`, publisherHold, holder)
++	}
+ 
+ 	connectionFailed := false
+ 	// probeFailed is the answer of a keep whose handover already probed this window's connection

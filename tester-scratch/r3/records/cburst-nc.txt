@@ -1,0 +1,1 @@
+The same test with the lane's window set to 1 (overlay: lane_window_test.go's box.deps.LaneWindow = 1) fails both bounds: T(200)=4.688 s, "want at most 1s"; T(200)-T(50)=3.521 s, "want less than 750ms, half of 150 round trips of 10ms". The feedback run's window-1 control is INFRA-7159's and has not run.

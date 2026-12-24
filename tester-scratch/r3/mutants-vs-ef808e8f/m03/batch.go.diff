@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/outbox/batch.go
++++ b/packages/envoy/internal/dispatch/outbox/batch.go
+@@ -773,8 +773,11 @@
+ 		send.err = err
+ 		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
+ 		if send.run != nil && errors.Is(err, bus.ErrBatchStopped) {
+-			c.stopRun()
+-			issue(c)
++			for end := c.next; end < len(c.sends) && c.sends[end].run == send.run; end++ {
++				c.sends[end].state = lost
++			}
++			c.next = len(c.sends)
++			finish(c)
+ 			return
+ 		}
+ 		switch {

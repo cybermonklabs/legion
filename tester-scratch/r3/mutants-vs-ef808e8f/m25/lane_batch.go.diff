@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -37,7 +37,7 @@
+ 		return nil
+ 	}
+ 	end := c.next
+-	for end < len(c.sends) && end-c.next < window && !c.sends[end].event.formedAtRead {
++	for end < len(c.sends) && end-c.next < window {
+ 		end++
+ 	}
+ 	return c.sends[c.next:end]

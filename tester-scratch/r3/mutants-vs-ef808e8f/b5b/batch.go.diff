@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/outbox/batch.go
++++ b/packages/envoy/internal/dispatch/outbox/batch.go
+@@ -882,15 +882,8 @@
+ 			continue
+ 		}
+ 		if ctx.Err() != nil {
+-			for _, run := range runs {
+-				<-run.done
+-			}
+ 			for len(inflight) > 0 {
+-				if index, err, ok := firstAnswered(inflight); ok {
+-					received(index, err)
+-				} else {
+-					settle(0, ctx.Err())
+-				}
++				settle(0, ctx.Err())
+ 			}
+ 			break
+ 		}

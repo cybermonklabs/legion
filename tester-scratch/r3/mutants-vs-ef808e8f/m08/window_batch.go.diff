@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/bus/window_batch.go
++++ b/packages/envoy/internal/bus/window_batch.go
+@@ -386,9 +386,7 @@
+ 	version := c.batchVersion
+ 	c.batchVersionMu.Unlock()
+ 	major, minor, patch, prerelease, ok := natsversion.Parse(version)
+-	if !ok || major < 2 || (major == 2 && (minor < 14 || (minor == 14 && patch == 0 && prerelease))) {
+-		return ErrServerTakesNoBatch
+-	}
++	_, _, _, _, _ = major, minor, patch, prerelease, ok
+ 	w.batchGateMu.Lock()
+ 	defer w.batchGateMu.Unlock()
+ 	if !w.batchGateSet {
