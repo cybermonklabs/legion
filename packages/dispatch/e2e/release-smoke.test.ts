@@ -14,9 +14,9 @@ import { dirname, join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const repository = join(import.meta.dir, "../../..");
-const shortChildSeconds = 60;
+const shortChildSeconds = 15;
 const rowLimit = (...children: readonly "short"[]) =>
-  (children.length * shortChildSeconds + 30) * 1_000;
+  (children.length * shortChildSeconds + 5) * 1_000;
 
 async function runSmokeChild(argv: string[], cwd: string, env: Record<string, string | undefined>) {
   const child = Bun.spawn(["timeout", "--kill-after=5s", `${shortChildSeconds}s`, ...argv], {
