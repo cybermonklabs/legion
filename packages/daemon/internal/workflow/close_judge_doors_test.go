@@ -256,6 +256,7 @@ var closeDoorSites = map[string]string{
 	"closeLingeringMember: endTasks(row.To, record.DoneStatus)": "a: end the member's tasks with that row's close",
 	"TableOf: TriggerChecksPassed":                              "a: the only row out of verifying",
 	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
+	"arrive: TriggerChecksPassed":                               "a: mark the checked close dispatched by the existing verifying-to-done row",
 	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
 	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
 	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
