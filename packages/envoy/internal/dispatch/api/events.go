@@ -53,9 +53,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
+	_, limited := restrictedPersonViewer(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
-	if !atCut {
+	if !atCut && !limited {
 		page, arguments, err := eventPage(r.Context(), issueOwner(key), options)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -88,6 +89,11 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events, reader)
 	reader.resolve()
+	if limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+		WriteJSON(w, http.StatusOK, scopedEvents(events))
+		return
+	}
 	encoded, err := encodeListAnswer(scopedEvents(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -438,6 +444,9 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		return nil, err
 	}
 	if err := s.attachPostMarks(ctx, events); err != nil {
+		return nil, err
+	}
+	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
 	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
