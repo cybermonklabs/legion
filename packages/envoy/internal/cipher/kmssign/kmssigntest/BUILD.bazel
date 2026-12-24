@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "kmssigntest",
+    srcs = ["kmssigntest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/kmssign",
+        "@com_google_cloud_go_kms//apiv1/kmspb",
+        "@org_golang_google_api//option",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//types/known/wrapperspb",
+    ],
+)

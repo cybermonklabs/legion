@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Remove a document of an open issue that is still untouched: made by typing a title and never " +
 			"written in (the person scope; any other credential is 403 OAUTH_SCOPE_REQUIRED). The removal is permanent: " +
 			"it answers 204, appends artifact.removed on the issue, leaves no row of the document behind and marks " +

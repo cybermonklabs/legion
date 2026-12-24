@@ -1,4 +1,3 @@
-/** Stored-version reads, quote edits and published writes of the task-form fixtures. */
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import {
   createIssue,
@@ -33,7 +32,6 @@ interface Refusal {
   error: string;
   status: number;
 }
-/** A caller's text refusal is an answer to record; transport and server faults still fail. */
 export async function answered<T>(
   send: () => Promise<T>,
   statuses: readonly number[] = [400, 409, 422]
@@ -64,7 +62,6 @@ export async function answered<T>(
   }
 }
 
-/** Read the physical version rows as well as the API answer, never the fixture writer's input. */
 export async function storedRows(
   id: string
 ): Promise<{ count: number; number: number; markdown: string }> {
@@ -77,7 +74,6 @@ export async function storedRows(
   );
 }
 
-/** Replay the same durable Yjs history the server loads; release this read's scratch document. */
 export async function durableReading(id: string) {
   const stored = await readStored(id);
   try {
@@ -87,11 +83,6 @@ export async function durableReading(id: string) {
   }
 }
 
-/** The hook's tree update arms settlement (docs/testhooks.go:224-238; websocket.go:929-960).
- *  Settlement opens the ask row and applies keptAskState (ask_blocks.go:960-999;
- *  ask_roll_window.go:111-115), removing the written open state, not the registry's open state
- *  (ask_text.go:281-297). A refused edit returns before versioning or commit
- *  (api/artifacts.go:2120-2129,2192-2203), so its response cannot own this background version. */
 export async function awaitAskReconciliation(
   id: string,
   entry: Entry,
@@ -145,26 +136,17 @@ export async function awaitAskReconciliation(
 }
 
 interface TaskBoxQuote {
-  /** The list item the quote names, whose first block is a paragraph. */
   chosen?: { node: Node; path: number[]; prefix: string };
-  /** The words of the chosen item's first paragraph. */
   first: string;
   positive: boolean;
-  /** The quote, absent where a refused quote has nothing to name (unquotable): no box quote can
-   *  select the item then, under any reading of it. */
   quote?: string;
-  /** What a refused task form's quote names where its first paragraph holds only the comment. */
   quoted?: string;
-  /** Why a refused quote is absent: the record's label and reason. */
   unquotable?: { label: string; reason: string };
   selected: boolean;
   word: string;
   withText: string;
 }
 
-/** A block's text as the quote finder reads it (pmdoc's buildFlattenedText): its text nodes in
- *  order, one space where an atom or a hard break stands between two of them, and nothing for an
- *  `html` node, whose value the finder never matches. */
 function finderText(block: Node): string {
   let out = "";
   let gap = false;
@@ -185,22 +167,8 @@ function finderText(block: Node): string {
   return out;
 }
 
-/** A row's task-box quote. A quote that must select names a task by its words, or a plain item by
- *  its literal box. A quote that must be refused names, after a box, the text the finder reads in
- *  the chosen item's first paragraph: the finder matches a box quote only inside a list item's first
- *  paragraph (listItemQuoteMatches), so only a reading of that item as a task could select it. A
- *  plain item whose first paragraph holds no text the finder reads, and a document with no list
- *  item, have no quote: no box quote can select either. A task form's first paragraph holds only
- *  the comment, whose value the finder never matches, so its quote names the text of the first block
- *  after it that holds any: only a reading that put that block's text in the task's first paragraph
- *  could select it. Where no block holds any, it has no quote. A task's box is its state, not
- *  text, so a box that text holds is literal and stays in it, after the selector the finder takes
- *  the quote's first box as. The text stops before its first backtick or `**`, which the finder
- *  reads as an inline delimiter and, left open, refuses the quote for (pmdoc's
- *  UnbalancedInlineMark) rather than miss it. */
 export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   const candidates: { node: Node; path: number[]; prefix: string }[] = [];
-  // Every node in document order, with the finder's text of each.
   const order: { node: Node; text: string }[] = [];
   walk(entry.pm_json, (node, path) => {
     if (node.type === "list_item" && node.content?.[0]?.type === "paragraph") {
@@ -253,8 +221,6 @@ export function taskBoxQuote(entry: Entry): TaskBoxQuote {
       throw new Error(`${entry.name}: the refused quote's text opens with a delimiter`);
     }
   }
-  // A measured miss quotes its item's text as written, which the grammar cannot write at the
-  // start of a paragraph (TestTaskBoxQuotesAgree's taskBoxQuoteMisses).
   let quote: string | undefined = `${prefix}${box} ${own}`;
   let unquotable: { label: string; reason: string } | undefined;
   if (!selected && !recordedMiss) {
@@ -280,7 +246,6 @@ export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   };
 }
 
-/** Why a refused row has no quote: the label and reason its record names. */
 function unquotableReason(
   chosen: { node: Node } | undefined,
   isTask: boolean,
@@ -308,8 +273,6 @@ function unquotableReason(
   };
 }
 
-/** A quote edit is real: either one new version changes just its selected first paragraph,
- *  or a refusal leaves both the version rows and the live reading unchanged. */
 export async function taskBoxReading(id: string, entry: Entry, record: RowRecord): Promise<void> {
   const before = await getArtifactText(id, trees);
   const rows = await storedRows(id);
@@ -380,7 +343,6 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
       const expected = structuredClone(root);
       const item = at(expected, chosen.path);
       const paragraph = at(item, [0]);
-      // structuredClone made these arrays the row's own; only their types remain readonly.
       const children = item.content as Node[];
       children[0] = {
         ...paragraph,
@@ -418,11 +380,6 @@ export function isRefusal(answer: unknown): answer is Refusal {
 const POINTER =
   /dispatch:\/\/(([A-Z][A-Z0-9]*)-(\d+))\/artifact\/([a-z0-9-]+)-md#b-([A-Za-z0-9-]+)/g;
 
-/** Makes, in the row's own database, what a block pointer of `markdown` names (`serves`, `needs`):
- *  its issue, and in it the document `<name>.md` holding a requirement block of each id the
- *  pointers name. A published write refuses a pointer whose target no document holds, or whose
- *  target sits outside the writing issue and the issues above it, so each issue the row writes
- *  under is made a child of the one issue returned here. Returns no issue for no pointer. */
 export async function makePointerTargets(
   markdown: string
 ): Promise<{ issue?: string; pointers: string[] }> {
@@ -453,8 +410,6 @@ export async function makePointerTargets(
   return { issue: key, pointers: [...markdown.matchAll(POINTER)].map((match) => match[0]) };
 }
 
-/** The five published writes of `entry`, under `issueKey`; `parent` is the issue the fixture's
- *  block pointers name, which the issue-spec write's new issue is made under. */
 export async function publishedWrites(
   entry: Entry,
   issueKey: string,
@@ -474,8 +429,10 @@ export async function publishedWrites(
         expect(isRefusal(answer), "a new document cannot create the staged type").toBe(true);
         if (!isRefusal(answer)) throw new Error("the staged-type write was accepted");
         expect(answer.error).toContain(
-          `this Dispatch build reads typed block "${stagedTypes[0]}" but cannot write it yet. ` +
-            "Remove it from your markdown, or write it again after the next release"
+          `this Dispatch build reads typed block "${stagedTypes[0]}" but cannot write it yet. `
+        );
+        expect(answer.error).toMatch(
+          /Remove it from your markdown, or write it again once Dispatch serves block schema version \d+, the version that creates it/
         );
         return;
       }
@@ -536,7 +493,6 @@ export async function publishedWrites(
     content: anchor.markdown,
     name: "replace.md",
   });
-  // This fixture is one paragraph, so the replacement writes the whole document's new blocks.
   await accept(
     "replace",
     () =>

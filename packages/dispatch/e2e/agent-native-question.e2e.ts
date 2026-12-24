@@ -129,7 +129,6 @@ test("native questions appear before disclosure and take a chat reply", async ({
     .toEqual([{ message: reply, mode: "steer", session: sessionId }]);
   await expect(words).toBeVisible();
 
-  // The harness supplies the result that the runtime emits when a Send interrupts the turn.
   await publishAgentStreamFrame(sessionId, {
     kind: "tool-result",
     result: {
@@ -147,7 +146,6 @@ test("native questions appear before disclosure and take a chat reply", async ({
   await disclosure.click();
   await expect(replayed.getByTestId("agent-tool-result")).toHaveText("Ask interrupted by message");
 
-  // Both streaming snapshots already contain enough text and fields to form a preview.
   const liveQuestion = "Which rollout plan should we use?";
   const openForm = `<form>${questionFields(liveQuestion)}`;
   const snapshots = [

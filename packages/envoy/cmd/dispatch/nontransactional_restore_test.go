@@ -25,12 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// restoreResponseGate is a PostgreSQL proxy that forwards every frame it reads, in both
-// directions, byte for byte: it decodes client frames for inspection and never re-encodes one.
-// On the connection whose CREATE INDEX CONCURRENTLY of the pending migration has completed, it
-// holds the first server frame that answers the restore of session_authorization
-// or role, and reads nothing more from that server until release. It records the connection that
-// ran the build, the one whose restore it held, and the one that sent the store's version insert.
 type restoreResponseGate struct {
 	held     chan struct{}
 	released chan struct{}
@@ -49,7 +43,6 @@ type restoreResponseGate struct {
 	recordBeforeRelease bool
 }
 
-// fail reports the gate's first own failure to waitHeld; later ones add nothing.
 func (g *restoreResponseGate) fail(err error) {
 	select {
 	case g.failure <- err:
@@ -68,8 +61,6 @@ func (g *restoreResponseGate) track(conn net.Conn) bool {
 	return true
 }
 
-// startRestoreResponseGate puts a restoreResponseGate in front of the server dsn names and
-// returns it with dsn rewritten to reach the gate, sslmode=disable so the frames are plaintext.
 func startRestoreResponseGate(t *testing.T, dsn string, migration pgmigrate.Migration) (*restoreResponseGate, string) {
 	t.Helper()
 	config, err := pgx.ParseConfig(dsn)
@@ -101,8 +92,6 @@ func startRestoreResponseGate(t *testing.T, dsn string, migration pgmigrate.Migr
 		defer g.wg.Done()
 		g.serve(ctx, client, network, upstream, id, migration)
 	})
-	// Registered after listenPostgresProxy's close of its listener, so it runs first: a client the
-	// listener accepts after it finds closing set and starts nothing.
 	t.Cleanup(func() {
 		cancel()
 		g.mu.Lock()
@@ -125,10 +114,6 @@ func startRestoreResponseGate(t *testing.T, dsn string, migration pgmigrate.Migr
 	return g, proxied.String()
 }
 
-// restoreWireConnection is what the gate knows of one connection, which both its pumps read and
-// write under mu. statements maps each prepared statement's name to its SQL, kept for the life of
-// the connection: pgx sends the restore's set_config as a Bind of the statement PinSession
-// prepared before the build.
 type restoreWireConnection struct {
 	mu         sync.Mutex
 	statements map[string]string
@@ -179,7 +164,6 @@ func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, networ
 			}
 		}
 	}()
-	// Closing both sockets ends the client pump too, whichever side stopped first.
 	defer func() {
 		server.Close()
 		client.Close()
@@ -226,10 +210,6 @@ func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, networ
 	}
 }
 
-// restoreStartup reads the client's startup packet whole and answers it with the bytes it read.
-// It refuses an SSLRequest or a GSSEncRequest with 'N', as a server without either does, and reads
-// the packet that follows. A CancelRequest is reported, so the gate passes it straight upstream
-// and holds nothing of it.
 func restoreStartup(client net.Conn) ([]byte, bool, error) {
 	for {
 		var length [4]byte
@@ -264,8 +244,6 @@ func restoreStartup(client net.Conn) ([]byte, bool, error) {
 	}
 }
 
-// restoreFrame reads one message after the startup packet, either direction, as it came: its type
-// byte, its int32 length, which counts itself, and the length less four bytes of payload.
 func restoreFrame(src io.Reader) ([]byte, error) {
 	var header [5]byte
 	if _, err := io.ReadFull(src, header[:]); err != nil {
@@ -281,10 +259,6 @@ func restoreFrame(src io.Reader) ([]byte, error) {
 	return frame, err
 }
 
-// clientFrame reads one client frame on connection id before the gate forwards it: the build's
-// Query or Bind, the restore's Bind once the build completed, and the version insert's Bind.
-// pgx sends a statement with no arguments as a Query and one with arguments as a Bind of a
-// statement a Parse named, the version insert's an unnamed one (pgx.QueryExecModeExec).
 func (g *restoreResponseGate) clientFrame(state *restoreWireConnection, id int, migration pgmigrate.Migration, frame []byte) error {
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -332,8 +306,6 @@ func (g *restoreResponseGate) clientFrame(state *restoreWireConnection, id int, 
 	return nil
 }
 
-// boundVersion is the first parameter of bind as a bigint, in text or binary format, and 0 when
-// it is neither.
 func boundVersion(bind pgproto3.Bind) int64 {
 	if len(bind.Parameters) == 0 {
 		return 0
@@ -352,8 +324,6 @@ func boundVersion(bind pgproto3.Bind) int64 {
 	return version
 }
 
-// waitHeld waits until the gate holds the restore's response, failing at once where the gate
-// failed or the process exited without that.
 func (g *restoreResponseGate) waitHeld(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	testwait.Until(t, "the restore response after the successful index build to be held", func() (bool, bool) {
@@ -373,8 +343,6 @@ func (g *restoreResponseGate) waitHeld(t *testing.T, process *dispatchProcess) {
 	})
 }
 
-// pendingRestore is a database on which this tree's migrations are recorded but one, the newest
-// embedded concurrent index build, whose index and version row were removed out of band.
 type pendingRestore struct {
 	dsn       string
 	observer  *pgx.Conn
@@ -382,22 +350,14 @@ type pendingRestore struct {
 	index     string
 }
 
-// createdIndex reads the index name of a concurrent build's statement.
 var createdIndex = regexp.MustCompile(`(?im)^create index concurrently if not exists ([a-z_][a-z_0-9]*)\s`)
 
-// pendingRestoreName is the concurrent index build the restore test removes and Dispatch builds
-// again, named rather than found as the newest build, so a later migration does not change which
-// build the test reads: events_created_at, a plain index of events, which every schema keeps.
 const pendingRestoreName = "20261120004317_events_created_at.up.sql"
 
-// pendingRestoreMigration clones Open's template and closes the clone's pool, so Dispatch boots a
-// zero-Deadline store of its own on it with no deadline of the setup store's. On a connection of
-// its own it then drops pendingRestoreName's index and deletes that version's row, and reads both
-// gone.
 func pendingRestoreMigration(t *testing.T) pendingRestore {
 	t.Helper()
 	ctx := testwait.Context(t)
-	migrations, err := pgmigrate.LoadBuilt(store.Migrations(), "migrations")
+	migrations, err := store.EmbeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,8 +406,6 @@ func (p pendingRestore) requireVersionAbsent(t *testing.T) {
 	}
 }
 
-// startRestoreBoot starts Dispatch on the database through a gate, with no test deadline of the
-// store's, and logs its output if the row fails.
 func startRestoreBoot(t *testing.T, pending pendingRestore) (*restoreResponseGate, *dispatchProcess) {
 	t.Helper()
 	gate, proxied := startRestoreResponseGate(t, pending.dsn, pending.migration)
@@ -460,21 +418,10 @@ func startRestoreBoot(t *testing.T, pending pendingRestore) (*restoreResponseGat
 	return gate, process
 }
 
-// heldPastCleanupTimeout outlasts pgmigrate's one-second diagnosisCleanupTimeout cleanup bound,
-// written independently of that constant.
 const heldPastCleanupTimeout = 1500 * time.Millisecond
 
-// A real Dispatch boot applies a pending concurrent index build through Store.Migrate on its own
-// zero-Deadline store, and the gate holds the response to its restore of session settings.
-// success_records_after_release holds it past the one-second cleanup bound: the index is
-// valid and the version unrecorded meanwhile, and after release the store records the embedded
-// identity on the connection that built and restored, and the process serves.
-// sigterm_cancels_in_flight_restore sends SIGTERM with the restore held: startup's signal context
-// cancels it, the boot fails naming the restore's cancellation, and no version is recorded.
+//nolint:paralleltest // the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which the old one-second restore bound would end the boot, and load from parallel tests could let that exit land past the window.
 func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout(t *testing.T) {
-	// Not parallel: the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which
-	// the old one-second restore bound would end the boot, and load from parallel tests could let
-	// that exit land past the window.
 	t.Run("success_records_after_release", func(t *testing.T) {
 		pending := pendingRestoreMigration(t)
 		gate, process := startRestoreBoot(t, pending)
@@ -499,8 +446,8 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 			t.Fatalf("read the version row after release: %v", err)
 		}
 		identity := pending.migration.RecordedIdentity()
-		if version != pending.migration.Version || name != identity.Name || checksum != identity.Checksum || applied != pending.migration.Checksum {
-			t.Fatalf("recorded (%d, %q, %q, %q), want the embedded (%d, %q, %q, %q)", version, name, checksum, applied, pending.migration.Version, identity.Name, identity.Checksum, pending.migration.Checksum)
+		if version != pending.migration.Version || name != identity.Name || checksum != identity.Checksum || applied != pending.migration.AppliedChecksum() {
+			t.Fatalf("recorded (%d, %q, %q, %q), want the embedded (%d, %q, %q, %q)", version, name, checksum, applied, pending.migration.Version, identity.Name, identity.Checksum, pending.migration.AppliedChecksum())
 		}
 		gate.mu.Lock()
 		build, restore, record, early := gate.buildConn, gate.restoreConn, gate.recordConn, gate.recordBeforeRelease
@@ -514,8 +461,6 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 		pending := pendingRestoreMigration(t)
 		gate, process := startRestoreBoot(t, pending)
 		gate.waitHeld(t, process)
-		// At once, with the restore still held: a restore that outlived the signal would end at a
-		// bound of its own, which is not the outcome.
 		process.Terminate(t)
 		process.WaitExit(t, "SIGTERM with its restore held")
 		output := process.Output.String()

@@ -20,32 +20,14 @@ import {
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * An id written short on a page's own address: eight hex characters or more of an ask's, a
- * comment's, a message's or a block's id open the item they name, and the address the reader is
- * left holding carries the whole id, so what they copy is unambiguous. A prefix two items carry
- * is refused with the list of both; one no item carries is the not-found view a whole id that
- * names nothing already shows. A reference in a text written the same way reads as its target's
- * title and opens it.
- */
-
-// Each row seeds the shared world — three projects, a host whose spec declares five question
-// blocks, and the records a short id names — and reads up to three pages.
 test.setTimeout(180_000);
 
-/** How many characters of an id an address writes short here: the fewest the server resolves. */
 const SHORT = 8;
 
 function short(id: string): string {
   return id.slice(0, SHORT);
 }
 
-/**
- * A second comment of the host whose id shares its first eight characters with the comment
- * `id` names, so one short id names both. Ids are minted, so two that a prefix both names
- * cannot be made through the API; the row is written straight into Postgres as a copy of that
- * comment with an id and a body of its own.
- */
 async function twinComment(id: string, body: string): Promise<string> {
   const twin = `${short(id)}-1111-4111-8111-111111111111`;
   await sql(
@@ -57,7 +39,6 @@ async function twinComment(id: string, body: string): Promise<string> {
   return twin;
 }
 
-/** The id of the last filler paragraph of the host's spec, which stands below the fold. */
 async function blockBelowTheFold(world: ReferenceWorld): Promise<string> {
   const { markdown } = await getArtifactText(world.host.primary_artifact_id);
   const blocks = await getArtifactBlocks(world.host.primary_artifact_id);
@@ -71,15 +52,13 @@ async function blockBelowTheFold(world: ReferenceWorld): Promise<string> {
   return last.id;
 }
 
-/** The margin card the page opened: the item the address named, selected and on screen. */
 async function expectOpenedMarginItem(page: Page, id: string): Promise<void> {
   const item = page.getByTestId("margin-sheet").locator(`[data-margin-item="${id}"]`);
   await expect(item).toHaveAttribute("aria-current", "true");
   await expect(item).toBeInViewport();
 }
 
-// @pr: The short-id family's one row on the lane: an address written short opens its item and is replaced by the whole id.
-test("an item address that writes its id short opens the item and is replaced by the whole id @pr", async ({
+test("an item address that writes its id short opens the item and is replaced by the whole id", async ({
   browser,
 }) => {
   const world = await seedReferenceWorld();
@@ -181,8 +160,6 @@ test("an id prefix two comments carry lists both, each opening its own, and one 
   const twin = await twinComment(first.id, "The second comment the prefix names.");
   const prefix = short(first.id);
   const matches = `/issues/${world.host.key}/comments/${prefix}`;
-  // An eight-character prefix of no comment at all: the first one's with its last character
-  // moved on, which the world's own setup has already shown names nothing else.
   const nothing = `${prefix.slice(0, 7)}${prefix.slice(7) === "f" ? "0" : "f"}`;
   const bodies: Record<string, string> = {
     [first.id]: "The rollout waits on the cache.",
@@ -197,8 +174,6 @@ test("an id prefix two comments carry lists both, each opening its own, and one 
       page.getByRole("heading", { name: "Several items match that link" })
     ).toBeVisible();
     await expect(page).toHaveURL(matches);
-    // Each match is listed by its own first line, under its own whole id; the server answers
-    // them in id order, which two minted ids do not fix, so the pair is read as a mapping.
     const listed = page.locator(`a[href^="/issues/${world.host.key}/comments/"]`);
     await expect(listed).toHaveCount(2);
     const shown = await listed.evaluateAll((links) =>
@@ -222,9 +197,6 @@ test("an id prefix two comments carry lists both, each opening its own, and one 
   }
 });
 
-// The ask a short id names reads as its citation - its issue's key, "question" and its asker -
-// which an edit of the question leaves as it is; the question is the peek's, which follows the
-// edit with no reload.
 test("a comment that writes an ask's id short reads as the ask's citation, opens it, and its peek follows an edit of the question with no reload", async ({
   browser,
 }) => {
@@ -246,7 +218,6 @@ test("a comment that writes an ask's id short reads as the ask's citation, opens
     );
     const citation = `${world.host.key} · question by ${REFERENCE_AGENT_TITLE}`;
     await expect(link).toHaveText(citation);
-    // A reload would drop this mark.
     await page.evaluate(() => {
       document.documentElement.dataset.e2eNoReload = "kept";
     });
