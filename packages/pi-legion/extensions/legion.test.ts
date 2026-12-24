@@ -9523,3 +9523,90 @@ describe("the skills of the session's row", () => {
     expect(entries(await discovered("ses_person_skills"))).toEqual([...everyRowSkills().legion]);
   });
 });
+
+describe("the vendor base trial", () => {
+  test("a Task child of a claimed root takes the root's issue key and arm", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "vendor-base-trial-"));
+    temporaryPaths.push(dir);
+    await writeFile(
+      path.join(dir, "vendor-base.ts"),
+      'export const VERSION = "v-test";\n' +
+        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
+        "export function vendorBasePayload() { return undefined; }\n"
+    );
+    await writeFile(
+      path.join(dir, "trial.json"),
+      JSON.stringify({
+        experiment: "vendor-base-hook",
+        startsAt: "2026-01-01T00:00:00Z",
+        endsAt: "2099-01-01T00:00:00Z",
+        arms: [
+          { name: "current", weight: 1 },
+          { name: "vendor", weight: 1 },
+        ],
+        vendorArm: "vendor",
+        assignee: "person@example.com",
+        module: "vendor-base.ts",
+      })
+    );
+    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
+    onTestFinished(() => {
+      delete process.env.LEGION_VENDOR_BASE_TRIAL;
+    });
+    const roster = testAgentRoster();
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue({
+      list: () => roster,
+    });
+    onTestFinished(() => {
+      globalRegistry.mockRestore();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_vendor_root",
+    });
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const childContext: SessionContext = {
+      ...sessionContext("ses_vendor_child", path.join(worker.stateDir, "child.jsonl")),
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      { id: "worker", kind: "main", session: worker.context, sessionFile: null },
+      {
+        id: "task-child",
+        kind: "sub" as const,
+        parentId: "worker",
+        session: childContext,
+        sessionFile: null,
+      }
+    );
+    await worker.start();
+    await hook(worker.handlers, "before_agent_start")(
+      { prompt: "Work.", systemPrompt: ["base"] },
+      worker.context
+    );
+    await hook(child.handlers, "session_start")({}, childContext);
+    await hook(child.handlers, "before_agent_start")(
+      { prompt: "Work.", systemPrompt: ["base"] },
+      childContext
+    );
+    const vendorRecords = (entries: readonly AppendedEntry[]) =>
+      entries
+        .filter((entry) => entry.customType === "experiments")
+        .map((entry) => Reflect.get(Object(entry.data), "live"))
+        .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
+    expect(vendorRecords(worker.entries).at(-1)).toMatchObject({
+      experiment: "vendor-base-hook",
+      issueKey: "REPO-43",
+    });
+    expect(vendorRecords(child.entries).at(-1)).toMatchObject({
+      experiment: "vendor-base-hook",
+      issueKey: "REPO-43",
+    });
+    expect(Reflect.get(Object(vendorRecords(child.entries).at(-1)), "detail")).not.toBe(
+      "no issue key"
+    );
+  });
+});

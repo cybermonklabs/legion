@@ -107,7 +107,6 @@ import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
   createVendorBaseTrial,
-  rootSessionOf,
   type TrialExposure,
   vendorBaseTrialVariable,
 } from "../src/vendor-base-trial";
@@ -675,18 +674,24 @@ export default function legionExtension(pi: PiApi): void {
     },
     importModule: async (modulePath) => await import(modulePath),
   });
-  const vendorBaseExposures = new Map<string, string>();
-  const vendorBaseInput = (context: SessionContext) => {
+  // A top-level claimed session registers its issue in the trial lineage, which a subagent's own extension
+  // instance, in this thread or a worker, asks for it (`TrialPromptLineage.issueOf`).
+  const vendorBaseInput = async (context: SessionContext) => {
     const sessionID = context.sessionManager.getSessionId();
     const subagent = context.agent?.kind === "sub";
-    const root = subagent
-      ? rootSessionOf(sessionID, host.AgentRegistry?.global()?.list() ?? [])
-      : sessionID;
+    const roster = host.AgentRegistry?.global();
+    const lineage = roster ? trialLineageFor(roster) : undefined;
+    let issueKey: string | undefined;
+    if (!subagent) {
+      issueKey = claimSession.capability(sessionID)?.issue;
+      if (issueKey) lineage?.registerIssue(sessionID, issueKey);
+    } else {
+      issueKey = await lineage?.issueOf(sessionID);
+    }
     const current = context.models?.current();
     return {
-      sessionID,
       subagent,
-      issueKey: root === undefined ? undefined : claimSession.capability(root)?.issue,
+      issueKey,
       model: current && {
         provider: current.provider,
         id: current.id,
@@ -694,24 +699,32 @@ export default function legionExtension(pi: PiApi): void {
       },
     };
   };
-  const journalVendorBase = (sessionID: string, exposure: TrialExposure) => {
+  // Each change of a session's exposure is one journal entry. The journal, not process memory, holds the
+  // latest one, so a revived subagent or a new instance writes nothing twice, and a return to an earlier
+  // exposure is written again.
+  const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
     const record = {
       v: 1,
       live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
     };
-    const key = JSON.stringify(record);
-    if (vendorBaseExposures.get(sessionID) === key) return;
-    vendorBaseExposures.set(sessionID, key);
+    const entries = context.sessionManager.getBranch?.() ?? [];
+    const latest = entries.findLast((entry) => {
+      const data = Reflect.get(Object(entry), "data");
+      return (
+        Reflect.get(Object(entry), "customType") === "experiments" &&
+        Reflect.get(Object(Reflect.get(Object(data), "live")), "transform") === "vendor-base"
+      );
+    });
+    if (latest !== undefined && Bun.deepEquals(Reflect.get(Object(latest), "data"), record)) return;
     pi.appendEntry("experiments", record);
   };
   pi.on("before_agent_start", async (event, context) => {
     if (!vendorBaseTrial.enabled || !event.systemPrompt) return undefined;
-    const { sessionID, ...input } = vendorBaseInput(context);
     const { blocks, exposure } = await vendorBaseTrial.blocks({
-      ...input,
+      ...(await vendorBaseInput(context)),
       blocks: event.systemPrompt,
     });
-    journalVendorBase(sessionID, exposure);
+    journalVendorBase(context, exposure);
     return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
   });
 
@@ -847,8 +860,12 @@ export default function legionExtension(pi: PiApi): void {
   });
   pi.on("before_provider_request", async (event, context) => {
     if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
-    const { sessionID: _sessionID, ...input } = vendorBaseInput(context);
-    return vendorBaseTrial.payload({ ...input, payload: event.payload });
+    const { payload, failure } = await vendorBaseTrial.payload({
+      ...(await vendorBaseInput(context)),
+      payload: event.payload,
+    });
+    if (failure) journalVendorBase(context, failure);
+    return payload;
   });
   pi.on("agent_end", async (event, context) => {
     const pendingMessages = pendingAtEnd.has(event);

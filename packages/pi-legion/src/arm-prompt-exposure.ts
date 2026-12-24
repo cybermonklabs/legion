@@ -54,6 +54,7 @@ const lookupChannel = "legion:trial-prompt:lookup:v1";
 
 export class TrialPromptLineage {
   readonly #roots = new Map<string, LaunchTrialPrompt | undefined>();
+  readonly #issues = new Map<string, string>();
   #channel: BroadcastChannel | undefined;
 
   constructor(private readonly roster?: TrialRoster) {}
@@ -65,6 +66,12 @@ export class TrialPromptLineage {
 
   attach(rootSessionID: string): void {
     if (!this.#roots.has(rootSessionID)) this.#roots.set(rootSessionID, undefined);
+    this.#listen();
+  }
+
+  /** The issue a claimed top-level session works, for its subagents to find (`issueOf`). */
+  registerIssue(rootSessionID: string, issueKey: string): void {
+    this.#issues.set(rootSessionID, issueKey);
     this.#listen();
   }
 
@@ -80,7 +87,10 @@ export class TrialPromptLineage {
         !/^[0-9a-f-]{36}$/.test(request.reply)
       )
         return;
-      const resolved = this.#resolve(request.sessionID);
+      const resolved =
+        request.want === "issue"
+          ? { issue: this.#issueOf(request.sessionID) ?? null }
+          : this.#resolve(request.sessionID);
       if (!resolved) return;
       const reply = new BroadcastChannel(`${lookupChannel}:${request.reply}`);
       try {
@@ -93,9 +103,43 @@ export class TrialPromptLineage {
 
   forget(rootSessionID: string): void {
     this.#roots.delete(rootSessionID);
-    if (this.#roots.size === 0) {
+    this.#issues.delete(rootSessionID);
+    if (this.#roots.size === 0 && this.#issues.size === 0) {
       this.#channel?.close();
       this.#channel = undefined;
+    }
+  }
+
+  /** The issue of the top-level session `sessionID` is or descends from, across worker threads. */
+  async issueOf(sessionID: string, timeoutMs = 1_000): Promise<string | undefined> {
+    if (isMainThread) return this.#issueOf(sessionID);
+    if (!sessionID) return undefined;
+    const answer = recordOf(await this.#ask({ sessionID, want: "issue" }, timeoutMs));
+    return typeof answer?.issue === "string" ? answer.issue : undefined;
+  }
+
+  #issueOf(sessionID: string): string | undefined {
+    if (!this.roster || !sessionID) return undefined;
+    const root = this.#issues.has(sessionID)
+      ? sessionID
+      : rootSessionOf(sessionID, this.roster.list());
+    return root === undefined ? undefined : this.#issues.get(root);
+  }
+
+  async #ask(request: Record<string, string>, timeoutMs: number): Promise<unknown> {
+    const reply = crypto.randomUUID();
+    const receive = new BroadcastChannel(`${lookupChannel}:${reply}`);
+    const send = new BroadcastChannel(lookupChannel);
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    const clock = setTimeout(() => resolve(undefined), timeoutMs);
+    receive.onmessage = ({ data }) => resolve(data);
+    try {
+      send.postMessage({ ...request, reply });
+      return await promise;
+    } finally {
+      clearTimeout(clock);
+      send.close();
+      receive.close();
     }
   }
 
@@ -185,6 +229,27 @@ export class TrialPromptLineage {
     }
     return undefined;
   }
+}
+
+/** The session id of the top-level session a subagent descends from, by the agent registry's parent links. */
+export function rootSessionOf(
+  sessionID: string,
+  roster: readonly TrialRosterEntry[]
+): string | undefined {
+  const own = roster.filter((entry) => entry.session?.sessionManager.getSessionId() === sessionID);
+  if (own.length !== 1 || own[0]?.kind !== "sub") return undefined;
+  const seen = new Set([own[0].id]);
+  let current = own[0];
+  while (current.parentId !== undefined && !seen.has(current.parentId)) {
+    const parents = roster.filter((entry) => entry.id === current.parentId);
+    const parent = parents[0];
+    if (parents.length !== 1 || !parent) return undefined;
+    if (parent.kind === "main") return parent.session?.sessionManager.getSessionId();
+    if (parent.kind !== "sub") return undefined;
+    current = parent;
+    seen.add(current.id);
+  }
+  return undefined;
 }
 
 const lineageKey = Symbol.for("@legion/pi-legion/authenticated-trial-prompts");

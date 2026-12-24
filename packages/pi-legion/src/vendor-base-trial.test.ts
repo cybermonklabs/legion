@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rootSessionOf, TrialPromptLineage } from "./arm-prompt-exposure";
 import {
   assignArm,
   createVendorBaseTrial,
   parseTrialConfig,
-  rootSessionOf,
   type TrialModel,
   type VendorBaseModule,
 } from "./vendor-base-trial";
@@ -68,6 +69,31 @@ describe("assignArm", () => {
     expect(vendorShare).toBeGreaterThan(420);
     expect(vendorShare).toBeLessThan(580);
   });
+
+  // The daemon's mode: hash test values (packages/daemon/internal/experiment/hash_test.go).
+  test("draws the arms the daemon's GrowthBook v2 bucketing draws", () => {
+    const declare = (arms: readonly { name: string; weight: number }[]) =>
+      parseTrialConfig(
+        JSON.stringify({ ...declared, experiment: "live-v1", arms, vendorArm: arms[0]?.name }),
+        configPath
+      );
+    const weighted = declare([
+      { name: "current", weight: 3 },
+      { name: "rewrite", weight: 7 },
+    ]);
+    const letters = Array.from({ length: 1000 }, (_, i) =>
+      assignArm(weighted, `DEMO-${i + 1}`) === "current" ? "A" : "B"
+    ).join("");
+    expect(createHash("sha256").update(letters).digest("hex")).toBe(
+      "ab32d35c94e9850f0511b8e2de19e38eb0fcc7253dc19395e97610594f78ecb8"
+    );
+    const boundary = declare([
+      { name: "a", weight: 1 },
+      { name: "b", weight: 2 },
+      { name: "c", weight: 7 },
+    ]);
+    expect(assignArm(boundary, "DEMO-659")).toBe("c");
+  });
 });
 
 describe("createVendorBaseTrial", () => {
@@ -89,9 +115,52 @@ describe("createVendorBaseTrial", () => {
     });
     const payload: Record<string, unknown> = { a: 1 };
     expect(await trial().payload({ payload, model, subagent: true, issueKey })).toEqual({
-      a: 1,
-      replaced: true,
+      payload: { a: 1, replaced: true },
     });
+  });
+
+  test("a module whose request replacement throws leaves the request and reports a failed exposure", async () => {
+    const issueKey = keyIn("vendor");
+    const throwing = createVendorBaseTrial({
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => ({
+        ...vendor,
+        vendorBasePayload: () => {
+          throw new Error("row matches twice");
+        },
+      }),
+    });
+    const result = await throwing.payload({ payload: { a: 1 }, model, subagent: false, issueKey });
+    expect(result.payload).toBeUndefined();
+    expect(result.failure).toMatchObject({
+      status: "failed",
+      issueKey,
+      detail: "request: Error: row matches twice",
+    });
+  });
+
+  test("a failed assignee refresh keeps the last assignee read, so the arm does not move", async () => {
+    const issueKey = keyIn("vendor");
+    let now = Date.parse("2026-01-15T00:00:00Z");
+    let reads = 0;
+    const flaky = createVendorBaseTrial({
+      configPath,
+      now: () => now,
+      assigneeOf: async () => {
+        reads += 1;
+        if (reads > 1) throw new Error("dispatch is down");
+        return "person@example.com";
+      },
+      importModule: async () => vendor,
+    });
+    const run = async () =>
+      (await flaky.blocks({ blocks: ["base"], model, subagent: false, issueKey })).exposure.status;
+    expect(await run()).toBe("applied");
+    now += 11 * 60_000;
+    expect(await run()).toBe("applied");
+    expect(reads).toBe(2);
   });
 
   test("in the control arm nothing changes and the exposure says control", async () => {
@@ -99,9 +168,9 @@ describe("createVendorBaseTrial", () => {
     const result = await trial().blocks({ blocks: ["base"], model, subagent: false, issueKey });
     expect(result.blocks).toBeUndefined();
     expect(result.exposure.status).toBe("control");
-    expect(
-      await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })
-    ).toBeUndefined();
+    expect(await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })).toEqual(
+      {}
+    );
   });
 
   test("another person's issue, an issue-less session and a time outside the window are left out", async () => {
@@ -137,15 +206,28 @@ describe("createVendorBaseTrial", () => {
   });
 });
 
-describe("rootSessionOf", () => {
-  test("walks a subagent's parents to the top-level session", () => {
-    const session = (id: string) => ({ sessionManager: { getSessionId: () => id } });
-    const roster = [
-      { id: "Main", kind: "main", session: session("root-session") },
-      { id: "A", kind: "sub", parentId: "Main", session: session("child") },
-      { id: "B", kind: "sub", parentId: "A", session: session("grandchild") },
-    ];
+describe("a subagent's issue", () => {
+  const session = (id: string) => ({ sessionManager: { getSessionId: () => id } });
+  const roster = [
+    { id: "Main", kind: "main", session: session("root-session") },
+    { id: "A", kind: "sub", parentId: "Main", session: session("child") },
+    { id: "B", kind: "sub", parentId: "A", session: session("grandchild") },
+    { id: "C", kind: "sub", parentId: "C", session: session("loop") },
+  ];
+
+  test("rootSessionOf walks a subagent's parents to the top-level session and stops on a loop", () => {
     expect(rootSessionOf("grandchild", roster)).toBe("root-session");
     expect(rootSessionOf("unknown", roster)).toBeUndefined();
+    expect(rootSessionOf("loop", roster)).toBeUndefined();
+  });
+
+  test("the lineage gives a subagent the issue its claimed root registered", async () => {
+    const lineage = new TrialPromptLineage({ list: () => roster });
+    expect(await lineage.issueOf("grandchild")).toBeUndefined();
+    lineage.registerIssue("root-session", "REPO-43");
+    expect(await lineage.issueOf("grandchild")).toBe("REPO-43");
+    expect(await lineage.issueOf("root-session")).toBe("REPO-43");
+    lineage.forget("root-session");
+    expect(await lineage.issueOf("grandchild")).toBeUndefined();
   });
 });

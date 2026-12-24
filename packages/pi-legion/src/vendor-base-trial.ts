@@ -126,33 +126,6 @@ export function parseTrialConfig(text: string, configPath: string): TrialConfig 
   };
 }
 
-interface RosterEntry {
-  readonly id: string;
-  readonly kind: string;
-  readonly parentId?: string;
-  readonly session: { readonly sessionManager: { getSessionId(): string } } | null;
-}
-
-/** The session id of the top-level session a subagent descends from, through the agent registry. */
-export function rootSessionOf(
-  sessionID: string,
-  roster: readonly RosterEntry[]
-): string | undefined {
-  let current = roster.find((entry) => entry.session?.sessionManager.getSessionId() === sessionID);
-  const seen = new Set<string>();
-  while (
-    current &&
-    current.kind !== "main" &&
-    current.parentId !== undefined &&
-    !seen.has(current.id)
-  ) {
-    seen.add(current.id);
-    const parentId: string = current.parentId;
-    current = roster.find((entry) => entry.id === parentId);
-  }
-  return current?.kind === "main" ? current.session?.sessionManager.getSessionId() : undefined;
-}
-
 export interface TrialDependencies {
   readonly configPath: string | undefined;
   readonly now: () => number;
@@ -204,12 +177,18 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       loaded = { stamp, module: deps.importModule(`${path}?v=${encodeURIComponent(stamp)}`) };
     return loaded.module;
   };
+  // A refresh that fails keeps the last assignee read, so a Dispatch outage does not move a session's arm.
   const assignee = async (issueKey: string): Promise<string | undefined> => {
     const hit = assignees.get(issueKey);
     if (hit && deps.now() - hit.at < ASSIGNEE_TTL_MS) return hit.value;
-    const value = await deps.assigneeOf(issueKey);
-    assignees.set(issueKey, { value, at: deps.now() });
-    return value;
+    try {
+      const value = await deps.assigneeOf(issueKey);
+      assignees.set(issueKey, { value, at: deps.now() });
+      return value;
+    } catch (error) {
+      if (hit) return hit.value;
+      throw error;
+    }
   };
   const decide = async (
     issueKey: string | undefined
@@ -273,15 +252,20 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       }
     },
 
-    async payload<T>(input: TrialInput & { readonly payload: T }): Promise<T | undefined> {
+    /** The replaced request body, or none; a module that throws leaves the body and reports a failed exposure. */
+    async payload<T>(
+      input: TrialInput & { readonly payload: T }
+    ): Promise<{ payload?: T; failure?: TrialExposure }> {
       const { exposure, config: trial } = await decide(input.issueKey);
-      if (!trial || exposure.status !== "applied") return undefined;
+      if (!trial || exposure.status !== "applied") return {};
       try {
-        return (await module(trial.module)).vendorBasePayload(input.payload, input.model, {
+        const vendor = await module(trial.module);
+        const payload = vendor.vendorBasePayload(input.payload, input.model, {
           subagent: input.subagent,
         });
-      } catch {
-        return undefined;
+        return payload === undefined ? {} : { payload };
+      } catch (error) {
+        return { failure: { ...exposure, status: "failed", detail: `request: ${String(error)}` } };
       }
     },
   };
