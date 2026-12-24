@@ -1261,6 +1261,24 @@ func TestReconcileFromRecords(t *testing.T) {
 
 var heldTouch = []string{"sh", "-c", "touch ran"}
 
+// toolSignals are the signals toolwrap catches and a tool must not inherit as ignored.
+var toolSignals = []string{"SIGPIPE", "SIGHUP", "SIGINT"}
+
+// requireTrapShowsIgnoredAtStart checks that this host's bash lists in `trap -p` a signal it was
+// started with ignored, the report the bash tool below gives of itself.
+func requireTrapShowsIgnoredAtStart(t *testing.T) {
+	t.Helper()
+	out, err := exec.CommandContext(testwait.Context(t), "bash", "-c", `trap '' PIPE HUP INT; exec bash -c 'trap -p'`).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range toolSignals {
+		if !strings.Contains(string(out), "trap -- '' "+sig+"\n") {
+			t.Fatalf("a bash started with %s ignored printed trap -p %q, without it: this bash cannot report a signal ignored at its start", sig, out)
+		}
+	}
+}
+
 func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1270,10 +1288,13 @@ func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 		args string
 		code int
 	}{
-		{name: "bash", argv: []string{"bash", "-c", "echo $$; echo $0; nosuchcmd\n(\n"}, code: 2},
+		{name: "bash", argv: []string{"bash", "-c", "echo $$; echo $0; trap -p; echo traps end; nosuchcmd\n(\n"}, code: 2},
 		{name: "read", file: "read", args: `{"path":"a.txt"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.file == "" {
+				requireTrapShowsIgnoredAtStart(t)
+			}
 			r := newRig(t)
 			if tc.file != "" {
 				if err := os.WriteFile(r.file("a.txt"), []byte("x\n"), 0o600); err != nil {
@@ -1288,17 +1309,6 @@ func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 			}
 			if got, err := os.Readlink(proc + "/exe"); got != want || err != nil {
 				t.Fatalf("held executable = %q, %v; want %q", got, err, want)
-			}
-			status, err := os.ReadFile(proc + "/status")
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, mask, ok := strings.Cut(string(status), "\nSigIgn:")
-			mask, _, _ = strings.Cut(mask, "\n")
-			ignored, err := strconv.ParseUint(strings.TrimSpace(mask), 16, 64)
-			const unwanted = 1<<(syscall.SIGPIPE-1) | 1<<(syscall.SIGHUP-1) | 1<<(syscall.SIGINT-1)
-			if !ok || err != nil || ignored&unwanted != 0 {
-				t.Fatalf("held child SigIgn = %q; want SIGPIPE, SIGHUP and SIGINT not ignored", mask)
 			}
 			if _, err := io.WriteString(stdin, toolwrap.GoLine); err != nil {
 				t.Fatal(err)
@@ -1319,9 +1329,18 @@ func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 				if got != "     1\tx\n" {
 					t.Fatalf("read output = %q", got)
 				}
-			} else if !strings.HasPrefix(got, fmt.Sprintf("%d\nbash\n", rec.PID)) ||
-				!strings.Contains(got, "line 1: nosuchcmd: command not found") || !strings.Contains(got, "line 3: syntax error") {
-				t.Fatalf("bash output = %q; want original pid, $0 and line numbers", got)
+				return
+			}
+			head := fmt.Sprintf("%d\nbash\n", rec.PID)
+			traps, rest, ok := strings.Cut(strings.TrimPrefix(got, head), "traps end\n")
+			if !strings.HasPrefix(got, head) || !ok ||
+				!strings.Contains(rest, "line 1: nosuchcmd: command not found") || !strings.Contains(rest, "line 3: syntax error") {
+				t.Fatalf("bash output = %q; want original pid, $0, its traps and line numbers", got)
+			}
+			for _, sig := range toolSignals {
+				if strings.Contains(traps, "trap -- '' "+sig+"\n") {
+					t.Errorf("the bash tool started with %s ignored; its trap -p:\n%s", sig, traps)
+				}
 			}
 		})
 	}
