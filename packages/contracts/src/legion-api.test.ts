@@ -490,6 +490,42 @@ function droppedFromState(state: unknown): string | undefined {
   return firstDroppedKey(state, LegionStateResponse.parse(state));
 }
 
+test.each(["9223372036854775807", "41666666666666666666666666666"])(
+  "the state keeps the exact flow limit %s in readings and decisions",
+  (limit) => {
+    const reading = {
+      repo: "acme/widgets",
+      inFlight: 1,
+      delivered: 1,
+      reasons: [],
+      targetHours: "1000000000000000000000000000000",
+      limit,
+    };
+    const entry = {
+      ...reading,
+      id: 1,
+      at: "2126-09-22T09:18:00Z",
+      kind: "start",
+      issue: "LEGION-207",
+      runId: 1,
+      holdsOn: true,
+      known: true,
+      force: false,
+    };
+    const state = LegionStateResponse.parse({
+      ...fixtureBody("state.json"),
+      admission: {
+        ...LegionStateResponse.parse(fixtureBody("state.json")).admission,
+        flow: { holds: true, repositories: [{ ...reading, holding: false, since: null }], runs: [], entries: [entry] },
+        flowEntries: [entry],
+      },
+    });
+    expect(state.admission?.flow?.repositories[0]?.limit).toBe(limit);
+    expect(state.admission?.flow?.entries?.[0]?.limit).toBe(limit);
+    expect(state.admission?.flowEntries?.[0]?.limit).toBe(limit);
+  }
+);
+
 const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
 
 for (const name of goWrittenFixtures) {

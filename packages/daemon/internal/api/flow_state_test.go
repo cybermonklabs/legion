@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -60,6 +61,44 @@ func init() {
 			}}}
 		},
 	})
+}
+
+func TestFlowLimitIsExactInTheStateResponse(t *testing.T) {
+	t.Parallel()
+	const want = `"41666666666666666666666666666"`
+	target, ok := new(big.Rat).SetString("1e30")
+	if !ok {
+		t.Fatal("invalid test target")
+	}
+	snapshot := record.FlowSnapshot{Readings: []record.FlowReading{{Repo: "acme/widgets", Delivered: 1}}}
+	snapshot.SetTargetHours(map[string]*big.Rat{"acme/widgets": target})
+	reading := snapshot.Readings[0]
+	entry := record.FlowEntry{Repo: reading.Repo, Delivered: reading.Delivered, TargetHours: reading.TargetHours, Limit: reading.Limit}
+	state := State{}
+	state.Admission.Flow = &FlowAdmission{Repositories: snapshot.Readings, Entries: []record.FlowEntry{entry}}
+	handler := stateServer(t, state, nil)
+	body := stateStating(t, handler, statePodAddr+":4100", DaemonAPIVersion())
+	var answer struct {
+		Admission struct {
+			Flow struct {
+				Repositories []map[string]json.RawMessage
+				Entries      []map[string]json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatal(err)
+	}
+	for name, rows := range map[string][]map[string]json.RawMessage{
+		"repositories": answer.Admission.Flow.Repositories,
+		"entries":      answer.Admission.Flow.Entries,
+	} {
+		if len(rows) != 1 {
+			t.Errorf("%s: got %d rows, want 1", name, len(rows))
+		} else if got := string(rows[0]["limit"]); got != want {
+			t.Errorf("%s limit: got %s, want %s", name, got, want)
+		}
+	}
 }
 
 func TestFlowFieldsAreServedToEachContract(t *testing.T) {
