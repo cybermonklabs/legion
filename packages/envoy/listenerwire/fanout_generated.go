@@ -80,6 +80,20 @@ const (
 // AllFanoutWakeKinds is every FanoutWakeKind, in its list's order.
 var AllFanoutWakeKinds = []FanoutWakeKind{FanoutWakeKindAgentMessage, FanoutWakeKindFollowedTopic}
 
+// FanoutRebuildGapKind is the kind of a gap marker a rebuild owes before any later copy
+// (FanoutRebuildGap): stream_replaced, naming an identity of ENVOY_MAILBOXES a restore gave or one
+// of ENVOY_NOTIFICATIONS a restore replaced, and retention, at the first source after the
+// checkpoint that the stream no longer holds. Generated from FANOUT_REBUILD_GAP_KINDS.
+type FanoutRebuildGapKind string
+
+const (
+	FanoutRebuildGapKindStreamReplaced FanoutRebuildGapKind = "stream_replaced"
+	FanoutRebuildGapKindRetention      FanoutRebuildGapKind = "retention"
+)
+
+// AllFanoutRebuildGapKinds is every FanoutRebuildGapKind, in its list's order.
+var AllFanoutRebuildGapKinds = []FanoutRebuildGapKind{FanoutRebuildGapKindStreamReplaced, FanoutRebuildGapKindRetention}
+
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
 // kind, which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
@@ -93,6 +107,8 @@ const (
 	FanoutRecoveryIDMaxBytes = 256
 	FanoutContextTopicsMax   = 256
 	FanoutWakeProjectsMax    = 25
+	FanoutRebuildRestoresMax = 3
+	FanoutRebuildGapsMax     = 3
 )
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
@@ -105,7 +121,7 @@ const (
 	FanoutOwnerMaxBytes          = 587
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 1780
+	FanoutCheckpointMaxBytes     = 3904
 	FanoutNonceMaxBytes          = 74
 	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
@@ -234,14 +250,15 @@ type FanoutFence struct {
 // the partition every copy of which is stored, the identities it was read and copied under, the
 // coverage position of its copies, the restore it last passed, the agent-input cut mapped to the
 // current source identity, the newest authority pass record the partition applied, its lowest held
-// source, its first unlinked position and first withheld source, and the position of each of its
-// readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a
-// sequence, written in the same batch as the state it covers and compared only under its own
-// identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether
-// fan-out has copied every source at or below a sequence. Compatibility: a field added later is
-// optional; a reader keeps each field it does not know in Unknown and writes it back unchanged
-// after its own fields when it writes the record again, and refuses a record that lacks a required
-// field.
+// source, its first unlinked position and first withheld source, the position of each of its
+// readers of envoy_presence and envoy_session_positions, and the rebuild its owner decided at a
+// recovery from a restore until the rebuild has passed its boundary. Each position is a stream
+// identity with a sequence, written in the same batch as the state it covers and compared only
+// under its own identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer
+// whether fan-out has copied every source at or below a sequence. Compatibility: a field added
+// later is optional; a reader keeps each field it does not know in Unknown and writes it back
+// unchanged after its own fields when it writes the record again, and refuses a record that lacks a
+// required field.
 type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS that source_seq is a sequence of.
 	SourceStreamID string `json:"source_stream_id"`
@@ -315,6 +332,62 @@ type FanoutCheckpoint struct {
 	// sequence after it, and resets it as with no checkpoint where the bucket's identity is no longer
 	// positions_stream_id.
 	PositionsSeq *uint64 `json:"positions_seq,omitempty"`
+	// The rebuild the partition's owner decided at its last recovery from a restore
+	// (FanoutOpenRebuild), stored before the rebuild's first marker, in a batch whose checkpoint names
+	// the position before the restore, and kept by every commit until the rebuild has passed its
+	// through; then dropped, and recovery_id and restored_through name the restore passed. Absent
+	// outside a rebuild.
+	OpenRebuild *FanoutOpenRebuild `json:"open_rebuild,omitempty"`
+	// Unknown is each field the value holds that this release does not know, kept.
+	Unknown FanoutUnknown `json:"-"`
+}
+
+// FanoutOpenRebuild is the rebuild a partition's owner decided at a recovery from a restore, which
+// the partition's checkpoint holds from before the rebuild's first marker until the rebuild has
+// passed through: the identity of ENVOY_NOTIFICATIONS its bounds are sequences of, the source it
+// starts after, the restore boundary, the restores whose rebuild_complete it owes and the gap
+// markers it owes before any later copy. An owner that recovers the partition before then, on any
+// replica, keeps all of it and decides none of it again. A later restore replaces it with the later
+// recovery's own decision, and the restores it named write no rebuild_complete: a restore that gave
+// a stream its identity under a recovery id it does not name, or another identity of
+// ENVOY_NOTIFICATIONS than stream_id. Compatibility: that of the record that holds it, which keeps
+// a field it does not know.
+type FanoutOpenRebuild struct {
+	// The identity of ENVOY_NOTIFICATIONS when the recovery was read, which after and through are
+	// sequences of.
+	StreamID string `json:"stream_id"`
+	// The source the rebuild starts after.
+	After uint64 `json:"after"`
+	// The restore boundary, absent until the owner has read it: ENVOY_NOTIFICATIONS' last sequence,
+	// read once every value envoy_context_records held when the rebuild started has landed in the
+	// stream, never below after. The owner copies every source in source order, rebuilt or new, while
+	// it waits, and stores rebuild_complete in each mailbox registered at through only once it has
+	// passed through. An owner that recovers the partition before through is stored reads it again.
+	Through *uint64 `json:"through,omitempty"`
+	// The recovery id of each restore whose rebuild_complete the rebuild owes, the newest of each
+	// stream's chain the recovery recovers from, each once, at most FanoutRebuildRestoresMax.
+	RecoveryIDs []string `json:"recovery_ids"`
+	// Each gap marker the rebuild owes before any later copy, in the order it stores them, each stream
+	// identity once, at most FanoutRebuildGapsMax.
+	Gaps []FanoutRebuildGap `json:"gaps"`
+	// Unknown is each field the value holds that this release does not know, kept.
+	Unknown FanoutUnknown `json:"-"`
+}
+
+// FanoutRebuildGap is one gap marker a rebuild owes before any later copy (FanoutOpenRebuild): its
+// kind, the stream identity it names and the first sequence the gap may have lost. A
+// stream_replaced marker that names another identity than ENVOY_MAILBOXES' goes also into the
+// mailbox of each context of the partition whose head key holds a head. Compatibility: that of the
+// record that holds it, which keeps a field it does not know.
+type FanoutRebuildGap struct {
+	// The gap's kind.
+	Kind FanoutRebuildGapKind `json:"kind"`
+	// The stream identity the marker names: the identity of ENVOY_MAILBOXES a restore gave or one of
+	// ENVOY_NOTIFICATIONS a restore replaced, and for a retention marker ENVOY_NOTIFICATIONS' identity
+	// at the recovery.
+	StreamID string `json:"stream_id"`
+	// The first sequence under stream_id that the gap may have lost.
+	FirstSeq uint64 `json:"first_seq"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -470,11 +543,12 @@ type FanoutWireType interface {
 
 // fanoutClosedLists is the words of each closed list a field names.
 var fanoutClosedLists = map[string][]string{
-	"phase":          []string{"acquiring", "active", "damaged"},
-	"context_status": []string{"registered", "retired", "unknown"},
-	"damage_kind":    []string{"skipped_sequence"},
-	"damage_stream":  []string{"ENVOY_NOTIFICATIONS"},
-	"wake_kind":      []string{"agent_message", "followed_topic"},
+	"phase":            []string{"acquiring", "active", "damaged"},
+	"context_status":   []string{"registered", "retired", "unknown"},
+	"damage_kind":      []string{"skipped_sequence"},
+	"damage_stream":    []string{"ENVOY_NOTIFICATIONS"},
+	"wake_kind":        []string{"agent_message", "followed_topic"},
+	"rebuild_gap_kind": []string{"stream_replaced", "retention"},
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
@@ -526,6 +600,19 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "presence_seq", goName: "PresenceSeq", kind: fanoutSeq, min: 0, optional: true},
 		{json: "positions_stream_id", goName: "PositionsStreamID", kind: fanoutStreamID, optional: true},
 		{json: "positions_seq", goName: "PositionsSeq", kind: fanoutSeq, min: 0, optional: true},
+		{json: "open_rebuild", goName: "OpenRebuild", kind: fanoutObject, shape: "FanoutOpenRebuild", optional: true},
+	}},
+	"FanoutOpenRebuild": {ordered: [][2]string{{"after", "through"}}, fields: []fanoutField{
+		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
+		{json: "after", goName: "After", kind: fanoutSeq, min: 0},
+		{json: "through", goName: "Through", kind: fanoutSeq, min: 0, optional: true},
+		{json: "recovery_ids", goName: "RecoveryIDs", kind: fanoutList, item: &fanoutField{kind: fanoutText, maxBytes: 256}, minItems: 0, maxItems: 3},
+		{json: "gaps", goName: "Gaps", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutRebuildGap"}, minItems: 0, maxItems: 3, by: "stream_id"},
+	}},
+	"FanoutRebuildGap": {fields: []fanoutField{
+		{json: "kind", goName: "Kind", kind: fanoutEnum, list: "rebuild_gap_kind"},
+		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
+		{json: "first_seq", goName: "FirstSeq", kind: fanoutSeq, min: 1},
 	}},
 	"FanoutNonce": {fields: []fanoutField{
 		{json: "nonce", goName: "Nonce", kind: fanoutRandomID},

@@ -59,6 +59,11 @@ const LISTS: Record<
     all: "AllFanoutWakeKinds",
     doc: "FanoutWakeKind is the kind of a wake a wake key keeps owed (FanoutOwedWake): followed_topic for a copy of a topic a session follows, and agent_message for a copy of a message sent to the session. Generated from FANOUT_WAKE_KINDS.",
   },
+  rebuild_gap_kind: {
+    type: "FanoutRebuildGapKind",
+    all: "AllFanoutRebuildGapKinds",
+    doc: "FanoutRebuildGapKind is the kind of a gap marker a rebuild owes before any later copy (FanoutRebuildGap): stream_replaced, naming an identity of ENVOY_MAILBOXES a restore gave or one of ENVOY_NOTIFICATIONS a restore replaced, and retention, at the first source after the checkpoint that the stream no longer holds. Generated from FANOUT_REBUILD_GAP_KINDS.",
+  },
 };
 
 /** The Go name of each fan-out bound; a bound added in TypeScript fails here until it has one. */
@@ -67,6 +72,8 @@ const LIMIT_NAMES = {
   recovery_id_bytes: "FanoutRecoveryIDMaxBytes",
   context_topics: "FanoutContextTopicsMax",
   wake_projects: "FanoutWakeProjectsMax",
+  rebuild_restores: "FanoutRebuildRestoresMax",
+  rebuild_gaps: "FanoutRebuildGapsMax",
 } as const satisfies Record<keyof typeof FANOUT_LIMITS, string>;
 
 /** The Go identifier of each field kind of fanout.go. */
@@ -194,6 +201,12 @@ function renderShapeTable(name: string, shape: FanoutShape): string {
         `{field: ${JSON.stringify(rule.field)}, word: ${JSON.stringify(rule.word)}, fields: ${goStrings(rule.fields)}}`
     );
     head.push(`heldWhen: []fanoutHeldWhen{${rules.join(", ")}}`);
+  }
+  if (shape.ordered !== undefined) {
+    const pairs = shape.ordered.map(
+      ([low, high]) => `{${JSON.stringify(low)}, ${JSON.stringify(high)}}`
+    );
+    head.push(`ordered: [][2]string{${pairs.join(", ")}}`);
   }
   const fields = shape.fields
     .map((field) => {

@@ -374,7 +374,7 @@ func TestARestoredMailboxStartsBelowItsDiscardedTip(t *testing.T) {
 	if _, err := cw.Store(ctx, copyTo(fourth, sid(0), ctxN(1)), fourth); !errors.Is(err, store.ErrRecoverInPlace) {
 		t.Fatalf("the copy before recovery answered %v, want ErrRecoverInPlace", err)
 	}
-	rec, err := cw.RecoverInPlace(ctx, third.Position())
+	rec, err := cw.RecoverInPlace(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

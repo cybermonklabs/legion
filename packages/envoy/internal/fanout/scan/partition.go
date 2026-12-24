@@ -208,8 +208,9 @@ func (o *owed) settled() bool { return o.stored == len(o.writes) }
 // Activate acquires partition of cfg on conn, a connection as fan-out's storage user, and
 // recovers it, and returns its owner's arm ready for its first source: it takes every step of an
 // acquisition in order (Contend, Acquisition.TakeOwnerKey, Acquisition.InstallCopyFence,
-// Acquisition.InstallMailboxFence, Acquisition.InstallControlFence, Acquisition.Activate), each
-// step of the rebuild (Partition.RebuildStep), and Partition.Start.
+// Acquisition.InstallMailboxFence, Acquisition.InstallControlFence, Acquisition.Activate),
+// Partition.Start, and each step of the rebuild (Partition.RebuildStep), committing as Run does
+// meanwhile, and commits once more after the rebuild's end.
 func Activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
 	return activate(ctx, conn, cfg, partition, false, false)
 }
@@ -287,8 +288,8 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	return &Acquisition{p: p, contender: contender}, nil
 }
 
-// activate takes the acquisition's every step, then the rebuild's, each step whose read decides
-// nothing again (undecided), then Start.
+// activate takes the acquisition's every step, then Start, then the rebuild's steps with the
+// owner's commits between them (rebuildCommitting), then one commit through the rebuild's end.
 func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
 	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
 		if err := step(ctx); err != nil {
@@ -299,17 +300,37 @@ func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
 	if err != nil {
 		return nil, err
 	}
-	for done := false; !done; {
-		if done, err = p.RebuildStep(ctx); err != nil {
-			if err = p.undecided(ctx, "the rebuild's read", err); err != nil {
-				return nil, err
-			}
-		}
-	}
 	if err := p.Start(ctx); err != nil {
 		return nil, err
 	}
+	if err := p.rebuildCommitting(ctx); err != nil {
+		return nil, err
+	}
+	if err := p.CommitStep(ctx); err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+func (p *Partition) rebuildCommitting(ctx context.Context) error {
+	commitAt := p.clock.Now().Add(p.checkpointEvery())
+	for p.rebuild != nil {
+		if _, err := p.RebuildStep(ctx); err != nil {
+			if err = p.undecided(ctx, "the rebuild's read", err); err != nil {
+				return err
+			}
+		}
+		if now := p.clock.Now(); !now.Before(commitAt) || p.commitDue() {
+			commitAt = now.Add(p.checkpointEvery())
+			if err := p.CommitStep(ctx); err != nil {
+				if stop := p.stopped(ctx); stop != nil {
+					return stop
+				}
+				p.log.Warn("the owner could not commit its checkpoint during its rebuild; it commits at its next interval or full window", "error", err)
+			}
+		}
+	}
+	return nil
 }
 
 // Term is the term the acquisition took at its first step; 0 before.
@@ -358,11 +379,12 @@ func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 // CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority
 // writer, which takes from that state's authority only the keys whose last records it proves at
 // its first pass (store.AuthorityWriter), and takes over its lead before the partition's first
-// decision (store.AuthorityWriter.TakeOver); and starts the rebuild through the owner
-// (store.CopyWriter.StartRebuild), which stores the gap markers the recovery owes. A read that
-// decides nothing (store.ErrUndecided) is made again each retry interval, while the owner's
-// liveness holds the partition. It answers the partition's owner, whose rebuild RebuildStep goes
-// on with.
+// decision (store.AuthorityWriter.TakeOver); stores the rebuild the recovery decided in the
+// partition's checkpoint (store.CopyWriter.StoreOpenRebuild) unless that checkpoint holds it
+// already; and starts the rebuild through the owner (store.CopyWriter.StartRebuild), which stores
+// the gap markers the recovery owes. A read that decides nothing (store.ErrUndecided) is made again
+// each retry interval, while the owner's liveness holds the partition. It answers the partition's
+// owner, whose rebuild RebuildStep goes on with.
 func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	p := a.p
 	if p.running.Err() != nil {
@@ -453,10 +475,32 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		}
 	}
 	p.rec, p.rebuilding = rec, true
+	if err := p.storeOpenRebuild(ctx, rec); err != nil {
+		return nil, err
+	}
 	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) error {
+	open := rec.OpenRebuild()
+	if open == nil || rec.Checkpoint != nil && rec.Checkpoint.OpenRebuild == open {
+		return nil
+	}
+	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: rec.After.StreamID, SourceSeq: rec.After.Seq}
+	if rec.Checkpoint != nil {
+		checkpoint = *rec.Checkpoint
+	} else {
+		mailboxes, err := p.cw.MailboxStreamID(ctx)
+		if err != nil {
+			return err
+		}
+		checkpoint.MailboxStreamID = mailboxes
+	}
+	checkpoint.OpenRebuild = open
+	return p.cw.StoreOpenRebuild(ctx, checkpoint)
 }
 
 // undecided answers err, the error of what, unless it is a read that decides nothing
@@ -505,9 +549,10 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 // the owner reads the epoch of the bucket's source again (readHeads) and recovers in place under
 // its own term, as a live owner after a writer hold does: its
 // copy writer checks that both fences still name its term, which stops it otherwise, and reads the
-// recovery whose rebuild ends at the source the owner had reached, the last whose copy step ran
-// (store.CopyWriter.RecoverInPlace); the owner keeps the checkpoint its commits name until the
-// rebuild ends (kept); the owner's core starts again after the rebuild's start, as at an
+// recovery whose rebuild ends at ENVOY_NOTIFICATIONS' last sequence once the bucket's values have
+// landed (store.CopyWriter.RecoverInPlace); the owner keeps the checkpoint its commits name until
+// the rebuild ends (kept), and commits it at once with the rebuild the recovery decided, before the
+// rebuild's first marker; the owner's core starts again after the rebuild's start, as at an
 // activation, its unsettled sources are decided again by the rebuild, and the sources it took past
 // the boundary that the restored stream still holds wait for their turn after it, as those it keeps
 // behind a gap wait behind it (survivors); where ENVOY_NOTIFICATIONS has a new identity, partition
@@ -562,7 +607,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	case len(p.queue) > 0:
 		reached = max(reached, p.queue[len(p.queue)-1].src.Seq)
 	}
-	rec, err := p.cw.RecoverInPlace(ctx, protocol.Position{StreamID: p.identity, Seq: reached})
+	rec, err := p.cw.RecoverInPlace(ctx)
 	if err != nil {
 		return err
 	}
@@ -599,6 +644,11 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
 	p.rec, p.rebuilding, p.kept = rec, true, kept
+	if rec.OpenRebuild() != nil {
+		if err := p.commitProgress(ctx); err != nil {
+			return err
+		}
+	}
 	p.rebuild, err = p.cw.StartRebuild(ctx, rec, p)
 	return err
 }
@@ -667,14 +717,7 @@ func (p *Partition) recoverAfterHold(ctx context.Context) error {
 			return err
 		}
 	}
-	for p.rebuild != nil {
-		if _, err := p.RebuildStep(ctx); err != nil {
-			if err = p.undecided(ctx, "the rebuild's read", err); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return p.rebuildCommitting(ctx)
 }
 
 // awaitReconnection waits, after err, a read the storage connection refused or lost while nats.go
@@ -695,19 +738,21 @@ func (p *Partition) awaitReconnection(ctx context.Context, err error) error {
 	return err
 }
 
-// Start ends the owner's activation once its rebuild has ended: it opens the partition's durable,
-// which a routed owner has none of, starts its readers of envoy_presence and
+// Start opens the owner's steps once its activation has begun the rebuild: it opens the partition's
+// durable, which a routed owner has none of, starts its readers of envoy_presence and
 // envoy_session_positions together, each through the partition's reader durable reset to the
-// position the recovered checkpoint names (store.Owner.ReadReaders), commits its first
-// checkpoint, through the rebuild's end, so its later batches accept it, and reads its oldest owed
-// source (ReadOwedNow). A bucket whose stream carries no identity refuses the activation, naming
-// the bucket. The owner's steps refuse to run before it.
+// position the recovered checkpoint names (store.Owner.ReadReaders), commits its first checkpoint,
+// so its later batches accept it, and reads its oldest owed source (ReadOwedNow). While the rebuild
+// runs, its commits name the rebuild's progress with the rebuild the recovery decided
+// (commitProgress), at least once each checkpoint interval and wherever the window is full. A
+// bucket whose stream carries no identity refuses the activation, naming the bucket. The owner's
+// steps refuse to run before it.
 func (p *Partition) Start(ctx context.Context) error {
 	switch {
 	case p.started:
 		return errors.New("scan: the owner has started already")
-	case p.owner == nil || p.rebuild != nil:
-		return errors.New("scan: the owner starts only once its activation and its rebuild have ended")
+	case p.owner == nil:
+		return errors.New("scan: the owner starts only once its activation has ended")
 	}
 	var err error
 	if !p.routed {
@@ -883,7 +928,12 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // what the owner kept when it recovered in place (kept) instead: the source it had reached then,
 // its state as of that source and the identities before the restore, with the restore before it as
 // the last one passed, so a checkpoint never goes back and an owner that recovers the partition
-// before the rebuild ends still owes the restore's rebuild.
+// before the rebuild ends still owes the restore's rebuild. During an activation's rebuild the
+// commit names the rebuild's progress under the identities the owner reads now, once it has settled
+// a source past the rebuild's start: before that the checkpoint the recovery stored stands
+// (store.CopyWriter.StoreOpenRebuild), from which a recovery takes again the restored mailbox
+// stream's copies of that source as stored. Until the rebuild ends each commit carries the rebuild
+// the recovery decided (store.Recovery.OpenRebuild), and the first commit after it carries none.
 func (p *Partition) commitProgress(ctx context.Context) error {
 	through, state := p.checkpointState()
 	identity, mailboxes := p.identity, ""
@@ -895,8 +945,16 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		return err
 	}
 	weighed := p.positions.Weighed()
+	var open *listenerwire.FanoutOpenRebuild
+	if p.rec != nil {
+		open = p.rec.OpenRebuild()
+		if p.kept == nil && open != nil && p.rec.Checkpoint != nil && through <= p.rec.After.Seq {
+			return nil
+		}
+	}
 	if p.committed && through == p.accepted && len(changed) == 0 && weighed == p.weighed &&
-		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID {
+		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID &&
+		open == p.checkpoint.OpenRebuild {
 		return nil
 	}
 	if mailboxes == "" {
@@ -924,6 +982,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	positions := p.positions.Position()
 	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
+	checkpoint.OpenRebuild = open
 	if err := p.commit(ctx, checkpoint, changed); err != nil {
 		return err
 	}

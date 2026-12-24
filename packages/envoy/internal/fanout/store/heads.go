@@ -816,29 +816,40 @@ type HeadLanding struct {
 	// nonce is the sync record's, and synced the revision of h.sync that stored it, 0 before.
 	nonce  string
 	synced uint64
+	last   uint64
 }
 
 // Landing reads the state the landing of the attempt's head values is decided under (HeadLanding):
 // the bucket's recovery records and ENVOY_NOTIFICATIONS' sources, each at its stream's leader,
 // both reads sent together.
 func (a *HeadAttempt) Landing(ctx context.Context) (*HeadLanding, error) {
+	l := &HeadLanding{a: a, nonce: id.New()}
+	last, err := l.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	l.last = last
+	return l, nil
+}
+
+func (l *HeadLanding) read(ctx context.Context) (uint64, error) {
 	var bucket, notifications bus.StreamStatus
 	var bucketErr, notificationsErr error
 	var reads sync.WaitGroup
-	reads.Go(func() { bucket, bucketErr = a.h.client.StreamStatus(ctx, ContextRecordsStream, "") })
-	reads.Go(func() { notifications, notificationsErr = a.h.client.StreamStatus(ctx, bus.Stream, "") })
+	reads.Go(func() { bucket, bucketErr = l.a.h.client.StreamStatus(ctx, ContextRecordsStream, "") })
+	reads.Go(func() { notifications, notificationsErr = l.a.h.client.StreamStatus(ctx, bus.Stream, "") })
 	reads.Wait()
 	if bucketErr != nil {
-		return nil, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
+		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
 	}
 	if notificationsErr != nil {
-		return nil, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
+		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
 	}
 	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
 	if err != nil {
-		return nil, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
+		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
 	}
-	l := &HeadLanding{a: a, counted: map[string]bool{}, nonce: id.New()}
+	l.counted, l.prefix = map[string]bool{}, ""
 	sources := make([]contextstate.HeadSource, 0, len(notifications.Sources))
 	for _, source := range notifications.Sources {
 		sources = append(sources, contextstate.HeadSource{Stream: source.Name, Consumer: source.Consumer})
@@ -848,13 +859,13 @@ func (a *HeadAttempt) Landing(ctx context.Context) (*HeadLanding, error) {
 	}
 	epochs, err := contextstate.HeadEpochOf(chain, sources)
 	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
+		return 0, fmt.Errorf("store: %w", err)
 	}
 	for n := epochs.First; n <= epochs.Last; n++ {
 		l.counted[contextstate.SourceHash(ContextHeadsConsumer(n))] = true
 	}
 	l.restored, l.restoredThrough = epochs.Restored, epochs.Restore.RestoredThrough
-	return l, nil
+	return bucket.LastSequence, nil
 }
 
 // Await returns once every value of keys has landed: a value at or below the bucket's
@@ -903,6 +914,31 @@ func (l *HeadLanding) Await(ctx context.Context, keys []HeadKey) error {
 			return err
 		}
 	}
+}
+
+func (l *HeadLanding) landed(ctx context.Context) (bool, error) {
+	if l.last == 0 || l.restored && l.last <= l.restoredThrough {
+		return true, nil
+	}
+	if err := l.a.o.Err(); err != nil {
+		return false, err
+	}
+	newest, counted, err := l.sourced(ctx, native.ContextPrefix+">")
+	if err == nil && !counted {
+		if _, err = l.read(ctx); err == nil {
+			newest, counted, err = l.sourced(ctx, native.ContextPrefix+">")
+		}
+	}
+	switch {
+	case err != nil:
+		return false, err
+	case counted && newest >= l.last:
+		return true, nil
+	case l.synced == 0:
+		return false, l.sync(ctx)
+	}
+	synced, counted, err := l.sourced(ctx, native.ContextSyncSubject)
+	return err == nil && counted && synced >= l.synced, err
 }
 
 // sourced is the revision the newest message on subject of ENVOY_NOTIFICATIONS names, read at the
