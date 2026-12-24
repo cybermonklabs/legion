@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -13,15 +14,16 @@ const embeddingProjectKeyFillLease = "embeddings-project-key-fill"
 
 const embeddingProjectKeyFillRetry = 5 * time.Minute
 
-func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases)
+func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
+	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases, retry)
 }
 
-func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, retry time.Duration) {
+	retry = cmp.Or(retry, embeddingProjectKeyFillRetry)
 	runLeasedFill(ctx, c, leases, embeddingProjectKeyFillLease, fillLoop{
 		fill:           database.FillEmbeddingProjectKeys,
 		done:           database.EmbeddingProjectKeyFillDone,
-		retry:          embeddingProjectKeyFillRetry,
+		retry:          retry,
 		gone:           store.ErrEmbeddingProjectKeyProgressGone,
 		table:          "embeddings_project_key_backfill",
 		failedLine:     "dispatch: the embeddings project_key fill failed",

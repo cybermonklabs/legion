@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
 	appsv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apps/v1"
+	autoscalingv2 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/autoscaling/v2"
 	batchv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/batch/v1"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
@@ -260,6 +262,35 @@ func envVars(env []string) corev1.EnvVarArray {
 	return values
 }
 
+func dispatchRoleEnv(base corev1.EnvVarArray, entry dispatchRole, budget dispatchConnectionBudget) corev1.EnvVarArray {
+	capacity := len(base) + 1
+	if entry.poolSizes != nil {
+		capacity += len(dispatchPoolTable)
+	}
+	if budget.budget > 0 {
+		capacity += 2
+	}
+	env := make(corev1.EnvVarArray, len(base), capacity)
+	copy(env, base)
+	env = append(env, valueEnv("DISPATCH_ROLES", entry.roles.String()))
+	if entry.poolSizes != nil {
+		for _, row := range &dispatchPoolTable {
+			if size := row.override(entry.poolSizes); size != nil {
+				env = append(env, valueEnv(row.setting, strconv.Itoa(*size)))
+			}
+		}
+	}
+	return budget.appendEnv(env)
+}
+
+func (b dispatchConnectionBudget) appendEnv(env corev1.EnvVarArray) corev1.EnvVarArray {
+	if b.budget == 0 {
+		return env
+	}
+	return append(env, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(b.budget)),
+		valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(b.processes)))
+}
+
 const (
 	dispatchAzureKeyVolume          = "azure-embed-key"
 	dispatchChatTokenVolume         = "chat-token"
@@ -490,19 +521,23 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		priorityClassWait = []pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{class})}
 	}
 
-	deployment := func(name string, replicas int, pdbMinAvailable int, annotations pulumi.StringMap, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
+	deployment := func(name string, replicas, maxSurge int, autoscaled bool, pdbMinAvailable int, annotations pulumi.StringMap, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 		selector := &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"app": pulumi.String(name)}}
 		pod.Affinity, pod.TopologySpreadConstraints = dispatchSpread(selector)
 		pod.PriorityClassName = priorityClassName
 		opts = append(opts, priorityClassWait...)
-		meta, strategy := metadata(name), dispatchStrategyFor(replicas)
+		meta, strategy := metadata(name), dispatchStrategyFor(replicas, maxSurge)
 		if creator && s.replaceUnderHold {
 			strategy = heldReplacement(meta)
+		}
+		var replicaCount pulumi.IntPtrInput
+		if !autoscaled {
+			replicaCount = pulumi.Int(replicas)
 		}
 		workload, err := appsv1.NewDeployment(ctx, name, &appsv1.DeploymentArgs{
 			Metadata: meta,
 			Spec: appsv1.DeploymentSpecArgs{
-				Replicas: pulumi.Int(replicas),
+				Replicas: replicaCount,
 				Strategy: deploymentStrategy(strategy),
 				Selector: selector,
 				Template: corev1.PodTemplateSpecArgs{
@@ -549,15 +584,27 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return err
 	}
 
+	appPodNames := []string{s.hostname}
+	if len(s.roles) > 0 {
+		appPodNames = make([]string, len(s.roles))
+		for i, entry := range s.roles {
+			appPodNames[i] = entry.name
+		}
+	}
+	appPeers := make(networkingv1.NetworkPolicyPeerArray, len(appPodNames), len(appPodNames)+1)
+	for i, app := range appPodNames {
+		appPeers[i] = podPeer(app)
+	}
+
 	if args.MergeWindowImage != "" {
 		mergeWindowName := dispatchMergeWindowName(s)
-		if _, err := deployment(mergeWindowName, 1, 0, dispatchPodAnnotations(0, nil), dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+		if _, err := deployment(mergeWindowName, 1, dispatchDefaultMaxSurge, false, 0, dispatchPodAnnotations(0, nil), dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)})}); err != nil {
+		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, appPeers)}); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 	}
@@ -588,7 +635,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable,
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, dispatchDefaultMaxSurge, false, s.disruption.frontDoorPDBMinAvailable,
 			dispatchPodAnnotations(s.disruption.frontDoorPDBMinAvailable, checksums), frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
@@ -600,7 +647,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 				return dispatchAccountUIDs{}, err
 			}
 			frontDoorResources = []pulumi.Resource{tailnet, socks5Service}
-			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname), podPeer(listenerName)}))
+			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, append(appPeers, podPeer(listenerName))))
 		}
 		if err := policy(tailnetName, frontDoorIngress); err != nil {
 			return dispatchAccountUIDs{}, err
@@ -623,7 +670,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
 	}
 	listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret})
-	if _, err := deployment(listenerName, s.listenerReplicas, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, frontDoor, listenerGrants); err != nil {
+	if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, frontDoor, listenerGrants); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
@@ -820,37 +867,57 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.pprofPort != 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
 	}
+	var eventStoreEnv corev1.EnvVarArray
+	eventStoreAt := len(appEnv)
 	if s.eventStore {
-		appEnv = append(appEnv, dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName)...)
+		eventStoreEnv = dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName)
+	}
+	withEventStore := func(base corev1.EnvVarArray, runsWorker bool) corev1.EnvVarArray {
+		if len(eventStoreEnv) == 0 || !runsWorker {
+			return base
+		}
+		return slices.Insert(slices.Clone(base), eventStoreAt, eventStoreEnv...)
 	}
 	if s.apiV1End != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
-	if s.connectionBudget.budget > 0 {
-		appEnv = append(appEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
-			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
-	}
 	const dispatchCommand = "/usr/local/bin/envoy-dispatch"
-	appContainer := &corev1.ContainerArgs{
-		Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy),
-		Command:   pulumi.StringArray{pulumi.String(dispatchCommand)},
-		Resources: sizedResources(s.appResources.appCPU, s.appResources.appMemory, s.appResources.appEphemeralStorage),
-		Env:       appEnv, VolumeMounts: appMounts,
+	appContainer := func(cpu, memory string, env corev1.EnvVarArray) corev1.ContainerArgs {
+		return corev1.ContainerArgs{
+			Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy),
+			Command:   pulumi.StringArray{pulumi.String(dispatchCommand)},
+			Resources: sizedResources(cpu, memory, s.appResources.appEphemeralStorage),
+			Env:       env, VolumeMounts: appMounts,
+		}
 	}
-	var appInit corev1.ContainerArray
-	if nats.seeded {
-		appInit = append(appInit, seedStatContainer(*appContainer, natsMount))
+	appPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
+		var appInit corev1.ContainerArray
+		if nats.seeded {
+			appInit = append(appInit, seedStatContainer(container, natsMount))
+		}
+		return dispatchAppPod(s, &container, appInit, appVolumes, database.connectionName, priorityClassName)
 	}
-	appPod := dispatchAppPod(s, appContainer, appInit, appVolumes, database.connectionName, priorityClassName)
+	ordered := slices.DeleteFunc(slices.Clone(s.roles), dispatchRole.hasAPI)
+	if api := slices.IndexFunc(s.roles, dispatchRole.hasAPI); api >= 0 {
+		ordered = append(ordered, s.roles[api])
+	}
+	containers := make([]corev1.ContainerArgs, 0, max(1, len(ordered)))
+	if len(ordered) == 0 {
+		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true))
+		containers = append(containers, appContainer(s.appResources.appCPU, s.appResources.appMemory, env))
+	}
+	for _, entry := range ordered {
+		env := dispatchRoleEnv(withEventStore(appEnv, entry.runsWorker()), entry, s.connectionBudgets[entry.name])
+		containers = append(containers, appContainer(entry.cpu, entry.memory, env))
+	}
 	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
-	appPodAnnotations := dispatchPodAnnotations(s.disruption.appPDBMinAvailable, appSecrets)
 	appGrantWait := pulumi.DependsOn(appGrants)
 	appOpts := []pulumi.ResourceOption{appGrantWait}
 	if s.migrateStep {
 		jobName := "migrate-" + s.hostname
-		jobPod, migrate := appPod, *appContainer
+		migrate := containers[len(containers)-1]
 		migrate.Command = pulumi.StringArray{pulumi.String(dispatchCommand), pulumi.String("migrate")}
-		jobPod.Containers = corev1.ContainerArray{migrate}
+		jobPod := appPod(migrate)
 		jobPod.RestartPolicy = pulumi.String("OnFailure")
 		jobLabels := map[string]string{"dispatch-migrate": s.hostname}
 		jobPodAnnotations := dispatchPodAnnotations(0, appSecrets)
@@ -884,23 +951,70 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{job}))
 	}
 
-	appContainer.Lifecycle = sleepPreStop(s.preStopSeconds)
-	appContainer.LivenessProbe = answersProbe(8766, 10, 3)
-	var ready *corev1.ProbeArgs
+	appPreStop := sleepPreStop(s.preStopSeconds)
+	appLiveness := answersProbe(8766, 10, 3)
+	var appStartup, appReady *corev1.ProbeArgs
 	if s.migrateStep {
-		ready = dispatchHTTPProbe(8766, "/readyz", 5, 2, 3)
-		ready.InitialDelaySeconds = pulumi.Int(2)
-		appContainer.StartupProbe = dispatchHTTPProbe(8766, "/livez", dispatchStepStartupSeconds, dispatchStepStartupSeconds, dispatchStepStartupFailures)
+		appReady = dispatchHTTPProbe(8766, "/readyz", 5, 2, 3)
+		appReady.InitialDelaySeconds = pulumi.Int(2)
+		appStartup = dispatchHTTPProbe(8766, "/livez", dispatchStepStartupSeconds, dispatchStepStartupSeconds, dispatchStepStartupFailures)
 	} else {
-		ready = readyProbe(8766, 10, 3, 3)
-		ready.InitialDelaySeconds = pulumi.Int(5)
-		appContainer.StartupProbe = answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures)
+		appReady = readyProbe(8766, 10, 3, 3)
+		appReady.InitialDelaySeconds = pulumi.Int(5)
+		appStartup = answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures)
 	}
-	appContainer.ReadinessProbe = ready
+	servingPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
+		container.Lifecycle, container.StartupProbe, container.LivenessProbe, container.ReadinessProbe = appPreStop, appStartup, appLiveness, appReady
+		return appPod(container)
+	}
 	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds, s.migrateStep)) * time.Second).String()
 	appOpts = append(appOpts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait}))
-	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appPodAnnotations, appPod, true, appOpts...); err != nil {
-		return dispatchAccountUIDs{}, err
+	if len(s.roles) == 0 {
+		if _, err := deployment(s.hostname, s.replicas, dispatchDefaultMaxSurge, false, s.disruption.appPDBMinAvailable,
+			dispatchPodAnnotations(s.disruption.appPDBMinAvailable, appSecrets), servingPod(containers[0]), true, appOpts...); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+	}
+	var others []pulumi.Resource
+	for i, entry := range ordered {
+		opts := slices.Clip(appOpts)
+		if entry.hasAPI() {
+			opts = append(opts, pulumi.DependsOn(others))
+		}
+		workload, err := deployment(entry.name, entry.strategyReplicas, entry.maxSurge, entry.autoscaler != nil, entry.pdbMinAvailable,
+			dispatchPodAnnotations(entry.pdbMinAvailable, appSecrets), servingPod(containers[i]), true, opts...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if a := entry.autoscaler; a != nil {
+			if _, err := autoscalingv2.NewHorizontalPodAutoscaler(ctx, entry.name, &autoscalingv2.HorizontalPodAutoscalerArgs{
+				Metadata: metadata(entry.name),
+				Spec: autoscalingv2.HorizontalPodAutoscalerSpecArgs{
+					ScaleTargetRef: autoscalingv2.CrossVersionObjectReferenceArgs{
+						ApiVersion: pulumi.String("apps/v1"), Kind: pulumi.String("Deployment"), Name: pulumi.String(entry.name),
+					},
+					MinReplicas: pulumi.Int(a.MinReplicas),
+					MaxReplicas: pulumi.Int(a.MaxReplicas),
+					Metrics: autoscalingv2.MetricSpecArray{autoscalingv2.MetricSpecArgs{
+						Type: pulumi.String("Resource"),
+						Resource: &autoscalingv2.ResourceMetricSourceArgs{
+							Name: pulumi.String("cpu"),
+							Target: autoscalingv2.MetricTargetArgs{
+								Type: pulumi.String("Utilization"), AverageUtilization: pulumi.Int(a.TargetCpuUtilization),
+							},
+						},
+					}},
+				},
+			}, append([]pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{workload})}, child...)...); err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+		}
+		if !entry.hasAPI() {
+			others = append(others, workload)
+			if err := policy(entry.name, networkingv1.NetworkPolicyIngressRuleArray{}); err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+		}
 	}
 	var appAnnotations pulumi.StringMap
 	if args.NetworkEndpointGroupName != "" {
@@ -924,7 +1038,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	if err := policy(listenerName, networkingv1.NetworkPolicyIngressRuleArray{
-		ingressFrom(core.DefaultListenerPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)}),
+		ingressFrom(core.DefaultListenerPort, appPeers),
 	}); err != nil {
 		return dispatchAccountUIDs{}, err
 	}

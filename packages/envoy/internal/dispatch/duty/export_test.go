@@ -8,7 +8,6 @@ import (
 )
 
 const (
-	LeaseNamespace   = leaseNamespace
 	TakeLease        = takeLease
 	FreeLease        = freeLease
 	LeaseCallTimeout = leaseCallTimeout

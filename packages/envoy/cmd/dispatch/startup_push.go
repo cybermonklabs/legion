@@ -13,7 +13,7 @@ import (
 
 func (startup *startupState) startPush() func() {
 	settings := startup.boot.Push
-	if settings.key == nil {
+	if settings.key == nil || !startup.runner.allows(jobPushSender) {
 		return func() {}
 	}
 	leases := startup.leases.pushSender
@@ -28,17 +28,15 @@ func (startup *startupState) startPush() func() {
 	if browser, ok := startup.requestIdentity.(identity.CookieIdentity); ok && browser.Membership != nil {
 		cfg.ConfirmMembership = pushMembership(browser.Membership)
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	done := startup.runner.startTrackedJob(jobPushSender, func() {
 		select {
 		case <-startup.ctx.Done():
 			return
 		case <-startup.serving:
 		}
 		push.NewSender(cfg).Run(startup.ctx)
-	}()
-	return func() { <-done }
+	})
+	return func() { waitForJob(done) }
 }
 
 func pushMembership(membership *identity.Membership) func(context.Context, string) error {

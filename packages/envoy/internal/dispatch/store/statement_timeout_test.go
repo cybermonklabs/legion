@@ -45,3 +45,17 @@ func TestStatementTimeoutSettingWritesWholeMilliseconds(t *testing.T) {
 		}
 	})
 }
+
+func TestAtLeastMillisecondsRoundsUp(t *testing.T) {
+	t.Parallel()
+	for d, want := range map[time.Duration]int64{
+		500 * time.Microsecond:             1,
+		time.Millisecond:                   1,
+		time.Millisecond + time.Nanosecond: 2,
+		500 * time.Millisecond:             500,
+	} {
+		if got := AtLeastMilliseconds(d); got != want {
+			t.Errorf("AtLeastMilliseconds(%v) = %d, want %d", d, got, want)
+		}
+	}
+}

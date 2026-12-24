@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WindowReconcileInterval is the period of the merge window's bounded repair pass. A pass takes
-// at most windowPassMost, which leaves windowPassMargin before the next tick.
+// WindowReconcileInterval is the default period (Run) of the merge window's bounded repair pass. A
+// pass takes at most windowPassMost, which leaves windowPassMargin before the next tick.
 const WindowReconcileInterval = 5 * time.Minute
 
 const windowRulePages = 10
@@ -199,10 +199,13 @@ const (
 )
 
 // Run runs the reconcile until ctx ends, using one woken loop (duty.RunWoken). Repair passes and
-// refreshes share a lease connection and cannot run at the same time. No attempt starts sooner
-// than windowWakeGap after the last one began. The schedule and retries use the reconcile's clock.
+// refreshes share a lease connection and cannot run at the same time. A nonzero interval, which only
+// a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), sets both the repair-pass period and the
+// minimum attempt gap, but no bound of a pass. Zero uses WindowReconcileInterval for the period and
+// windowWakeGap for the gap: no attempt starts sooner than the gap after the last one began. The
+// schedule and retries use the reconcile's clock.
 //
-//   - A Repair at start and every WindowReconcileInterval after, under duty.Exclusive with that
+//   - A Repair at start and every interval after, under duty.Exclusive with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
 //     otherwise its bounded repair (window_repair.go). A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
@@ -227,9 +230,13 @@ const (
 //     until a repair pass reads it; another read waits for the next wake or pass.
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A repair pass due sooner takes precedence.
-func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || len(r.repos) == 0 {
 		return
+	}
+	gap := interval
+	if interval == 0 {
+		interval, gap = WindowReconcileInterval, windowWakeGap
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -246,7 +253,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	due := r.clock.Now()
 	var owed time.Time
 	retry := func() time.Time {
-		if again := r.clock.Now().Add(duty.Jittered(windowWakeGap)); again.Before(due) {
+		if again := r.clock.Now().Add(duty.Jittered(gap)); again.Before(due) {
 			return again
 		}
 		return due
@@ -259,25 +266,25 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:    wake,
-		MinGap:  windowWakeGap,
+		MinGap:  gap,
 		Clock:   r.clock,
 		Waiting: r.waiting,
 		Pass: func(ctx context.Context) time.Time {
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(WindowReconcileInterval)
+					due = due.Add(interval)
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, interval, pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return next()
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, interval); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}
@@ -428,7 +435,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		}
 	}
 	if queueDue {
-		if _, err := r.readQueue(ctx, repo, cost); err != nil && failed("queue", err) {
+		if _, ok, err := r.readQueue(ctx, repo, cost); !ok && err != nil && failed("queue", err) {
 			cost.filesLeft += len(deferred)
 			return errs
 		}
@@ -603,8 +610,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	stage = "queue"
-	queue, err := r.readQueue(ctx, repo, cost)
-	if err != nil {
+	queue, ok, err := r.readQueue(ctx, repo, cost)
+	if !ok {
 		return whole, err
 	}
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
@@ -698,13 +705,17 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		full, queue.started, windowReplayHorizon); err != nil {
 		return whole, err
 	}
+	stage = "record repository"
+	return whole, r.writeRepository(ctx, full, queue, rules, prior, readAt, codeOwnersRead, complete, unknown)
+}
+
+func (r *WindowReconcile) writeRepository(ctx context.Context, full string, queue windowQueue, rules windowRulesRead, prior string, readAt *time.Time, codeOwnersRead, complete, unknown bool) error {
 	apps := rules.checkApps
 	if apps == nil {
 		apps = map[string][]int64{}
 	}
 	reviews := rules.reviews
-	stage = "record repository"
-	_, err = r.pool.Exec(ctx, `
+	_, err := r.pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
@@ -726,11 +737,12 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 				when merge_window_repositories.mergeable_unknown_base is not distinct from $3 then merge_window_repositories.mergeable_unknown_reads + 1
 				else 1 end,
 			mergeable_unknown_base = case when not $15 then merge_window_repositories.mergeable_unknown_base when $17 then $3 end,
-			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end`,
+			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end
+		where merge_window_repositories.read_at < excluded.read_at`,
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
 		complete, queue.started, unknown, queue.private)
-	return whole, err
+	return err
 }
 
 func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, rules windowRulesRead, cost *windowPassCost) (string, error) {
@@ -765,14 +777,17 @@ type windowGraphQLError struct {
 }
 
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("installation token before POST /graphql: %w", err)
 		}
-		return time.Time{}, err
+		return started, err
 	}
-	var started time.Time
 	body, status, header, err := askGitHubGraphQLPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
 		at, err := r.windowClock(asked)
 		if err != nil {

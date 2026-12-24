@@ -11,19 +11,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
-	if store.LeasePoolSize != 44 || store.ConnectionsPerProcess != 136 {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 44 and 136: the cancel's worker takes no lease",
-			store.LeasePoolSize, store.ConnectionsPerProcess)
+	if callers := jobs[jobMergeGroupCancel].callers; len(callers) != 0 {
+		t.Errorf("the merge-group cancel's job declares the lease callers %v, want none: the cancel's worker takes no lease", callers)
 	}
 	for _, name := range groupCancelProcesses {
 		run.requireStarted(t, name)

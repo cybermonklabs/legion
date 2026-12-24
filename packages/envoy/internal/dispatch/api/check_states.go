@@ -38,6 +38,8 @@ const CheckStatesOwedChannel = "dispatch_check_states_owed"
 
 const checkStatesLeasePrefix = "check-states:"
 
+var errCheckStateMarksSettled = errors.New("another settle settled what this settle read")
+
 type checkStatesSchedule struct {
 	minGap, retry, retryMax time.Duration
 	batch, rounds           int
@@ -359,7 +361,10 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 			more, err := c.settleRound(ctx, issue)
 			if err != nil {
 				failed = true
-				if ctx.Err() == nil {
+				switch {
+				case errors.Is(err, errCheckStateMarksSettled):
+					slog.Info("dispatch: another settle settled the check states of an issue first", "issue", issue, "error", err)
+				case ctx.Err() == nil:
 					slog.Warn("dispatch: settle the check states of an issue", "issue", issue, "error", err)
 				}
 				return
@@ -926,6 +931,15 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 		return nil, err
 	}
+	if len(marks) == 0 {
+		owed, err := holdsCheckStatesToPublish(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		if !owed {
+			return nil, fmt.Errorf("%w: %s has no check states left to publish", errCheckStateMarksSettled, issue)
+		}
+	}
 	published, sets, err := publishedCheckStates(ctx, tx, issue)
 	if err != nil {
 		return nil, err
@@ -1041,8 +1055,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("store the check states serial and Verification stamp of %s: %w", issue, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+	settled, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks)
+	if err != nil {
 		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
+	}
+	if gone := int64(len(marks)) - settled.RowsAffected(); gone != 0 {
+		return nil, fmt.Errorf("%w: %d of the %d marks of %s", errCheckStateMarksSettled, gone, len(marks), issue)
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `

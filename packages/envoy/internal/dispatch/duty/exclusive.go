@@ -23,7 +23,7 @@ type trackedLeases interface {
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
 }
 
-const leaseNamespace int32 = 0x4C4F4F50
+const LeaseNamespace int32 = 0x4C4F4F50
 
 const (
 	takeLease = `select pg_try_advisory_lock($1, hashtext($2))`
@@ -43,7 +43,7 @@ const leaseHeld = `
 
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, leaseNamespace, name).Scan(&held); err != nil {
+	if err := db.QueryRow(ctx, leaseHeld, LeaseNamespace, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
 	}
 	return held, nil
@@ -98,7 +98,7 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 	}
 	var held bool
 	takeCtx, cancelTake := LeaseCallOn(c)
-	err = conn.QueryRow(takeCtx, takeLease, leaseNamespace, name).Scan(&held)
+	err = conn.QueryRow(takeCtx, takeLease, LeaseNamespace, name).Scan(&held)
 	cancelTake()
 	if err != nil {
 		conn.Release()
@@ -219,7 +219,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 }
 
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, freeLease, leaseNamespace, name); err != nil {
+	if err := FreeSessionLockOn(c, conn, freeLease, LeaseNamespace, name); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }

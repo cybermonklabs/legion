@@ -585,3 +585,111 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 		t.Fatalf("ten passes with no mark read %d CI records, want none", reads)
 	}
 }
+
+func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                string
+		lateFirst, noMark   bool
+		endState, endReason string
+	}{
+		{"the successor commits first", false, false, "no", "no_result"},
+		{"the late holder commits first", true, false, "no", "no_result"},
+		{"a round with no mark, the successor commits first", false, true, "yes", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesTwoChecks)
+			a, b := rig.settler, rig.newSettler(t, "check states of a second process")
+			settleOwedBy(t, rig.database, b)
+			ctx := poolguard.WithTransactionTracking(t.Context())
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			settleBy(t, rig, b)
+			wantK1 := func(step, state, reason string) {
+				t.Helper()
+				if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !held || row.state != state || row.reason != reason {
+					t.Fatalf("%s: k1 at H1 is %s/%s (held %v), want %s/%s", step, row.state, row.reason, held, state, reason)
+				}
+			}
+			refused := func(who string, release func()) {
+				t.Helper()
+				after := lastEventID(t, rig.database)
+				serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				release()
+				if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+					t.Fatalf("%s's refused settle published %v, want nothing", who, eventLines(events))
+				}
+				if now, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || now != serial {
+					t.Fatalf("%s's refused settle left the serial at %d (%v), want %d", who, now, err, serial)
+				}
+			}
+
+			var change string
+			if row.noMark {
+				rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.issue)
+			} else {
+				change = eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+			}
+			holdA := newHoldOnce(t)
+			a.hooks.afterCompute = holdA.hook
+			a.schedule.rounds = 1
+			settled := make(chan [3]bool, 1)
+			go func() {
+				ran, failed, owed := a.settle(ctx, rig.issue)
+				settled <- [3]bool{ran, failed, owed}
+			}()
+			holdA.await(t, "A's settle")
+			if row.noMark {
+				eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+			} else if retracted := retractAsPerson(t, rig.handler, change, "Writer 2 retracts the pass."); retracted.Code != http.StatusCreated {
+				t.Fatalf("writer 2's retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
+			}
+			holdB := newHoldOnce(t)
+			b.hooks.afterCompute = holdB.hook
+			bDone := make(chan error, 1)
+			go func() {
+				_, err := b.settleRound(ctx, rig.issue)
+				bDone <- err
+			}()
+			holdB.await(t, "B's round")
+			if row.lateFirst {
+				holdA.release()
+				if outcome := <-settled; outcome != [3]bool{true, false, true} {
+					t.Fatalf("A's settle answered ran, failed, owed = %v, want a round that stored and left writer 2's mark", outcome)
+				}
+				wantK1("after A's commit", "yes", "")
+				refused("B", func() {
+					holdB.release()
+					if err := <-bDone; !errors.Is(err, errCheckStateMarksSettled) {
+						t.Fatalf("B's round answered %v, want %v", err, errCheckStateMarksSettled)
+					}
+				})
+				wantK1("after B's refused commit", "yes", "")
+				if marks := marksHeld(t, rig.database, rig.issue); len(marks) != 1 {
+					t.Fatalf("after B's refused commit %d marks of %s are left, want writer 2's alone", len(marks), rig.issue)
+				}
+				b.hooks.afterCompute = nil
+				settleBy(t, rig, b)
+			} else {
+				holdB.release()
+				if err := <-bDone; err != nil {
+					t.Fatalf("B's round answered %v, want the marks it read settled", err)
+				}
+				wantK1("after B's commit", row.endState, row.endReason)
+				refused("A", func() {
+					holdA.release()
+					if outcome := <-settled; outcome != [3]bool{true, true, false} {
+						t.Fatalf("A's settle answered ran, failed, owed = %v, want a settle that ran and failed at its commit", outcome)
+					}
+				})
+			}
+			wantK1("at the end", row.endState, row.endReason)
+			if marks := marksHeld(t, rig.database, rig.issue); len(marks) != 0 {
+				t.Fatalf("%d marks of %s are left, want none", len(marks), rig.issue)
+			}
+		})
+	}
+}

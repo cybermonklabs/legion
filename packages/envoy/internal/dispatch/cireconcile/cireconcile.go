@@ -251,6 +251,7 @@ type Reconciler struct {
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
+	VerifyEvery  time.Duration
 	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
 	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of each
 	// project's default repository, and asks which projects default to it. Nil reads no run, which

@@ -24,13 +24,12 @@ import (
 func (state *startupState) startDelivery() (waitIntakes func()) {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	broker, attributor, boot := state.broker, state.attributor, state.boot
-	natsClient, envoyConfig, env := state.natsClient, state.envoyConfig, state.env
+	envoyConfig, env := state.envoyConfig, state.env
 	recordGitHubRead := state.recordGitHubRead
-	leases, wakes := state.leases, state.wakes
-	deliveryReconcileLeases, intakeLeases, legionIntakeLeases, ciIntakeLeases := leases.deliveryReconcile, leases.intake, leases.legionIntake, leases.ciIntake
+	leases, wakes, runner := state.leases, state.wakes, &state.runner
 	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
 	cancel := state.cancel
-	hasIntakes := natsClient != nil
+	hasIntakes := state.startsIntakes()
 	waitIntakes = func() {}
 	returned := false
 	defer func() {
@@ -38,81 +37,108 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakesOnExit(cancel, waitIntakes)
 		}
 	}()
-	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
-	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
-	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
-	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
-	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
-	if boot.ReconcileAtStart {
-		reconcile.FirstPassAtStart()
+	var reconcile *delivery.Reconcile
+	if runner.allows(jobDeliveryReconcile) {
+		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
+			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
+		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
+		reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
+		reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
+		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
+		if boot.ReconcileAtStart {
+			reconcile.FirstPassAtStart()
+		}
+		if boot.DeliveryReconcileInterval > 0 {
+			reconcile.TickEvery(boot.DeliveryReconcileInterval)
+		}
+		if boot.ParentPullRequestReadEvery > 0 {
+			reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
+		}
+		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, cievidence.CopiesStream)
+		if err != nil {
+			slog.Error("dispatch: open the CI repair step", "error", err)
+			state.exitBoot()
+		}
+		if repair != nil {
+			reconcile.WithCIRepair(repair)
+		}
+		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
-	if boot.DeliveryReconcileInterval > 0 {
-		reconcile.TickEvery(boot.DeliveryReconcileInterval)
-	}
-	if boot.ParentPullRequestReadEvery > 0 {
-		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
-	}
-	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, cievidence.CopiesStream)
-	if err != nil {
-		slog.Error("dispatch: open the CI repair step", "error", err)
-		state.exitBoot()
-	}
-	if repair != nil {
-		reconcile.WithCIRepair(repair)
-	}
-	go reconcile.Run(ctx, deliveryReconcileLeases)
-	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
-	if natsClient != nil {
+	runner.startJob(jobDeployFanOut, func() {
+		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
+	})
+	if hasIntakes {
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
+		stopIntakes := func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
-			takeDeadline,
-			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
-		if err != nil {
-			slog.Error("dispatch delivery: connect NATS", "error", err)
-			cancel()
-			state.stopGitHubRate()
-			state.exitBoot()
+		if runner.allows(jobDeliveryIntakes) {
+			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+				takeDeadline,
+				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
+				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
+			if err != nil {
+				slog.Error("dispatch delivery: connect NATS", "error", err)
+				cancel()
+				state.stopGitHubRate()
+				state.exitBoot()
+			}
+			stopIntakes = stop
+			if appCtx.GitHub() != nil {
+				runner.recordJob(jobDeliveryIntakes)
+			}
 		}
-		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, takeDeadline)
-		if err != nil {
-			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
-			cancel()
-			stopIntakes()
-			state.stopGitHubRate()
-			state.exitBoot()
+		stopLegionIntake := func() {}
+		if runner.allows(jobLegionIntake) {
+			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
+			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers, takeDeadline)
+			if err != nil {
+				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
+				cancel()
+				stopIntakes()
+				state.stopGitHubRate()
+				state.exitBoot()
+			}
+			stopLegionIntake = stop
+			runner.recordJob(jobLegionIntake)
 		}
-		connectCIIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
-		}
-		window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
-		stopCIIntake, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met, window)
-		if err != nil {
-			slog.Error("dispatch: connect the CI intake to NATS", "error", err)
-			cancel()
-			stopIntakes()
-			stopLegionIntake()
-			state.stopGitHubRate()
-			state.exitBoot()
+		stopCIIntake := func() {}
+		if runner.allows(jobCIIntake) {
+			connectCIIntake := func(name string) (*bus.Client, error) {
+				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
+			}
+			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
+			stop, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met, window)
+			if err != nil {
+				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
+				cancel()
+				stopIntakes()
+				stopLegionIntake()
+				state.stopGitHubRate()
+				state.exitBoot()
+			}
+			stopCIIntake = stop
+			runner.recordJob(jobCIIntake)
 		}
 		waitIntakes = func() {
 			stopIntakes()
 			stopLegionIntake()
 			stopCIIntake()
 		}
-	} else {
+	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) {
 		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes
 	returned = true
 	return waitIntakes
+}
+
+func (state *startupState) startsIntakes() bool {
+	runner := &state.runner
+	return state.natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake))
 }
 
 func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {

@@ -23,7 +23,7 @@ func TestQueueHistoryUsesDatabaseTimeDespitePodClockSkew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := r.readQueue(t.Context(), repo, &windowPassCost{})
+	read, _, err := r.readQueue(t.Context(), repo, &windowPassCost{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -245,8 +245,8 @@ The hub and `gcp:Dispatch` add no rollout wait of their own: each leaves that wa
 Kubernetes provider. Without `pulumi.com/skipAwait`, an apply waits for the provider's readiness
 checks of each Deployment that it creates or updates. Passing them does not prove that old
 `Terminating` pods or their processes have exited. The provider's default readiness timeout is
-600 seconds (10 minutes); only `gcp:Dispatch`'s app Deployment sets longer Create and Update
-timeouts (see [Dispatch's pods](gcp-dispatch-operations.md#the-pods)). Under the
+600 seconds (10 minutes); only `gcp:Dispatch`'s app Deployment, or with `roles` each entry's
+Deployment, sets longer Create and Update timeouts (see [Dispatch's pods](gcp-dispatch-operations.md#the-pods)). Under the
 [writer hold's update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule), the Deployments that create
 consumers carry `pulumi.com/skipAwait: "true"`, so the provider does not wait for them.
 

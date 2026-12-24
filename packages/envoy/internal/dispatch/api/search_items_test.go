@@ -247,7 +247,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runSearchItemsFillOn(fillCtx, fake, database, leases)
+		runSearchItemsFillOn(fillCtx, fake, database, leases, 0)
 	}()
 
 	firstTryReturned := testwait.Until(t, "the fill's first try to arm its wait before the next, or to return (whether it returned)", func() (bool, bool) {
@@ -326,7 +326,7 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	})
 	fake := clocktest.New(fillClockStart)
 	leases := sweepLeases(t, database)
-	runSearchItemsFillOn(ctx, fake, database, leases)
+	runSearchItemsFillOn(ctx, fake, database, leases, 0)
 
 	holder, releaseHolder := holdBM25CountsFillLease(t, database, "BM25 counts lease test")
 	fillCtx, cancel := context.WithCancel(ctx)
@@ -483,7 +483,7 @@ func searchItemsFillStopsWhenItsRecordIsGone(t *testing.T, gone string) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runSearchItemsFillOn(fillCtx, fake, database, leases)
+		runSearchItemsFillOn(fillCtx, fake, database, leases, 0)
 	}()
 	errorLines := func() []string {
 		var failures []string

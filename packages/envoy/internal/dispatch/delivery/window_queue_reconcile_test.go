@@ -2,15 +2,19 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,6 +25,122 @@ func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	facts := windowFactsOf(t, r, n).Facts
 	ready := mergewindow.Ready(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
+}
+
+func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, failed := range []bool{false, true} {
+		name := "late answer"
+		if failed {
+			name = "late failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			const repo = "acme/widgets"
+			seedWindowHead(t, ctx, r.pool, repo, 8, "main")
+			entry := func(n int) []any {
+				return []any{map[string]any{
+					"headCommit":  map[string]any{"oid": fmt.Sprintf("group-%d", n)},
+					"pullRequest": map[string]any{"number": n, "headRefOid": fmt.Sprintf("head-%d", n)},
+				}}
+			}
+			fake.mu.Lock()
+			fake.queue = entry(7)
+			fake.direct[8] = windowTestPull(8, "main")
+			fake.mu.Unlock()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("record the initial queue: %v", err)
+			}
+
+			oldLease, err := pgx.ConnectConfig(ctx, r.pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = oldLease.Close(ctx) }()
+			if _, err := oldLease.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
+				t.Fatal(err)
+			}
+			newer := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
+			newer.clock = clocktest.New(windowTestStart)
+			entered, release := make(chan struct{}), make(chan struct{})
+			answer := sync.OnceFunc(func() { close(release) })
+			fake.mu.Lock()
+			var held atomic.Bool
+			fake.beforeQueue = func() {
+				if held.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
+			fake.mu.Unlock()
+			done := make(chan error, 1)
+			go func() {
+				defer close(done)
+				done <- r.Pass(ctx)
+			}()
+			defer func() {
+				cancel()
+				answer()
+				if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("cancel the former holder's pass: %v", err)
+				}
+			}()
+			testwait.Receive(t, "the former holder's queue read", entered)
+			if err := oldLease.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			fake.mu.Lock()
+			fake.queue = entry(8)
+			fake.mu.Unlock()
+			lease := windowReconcileLeaseOf(t, newer)
+			testwait.Eventually(t, "the successor takes the lease", func() bool {
+				return duty.Exclusive(ctx, newer.logger, lease, windowReconcileLease, time.Time{}, 0,
+					func(ctx context.Context) { err = newer.Pass(ctx) })
+			})
+			if err != nil {
+				t.Fatalf("the successor's pass failed: %v", err)
+			}
+			latest, err := ReadWindow(ctx, r.pool, repo)
+			if err != nil || latest.Repository == nil || !slices.Equal(latest.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
+				t.Fatalf("the successor's repository = %+v, %v; want the current checks", latest.Repository, err)
+			}
+			fake.mu.Lock()
+			fake.queue, fake.queueRefused = entry(7), failed
+			fake.mu.Unlock()
+			answer()
+			if err := testwait.Receive(t, "the former holder finished", done); (err != nil) != failed {
+				t.Fatalf("former holder's pass = %v; want failure: %t", err, failed)
+			}
+			wantQueue := []mergewindow.QueueEntry{{Number: 8, Head: "head-8", Group: "group-8"}}
+			if s, err := r.attributor.LoadWindowSnapshot(ctx, r.pool, repo, windowSnapshotNow(t, ctx, r.pool)); err != nil || !slices.Equal(s.Queue, wantQueue) {
+				t.Fatalf("the queue record after the former holder's pass = %+v, %v; want the successor's alone, %+v", s.Queue, err, wantQueue)
+			}
+
+			old := windowQueue{branch: "old-main", base: "old-base", started: latest.Repository.ReadAt.Add(-time.Second)}
+			if err := r.writeRepository(ctx, repo, old, windowRulesRead{required: []string{"old-check"}}, latest.Repository.BaseSHA, &old.started, false, true, false); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := windowQueueBasis(t, r, 7), `queued=false unread=false basis=""`; got != want {
+				t.Errorf("the PR that left the queue = %s, want %s", got, want)
+			}
+			if got, want := windowQueueBasis(t, r, 8), `queued=true unread=false basis="queued"`; got != want {
+				t.Errorf("the PR that joined the queue = %s, want %s", got, want)
+			}
+			after, err := ReadWindow(ctx, r.pool, repo)
+			if err != nil || after.Repository == nil {
+				t.Fatalf("read the repository after the old write: %+v, %v", after.Repository, err)
+			}
+			got, want := after.Repository, latest.Repository
+			if got.DefaultBranch != want.DefaultBranch || got.BaseSHA != want.BaseSHA ||
+				!got.ReadAt.Equal(want.ReadAt) || !slices.Equal(got.RequiredChecks, want.RequiredChecks) {
+				t.Fatalf("the old write changed the repository to %+v, want %+v", got, want)
+			}
+		})
+	}
 }
 
 func TestAReconcileWriteDoesNotUndoANewerEvent(t *testing.T) {
@@ -381,7 +501,7 @@ func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 		heard bool
 	}{{"the first read, which queues #7", true}, {"a second read of the same queue", false}} {
 		conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
-		if _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
+		if _, _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
 			t.Fatalf("%s: %v", read.name, err)
 		}
 		requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, read.name, read.heard)

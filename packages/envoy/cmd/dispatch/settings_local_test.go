@@ -197,6 +197,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("cutover hold directory = %q, want %q", got, dir)
 		}
 	},
+	"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_EXTRA_LEASE_CALLER"
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "extra test caller"})
+		if boot.ExtraLeaseCaller != "extra test caller" {
+			t.Errorf("%s did not reach the lease setup: got %q", name, boot.ExtraLeaseCaller)
+		}
+		refusedWith(t, map[string]string{name: "extra test caller"}, name+" requires DISPATCH_TEST_HOOKS=1")
+	},
 	"DISPATCH_TEST_SETTLE_DELAY": func(t *testing.T) {
 		const longDelay = 30 * time.Second
 		boot := resolveWith(t, map[string]string{
@@ -728,6 +736,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_LEASE_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_LEASE_INTERVAL"
+		if boot := resolveWith(t, nil); boot.LeaseInterval != 0 {
+			t.Errorf("%s unset: LeaseInterval = %v, want 0", name, boot.LeaseInterval)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"})
+		if boot.LeaseInterval != 2*time.Second {
+			t.Errorf("%s: LeaseInterval = %v, want 2s", name, boot.LeaseInterval)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.ParentPullRequestReadEvery != 0 {
 			t.Errorf("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY unset: ParentPullRequestReadEvery = %v, want 0 (delivery.ParentPullRequestReadEvery's hour)", boot.ParentPullRequestReadEvery)
@@ -1052,10 +1075,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil {
 			t.Fatal(err)
 		}
-		for value, want := range map[string]store.PoolSizes{strconv.Itoa(least): scaled, "": database.Pool.Sizes()} {
+		for value, want := range map[string]store.PoolLimits{strconv.Itoa(least): scaled, "": database.Pool.Sizes()} {
 			opened, err := openServerStore(context.Background(), resolveWith(t, map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_BUDGET": value, "DATABASE_URL": databaseURL,
-			}))
+			}), nil)
 			if err != nil {
 				t.Fatalf("DISPATCH_TEST_POOL_BUDGET=%q: open the database: %v", value, err)
 			}
@@ -1096,7 +1119,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 		omitted, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DATABASE_URL": databaseURL,
-		}))
+		}), nil)
 		if err != nil {
 			t.Fatalf("openServerStore without DISPATCH_TEST_POOL_IDLE: %v", err)
 		}
@@ -1117,7 +1140,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 		idleOnly, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_IDLE": "15s", "DATABASE_URL": databaseURL,
-		}))
+		}), nil)
 		if err != nil {
 			t.Fatalf("openServerStore with DISPATCH_TEST_POOL_IDLE=15s: %v", err)
 		}
@@ -1147,7 +1170,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(least),
 			"DISPATCH_TEST_POOL_IDLE":   shortIdle.String(),
 			"DATABASE_URL":              databaseURL,
-		}))
+		}), nil)
 		if err != nil {
 			t.Fatalf("openServerStore with budget and idle: %v", err)
 		}
