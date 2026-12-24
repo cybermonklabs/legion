@@ -413,9 +413,13 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/push/deliveries.go": {
-		"sendOne": {
-			{"and d.sent_at is null for no key update of s", rowLockReadsItsAnswer},
-			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}}},
+		"claim": {
+			{"where s.endpoint = $1 and s.login = $2 for no key update of s", rowLockReadsItsAnswer},
+			{"and next_attempt_at <= $4 for no key update", rowLockReadsItsAnswer},
+			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}},
+		"record": {
+			{"select true from push_subscriptions where endpoint = $1 and login = $2 for no key update", rowLockReadsWhetherARowAnswered},
+			{"and next_attempt_at = $4 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/refs/one_source_seed.go": {
 		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
 		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
