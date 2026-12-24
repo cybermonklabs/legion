@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -153,7 +154,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		if !found {
 			t.Fatal("the start row created no claim for the implementer")
 		}
-		machine.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 		got := machine.Claim()
 		if got.State != supervise.StateLaunching || *rig.provisioned != 1 || len(rig.rt.CallsOf("Spawn")) != 1 {
 			t.Fatalf("the claim after the start row = %+v, with %d workspace provisions and %d spawns, want it launching, provisioned once and spawned once",
@@ -187,7 +188,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		if err := rig.runner.execute(ctx, start.row); err != nil {
 			t.Fatalf("run the start row on a failed claim: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 		got := machine.Claim()
 		if got.State != supervise.StateLaunching || got.Budgets != (supervise.Budgets{}) {
 			t.Fatalf("the claim after the start row = %+v, want it launching on fresh budgets: the one row that carries the task is the one that retries the claim",
@@ -212,7 +213,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		if err := rig.runner.execute(ctx, start.row); err != nil {
 			t.Fatalf("run the start row on a running claim: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 		got := machine.Claim()
 		if spawns, resumes := len(rig.rt.CallsOf("Spawn")), len(rig.rt.CallsOf("Resume")); spawns != 0 || resumes != 0 {
 			t.Fatalf("the start row made %d spawns and %d resumes, want none: the session is already up, so the row has only its task to give",

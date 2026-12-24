@@ -40,11 +40,6 @@ import {
   parseStreamGet,
 } from "./relay-too-large-formats";
 
-// The judge of a run directory relay-too-large-sessions.sh wrote: its manifest.json and the raw
-// outputs beside it, every session the run requested (sessions.requested) held to every criterion
-// of relay-too-large-criteria.ts. A requested session whose record or outputs are missing fails
-// the run; a session the run did not request is no participant.
-
 const RUN_SCHEMA = "relay-too-large-capture/1";
 
 export interface Verdict {
@@ -67,8 +62,6 @@ function countAt(root: unknown, path: Path): number {
   return value;
 }
 
-/** The run manifest's record of the port file LABEL: its port, and whether a held-port.py keeper
- *  of that file held its socket. */
 function keptPort(root: unknown, label: string): { port: number; kept: boolean } {
   const entries = at(root, ["discovery", "ports"]);
   const list: unknown[] = Array.isArray(entries) ? entries : [];
@@ -90,15 +83,11 @@ interface RunFacts {
   natsdLaunched: boolean;
 }
 
-/** Where the harness keeps the transcript of a Claude Code and of a Codex session, below its
- *  evidence directory: the directory the banner prints under the session's line. */
 const SESSION_HOMES: Partial<Record<Label, string>> = {
   cc: "sessions/cc/config",
   codex: "sessions/codex/codex-home",
 };
 
-/** The sessions the run requested (sessions.requested): each one the harness can start, named
- *  once; and no clients record of a session outside them. */
 function requestedOf(root: unknown): Label[] {
   const list = at(root, ["sessions", "requested"]);
   if (!Array.isArray(list) || list.length === 0) {
@@ -122,8 +111,6 @@ function requestedOf(root: unknown): Label[] {
   return requested;
 }
 
-/** What the run's manifest records of its discovery by reads other than the banner, the port files
- *  and natsd's log. */
 function runFactsOf(root: unknown): RunFacts {
   if (at(root, ["schema"]) !== RUN_SCHEMA) fault(`it is no ${RUN_SCHEMA} manifest`);
   const evidenceDir = textAt(root, ["command", "harness", "env", "SESSION_DELIVERY_EVIDENCE_DIR"]);
@@ -158,7 +145,6 @@ function runFactsOf(root: unknown): RunFacts {
   };
 }
 
-/** What the run's manifest records of LABEL's session from its inputs and its stream reads. */
 function runClientOf(root: unknown, label: Label): ClientFacts {
   const path = (...rest: string[]): Path => ["clients", label, ...rest];
   return {
@@ -178,7 +164,6 @@ function runClientOf(root: unknown, label: Label): ClientFacts {
   };
 }
 
-/** The probes the run sent LABEL's session, in the order it sent them. */
 function runProbesOf(root: unknown, label: Label): ProbeFacts[] {
   const list = at(root, ["clients", label, "probes"]);
   if (!Array.isArray(list)) fault(`it has no clients.${label}.probes`);
@@ -194,9 +179,6 @@ function runProbesOf(root: unknown, label: Label): ProbeFacts[] {
   });
 }
 
-/** Every criterion of one session; returns what the verdict's summary keeps of it. For a Codex
- *  session that is also the route of each occurrence of the notice, the later message and the
- *  calibration (routes: the line of its record, its offset there, and queue or hook). */
 function judgeClient(
   r: Reader,
   root: unknown,
@@ -275,7 +257,6 @@ const RUN_HEALTHZ: readonly [string, HealthzKind][] = [
   ["discovery/natsd-healthz.body", "natsd"],
 ];
 
-/** The verdict of the run that DIR holds, against every criterion of the live check. */
 export function judgeRun(dir: string): Verdict {
   const failures: string[] = [];
   const summary: Record<string, unknown> = { run: dir };

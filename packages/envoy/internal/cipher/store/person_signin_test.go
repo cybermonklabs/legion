@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -15,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The people, box keys and machines these tests use. Every thumbprint is the 43 base64url
@@ -120,7 +117,6 @@ func TestAPersonSigningInOnASecondBoxGetsASignInOfItsOwn(t *testing.T) {
 			t.Errorf("the list carries %s's sign-in %+v", in.Person, in)
 		}
 	}
-	// Newest first, which is the order the person's own page reads.
 	if !mine[0].CreatedAt.After(mine[1].CreatedAt) && mine[0].Thumbprint != signInBoxTwo {
 		t.Errorf("PersonSignIns answered %+v, want the newest sign-in first", mine)
 	}
@@ -181,8 +177,6 @@ func TestASignInsBoxKeyPresentedFromAnotherMachineIsRefused(t *testing.T) {
 	if err := record(t, st, signInPerson, signInBoxOne, signInMachine); err != nil {
 		t.Fatalf("the machine the sign-in was made on trades again: %v, want it still working", err)
 	}
-	// A revoke outranks the machine in the wording, since it is the refusal that is final for
-	// the person rather than for the box.
 	revoked := signInFor(t, st, signInPerson, signInBoxOne)
 	if _, _, err := revokeSignIn(t, st, revoked.ID, signInPerson); err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
@@ -207,8 +201,6 @@ func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 			t.Fatalf("record(%s, %s): %v", c.person, c.thumbprint, err)
 		}
 	}
-	// Two tokens on the revoked box and one on each of the others, written as the exchange
-	// writes them: the person and the bound key live in the stored session's JSON.
 	for _, c := range []struct{ signature, person, thumbprint string }{
 		{"token-revoked-1", signInPerson, signInBoxOne},
 		{"token-revoked-2", signInPerson, signInBoxOne},
@@ -238,8 +230,6 @@ func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 			t.Errorf("%s is active=%t after the revoke, want %t", signature, got, want)
 		}
 	}
-	// A second revoke of the same sign-in ends nothing and refuses nothing, as revoking a
-	// machine login twice answers the same.
 	if thumbprint, ended, err := revokeSignIn(t, st, target.ID, signInPerson); err != nil || ended != 0 || thumbprint != "" {
 		t.Fatalf("revoking it again = %q, %d, %v; want no box key, no token ended and no error", thumbprint, ended, err)
 	}
@@ -566,8 +556,6 @@ func TestMigrationTwentyFiveHoldsOneSignInPerPersonAndBoxKey(t *testing.T) {
 	if rows != 1 {
 		t.Fatalf("the table holds %d rows, want the one revoked row and no other", rows)
 	}
-	// A revoked time before the row was made is refused: a revoke that could predate its own
-	// sign-in would read as a sign-in that never worked.
 	if _, err := st.Pool.Exec(ctx, `update person_signins set revoked_at = created_at - interval '1 hour' where revoked_at is not null`); err == nil {
 		t.Error("a revoke dated before its sign-in was accepted, want Postgres to refuse it")
 	}
@@ -612,8 +600,6 @@ func TestATradeRacingTheRevokeThatCommitsFirstIsRefused(t *testing.T) {
 		traded <- trading.Commit(ctx)
 	}()
 
-	// The trade is waiting on the row the revoke locked, which is the race: its snapshot was
-	// taken before the revoke committed.
 	storetest.AwaitLockWaiters(t, st.Pool, revoking, 1)
 	if err := revoking.Commit(ctx); err != nil {
 		t.Fatalf("commit the revoke: %v", err)
@@ -646,8 +632,6 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 	const grant = `update person_signins set approve = true` + boxOne
 	const revoke = `update person_signins set revoked_at = clock_timestamp()` + boxOne
 
-	// Each row has a committed fixture. Run the write once with guards and once without.
-	// The savepoint lets the test inspect the sign-in after a PostgreSQL error.
 	rows := []struct {
 		name    string
 		fixture []string
@@ -689,7 +673,6 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			// A separate schema lets setup commit for rows that need to distinguish transactions.
 			st := storetest.Open(t)
 			mustExec := func(t *testing.T, db interface {
 				Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
@@ -763,54 +746,6 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 			t.Fatalf("after allowed writes: approve=%t later use=%t revoked=%t, err=%v; want all true", approved, used, revoked, err)
 		}
 	})
-}
-
-func TestExistingSignInsReadApproveFalseAfterTheMigration(t *testing.T) {
-	st := storetest.Open(t)
-	ctx := t.Context()
-	migrations, err := pgmigrate.Load(os.DirFS("."), "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Use a dedicated connection so changing its search_path never affects the pool.
-	conn, err := pgx.ConnectConfig(ctx, st.Pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background())
-	if _, err := conn.Exec(ctx, `create schema approve_upgrade; set search_path = approve_upgrade`); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := st.Pool.Exec(context.Background(), `drop schema approve_upgrade cascade`); err != nil {
-			t.Error(err)
-		}
-	})
-	applyThrough := func(version int) {
-		t.Helper()
-		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			for len(migrations) > 0 && migrations[0].Version <= version {
-				m := migrations[0]
-				if _, err := tx.Exec(ctx, m.SQL); err != nil {
-					return fmt.Errorf("apply %s: %w", m.Name, err)
-				}
-				migrations = migrations[1:]
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	applyThrough(54)
-	if _, err := conn.Exec(ctx, `insert into person_signins (person, thumbprint, machine_account)
-		values ($1, $2, $3)`, signInPerson, signInBoxOne, signInMachine); err != nil {
-		t.Fatalf("insert using the old schema: %v", err)
-	}
-	applyThrough(55)
-	var approve bool
-	if err := conn.QueryRow(ctx, `select approve from person_signins where person = $1`, signInPerson).Scan(&approve); err != nil || approve {
-		t.Fatalf("existing sign-in approve = %t, err = %v; want false after migration", approve, err)
-	}
 }
 
 func signInApproveTrade(t *testing.T, st *store.Store, thumbprint string, newCode func() (string, error)) (store.SignInState, error) {

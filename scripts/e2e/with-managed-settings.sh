@@ -69,8 +69,6 @@ command -v unshare >/dev/null 2>&1 ||
 unshare -rm true 2>/dev/null ||
   refuse "the kernel refuses a user and mount namespace here (unshare -rm failed): without one /etc cannot be replaced for the command, and this account cannot write /etc"
 
-# The directory bound over /etc holds the copy and nothing else, so a directory a caller names must
-# be empty: this run fills it, and never writes over what another one left.
 if [ -z "$etc_dir" ]; then
   etc_dir=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
 else
@@ -79,10 +77,6 @@ else
     refuse "$etc_dir already holds entries: name a new or empty directory, which this run fills from /etc"
 fi
 etc_dir=$(cd -- "$etc_dir" && pwd -P)
-# cp copies what this account can read and refuses the rest, which are the root-only files
-# (/etc/shadow and its kind) that no session reads; the run says how many refusals it made rather
-# than failing on them, and fails only when the copy holds no /etc/passwd, which means none of it
-# arrived.
 refusals=$(cp -a /etc/. "$etc_dir/" 2>&1 >/dev/null || true)
 left_out=$(printf '%s' "$refusals" | grep -c . || true)
 [ -r "$etc_dir/passwd" ] || refuse "the copy of /etc in $etc_dir holds no passwd: nothing was copied"
@@ -91,9 +85,6 @@ cp -- "$settings" "$etc_dir/claude-code/managed-settings.json"
 chmod 0644 "$etc_dir/claude-code/managed-settings.json"
 note "/etc copied into $etc_dir (${left_out} entries this account cannot read were left out); $settings is its claude-code/managed-settings.json"
 
-# unshare -rm: a user namespace where this account is root (so the mount is allowed) and a mount
-# namespace of its own (so the bind is this command's alone). The inner shell is POSIX sh, and
-# takes its paths as arguments rather than in its text, so no path is quoted into a script.
 if [ -n "$as_root" ]; then
   note "running as root inside the namespace: $*"
   exec unshare -rm sh -c 'etc=$1; shift; mount --bind "$etc" /etc && exec "$@"' sh "$etc_dir" "$@"

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The cases here are where a newer entry's start reaches a tree's root architect that holds a task
@@ -107,7 +108,7 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 						Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
 						t.Fatalf("end the architect's process: %v", err)
 					}
-					machine.Wait()
+					testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				}
 				p := machine.Claim().Pending
 				if p == nil || p.NewsOnly != held.newsOnly || !p.ConfirmedAt.IsZero() || len(p.News) == 0 {

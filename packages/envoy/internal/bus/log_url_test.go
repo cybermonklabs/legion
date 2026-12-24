@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// nats.go authenticates with a server URL's userinfo, a user name alone as a token and
-// user:password as a password, so neither part may reach a log line or a logged error.
-// url.URL.Redacted is not enough: it keeps the user name, which is the whole of a token.
-// A URL that does not parse, and one with an "@" past its authority, render as what follows their
-// last "@". No bus log line renders a URL now - each names a server by its position
-// (natsconn.ServerPosition) - and the rendering is the one `envoy-infra buckets` prints its connect
-// target with (infra/buckets).
 func TestNATSURLWithoutUserinfo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -38,9 +31,6 @@ func TestNATSURLWithoutUserinfo(t *testing.T) {
 	}
 }
 
-// The failed-reconnect WARN names how many servers the client was configured with and the
-// failure's class, and the refusal of a remote server names that server by its position; both are
-// logged, so neither carries a URL's userinfo or host.
 func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
@@ -54,7 +44,6 @@ func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	lines := newCallbackLines(logs.logger, "log-url-test")
 	options(lines, "log-url-test", urls, connectCallbacks{}, nil).ReconnectErrCB(nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
 
-	// Only records that name the client count, so the WARN must carry its client's name.
 	mine := recordsHandedBefore(t, lines, logs, "log-url-test")
 	if len(mine) != 1 {
 		t.Fatalf("%d records logged, want 1: %s", len(mine), logs)
@@ -87,9 +76,6 @@ func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	}
 }
 
-// The reconnected INFO names the server the connection reached by its position, never by the URL
-// nats.go renders with its userinfo (ConnectedUrl); testnats.URL is a user:password URL, so the
-// line must hold neither part, nor the host.
 func TestTheReconnectedLineCarriesNoUserinfo(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

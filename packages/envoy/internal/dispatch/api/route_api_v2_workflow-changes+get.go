@@ -9,6 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/workflow-changes", Auth: authAny, Versions: onlyV2,
+		// The handler binds the caller's viewer itself (getWorkflowChanges, by the gate's one
+		// read of it), and the path names no row.
+		Sight:    sightFiltered,
 		Resource: "workflow-changes", Kind: kindReport, Read: readNoHistory,
 		Description: "The writes of issues' plans and of runs of their acceptance steps in a UTC day, oldest first by the " +
 			"time of the write, then by kind and node: each write's workflow node (the plan's or the run's id), kind " +

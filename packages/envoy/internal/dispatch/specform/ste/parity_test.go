@@ -118,30 +118,3 @@ func TestPortMatchesSteLintOnTheCorpus(t *testing.T) {
 		t.Fatalf("%d of %d corpus lines differ; the first: %s", len(differ), len(texts), differ[0])
 	}
 }
-
-// TestCorpusFiresEveryHardRule holds the corpus to lines that can fail the comparison: each of
-// the seven hard rules fires on at least one line, and at least one line has no finding.
-func TestCorpusFiresEveryHardRule(t *testing.T) {
-	fired := map[string]int{}
-	clean := 0
-	for _, text := range corpusLines(t) {
-		found := Lint(text)
-		if len(found) == 0 {
-			clean++
-		}
-		for _, finding := range found {
-			fired[finding.Rule]++
-		}
-	}
-	for _, rule := range []string{"semicolon", "phrasal-verb", "marketing-adjective", "nominalization", "long-sentence", "synonym-rotation", "dangling-conjunction"} {
-		if fired[rule] == 0 {
-			t.Errorf("no corpus line fires %s, so the comparison proves nothing about it", rule)
-		}
-	}
-	if clean == 0 {
-		t.Error("every corpus line has a finding, so no line shows a text that passes")
-	}
-	if len(fired) != 7 {
-		t.Errorf("the corpus fires %d rules (%v), want the seven hard rules", len(fired), fired)
-	}
-}

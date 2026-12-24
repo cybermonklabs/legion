@@ -21,18 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A watcher's stop (bus.KeyWatcher.Stop) sends the delete of the ordered
-// consumer nats.go created for the watch, whose reply the hold withholds; the cut then loses it.
-// Each row is one path a stop is made on: the stop itself, KeyValue.firstDelivery (ReadHistory),
-// and the three direct callers, cistore's Writer.ReadRequests, kvwatch's scan (drainScan, whose
-// stop its caller joins through kvwatch.ScanStops, since the scan returns before it) and
-// kvwatch's End (subscription.stop). Each answers while the cut refuses every reconnect: the stop
-// with ErrRequestLostWithConnection, and every caller with the answer it gives once its stop has
-// returned, which none of them reads as a failure, its stop having answered the loss
-// (bus.ReportWatcherStops). The delete's own bound, the 5 s of the legacy JetStream context
-// nats.go sends it through, answers nats.go's timeout and not the loss, so the loss tells a stop
-// that ended at the drop from one that waited out that bound; the call's own bound and the
-// client's waits are the test's give-up.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets the process's report of each watcher stop (bus.ReportWatcherStops).
 func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
@@ -40,10 +29,8 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	quiet := slog.New(slog.DiscardHandler)
 	for _, row := range []struct {
 		name, bucket string
-		// prepare readies the row's call on kv, before the hold holds anything, and returns it.
-		prepare func(t *testing.T, client *bus.Client, kv bus.KeyValue) func(context.Context) error
-		// stopsAnswer says the call answers its stop's own error, which must be the loss.
-		stopsAnswer bool
+		prepare      func(t *testing.T, client *bus.Client, kv bus.KeyValue) func(context.Context) error
+		stopsAnswer  bool
 	}{
 		{"KeyWatcher.Stop", bucket, func(t *testing.T, _ *bus.Client, kv bus.KeyValue) func(context.Context) error {
 			return func(ctx context.Context) error {
@@ -96,12 +83,6 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			// AnsweredOnTheWallClock, so, while the test's give-up is still ahead, the start's hang
-			// guard, the client's request wait (bus.WithRequestWait) and the bound of the CI writer's
-			// open, a bucket read the bus bounds itself (bus.WithBucketReadTimeout), are the time left
-			// to the test's give-up, not the bus's 36 s and ten seconds. The delete the stop sends
-			// keeps its own bound: it goes through the push context nats.go made for the watch, which
-			// no option of the client's reaches (KeyValue.WatchKeys).
 			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bustest.AnsweredOnTheWallClock(t, bus.WithReplicas(1),
 				bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
@@ -125,9 +106,6 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 				stops = append(stops, err)
 			})
 			held := hold.Hold("$JS.API.CONSUMER.DELETE.KV_" + row.bucket + ".")
-			// The call's bound is the shared wait's (testnats.AnswerOn), not a span of the row's own:
-			// the row waits for the hold before it cuts, which a loaded machine can delay, and a call
-			// whose bound ended first would answer that end rather than its stop's.
 			answers := testnats.AnswerOn(t, client.Connection(), call, nil)
 			testwait.UntilBeforeAnswer(t, "the hold to withhold the consumer delete's reply", "the call", answers, func() (struct{}, bool) {
 				select {

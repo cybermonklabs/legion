@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,15 +59,6 @@ type projectGatedStepsInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-// retiredDecisionsStep is the design-gate step the release before gated, a root issue's
-// decisions document. This build stores it nowhere. The writes that admit and drop it and the
-// reads that take a stored list of it alone as [spec] (gatedStepsWithout, supersededApprovalGates)
-// name it, so it goes with the last of those.
-//
-// kept for one release: steps-write-admits
-// kept for one release: check-narrowings
-const retiredDecisionsStep = "decisions"
-
 // gatedStepsWithout is a list of gated steps without retiredDecisionsStep: the list the write
 // stores, and the list a read answers for a stored one, since a daemon of the release before
 // may publish that step until the decisions step rewrites the stored lists. A list of that step
@@ -75,10 +67,10 @@ const retiredDecisionsStep = "decisions"
 // kept for one release: steps-write-admits
 // kept for one release: check-narrowings
 func gatedStepsWithout(steps []string) []string {
-	if !slices.Contains(steps, retiredDecisionsStep) {
+	if !slices.Contains(steps, inboxsql.RetiredDecisionsStep) {
 		return steps
 	}
-	kept := slices.DeleteFunc(slices.Clone(steps), func(step string) bool { return step == retiredDecisionsStep })
+	kept := slices.DeleteFunc(slices.Clone(steps), func(step string) bool { return step == inboxsql.RetiredDecisionsStep })
 	if len(kept) == 0 {
 		return []string{model.GatedStepSpec}
 	}
@@ -149,7 +141,7 @@ func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent
 	}
 	for index, step := range steps {
 		// kept for one release: steps-write-admits
-		if step != retiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, step) {
+		if step != inboxsql.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, step) {
 			writeError(w, r, apicode.InvalidProject, fmt.Sprintf(
 				"%q is not a design-gate step: %s names %s", step, member, strings.Join(model.GatedStepsKnown, ", ")))
 			return nil, false

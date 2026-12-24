@@ -466,7 +466,7 @@ func TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance(
 		t.Fatalf("read the deleted key: %v, want nats.ErrKeyNotFound", err)
 	}
 	waitFor(t, 5*time.Second, func() bool {
-		return strings.Contains(logs.String(), "session registry deleting a malformed value under a conditional delete")
+		return strings.Contains(logs.String(), "session registry deleting a malformed value under a stop or a conditional delete")
 	})
 }
 

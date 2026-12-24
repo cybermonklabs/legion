@@ -23,6 +23,7 @@ import {
   getArtifact,
   getArtifactText,
   getArtifactVersion,
+  getAsk,
   getIssueEvents,
   listIssueAsks,
   patchIssue,
@@ -47,7 +48,9 @@ import {
 } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { sql } from "./psql";
 import { hasReadingPane } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
@@ -719,11 +722,9 @@ test("an approval ask's Inbox card shows a question carrying a long summary whol
 }, testInfo) => {
   await createProject({ key: "GATE", name: "Gate" });
   const issue = await createIssue({ project: "GATE", spec: "The plan.", title: "Design gate" });
-  // Nearly as long as the ask bound leaves a summary, budgeted as the server budgets it
-  // (`approvalQuestion` in `internal/dispatch/api/reviews.go`): the bound on an ask's question
-  // and options together, less the question at the longest version a request can reach, less
-  // the two fixed options it carries, less the space before the summary. Cut at a word, so the
-  // text still reads as a sentence.
+  // Use the old summary budget to reproduce the longest approval question an earlier
+  // release could have stored: the combined wording bound less the longest version
+  // label, the fixed options and the space before the summary.
   const options = [
     "Approve",
     "Approve this version of the document.",
@@ -739,9 +740,13 @@ test("an approval ask's Inbox card shows a question carrying a long summary whol
   const summary = filler.slice(0, filler.lastIndexOf(" ") + 1) + ending;
   expect(summary.length).toBeGreaterThan(room - 15);
   expect(summary.length).toBeLessThanOrEqual(room);
-  const requested = withOpenedAsk(
-    await requestApproval(issue.primary_artifact_id, { summary }, session)
+  const { ask } = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
+  // Approval questions cannot be reworded through the API. Seed the stored wording of an
+  // older request in the test database, then read it through the same API the card uses.
+  await sql(
+    `UPDATE asks SET question = ${sqlLiteral(`Approve spec.md (version 1)? ${summary}`)} WHERE id = ${sqlLiteral(ask.id)}::uuid`
   );
+  const requested = await getAsk(ask.id);
   expect(requested.ask.question).toBe(`Approve spec.md (version 1)? ${summary}`);
 
   const alice = await asUser(browser, "alice");

@@ -7,6 +7,8 @@
 // With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
 // after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before
 // starting a client that needs the stream. -envoy-stream cannot be used with -callout-keys.
+// With -private-projects it also provisions the private-projects topology row at one replica
+// before reporting the notification stream ready.
 //
 // With -callout-keys <dir> it runs the configuration testnats.StartWithCallout runs instead, on
 // options of its own, so it keeps nats-server's short first PING as a deployed hub does: every
@@ -48,19 +50,15 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// readyPace is how often the wait for the server to accept connections asks again; it bounds
-// nothing. The server's own failures end this command: Start reports a listen error, a port
-// another process holds among them, through the logger's Fatalf, which exits 1 naming it, and a
-// server that shuts down before it accepts any connection ends the wait below. A server that is
-// merely slow to start, as on a loaded machine, is waited for for as long as it takes, and a
-// signal during that wait shuts it down as it shuts down a server that is ready.
 const readyPace = time.Second
 
 func main() {
@@ -70,14 +68,11 @@ func main() {
 	}
 }
 
-// run parses args as nats-server parses its own command line (-a for the address, -p for the
-// client port, -store_dir for the JetStream store), -callout-keys, -claim-for and -envoy-stream.
-// It starts the server with JetStream and its log on stdout, and returns once a signal has shut
-// it down.
 func run(args []string) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
 	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
+	privateProjects := flags.Bool("private-projects", false, "provision the private-projects topology row")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
@@ -85,11 +80,10 @@ func run(args []string) error {
 		return err
 	}
 	if opts == nil {
-		// -v, -h or -help_tls: ConfigureOptions has printed what was asked for.
 		return nil
 	}
-	if *envoyStream && *calloutDir != "" {
-		return errors.New("-envoy-stream cannot be used with -callout-keys")
+	if (*envoyStream || *privateProjects) && *calloutDir != "" {
+		return errors.New("-envoy-stream and -private-projects cannot be used with -callout-keys")
 	}
 	host, release, err := listenHost(opts.Host, *claimFor)
 	if err != nil {
@@ -118,11 +112,6 @@ func run(args []string) error {
 		srv.WaitForShutdown()
 		close(stopped)
 	}()
-	// The signals are caught before the server starts, so one that comes as soon as the log names
-	// the address (a script stops a stack it has only just started) still shuts the server down
-	// and releases the claim, rather than killing the process with the claim left behind. The wait
-	// for the server to accept connections runs beside the wait for a signal, so one that comes
-	// while the server is still starting (JetStream reading back its store, say) does the same.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
@@ -142,6 +131,7 @@ func run(args []string) error {
 	}()
 	select {
 	case <-ready:
+		var streamName string
 		if *envoyStream {
 			config, err := testnatsstream.Provision([]string{srv.ClientURL()}, testnatsstream.Settings{
 				Replicas: 1, Environment: testnats.SeedOnly(""),
@@ -149,7 +139,25 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("natsd: provisioned %s\n", config.Name)
+			streamName = config.Name
+		}
+		if *privateProjects {
+			conn, err := nats.Connect(srv.ClientURL())
+			if err != nil {
+				return err
+			}
+			js, err := conn.JetStream()
+			if err == nil {
+				err = bustest.ProvisionPrivateProjects(js, 1)
+			}
+			conn.Close()
+			if err != nil {
+				return err
+			}
+			fmt.Println("natsd: provisioned KV_envoy_private_projects")
+		}
+		if streamName != "" {
+			fmt.Printf("natsd: provisioned %s\n", streamName)
 		}
 		<-signals
 	case <-signals:
@@ -159,13 +167,6 @@ func run(args []string) error {
 	return nil
 }
 
-// listenHost is the address natsd listens on, and what releases it: requested, the address -a
-// gave, when it is a loopback address, released by nobody since the caller owns it; or, when -a
-// gave none, an address testport.Claim claims for claimFor, else for this process. natsd releases
-// only a claim of its own, on its way out. A claim for another process (-claim-for) is that
-// process's, and nothing removes its file: once that process has exited the address is free, and
-// the next claim on this machine sweeps the file (testport.Claim). Any other -a is refused: natsd
-// listens on loopback only.
 func listenHost(requested string, claimFor int) (string, func(), error) {
 	if requested != "" {
 		if ip := net.ParseIP(requested); ip == nil || !ip.IsLoopback() {
@@ -194,13 +195,8 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 	}, nil
 }
 
-// calloutSeeds are the files -callout-keys keeps the three keys in.
 var calloutSeeds = [3]string{"service.seed", "issuer.seed", "xkey.seed"}
 
-// calloutConfig returns the path of the callout server's configuration in dir, written from the
-// keys dir holds: made and written there the first time, when dir holds none of the three seeds,
-// and read back on every start after, so the keys a broker read stay the server's. A dir holding
-// some of the seeds but not all is refused naming the first one missing.
 func calloutConfig(dir string) (string, error) {
 	keys, err := readCalloutKeys(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -216,8 +212,6 @@ func calloutConfig(dir string) (string, error) {
 	return path, nil
 }
 
-// readCalloutKeys reads the three seeds from dir, and answers fs.ErrNotExist only when none of
-// them is there.
 func readCalloutKeys(dir string) (testnats.CalloutKeys, error) {
 	var keys testnats.CalloutKeys
 	targets := [3][2]*string{
@@ -254,8 +248,6 @@ func readCalloutKeys(dir string) (testnats.CalloutKeys, error) {
 	return keys, fmt.Errorf("%s holds some of the callout's seeds but not %s", dir, missing[0])
 }
 
-// writeCalloutKeys makes the three keys and writes their seeds to dir, each readable by its owner
-// alone.
 func writeCalloutKeys(dir string) (testnats.CalloutKeys, error) {
 	keys, err := testnats.MakeCalloutKeys()
 	if err != nil {

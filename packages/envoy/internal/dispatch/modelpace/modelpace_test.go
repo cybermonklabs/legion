@@ -317,6 +317,40 @@ func TestAReservationPastItsDeadlineIsRefusedAndTakesNoTokens(t *testing.T) {
 	}
 }
 
+// A call given a deadline of its own is weighed against the earlier of that deadline and its
+// context's: a call that would wait 20 s is refused with 1 s left on either, and served after its
+// wait where both leave it the time.
+func TestAReservationIsWeighedAgainstTheEarlierOfItsDeadlines(t *testing.T) {
+	c := newClock()
+	pacer := New(c.config(map[string]int{"chat": 600}))
+	caller := pacer.Join(Share{Deployment: Deployment{Name: "chat"}, TokensPerMinute: 600})
+	if _, err := caller.Reserve(t.Context(), 0, 400); err != nil {
+		t.Fatalf("the first call: %v, want served from the burst", err)
+	}
+	soon, late := c.now.Add(time.Second), c.now.Add(time.Minute)
+	ctxSoon, cancelSoon := context.WithDeadline(t.Context(), soon)
+	defer cancelSoon()
+	ctxLate, cancelLate := context.WithDeadline(t.Context(), late)
+	defer cancelLate()
+	for _, row := range []struct {
+		name     string
+		ctx      context.Context
+		deadline time.Time
+	}{
+		{"its own deadline sooner than its context's", ctxLate, soon},
+		{"its context's deadline sooner than its own", ctxSoon, late},
+		{"its own deadline and no context deadline", t.Context(), soon},
+	} {
+		if _, err := caller.ReserveBy(row.ctx, row.deadline, 0, 400); !errors.Is(err, ErrPastDeadline) {
+			t.Errorf("%s: a call that would wait 20s with 1s left: %v, want ErrPastDeadline", row.name, err)
+		}
+	}
+	start := c.now
+	if _, err := caller.ReserveBy(ctxLate, late, 0, 400); err != nil || c.now.Sub(start) != 20*time.Second {
+		t.Errorf("a call with a minute left on both: %v after %s, want served after its 20s wait", err, c.now.Sub(start))
+	}
+}
+
 // chatCaller is a caller of the deployment "chat", whose quota is quota tokens a minute, with a
 // ceiling of its own of ceiling tokens a minute where ceiling is above zero, on the pacer's
 // default clock: inside a synctest bubble, the bubble's.

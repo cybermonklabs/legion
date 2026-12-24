@@ -16,13 +16,9 @@
  * - `renewal`: a request that renews, leaves standing or refuses a run-opened approval request.
  * - `option-ids`: a memory-served read holding a run-opened approval ask with its options,
  *   at the case's cut as at none; no write is marked.
- * - `spec-writer`: a write that reaches the served checkout's declared spec-writer check:
- *   a filing under a parent, an issue update, or an upload or edit of the issue's primary spec
- *   or Verification document (`specWriterHolds`). A checkout declaring no check carries no mark.
  */
-import { rolePlayed } from "./dispatch-model";
 import { parsedJson } from "./json-text";
-import { isJson, type Json } from "./replay-values";
+import { isJson } from "./replay-values";
 import { APPROVAL_PATHS, type ApprovalPath } from "./scored-runs-contracts";
 
 /** The paths one request met, which the stand-in names on its line (`namedPaths`). */
@@ -31,13 +27,6 @@ export type MetPaths = Set<ApprovalPath>;
 /** The paths of `met`, each once, in the order of APPROVAL_PATHS. */
 export function namedPaths(met: ReadonlySet<ApprovalPath>): ApprovalPath[] {
   return APPROVAL_PATHS.filter((path) => met.has(path));
-}
-
-/** Whether Dispatch's check of who writes an issue's spec or Verification document holds
- *  `artifact`, an issue's document (specWriterDocumentName): the issue's spec, or a document that
- *  plays its Verification document, by its role or, for one that carries none, its slug. */
-export function specWriterHolds(artifact: Json): boolean {
-  return artifact.primary === true || rolePlayed(artifact) === "verification";
 }
 
 /** The paths a read the run's writes served met, `body` its answer: `option-ids` where it holds,

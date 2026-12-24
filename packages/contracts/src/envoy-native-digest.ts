@@ -11,11 +11,13 @@ import { sha256Hex } from "./sha256";
 /**
  * The digests of Envoy's native delivery: the publication digest every mailbox copy carries, the
  * copy id fan-out stores a copy under, the id of a marker fan-out writes, the gap digest that
- * names a role gap, in its scalar form and in the range form of a retention descriptor, and the
- * digest a key names its texts by (`textDigest`, which the native position key and the
- * predecessor-progress key of envoy-native-records.ts take). The Go twins are in
- * packages/envoy/listenerwire/native (digest.go, gap.go and header.go), and
- * fixtures/envoy-native/digest.json and fixtures/envoy-native/frames.json are the vectors both run.
+ * names a role gap, in its scalar form and in the range form of a retention descriptor, the record
+ * key a session's gap report is kept under, in its loss form here and its challenge form beside
+ * the binding (`gapChallengeRecordKey` in envoy-native-context-records.ts), and the digest a key
+ * names its texts by (`textDigest`, which the native position key and the predecessor-progress key
+ * of envoy-native-records.ts take). The Go twins are in packages/envoy/listenerwire/native
+ * (digest.go, gap.go and header.go), and fixtures/envoy-native/digest.json and
+ * fixtures/envoy-native/frames.json are the vectors both run.
  *
  * Every digest is SHA-256 over one byte string, written as 64 lowercase hexadecimal characters.
  * The string starts with the digest's domain tag, then holds each input in order: a text input as
@@ -35,6 +37,13 @@ export const GAP_DIGEST_TAG = "envoy-gap-digest-v1";
 export const GAP_RANGE_DIGEST_TAG = "envoy-gap-range-digest-v1";
 /** The domain tag of a fan-out marker's id (`fanoutMarkerId` in envoy-native-frames.ts). */
 export const FANOUT_MARKER_ID_TAG = "envoy-fanout-marker-id-v1";
+/** The domain tag of `gapLossRecordKey`, the record key of a `context_unknown` marker's report. */
+export const GAP_LOSS_RECORD_KEY_TAG = "envoy-gap-loss-record-key-v1";
+/** The domain tag of `gapChallengeRecordKey` (envoy-native-context-records.ts), the record key of
+ *  a challenge's report. */
+export const GAP_CHALLENGE_RECORD_KEY_TAG = "envoy-gap-challenge-record-key-v1";
+/** The domain tag of `registrationMarkerDigest`, a registration marker's id. */
+export const REGISTRATION_MARKER_ID_TAG = "envoy-registration-marker-id-v1";
 
 /** The copy header that carries a copy's publication digest as 64 lowercase hexadecimal
  *  characters. */
@@ -236,20 +245,71 @@ export function copyId(digest: string, mailboxSubject: string): string {
 
 /**
  * SHA-256 over `FANOUT_MARKER_ID_TAG`, a fan-out marker's kind, the inputs of its kind in order (a
- * text as a text input, a bigint as a sequence) and its mailbox subject. It checks nothing of the
- * marker: `fanoutMarkerId` (envoy-native-frames.ts) refuses a marker its kind does not take, and
- * hands this only the inputs its kind reads.
+ * text as a text input, a bigint as a sequence, and a `{ digest }` as the digest's 32 bytes in one
+ * length-prefixed field, as `copyId` takes a publication digest) and its mailbox subject. It checks
+ * nothing of the marker: `fanoutMarkerId` (envoy-native-frames.ts) refuses a marker its kind does
+ * not take, and hands this only the inputs its kind reads.
  */
 export function fanoutMarkerDigest(
   kind: string,
-  kindInputs: readonly (string | bigint)[],
+  kindInputs: readonly (string | bigint | { readonly digest: string })[],
   mailboxSubject: string
 ): string {
   return domainDigest(FANOUT_MARKER_ID_TAG, [
     { text: kind },
-    ...kindInputs.map((input) => (typeof input === "bigint" ? { seq: input } : { text: input })),
+    ...kindInputs.map((input) =>
+      typeof input === "bigint"
+        ? { seq: input }
+        : typeof input === "string"
+          ? { text: input }
+          : { raw: digestBytes(input.digest) }
+    ),
     { text: mailboxSubject },
   ]);
+}
+
+/**
+ * A registration marker's id: SHA-256 over `REGISTRATION_MARKER_ID_TAG`, the registration
+ * identity's origin and revision, the resolved pair's stream and sequence, the identity of
+ * ENVOY_NOTIFICATIONS under which fan-out resolved that pair, and the mailbox subject, framed as
+ * every native digest is. So a retry of one accepted registration writes one marker for each
+ * change of its pair, and a return to an earlier pair under a later identity of ENVOY_NOTIFICATIONS
+ * writes a new one. A revision is the positive one the registration identity names, never null.
+ * It checks nothing of the marker: `fanoutMarkerId` (envoy-native-frames.ts) refuses a
+ * registration marker whose inputs are not these.
+ */
+export function registrationMarkerDigest(
+  origin: string,
+  revision: bigint,
+  pairStream: string,
+  pairSeq: bigint,
+  notificationsStreamId: string,
+  mailboxSubject: string
+): string {
+  return domainDigest(REGISTRATION_MARKER_ID_TAG, [
+    { text: origin },
+    { seq: revision },
+    { text: pairStream },
+    { seq: pairSeq },
+    { text: notificationsStreamId },
+    { text: mailboxSubject },
+  ]);
+}
+
+/**
+ * The record key of the report of a `context_unknown` marker: SHA-256 over
+ * `GAP_LOSS_RECORD_KEY_TAG` and the marker's loss identity, its `Envoy-Gap-Loss`, as the
+ * identity's 32 bytes in one length-prefixed field. Every mailbox's copy of one loss, and a marker
+ * a rebuild stores again, carry that identity, so the host keeps one record of the loss. It refuses
+ * a loss identity that is not 64 lowercase hexadecimal characters. The challenge form is
+ * `gapChallengeRecordKey` (envoy-native-context-records.ts), under a tag of its own, so no
+ * challenge's key equals a loss's.
+ */
+export function gapLossRecordKey(loss: string): string {
+  if (!isDigestHex(loss)) {
+    throw new TypeError("a loss identity is not 64 lowercase hex characters");
+  }
+  return domainDigest(GAP_LOSS_RECORD_KEY_TAG, [{ raw: digestBytes(loss) }]);
 }
 
 /**

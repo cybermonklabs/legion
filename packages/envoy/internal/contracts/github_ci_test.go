@@ -188,7 +188,7 @@ func TestGitHubFiltersWithoutCITakeEveryKindButTheCopies(t *testing.T) {
 }
 
 // A session's topic of GitHub's lane whose kind token is a wildcard follows every kind but the CI
-// copies' (GithubTopicWithoutCI): its expansion takes pr.7 and no copy, while the topic as written
+// copies' (GithubSessionTopics): its expansion takes pr.7 and no copy, while the topic as written
 // takes both; a topic that names a kind, ci among them, and one outside the lane stay as written.
 func TestASessionsGitHubWildcardFollowsEveryKindButTheCICopies(t *testing.T) {
 	t.Parallel()
@@ -198,20 +198,20 @@ func TestASessionsGitHubWildcardFollowsEveryKindButTheCICopies(t *testing.T) {
 		if !filtersTake([]string{topic}, copied) {
 			t.Fatalf("%s does not take %s as written, so this proves nothing", topic, copied)
 		}
-		expanded := GithubTopicWithoutCI(topic)
+		expanded := GithubSessionTopics(topic)
 		if !filtersTake(expanded, pr) || filtersTake(expanded, copied) {
 			t.Errorf("%s expands to %q, which takes %s: %t and %s: %t; want true and false", topic, expanded, pr, filtersTake(expanded, pr), copied, filtersTake(expanded, copied))
 		}
-		if NamesGithubCI(topic) {
+		if NamesGithubNamedOnlyKind(topic) {
 			t.Errorf("%s names the CI kind", topic)
 		}
 	}
 	for _, topic := range []string{"notifications.github.acme.widgets.ci.>", "notifications.github.acme.widgets.pr.>", "notifications.dispatch.>", "notifications.github.acme.widgets.ci.workflow_job.completed"} {
-		if got := GithubTopicWithoutCI(topic); !slices.Equal(got, []string{topic}) {
+		if got := GithubSessionTopics(topic); !slices.Equal(got, []string{topic}) {
 			t.Errorf("%s expands to %q, want itself", topic, got)
 		}
 	}
-	if !NamesGithubCI("notifications.github.acme.widgets.ci.>") || !IsGithubCIKindSubject(copied) || IsGithubCIKindSubject(pr) {
+	if !NamesGithubNamedOnlyKind("notifications.github.acme.widgets.ci.>") || !IsGithubNamedOnlySubject(copied) || IsGithubNamedOnlySubject(pr) {
 		t.Error("the CI kind is not read where it is named")
 	}
 }
@@ -223,7 +223,7 @@ func TestGitHubCIKindCoversEverySubjectUnderTheKind(t *testing.T) {
 		"notifications.github.acme.widgets.ci.hook_deliveries",
 		"notifications.github.acme.widgets.ci.hook_deliveries.page.1",
 	} {
-		if !IsGithubCIKindSubject(subject) {
+		if !IsGithubNamedOnlySubject(subject) {
 			t.Errorf("%s is under the CI kind, but was not recognized", subject)
 		}
 	}
@@ -232,7 +232,7 @@ func TestGitHubCIKindCoversEverySubjectUnderTheKind(t *testing.T) {
 		"notifications.github.acme.widgets.pr.7",
 		"notifications.dispatch.acme.widgets.ci.hook_deliveries",
 	} {
-		if IsGithubCIKindSubject(subject) {
+		if IsGithubNamedOnlySubject(subject) {
 			t.Errorf("%s is not under the CI kind, but was recognized", subject)
 		}
 	}

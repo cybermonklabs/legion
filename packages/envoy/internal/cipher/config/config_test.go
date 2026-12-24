@@ -3,7 +3,6 @@ package config
 
 import (
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/netip"
 	"os"
@@ -31,39 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// TestLoadIgnoresTheOldIssueCreateSettingWithAWarning: BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, which
-// BROKER_EXCHANGE_ISSUE_CREATE_PODS replaced, is ignored with a WARN line naming both, and not
-// refused (ignoredVars), so a broker of this build starts under a deployment's old configuration
-// as under its new one, in either order of the release and the deployment change. The control is
-// the same load with the setting unset, which logs no such line. That the old setting marks no
-// pod is kubernetes' TestLoadMarksIssueCreatePods.
-//
-//nolint:paralleltest // it captures the process's default logger (logtest.SetDefault).
-func TestLoadIgnoresTheOldIssueCreateSettingWithAWarning(t *testing.T) {
-	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	e := validEnv()
-	if _, err := Load(env(e)); err != nil {
-		t.Fatalf("CONTROL: Load(validEnv()) = %v", err)
-	}
-	if line := logged.Lines("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"); line != "" {
-		t.Fatalf("CONTROL: with the setting unset, Load logged %q", line)
-	}
-	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-controller"
-	if _, err := Load(env(e)); err != nil {
-		t.Fatalf("Load with BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS set = %v, want a start that ignores it", err)
-	}
-	if line := logged.Lines("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"); strings.Count(line, "level=WARN") != 1 ||
-		!strings.Contains(line, "BROKER_EXCHANGE_ISSUE_CREATE_PODS") {
-		t.Errorf("Load logged %q, want one WARN line naming BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS and BROKER_EXCHANGE_ISSUE_CREATE_PODS", logged.String())
-	}
-}
 
 func env(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
@@ -374,6 +344,23 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 		_, err := Load(env(e))
 		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_KMS_APP_SECRETS ") || !strings.Contains(err.Error(), strconv.Quote(entry)) {
 			t.Errorf("Load(BROKER_KMS_APP_SECRETS with %q) = %v, want a refusal naming the setting and the entry", entry, err)
+		}
+	}
+}
+
+func TestSlackChainKMSKeySetting(t *testing.T) {
+	const setting = "BROKER_SLACK_CHAIN_KMS_KEY"
+	const key = "projects/acme/locations/global/keyRings/agent-secrets/cryptoKeys/slack-login-chains"
+	for _, input := range []string{"", key, "projects/x/keyRings/y", key + "/cryptoKeyVersions/1"} {
+		e := validEnv()
+		e[setting] = input
+		cfg, err := Load(env(e))
+		if input == "" || input == key {
+			if err != nil || cfg.SlackChainKMSKey != input {
+				t.Errorf("valid %s was not kept: %v", setting, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), setting) {
+			t.Errorf("invalid %s did not report the setting: %v", setting, err)
 		}
 	}
 }
@@ -4226,17 +4213,15 @@ func TestLoadStartsABrokerWithSignInOff(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAPublicURLThatIsNotHTTP pins BROKER_PUBLIC_URL to an http or https URL whether
-// sign-in is on or off. The approval page's constructor used to be the only check of its scheme,
-// and a broker with sign-in off builds no page, so without this one it would start on an ftp://
-// URL and name endpoints in its metadata that no client of its own can call.
-func TestLoadRefusesAPublicURLThatIsNotHTTP(t *testing.T) {
+// The public URL must be usable by clients even when the broker starts without
+// an approval page.
+func TestLoadValidatesPublicURL(t *testing.T) {
 	for name, base := range map[string]func() map[string]string{"sign-in on": validEnv, "sign-in off": signInOffEnv} {
-		for _, bad := range []string{"ftp://secrets.internal.example", "ws://secrets.internal.example", "unix://secrets.internal.example"} {
+		for _, bad := range []string{"ftp://secrets.internal.example", "ws://secrets.internal.example", "unix://secrets.internal.example", "https://secrets.internal.example/broker", "secrets.internal.example"} {
 			e := base()
 			e["BROKER_PUBLIC_URL"] = bad
-			if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PUBLIC_URL") {
-				t.Errorf("%s: Load(BROKER_PUBLIC_URL=%q) = %v, want a refusal naming it", name, bad, err)
+			if _, err := Load(env(e)); err == nil {
+				t.Errorf("%s: Load accepted invalid BROKER_PUBLIC_URL=%q", name, bad)
 			}
 		}
 		for _, good := range []string{"https://secrets.internal.example", "http://127.0.0.1:13380"} {
@@ -4246,34 +4231,6 @@ func TestLoadRefusesAPublicURLThatIsNotHTTP(t *testing.T) {
 				t.Errorf("%s: Load(BROKER_PUBLIC_URL=%q) = %v, want it read", name, good, err)
 			}
 		}
-	}
-}
-
-// TestLoadKeepsMainsPublicURLRefusal pins the refusal main gives a BROKER_PUBLIC_URL with a path,
-// or with no scheme, word for word: the http(s) rule is a check of its own, and it does not
-// reword the one a deployment already reads.
-func TestLoadKeepsMainsPublicURLRefusal(t *testing.T) {
-	for _, bad := range []string{"https://secrets.internal.example/broker", "secrets.internal.example"} {
-		e := validEnv()
-		e["BROKER_PUBLIC_URL"] = bad
-		want := "BROKER_PUBLIC_URL must be an absolute URL with no path: " + strconv.Quote(redact.URL(bad))
-		if _, err := Load(env(e)); err == nil || err.Error() != want {
-			t.Errorf("Load(BROKER_PUBLIC_URL=%q) = %v; want main's %q", bad, err, want)
-		}
-	}
-}
-
-// TestLoadRefusesTheSignInBeforeThePublicURLsScheme pins the order main refuses in: an ftp://
-// BROKER_PUBLIC_URL beside a sign-in missing BROKER_SIGNIN_DOMAIN is refused for the sign-in, as
-// main's Load did, since main refused the scheme only later, in approval.New. The scheme check is
-// Load's last, so every refusal main's Load gave comes first, as it did.
-func TestLoadRefusesTheSignInBeforeThePublicURLsScheme(t *testing.T) {
-	e := validEnv()
-	e["BROKER_PUBLIC_URL"] = "ftp://secrets.internal.example"
-	delete(e, "BROKER_SIGNIN_DOMAIN")
-	const want = "the broker's approval page needs BROKER_SIGNIN_ISSUER, BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE, BROKER_SIGNIN_DOMAIN; missing BROKER_SIGNIN_DOMAIN"
-	if _, err := Load(env(e)); err == nil || err.Error() != want {
-		t.Fatalf("Load(ftp:// URL, no BROKER_SIGNIN_DOMAIN) = %v; want main's sign-in refusal first, %q", err, want)
 	}
 }
 

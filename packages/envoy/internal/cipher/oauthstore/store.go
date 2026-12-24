@@ -92,9 +92,6 @@ var sweepStatements = []struct{ what, sql string }{
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"result grants", `delete from result_grants where id in (select id from result_grants
 		where expires_at <= now() order by expires_at limit $1)`},
-	// Every review trades an approve grant of its own (ApproveGrants), which no read serves once it
-	// has ended, so an ended one goes. The proxy's own copy of its values goes at its pod's next
-	// read of a new grant, by the one rule proxy.Server's valuesFor states.
 	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
 		where expires_at <= now() order by expires_at limit $1)`},
 }

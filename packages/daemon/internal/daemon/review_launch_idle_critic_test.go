@@ -23,9 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An idle review role that the deployment or the issue's plan defines can be relaunched before
-// there is a pull request. The built-in reviewer still requires one, and neither rule depends on
-// whether the issue has plan rows.
+// An idle review role that the issue's plan defines can be relaunched before there is a pull
+// request. The built-in reviewer still requires one, and neither rule depends on whether the issue
+// has plan rows.
 func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
@@ -43,11 +43,7 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 		planned    planwords.Type
 		prepared   bool
 	}{
-		{name: "the idle critic", words: "critic implementer", moved: true, role: "critic", agent: "critic"},
 		{name: "the built-in reviewer", words: "critic implementer", moved: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
-		{name: "an idle critic after the implementer", words: "implementer critic", role: "critic", agent: "critic"},
-		{name: "a critic of an unrecorded issue", unrecorded: true, role: "critic", agent: "critic"},
-		{name: "a critic of an issue with no plan rows", unplanned: true, role: "critic", agent: "critic"},
 		{name: "the built-in reviewer of an issue with no plan rows", unplanned: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
 		{name: "the built-in reviewer of an unrecorded issue", unrecorded: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
 		{name: "the plan's idle critic before the implementer", words: "critic implementer", moved: true, role: "critic", agent: "critic", planned: planwords.TypeReview},
@@ -60,7 +56,7 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
+			cfg := config.Config{}
 			if tc.unplanned {
 				// This case models a record from before plans were stored. seedIssueAt would
 				// create today's default plan for an implementing issue, so write the issue's
@@ -92,7 +88,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				cfg.Roles = nil
 			}
 			if tc.prepared {
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -112,7 +107,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			builder := specs{
 				stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
 				reviewCommits: w.reviewCommits, planRole: planRoleOnPool(pool),
-				roleOf: cfg.RoleOf,
 				repository: func(context.Context, string) (launchRepository, error) {
 					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 				},

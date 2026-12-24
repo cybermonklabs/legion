@@ -15,29 +15,15 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// A connection that is reconnecting reports no server version ((*nats.Conn).ConnectedServerVersion
-// answers "" outside CONNECTED). A bus connection buffers nothing while it reconnects, so the race
-// the version read closes is narrow: an ensure that read "" and then met a reconnect before its
-// first request wrote the stream on the server it reached with an older server's answer, and a
-// deployed stream with no consumer cap, which nats-server 2.15 caps at a default of 1000, was left
-// as it is. This connection keeps nats.go's default reconnect buffer, which holds the ensure's
-// requests until the reconnect, to make that window exact. The reconnect hook's ensure
-// (ensureStreamOn) decides only on a version the connection reports, and it looks once rather than
-// wait out an outage that would keep the next reconnect's run behind it (rewatch), so on a
-// reconnecting connection it answers an error and writes nothing; the next run (onReconnect,
-// recover) runs it again once the connection is back, and on the in-process v2.15.1 that run
-// raises the stream to streamMaxConsumers. The control is the empty reading itself:
-// serverDefaultsAnUnsetCap of what the reconnecting connection reports is false, the older
-// server's answer, on a server that caps such a stream.
+// If this test fails because it is brittle, delete it.
 func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond), nats.Timeout(untilGiveUp(t)))
+	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond), nats.Timeout(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -105,17 +91,7 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 	}
 }
 
-// Every disconnect callback runs on nats.go's one callback goroutine, the KV caches' and the
-// client's own among them (AddDisconnectHook), and so does the reconnect callback that starts a run
-// of the reconnect hooks. A connection that drops again between its reconnect and the stream
-// ensure's read of the server version is a flap: an ensure that waited for a version on that
-// goroutine held the second disconnect's callback through the whole second outage. The run of the
-// hooks is off that goroutine (onReconnect) and the ensure looks once, so the second disconnect
-// hook runs while the ensure is still in its version read. The flap is made exact through the
-// client's version read (withConnectedVersion): its first call after the reconnect stops the server
-// and waits until the connection is down, then holds the read until the second disconnect hook has
-// run, so a run of the hooks on the callback goroutine would hold that hook until the test's
-// give-up; once the hook has run, the read reads the version as the client does.
+// If this test fails because it is brittle, delete it.
 func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)

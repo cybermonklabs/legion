@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	awsprovider "github.com/sjawhar/envoy/infra/aws-provider"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	envoynats "github.com/sjawhar/envoy/infra/nats"
@@ -51,9 +52,10 @@ const (
 // system, a key and each resource a component makes, a name for a role, an allocation for an
 // address and a version for a secret's; for an ECS service, which the component does not name, an
 // autoname and its ARN as its id; and the reads a component makes through its aws provider
-// (mockAnswer).
+// (mockAnswer). The engine records the corrected aws plugin's version for every aws provider, as
+// for a consumer's provider that selects it, which NatsService requires.
 func newMocks() *pulumitest.Mocks {
-	return &pulumitest.Mocks{Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+	return &pulumitest.Mocks{ProviderVersions: map[string]string{"aws": awsprovider.Read().Version}, Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 		switch args.TypeToken {
 		case taskDefinitionType, cloudMapServiceType, fileSystemType, clusterType, topicType, secretType, kmsKeyType:
 			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name)}
@@ -432,7 +434,7 @@ func exampleChildren(t *testing.T, golden string) map[string]child {
 				"routingPolicy": "MULTIVALUE",
 				"dnsRecords":    []any{map[string]any{"type": "A", "ttl": float64(10)}},
 			},
-			"healthCheckCustomConfig": map[string]any{"failureThreshold": float64(1)},
+			"healthCheckCustomConfig": map[string]any{},
 			"tags":                    tags("example-nats"),
 		}},
 		"example-nats-service": {ecsServiceType, map[string]any{

@@ -20,19 +20,15 @@ import (
 
 const simOK = "[ok] No violation found (3ms).\nChecked invariants: mutex\n"
 
-// TLC's own output: the exhaustive stage runs TLC itself, so none of quint's summary lines appear.
 const tlcOK = "Model checking completed. No error has been found.\n9 states generated, 5 distinct states found, 0 states left on queue.\n"
 const tlcBad = "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"
 const tlcWitness = "Error: Invariant q_noObservation0 is violated.\n"
 
-// A transpiled entry, as `quint compile --target=tlaplus` prints it.
 const transpiled = "---- MODULE model ----\nEXTENDS Integers\n====\n"
 
 func isTranspile(c checker.Command) bool { return len(c.Args) > 1 && c.Args[1] == "compile" }
 func isTLC(c checker.Command) bool       { return slices.Contains(c.Args, "tlc2.TLC") }
 
-// overlapFixture is a Quint model with one check in each of the test, simulate, exhaustive and
-// go-tests stages.
 func overlapFixture(t *testing.T) (*session, *manifest.Model) {
 	t.Helper()
 	s, m := searchFixture(t)
@@ -42,7 +38,6 @@ func overlapFixture(t *testing.T) (*session, *manifest.Model) {
 	return s, m
 }
 
-// stageOf names the stage a checker command belongs to, or "" for a helper command.
 func stageOf(c checker.Command) string {
 	switch {
 	case isTLC(c):
@@ -86,13 +81,10 @@ func reply(c checker.Command) checker.Output {
 	return checker.Output{Text: simOK}
 }
 
-// timedOut is what Capture returns for a command its own timeout stopped: the problem it writes
-// and the timeout it records.
 func timedOut(c checker.Command) checker.Output {
 	return checker.Output{Code: -1, Problem: checker.TimedOutAfter(c.Timeout), Timeout: c.Timeout, Elapsed: new(c.Timeout)}
 }
 
-// tlcCheckOf reads back the operator a TLC run checks, as "<operator> == <body>".
 func tlcCheckOf(t *testing.T, c checker.Command) string {
 	t.Helper()
 	data, err := os.ReadFile(c.Args[len(c.Args)-1])
@@ -108,7 +100,6 @@ func tlcCheckOf(t *testing.T, c checker.Command) string {
 	return ""
 }
 
-// tlcModuleOf reads back the transpiled module a TLC run extends.
 func tlcModuleOf(t *testing.T, c checker.Command) string {
 	t.Helper()
 	data, err := os.ReadFile(c.Args[len(c.Args)-1])
@@ -124,7 +115,6 @@ func tlcModuleOf(t *testing.T, c checker.Command) string {
 	return ""
 }
 
-// tlcConfigOf reads back the config TLC was given beside its main file.
 func tlcConfigOf(t *testing.T, c checker.Command) string {
 	t.Helper()
 	data, err := os.ReadFile(strings.TrimSuffix(c.Args[len(c.Args)-1], ".tla") + ".cfg")
@@ -134,8 +124,6 @@ func tlcConfigOf(t *testing.T, c checker.Command) string {
 	return string(data)
 }
 
-// transpiledFrom answers a transpile with a module that carries its tree's model text, so that a
-// TLC run on it can be traced back to the tree, patched or not, that it checks.
 func transpiledFrom(t *testing.T, c checker.Command) checker.Output {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
@@ -146,7 +134,6 @@ func transpiledFrom(t *testing.T, c checker.Command) checker.Output {
 	return checker.Output{Text: "---- MODULE " + module + " ----\n\\* source: " + strings.TrimSpace(string(data)) + "\n====\n"}
 }
 
-// tlcSourceOf reads back the model text of the tree a TLC run checks.
 func tlcSourceOf(t *testing.T, c checker.Command) string {
 	t.Helper()
 	main := c.Args[len(c.Args)-1]
@@ -162,18 +149,6 @@ func tlcSourceOf(t *testing.T, c checker.Command) string {
 	return ""
 }
 
-// checkText renders what a command checks: a TLC run names it in its wrapper module, every other
-// checker on its command line.
-func checkText(t *testing.T, c checker.Command) string {
-	t.Helper()
-	if isTLC(c) {
-		return tlcCheckOf(t, c)
-	}
-	return strings.Join(c.Args, " ")
-}
-
-// describe renders a search command as "<checker> <module> <what it checks>": a simulation by its
-// flags, a TLC run by the operator its wrapper module defines, a transpile by its module alone.
 func describe(t *testing.T, c checker.Command) string {
 	t.Helper()
 	switch {
@@ -186,8 +161,6 @@ func describe(t *testing.T, c checker.Command) string {
 	return c.Args[1] + " " + c.Args[at+1] + " " + strings.Join(c.Args[at+2:], " ")
 }
 
-// sourceOf is the model text a check reads: its tree's file for a simulation, the transpiled
-// module's source for a TLC run.
 func sourceOf(t *testing.T, c checker.Command) string {
 	t.Helper()
 	if isTLC(c) {
@@ -285,7 +258,6 @@ func (s *session) runSearchForTest(t *testing.T, m manifest.Model, stages []stri
 	s.model(t.Context(), selected(m, stages...), nil)
 }
 
-// searchStages runs a model's simulate and exhaustive stages side by side, as quintChecks does.
 func (s *session) searchStages(ctx context.Context, m selection.Model, d manifest.Depth) error {
 	st, err := s.quintSearch(ctx, m, d)
 	if err != nil || st == nil {
@@ -465,7 +437,7 @@ func TestTLCHoldRerunsShareWhatTheCombinedRunLeftOfTheHoldBound(t *testing.T) {
 				}
 				if isTranspile(c) {
 					out := transpiledFrom(t, c)
-					out.Elapsed = new(time.Minute) // Not part of the hold bound.
+					out.Elapsed = new(time.Minute)
 					return out
 				}
 				op := tlcCheckOf(t, c)
@@ -590,7 +562,6 @@ func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
 		}
 	}
 	path := filepath.Join(s.work, "report.jsonl")
-	// One slot: TLC runs the hold, then the reached witness, whose interrupt leaves the missed one unstarted.
 	status, err := s.Run(ctx, []selection.Model{selected(*m, "simulate", "exhaustive")}, Options{Depth: "ci", Report: path, Jobs: 1})
 	tlc := slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return !strings.HasPrefix(call, "tlc ") })
 	if status != 1 || err != nil || !slices.Equal(tlc, []string{"tlc other q_inv == mutex", "tlc other q_noObservation0 == ~reached"}) {

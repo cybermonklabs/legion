@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -62,8 +61,12 @@ type runAt struct {
 // after the parts of moves that read the start a move made, which wait for the issue's handed starts
 // (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds). slotStarts is each issue
-// the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
+// (EndRun), whose next change the settle judges again (changeAfterRunEnds). carried is what each
+// return the workflow core carried in the fact carries for its task (CarryReturn), keyed by the
+// issue's key and the task, which the start of the place that return reaches names (EnterStep).
+// slotStarts is each issue the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
+// backward is the task of each issue whose move back the fact requests (requestBack), "" where
+// the request names none.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -74,7 +77,9 @@ type factRuns struct {
 	owesSlot      bool
 	parentChanged bool
 	endedRuns     map[string]bool
+	carried       map[string][]record.Defect
 	slotStarts    []string
+	backward      map[string]string
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -124,13 +129,29 @@ func (runs *factRuns) endOf(run runAt) StepEnd {
 	return stepStopped
 }
 
+// requestBack marks the fact as the move back of task of issue a worker or the owner requested
+// (Engine.backward): the workflow core enters that move with no report, as it enters a return it
+// makes on its own, and its send_back names TriggerBackward (EnterStep, requestedBack).
+func (runs *factRuns) requestBack(issue, task string) {
+	if runs.backward == nil {
+		runs.backward = map[string]string{}
+	}
+	runs.backward[issue] = task
+}
+
+// requestedBack says whether the fact requests the move back of task id of issue (requestBack),
+// where the request names that task or none.
+func (runs *factRuns) requestedBack(issue, id string) bool {
+	task, ok := runs.backward[issue]
+	return ok && (task == "" || task == id)
+}
+
 // OpenFact answers ctx carrying what the engine keeps of one fact while its handlers apply it: the
 // ends its moves name, the lingers it closes, and the issues its writes touch
 // (record.WithIssueWrites). A ctx that carries them already, opened by another engine of the same
 // fact, is answered as it is (intake.Settler).
 func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(factRunsKey{}).(*factRuns); !ok {
-		ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}, endedRuns: map[string]bool{}})
 	}
 	return record.WithIssueWrites(ctx)
@@ -161,7 +182,7 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // (CoreEvents.AgentAvailable), as the engine's own settle handed them on after its starts
 // (handOnAgents): a start the settle made waits behind each start held for its agent already, and
 // stops holding that agent as it does, so the hand-on then starts the earliest held start whose
-// agent is free (the held release, Cores/Workflow/HeldRelease.lean). What the engine settles of the
+// agent is free. What the engine settles of the
 // issues around them, before the core settles them, is the tree's part, which no core decides yet
 // (settleBeside). An issue a settle writes is settled in turn, and so is each issue a handed start
 // of a later turn is of. A second settle of one fact settles nothing.
@@ -393,7 +414,7 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 // handedStartRefusedLine is the line giveStarts logs where the workflow core made nothing of a start
 // handed to it: its task no longer stands at that step, or the core holds a wait of it there already,
 // or owes its start there already. The guard's refusal is the one way a start the engine made can
-// vanish (the copy's NoLostStart), so it is never silent.
+// vanish, so it is never silent.
 const handedStartRefusedLine = "workflow: the workflow core made nothing of a start handed to it"
 
 // givenStartKey is the context key of the hand-off giveStarts gives the workflow core.

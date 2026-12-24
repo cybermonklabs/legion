@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/agents/{session_id}/stream/_test/publish",
 	Auth:        authAny,
+	Sight:       sightDeployment,
 	Description: "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay.",
 	Handler:     (*server).publishAgentStreamFrame,
 	TestHook:    true,

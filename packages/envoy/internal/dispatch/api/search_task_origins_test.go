@@ -24,12 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const searchTaskOriginBase = "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
 const searchTaskOriginDir = "testdata/search_task_origins"
-const searchTaskOriginCommand = `cd packages/envoy && DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" DISPATCH_SEARCH_ORIGINS_BASE=f6e969538d9747d457ad3cf40e39593b7e7e07c6 DISPATCH_SEARCH_ORIGINS_CAPTURE="$PWD/internal/dispatch/api/testdata/search_task_origins/main.json" go test -count=1 -timeout=10m -run '^TestCaptureSearchTaskOriginBaseline$' -v ./internal/dispatch/api/`
 
 type searchTaskOriginFixture struct {
 	Name             string   `json:"name"`
@@ -82,29 +82,9 @@ type searchTaskOriginRecord struct {
 	TaskCommentsHeld bool            `json:"-"`
 }
 
-// This is a capture mode, like TestSearchReadSplitScript, not a golden updater for the
-// implementation under development. This file reads the producer's SearchCut, which the pinned
-// main does not have: repeating the pinned-main capture overlays the original capture harness
-// retained with the capture Job, with no producer changes (testdata/search_task_origins/README.md).
-// The ordinary headline/tag tests remain separate.
-func TestCaptureSearchTaskOriginBaseline(t *testing.T) {
-	t.Parallel()
-	out := os.Getenv("DISPATCH_SEARCH_ORIGINS_CAPTURE")
-	if out == "" {
-		t.Skip("DISPATCH_SEARCH_ORIGINS_CAPTURE must name the baseline JSON to write; see testdata/search_task_origins/README.md")
-	}
-	if os.Getenv("DISPATCH_SEARCH_ORIGINS_BASE") != searchTaskOriginBase {
-		t.Fatalf("capture only the pinned baseline %s, with its own search and pmdoc code", searchTaskOriginBase)
-	}
-	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Fatal("DISPATCH_TEST_DATABASE_URL must name a real PostgreSQL test server")
-	}
-	runSearchTaskOriginCases(t, out)
-}
-
-// runSearchTaskOriginCases seeds and reads the same named sources in capture and producer tests.
-// An empty out returns the observations without writing a file.
-func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord {
+// runSearchTaskOriginCases seeds and reads the named sources of cases.json and answers what each
+// read observed.
+func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 	t.Helper()
 	var fixtures []searchTaskOriginFixture
 	searchTaskOriginReadJSON(t, filepath.Join(searchTaskOriginDir, "cases.json"), &fixtures)
@@ -115,19 +95,7 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 	// Raw versions must not be superseded by a settlement of the empty seed room.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: counter, settle: time.Hour})
 	database.TextVersionsReachMargin = asOfReachMargin
-	capture := struct {
-		Base       string                   `json:"base"`
-		Command    string                   `json:"command"`
-		PostgreSQL string                   `json:"postgresql"`
-		Collation  string                   `json:"lc_collate"`
-		CType      string                   `json:"lc_ctype"`
-		Records    []searchTaskOriginRecord `json:"records"`
-	}{Base: searchTaskOriginBase, Command: searchTaskOriginCommand}
-	// PostgreSQL 16 removed the lc_collate and lc_ctype settings; the database's own row holds them.
-	if err := database.Pool.QueryRow(t.Context(), `select version(), datcollate, datctype from pg_database where datname = current_database()`).
-		Scan(&capture.PostgreSQL, &capture.Collation, &capture.CType); err != nil {
-		t.Fatal(err)
-	}
+	var records []searchTaskOriginRecord
 	seen := make(map[string]bool)
 	for index, fixture := range fixtures {
 		if fixture.Name == "" || seen[fixture.Name] || fixture.File == "" || fixture.Query == "" || len(fixture.Rows) == 0 {
@@ -179,22 +147,23 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 					t.Fatal(err)
 				}
 			}
+			question, truncated := text.HeadUnits16(initial.Question, maxAskInputUnits)
 			opened := asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-				"question": initial.Question, "options": initial.Options,
+				"question": question, "options": initial.Options,
 			}, "alice")
 			ask := decodeBody[model.Ask](t, opened)
 			id = ask.ID
-			if fixture.Name == "ask-question-crlf" {
-				// Builds before writes stopped storing new carriage returns wrote questions with
-				// these bytes. Seed that stored shape; a current write cannot create it.
-				seedExec(t, database, "an earlier build's CRLF ask question",
+			if truncated || fixture.Name == "ask-question-crlf" {
+				// Reproduce question bytes an earlier release could store: long wording and
+				// carriage returns. Keep the captured source intact for the search comparison.
+				seedExec(t, database, "an earlier build's ask question",
 					`update asks set question = $2 where id = $1::uuid`, id, initial.Question)
 				var stored string
 				if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, id).Scan(&stored); err != nil {
 					t.Fatal(err)
 				}
-				if stored != initial.Question || strings.Count(stored, "\r") != 5 {
-					t.Fatalf("%s: seeded question = %q, want authored bytes with five carriage returns", fixture.Name, stored)
+				if stored != initial.Question || fixture.Name == "ask-question-crlf" && strings.Count(stored, "\r") != 5 {
+					t.Fatalf("%s: seeded question differs from the captured bytes", fixture.Name)
 				}
 			}
 			if initial.Answer != nil {
@@ -351,34 +320,17 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 		if err != nil || record.Snippet != nil && !bytes.Equal(encoded, record.SnippetTree) {
 			t.Fatalf("%s: SearchSnippet tree differs from the real scanner's tree: %v", fixture.Name, err)
 		}
-		if out == "" {
-			plain := treesRequest(t, handler, target, false)
-			plainHit := rawSearchHit(t, rawSearchResults(t, plain), fixture.Kind, id)
-			if _, held := plainHit["snippet_tree_task_comments"]; held {
-				t.Fatalf("%s: non-tree request returned task-comment metadata", fixture.Name)
-			}
-			if _, held := plainHit["snippet_tree"]; held {
-				t.Fatalf("%s: non-tree request returned a snippet tree", fixture.Name)
-			}
+		plain := treesRequest(t, handler, target, false)
+		plainHit := rawSearchHit(t, rawSearchResults(t, plain), fixture.Kind, id)
+		if _, held := plainHit["snippet_tree_task_comments"]; held {
+			t.Fatalf("%s: non-tree request returned task-comment metadata", fixture.Name)
 		}
-		capture.Records = append(capture.Records, record)
+		if _, held := plainHit["snippet_tree"]; held {
+			t.Fatalf("%s: non-tree request returned a snippet tree", fixture.Name)
+		}
+		records = append(records, record)
 	}
-	if out != "" {
-		var data bytes.Buffer
-		encoder := json.NewEncoder(&data)
-		encoder.SetEscapeHTML(false)
-		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(capture); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(out, data.Bytes(), 0644); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("wrote %s: %d real PostgreSQL baseline records", out, len(capture.Records))
-	}
-	// Write every observed response before checking intended boundaries, so a failed
-	// boundary reports actual evidence rather than losing the other fixture records.
-	for _, record := range capture.Records {
+	for _, record := range records {
 		if record.WindowStartsWith != "" && !strings.HasPrefix(record.RawWindow, record.WindowStartsWith) {
 			t.Errorf("%s: PostgreSQL window starts %q, want prefix %q (start %d)", record.Name, searchTaskOriginHead(record.RawWindow), record.WindowStartsWith, record.WindowStart)
 		}
@@ -401,7 +353,7 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 			}
 		}
 	}
-	return capture.Records
+	return records
 }
 
 func searchTaskOriginRead(t *testing.T, name string) []byte {

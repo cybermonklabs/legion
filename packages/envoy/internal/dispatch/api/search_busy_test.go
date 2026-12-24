@@ -420,7 +420,9 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- srv.relatedMeaningStage(t.Context(), nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil, false)
+		// The stage runs past every route, so its context is given the viewer its transaction reads
+		// (snapshotViewerOf), held for no credential.
+		answered <- srv.relatedMeaningStage(withHeldViewer(t.Context(), everyProjectViewer), nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	// t.Context() ends before these run, which ends a stage still waiting; releaseAll runs first.
@@ -499,7 +501,9 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		checked <- srv.decisionBlockChecks(t.Context(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
+		// The checks run past every route, so their context carries alice as the request's caller
+		// would (withRequestViewer), whose grants each check's transactions read (snapshotViewerOf).
+		checked <- srv.decisionBlockChecks(withRequestViewer(t.Context(), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
 				return srv.viewerOf(ctx, model.BrowserActor("alice"))
 			})
@@ -619,7 +623,9 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
-	meaning, endMeaning := context.WithCancel(t.Context())
+	// The stage runs past every route, so its context is given the viewer its transactions read
+	// (snapshotViewerOf), held for no credential.
+	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
@@ -678,7 +684,9 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		return ctx.Err()
 	}
 	mark := logged.Len()
-	meaning, endMeaning := context.WithCancel(t.Context())
+	// The stage runs past every route, so its context is given the viewer its transactions read
+	// (snapshotViewerOf), held for no credential.
+	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 

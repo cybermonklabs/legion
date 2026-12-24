@@ -1,14 +1,15 @@
 package kvrecords_test
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -20,15 +21,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The operator's records copy, on the operator's connection
-// behind a proxy, holding exactly Operator(OperatorPhaseReleased) and reconnecting as a client
-// does after a drop, sends its first request, the stream's STREAM.INFO, while the proxy freezes
-// the server's replies, so its answer is withheld, and the proxy then cuts the connection and
-// refuses every reconnect until the copy has answered. The copy answers
-// bus.ErrRequestLostWithConnection while the connection is still down, read on the copy's own
-// goroutine as it returns (testnats.AnswerOn), and writes nothing. Its own bound is the test's
-// give-up, so only the loss of its connection can answer it before then.
 func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
+	t.Parallel()
 	adminSeed, adminKey := testnats.User(t)
 	operatorSeed, operatorKey := testnats.User(t)
 	// The operator connects through the proxy, which can be kept from answering its handshake:
@@ -61,7 +55,6 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(operator.Close)
 
-	// The admin, straight on the server, sees the info request arrive.
 	arrived := make(chan struct{}, 1)
 	_, err = admin.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, func(*nats.Msg) {
 		select {
@@ -71,26 +64,46 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
+	dropped := make(chan time.Time, 1)
+	reports := operator.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	t.Cleanup(func() { operator.RemoveStatusListener(reports) })
+	go func() {
+		if _, open := <-reports; open {
+			dropped <- time.Now()
+		}
+	}()
 
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	dir := filepath.Join(t.TempDir(), "copy")
 	proxy.FreezeServerReplies()
-	answers := testnats.AnswerOn(t, operator, func(ctx context.Context) error {
-		_, err := kvrecords.Write(ctx, operator, bucket, dir, key)
-		return err
-	}, nil)
-	testwait.UntilBeforeAnswer(t, "the copy's info request to reach the server while its reply is frozen", "the copy", answers, func() (struct{}, bool) {
-		select {
-		case <-arrived:
-			return struct{}{}, true
-		default:
-			return struct{}{}, false
-		}
-	})
+	type answer struct {
+		err error
+		at  time.Time
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		_, err := kvrecords.Write(testwait.Context(t), operator, bucket, dir, key)
+		answered <- answer{err, time.Now()}
+	}()
+	select {
+	case <-arrived:
+	case got := <-answered:
+		t.Fatalf("the copy answered %v before its info request reached the server", got.err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("gave up waiting for the copy's info request to reach the server while its reply is frozen")
+	}
+	cut := time.Now()
 	proxy.Cut()
-	got := testwait.Receive(t, "the copy whose reply the drop lost to answer while the proxy refuses every reconnect", answers)
-	testnats.RequireLostAnswer(t, "the copy whose reply the drop lost", got, bus.ErrRequestLostWithConnection)
+	got := testwait.Receive(t, "the copy's answer after the cut", answered)
+	afterReport := got.at.Sub(testwait.Receive(t, "nats.go's report of the operator connection's drop", dropped))
+	t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), afterReport, got.err)
+	if !errors.Is(got.err, bus.ErrRequestLostWithConnection) {
+		t.Fatalf("the copy answered %v, want bus.ErrRequestLostWithConnection", got.err)
+	}
+	if operator.IsConnected() {
+		t.Error("the loss answered only after the connection was back, want it still down")
+	}
 	_, statErr := os.Stat(dir)
 	require.ErrorIs(t, statErr, fs.ErrNotExist, "the copy the loss ended left a directory")
 }

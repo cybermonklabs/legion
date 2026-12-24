@@ -89,7 +89,7 @@ export function coverageStatements(
 }
 
 /**
- * How a check stands when it is due but has no result that stands at its basis.
+ * How a check stands when it has no result that stands at its basis.
  * Only `checkStanding` reads this fallback. Whether a pass stands is the server's answer
  * (`pass_stands`): a retracted pass,
  * a pass on older wording, and a pass at a commit no longer in scope do not stand.
@@ -190,13 +190,7 @@ export interface CheckStanding {
  * something at the basis only where nobody withdrew it, it counts for something
  * (`countsForSomething`) and its check's words have not moved since it was recorded.
  *
- * - **Not yet due:** A `before_merge` check with no named branch waits while a pull request
- *   on a branch another check names is open. A check that names a repository in `ci_repo` is a
- *   check of that repository alone: it waits only while such a pull request is open in that
- *   repository, and the server compares it only with that repository's heads. No result decides
- *   its state, so it reads neither Passed nor Failed.
- *
- * **A due check that reads the live deploy is the server's answer alone, but for an answer of
+ * **A check that reads the live deploy is the server's answer alone, but for an answer of
  * `no` for no result.** A check of production or of the graph, run after the merge or on the
  * default branch (`readsTheLiveDeploy`, the page's form of the server's function of that name in
  * `results_deploys.go`), is decided by the current deploy of the program it reads and not by its
@@ -236,7 +230,6 @@ export interface CheckStanding {
  * Cannot tell, or Failed for a newest fail at a commit Dispatch could not place.
  */
 export function checkStanding(check: CheckStateReads): CheckStanding {
-  if (check.pass_stands?.reason === "not_yet_due") return { state: "not-yet-due" };
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }

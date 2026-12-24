@@ -404,7 +404,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		return append(env, "ENVOY_API_ALLOW_UNAUTHENTICATED=1", "NATS_NKEY_SEED_FILE="+listenerSeedFile)
 	})
 	// /healthz answers 200 "starting" before /v1 opens; registration needs the durable held.
-	_, _, reads := awaitListenerStatus(t, listener, listenerPort, `"status":"healthy"`, clusteredHubListenerHealthWindow)
+	_, _, reads := awaitListenerStatus(t, listener, listenerPort, `"status":"healthy"`)
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the roll listener")
 	stream := testnats.AwaitStreamCopies(t, js, bus.Stream, 3)
 	require.Equal(t, 3, stream.Config.Replicas)

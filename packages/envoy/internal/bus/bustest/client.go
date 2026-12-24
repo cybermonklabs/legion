@@ -46,22 +46,6 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 	return client
 }
 
-// started is the client of the first start (bus.Connect) of the server at uri on options that
-// connects: a start that fails is made again, until the shared wait gives up (testwait.Until), as
-// testnats.Connect dials again until then. uri may be a cluster's members joined by commas
-// (testnats.Cluster.URL), as testnats.Connect takes it: the start is given each member's URL
-// apart, since the bus reads a comma-joined list as one URL that names no machine and refuses it
-// as remote. A start dials up to ten times, a second apart, each dial and its handshake under the
-// bus's own connect timeout (bus's connectTries, connectRetryWait and connectTimeout), and then
-// ends with the last dial's error, which a loaded machine or a server still starting can cause:
-// those are the bus's bounds, not the test's, so no start's end fails the test. Each start runs on
-// a goroutine of its own, and the wait reads its end without waiting on it, so the wait gives up
-// at its moment while a start still dials, naming the error of the last start that ended, and a
-// client that start returns after the give-up is closed. One start runs at a time, each
-// bus.Connect on options as they are, so the client returned is the one a start that connected at
-// once returns. It does not connect in the background (bus.WithConnectInBackground): that client
-// counts its first connection as a connection event its reconnect hooks run for, and keeps
-// retrying a refused credential for as long as its connection lives.
 func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client {
 	t.Helper()
 	type start struct {
@@ -69,7 +53,6 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 		err    error
 	}
 	var (
-		// dialling receives the end of the start under way, and is nil while none is.
 		dialling chan start
 		client   *bus.Client
 		failed   error
@@ -200,7 +183,6 @@ func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	if !bounded {
 		return fake
 	}
-	// mu orders the function against the cleanup, and done is whether the cleanup has run.
 	var mu sync.Mutex
 	done := false
 	move := time.AfterFunc(time.Until(end), func() {

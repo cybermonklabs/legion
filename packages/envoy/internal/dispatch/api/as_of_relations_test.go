@@ -370,7 +370,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	rig := newAsOfRigOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = probe
 		config.PrepareConn = probe.prepare
-	}))
+	}), testServerOptions{})
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	rig.settle(t)

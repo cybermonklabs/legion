@@ -145,7 +145,7 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	if err := other.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the other listener's registry's caches: %v", err)
 	}
-	if _, err := other.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "other-machine", ClientInstanceID: holdingProcess, Role: role}); err != nil {
+	if _, _, err := other.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "other-machine", ClientInstanceID: holdingProcess, Role: role}); err != nil {
 		t.Fatalf("grant %s to %s on the other listener: %v", role, holder, err)
 	}
 	testwait.Until(t, fmt.Sprintf("%s's claim to reach the role claim copy", role), func() (string, bool) {

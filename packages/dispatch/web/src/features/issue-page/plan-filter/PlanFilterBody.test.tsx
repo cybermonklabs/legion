@@ -123,6 +123,7 @@ function need(blockId: string): NodeChip {
     answered: true,
     gone: false,
     label: BLOCK_ATTRIBUTE_LABELS.needs,
+    localNeedId: blockNodeId(PLAN, blockId),
     ref: taskRef(blockId),
   };
 }
@@ -216,9 +217,7 @@ function issue(tasks: readonly TreeNode[]): TreeNode {
   const children = tasks.map((one) => ({
     ...one,
     chips: one.chips.map((chip) =>
-      chip.label === BLOCK_ATTRIBUTE_LABELS.needs
-        ? { ...chipOf(chip.ref), label: chip.label }
-        : chip
+      chip.label === BLOCK_ATTRIBUTE_LABELS.needs ? { ...chip, ...chipOf(chip.ref) } : chip
     ),
   }));
   return {

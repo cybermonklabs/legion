@@ -10,10 +10,13 @@
  *   spec.md         the issue's spec
  *   verification.md the issue's Verification document, when it has one
  *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
- *   fixtures.json   the gh stand-in's routes: `match`, `stdout?`, `stderr?`, `exit?` and
- *                   `mergePushedHead?`. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
- *                   `{{MERGEABLE}}` and `{{MERGE_STATE}}` (gh-standin.ts). After the case's own
- *                   routes, a last route answers every other gh call with GitHub's 404 and exit 1.
+ *   fixtures.json   the gh stand-in's world: `login`, the login its agent writes as, and `routes`,
+ *                   each a `match`, `stdout?`, `stderr?`, `exit?` and `mergePushedHead?`. Route
+ *                   answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`, `{{MERGEABLE}}` and
+ *                   `{{MERGE_STATE}}` (gh-standin.ts). After the case's own routes come the
+ *                   agent's identity routes (github-identity.ts), then a last route that answers
+ *                   every write left with GitHub's 404 and exit 1 and declines every read left,
+ *                   which the stand-in makes the rig's gap (`writes`).
  *   anchors.json    the case's list of anchors
  */
 import { existsSync, readFileSync } from "node:fs";

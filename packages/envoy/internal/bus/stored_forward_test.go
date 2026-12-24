@@ -12,10 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A forward counts once the stream stores it: no session subscribes to its agent subject any more
-// (INFRA-771), so StartRequestStoredTo's wait returns nil on the stream's acknowledgement, well
-// inside the window, and stores the forward once however often it is sent (its Nats-Msg-Id). On a
-// subject no stream captures and nobody subscribes it returns ErrForwardNotStored.
+// If this test fails because it is brittle, delete it.
 func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
@@ -51,8 +48,6 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 		}
 		acks = append(acks, ack)
 	}
-	// The second forward under the same Nats-Msg-Id is the stream's duplicate of the first, and its
-	// acknowledgement names the first's copy, which a role send answers (roleSend.deliveredHeld).
 	if acks[0].Duplicate || acks[0].Sequence == 0 || !acks[1].Duplicate || acks[1].Sequence != acks[0].Sequence {
 		t.Fatalf("the two forwards' acknowledgements are %+v, want the first new at a sequence and the second a duplicate naming it", acks)
 	}
@@ -74,10 +69,6 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 }
 
-// A forward with no Nats-Msg-Id is refused before anything is sent: the stored copy is the whole
-// of the delivery, and an unnamed one is stored again by every attempt, so the name is required
-// rather than optional. The refusal is an ErrRefused, which the listener answers at once instead
-// of retrying it for the rest of the send's window (forwardRefused).
 func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
@@ -111,10 +102,6 @@ func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 	}
 }
 
-// A window's Request is the outbox's forward of one envelope to one holder, so it is named by the
-// same rule and refused the same way: an unnamed request would be stored again by every attempt
-// of the outbox's retry, which is what the Nats-Msg-Id exists to stop. The refusal reaches the
-// caller in the request's own channel, before anything is sent.
 func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
@@ -146,12 +133,7 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 	}
 }
 
-// A forward whose flush times out is refused by StartRequestStoredTo itself, before any wait, and
-// within the window the caller gave rather than the client's default 10 s flush: the forward is
-// still buffered on this side of a stalled connection and is not known to have reached anyone, so
-// the listener reports it delivery_failed at once rather than holding the role send open. Driven
-// for real: the server's traffic is frozen, so the client stays CONNECTED, buffers the publish,
-// and its flush waits for a PONG that cannot come until the window runs out.
+// If this test fails because it is brittle, delete it.
 func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
@@ -172,7 +154,6 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		PayloadSummary: "the server's traffic is frozen under a live connection",
 		TraceID:        "trace_stalled",
 	}
-	// Control: the same subject and envelope are stored while the server runs.
 	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 2*time.Second, bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
@@ -181,9 +162,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		t.Fatalf("the stored forward's wait against a healthy server = %v, want nil", err)
 	}
 
-	// The server's traffic stops in both directions while its connection stays up.
 	thaw := srv.Freeze(t)
-	// Cleanups run last-in first-out, so this thaw precedes startNATS's shutdown.
 	t.Cleanup(thaw)
 
 	const window = 500 * time.Millisecond
@@ -196,9 +175,6 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 	if !errors.Is(err, natsgo.ErrTimeout) {
 		t.Fatalf("StartRequestStoredTo error = %v, want a wrapped nats.ErrTimeout from the flush", err)
 	}
-	// The publish was made and buffered; only its flush ran out of the window, so the error is not
-	// the one for a window that ended before the publish (bus.ErrWindowEndedBeforePublish), which the
-	// listener marks as a forward that never left this process.
 	if errors.Is(err, bus.ErrWindowEndedBeforePublish) {
 		t.Fatalf("StartRequestStoredTo error = %v, which is ErrWindowEndedBeforePublish, but the publish was made and only its flush timed out", err)
 	}

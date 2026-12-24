@@ -349,6 +349,39 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 			}
 		})
 	}
+	t.Run("accepted links do not hold the restarted issue", func(t *testing.T) {
+		h, _ := freshSessionWorkflow(t)
+		failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+		const issue, blocker = "LEGION-209", "LEGION-300"
+		blockedBy(t, h, issue, blocker)
+		records := record.NewStoreWithBlockerMerges(testDispatchProject, time.Minute, time.Now)
+		s := &server{pool: h.store.Pool(), records: records, dispatchProject: testDispatchProject}
+		readWait := func(want string) {
+			t.Helper()
+			_, wait, err := s.restartedIssue(h.ctx, issue, phase.Implementing)
+			if err != nil || wait == nil {
+				t.Fatalf("restartedIssue = %+v, %v; want a slot wait", wait, err)
+			}
+			if got := strings.Join(wait.waitsOn, ","); got != want {
+				t.Fatalf("restartedIssue waits on %q, want %q", got, want)
+			}
+		}
+		readWait(blocker)
+		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			dependent, err := records.Issue(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			if dependent == nil {
+				return errors.New("the restarted issue has no record")
+			}
+			_, err = records.AcceptBlockerMerges(ctx, tx, issue, dependent.Generation, "merge", []string{blocker})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		readWait("")
+	})
 }
 
 // R1: a suspended worker runs again at once, in a new session, and only its phase's task waits

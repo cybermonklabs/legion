@@ -26,7 +26,6 @@ func HistoryBelowDecodeCap(t testing.TB, lead string, capItems uint64) []byte {
 	t.Helper()
 	const margin = 64
 	writer := crdt.New(crdt.WithClientID(CapHistoryClient))
-	// The fragment docs reads a document's tree from (docs' fragmentName).
 	fragment := writer.GetXmlFragment("prosemirror")
 	var tree *pmdoc.Node
 	write := func(index int) {
@@ -56,8 +55,6 @@ func HistoryBelowDecodeCap(t testing.TB, lead string, capItems uint64) []byte {
 	return stored
 }
 
-// updateItems is the number of items update declares in its header: the client count, then that
-// client's item count, which an update of one client names exactly.
 func updateItems(t testing.TB, update []byte) uint64 {
 	t.Helper()
 	decoder := encoding.NewDecoder(update)

@@ -15,6 +15,9 @@
 // Storage client does (STORAGE_EMULATOR_HOST, which the client honours, points it at a fake).
 // The package imports neither NATS nor Pulumi, so a recovery can run it with neither the store nor
 // the role service up.
+//
+// It sits outside internal/ so that the infra/ CLI (envoy-infra roles generation) and the role
+// service import one implementation; its fake of Cloud Storage is rolegeneration/rolegenerationtest.
 package rolegeneration
 
 import (
@@ -33,8 +36,13 @@ var (
 	// ErrNoObject is the refusal of a read of an object that does not exist. Advance answers it
 	// with no object, which only CreateAt creates.
 	ErrNoObject = errors.New("rolegeneration: the generation object does not exist")
-	// ErrUnreadable is the refusal of a body that is not exactly a body Decode reads.
+	// ErrUnreadable is the refusal of a stored body that is not exactly a body Decode reads.
 	ErrUnreadable = errors.New("rolegeneration: the generation object's body is unreadable")
+	// ErrWriteRefused is Encode's refusal of a body it will not write, before any request: one
+	// Decode would refuse, or one whose encoding is over MaxBodyBytes. The object is unchanged.
+	ErrWriteRefused = errors.New("rolegeneration: the write was refused")
+	// ErrInvalidURI is the refusal of an object address that is not gs://<bucket>/<name>.
+	ErrInvalidURI = errors.New("rolegeneration: the object address is not gs://<bucket>/<name>")
 	// ErrPrecondition is Cloud Storage's 412 to a conditional write: the object was not the copy
 	// the write was decided from (Replace), or already existed (Create).
 	ErrPrecondition = errors.New("rolegeneration: the generation object is not the copy the write expected")
@@ -61,15 +69,15 @@ type Object struct {
 }
 
 // ParseURI reads gs://<bucket>/<name> into its bucket and object name, both non-empty; the name is
-// everything after the bucket's slash and may hold more slashes. It refuses any other form.
+// everything after the bucket's slash and may hold more slashes. Other forms wrap ErrInvalidURI.
 func ParseURI(uri string) (bucket, name string, err error) {
 	rest, ok := strings.CutPrefix(uri, "gs://")
 	if !ok {
-		return "", "", fmt.Errorf("rolegeneration: %q is not gs://<bucket>/<name>", uri)
+		return "", "", fmt.Errorf("%w: %q has no gs:// prefix", ErrInvalidURI, uri)
 	}
 	bucket, name, ok = strings.Cut(rest, "/")
 	if !ok || bucket == "" || name == "" {
-		return "", "", fmt.Errorf("rolegeneration: %q is not gs://<bucket>/<name>: it names no bucket or no object", uri)
+		return "", "", fmt.Errorf("%w: %q names no bucket or no object", ErrInvalidURI, uri)
 	}
 	return bucket, name, nil
 }
@@ -81,8 +89,8 @@ func New(client *storage.Client, bucket, name string) *Object {
 }
 
 // Open is the object uri names (ParseURI) reached through a client of its own, which reads through
-// the JSON API and takes Application Default Credentials. The function it answers closes that
-// client.
+// the JSON API and takes Application Default Credentials. It refuses an invalid URI with
+// ErrInvalidURI before creating a client. The function it answers closes that client.
 func Open(ctx context.Context, uri string) (*Object, func() error, error) {
 	bucket, name, err := ParseURI(uri)
 	if err != nil {
@@ -147,10 +155,10 @@ func (o *Object) Replace(ctx context.Context, read Copy, next Body) (int64, erro
 	return o.write(ctx, o.handle.If(storage.Conditions{GenerationMatch: read.ObjectGeneration}), next)
 }
 
-// write stores b's encoding through handle, which carries the write's condition, in one multipart
-// request (ChunkSize 0), keeping the client's CRC32C check of the stored bytes, and answers the new
-// object generation. A write that fails ends its context before the writer closes, so a writer
-// never completes an upload with part of the body.
+// write stores b's encoding through handle, which carries the write's condition, in one non-retried
+// multipart request (ChunkSize 0), keeping the client's CRC32C check of the stored bytes, and
+// answers the new object generation. A write that fails ends its context before the writer closes,
+// so a writer never completes an upload with part of the body.
 func (o *Object) write(ctx context.Context, handle *storage.ObjectHandle, b Body) (int64, error) {
 	raw, err := b.Encode()
 	if err != nil {

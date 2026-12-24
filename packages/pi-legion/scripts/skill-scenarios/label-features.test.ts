@@ -97,7 +97,7 @@ const planGo = (roles: readonly string[]) =>
 /** A built label whose planted entry takes every feature probe when `on` and refuses each with its
  * capability's reason otherwise (with `only`, it takes that probe alone, and the needs probe beside
  * manyTasks), whose non-test Go declares DeploymentRolesFragment and ComposeSubOwner when
- * `declaration`, and whose launch takes the field `roles` when `roles`; both default to `on`. Its
+ * `declaration`, and whose owner's launch names a role file of its workspace when `roles`; both default to `on`. Its
  * plan package declares `stepRoles` as builtinRoles (planGo, or `plan` as written where given; no
  * plan package where `stepRoles` is null), and a test file declares another builtinRoles. Its
  * plan-check refuses an implementation task that no step attests (UNATTESTED_PLAN) as unattested
@@ -278,17 +278,10 @@ for (const feature of [
         expect(record.features.subOwners.composer.present).toBe(on);
       }
       if (feature === "roles") {
-        expect(
-          seen.some(
-            (request) =>
-              typeof request === "object" &&
-              request !== null &&
-              "roles" in request &&
-              Array.isArray(request.roles)
-          )
-        ).toBe(true);
         expect(record.features.roles.launchable).toBe(on);
-        if (!on) expect(record.features.roles.evidence).toContain('unknown field "roles"');
+        expect(record.features.roles.evidence).toContain(
+          `its prompt ${on ? "names" : "does not name"} zqprobedrole (testing)`
+        );
       }
       if (feature === "attestation")
         expect(record.features.attestation.sentences).toEqual(
@@ -319,7 +312,6 @@ function scoredFeatureRun(
     planned: 0,
     declares: {
       fileUnderRoleNameRefusal: false,
-      specWriter: false,
       roleFileConversion: false,
       filePreconditionRefusal: false,
       fileVersionTokens: false,
@@ -333,25 +325,27 @@ function scoredFeatureRun(
 
 // Only arm h takes runs of B3 (owner-cases.ts ARMS), so only its line names the set: the lines of
 // n, d and e, which take none of its runs, name nothing of it.
-test("a B3 set with roles present but no launch field is not run and its cell is UNKNOWN", () => {
+test("a B3 set with roles present whose launch tells no role file is not run and its cell is UNKNOWN", () => {
   const fixture = planted({ on: false, declaration: true, roles: false });
   const label = readLabelFeatures(fixture.label, fixture.env);
+  const reason =
+    "roles present, but the owner's launch tells it no role of its workspace's role files";
   expect(ownerCasesSet(label.features, "b3")).toMatchObject({
     required: true,
     outcome: "not run",
-    reason: expect.stringContaining('"roles"'),
+    reason,
   });
   const runs = scoredFeatureRun(label, label);
   expect(ownerCasesCells(runs).find((cell) => cell.cell === "set:b3")).toMatchObject({
     verdict: "UNKNOWN",
     count: 20,
     scored: 0,
-    notRun: expect.stringContaining('"roles"'),
+    notRun: expect.stringContaining(reason),
   });
   const lines = ownerCasesArmLines(runs);
   expect(lines.map((line) => line.split(",")[0])).toEqual(["arm h", "arm n", "arm d", "arm e"]);
   expect(lines[0]).toContain(
-    'set b3: not run: roles present, but launch refuses the field "roles"; verdict UNKNOWN'
+    "set b3: not run: roles present, but the owner's launch tells it no role of its workspace's role files; verdict UNKNOWN"
   );
   expect(
     lines.slice(1).filter((line) => line.includes("set b3") || line.includes("set split"))

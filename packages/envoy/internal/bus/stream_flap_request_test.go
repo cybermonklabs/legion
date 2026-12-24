@@ -13,23 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The other half of the flap TestAFlapRunsTheSecondDisconnectHookAtOnce makes: the second outage
-// lands after the reconnect hook's ensure has read the server version, while its first stream
-// request is on the wire and unanswered. The hooks ran on nats.go's one callback goroutine, and so
-// does every disconnect callback (AddDisconnectHook, the KV caches' among them), so an ensure that
-// waited for that request's answer held the second disconnect's callback for the request's whole
-// wait (the JetStream context's MaxWait, the test's give-up here) while the connection was already
-// down. The run is now off that goroutine (bus.Client.onReconnect, which queueReconnect hands it
-// to) and under a context its connection's loss ends (whileConnected), so the second disconnect
-// hook runs while the proxy still refuses every reconnect.
-//
-// Seen on the real surface at 3be3907a48: an Envoy listener behind a proxy that dropped its "envoy"
-// connection the moment a reconnect completed logged that second disconnect 10 s after the drop,
-// beside "envoy nats reconnect hook failed … stall_ms=10004" and "stream request unanswered …
-// STREAM.INFO … context deadline exceeded" (in 1 of 3 flaps; in the other 2 the drop beat the
-// version read, the case the other test pins). This test makes that order exact with a proxy in
-// front of the test server: after the first outage it lets the reconnect through and closes the
-// connection when the client's first $JS.API.STREAM request reaches it, unanswered.
+// If this test fails because it is brittle, delete it.
 func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -49,10 +33,6 @@ func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testin
 	testwait.Receive(t, "the second disconnect hook to run while the proxy refuses every reconnect", disconnects)
 }
 
-// flapProxy forwards every connection to upstream. cutAndArm closes every open connection and
-// refuses new ones until admit; the first connection admit lets through is forwarded until the
-// client writes a $JS.API.STREAM request, which is not forwarded: both sides are closed there, the
-// proxy refuses new connections again until the next admit, and dropped receives.
 type flapProxy struct {
 	t        *testing.T
 	ln       net.Listener
