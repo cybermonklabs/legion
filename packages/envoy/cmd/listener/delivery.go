@@ -131,6 +131,13 @@ func (cfg listenerDeliveryHandlerConfig) keptPassReadBound() int {
 	return roleKeepPassReads
 }
 
+func (cfg listenerDeliveryHandlerConfig) keptReadFloorAge() time.Duration {
+	if cfg.keptFloorAge > 0 {
+		return cfg.keptFloorAge
+	}
+	return keptCopySweepWarnAge(maxRoleKeepWindow)
+}
+
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
 	cfg.roleForwards = newRoleForwarder(cfg)
 	return cfg

@@ -587,11 +587,18 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	}
 	var first bus.StoredMessage
 	from := since.UTC().Format(time.RFC3339)
+	began := time.Now()
 	if handover {
 		from = "its first message"
 		first, err = cfg.client.NextStoredMessage(ctx, agent, 1)
 	} else {
 		first, err = cfg.client.FirstStoredMessageSince(ctx, agent, since)
+	}
+	if took := time.Since(began); took > roleKeepSlowRead {
+		cfg.logger.LogEvent(slog.LevelWarn, "listener takeover read a session's messages from where the takeover starts slowly",
+			slog.String("subject", agent),
+			slog.String("from", from),
+			slog.Duration("took", took))
 	}
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false, nil

@@ -99,12 +99,17 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if !ok {
 		return
 	}
+	floor, floorRead := keptPassFloor(ctx, cfg, sweep.stream)
+	cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep pass started",
+		slog.Uint64("through", sweep.through),
+		slog.Uint64("end", end),
+		slog.Uint64("floor", floor))
 	sweep.takeFound(cfg.keptIndex.takeFound(sweep.stream))
 	var err error
 	if sweep.through == 0 {
 		fresh, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
 	} else {
-		fresh, err = walkKeptCopies(ctx, cfg.client, sweep.through+1, end)
+		fresh, err = walkKeptCopies(ctx, cfg, sweep.through+1, end)
 	}
 	cfg.roleKeptSweepWalked.Add(int64(fresh.copies))
 	walked = err == nil
@@ -122,8 +127,10 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	walk := sweep.held.before(fresh)
 	budget := keptReadBudget{left: cfg.keptPassReadBound(), pacer: cfg.keptReads}
 	if walked {
-		cfg.roleKeptSweepWalked.Add(int64(nameOpenCopies(ctx, cfg, sweep.stream, &walk, &budget)))
-		cfg.roleKeptSweepStretchReads.Add(int64(budget.reads))
+		if floorRead {
+			cfg.roleKeptSweepWalked.Add(int64(nameOpenCopies(ctx, cfg, sweep.stream, floor, &walk, &budget)))
+			cfg.roleKeptSweepStretchReads.Add(int64(budget.reads))
+		}
 		cfg.keptIndex.publish(walk, through, throughAt, sweep.stream)
 	}
 	taken := takenRoles(ctx, cfg)
@@ -269,8 +276,8 @@ const (
 type keptReadPacer struct {
 	mu      sync.Mutex
 	spacing time.Duration
-	// last is the start of the last read reserved, and next the earliest start of the next one.
-	last, next time.Time
+	// next is the earliest start of the next read.
+	next time.Time
 }
 
 func newKeptReadPacer(spacing time.Duration) *keptReadPacer {
@@ -278,24 +285,19 @@ func newKeptReadPacer(spacing time.Duration) *keptReadPacer {
 }
 
 // wait reserves the next read slot and waits for it: a slot starts at least the pacer's spacing
-// after the last one reserved, and at least after more, the caller's own wider spacing, so no
-// two reads of the listener, a pass's or a drain's, start closer together than the wider of the
-// two. A nil pacer spaces reads by more alone.
-func (p *keptReadPacer) wait(ctx context.Context, more time.Duration) error {
-	at := time.Now()
-	if p != nil {
-		p.mu.Lock()
-		if p.next.After(at) {
-			at = p.next
-		}
-		if more > 0 && p.last.Add(more).After(at) {
-			at = p.last.Add(more)
-		}
-		p.last, p.next = at, at.Add(max(p.spacing, more))
-		p.mu.Unlock()
-	} else if more > 0 {
-		at = at.Add(more)
+// after the last one reserved, so no two reads of the listener, a pass's or a drain's, start
+// closer together than that.
+func (p *keptReadPacer) wait(ctx context.Context) error {
+	if p == nil {
+		return ctx.Err()
 	}
+	at := time.Now()
+	p.mu.Lock()
+	if p.next.After(at) {
+		at = p.next
+	}
+	p.next = at.Add(p.spacing)
+	p.mu.Unlock()
 	wait := time.NewTimer(time.Until(at))
 	defer wait.Stop()
 	select {
@@ -306,8 +308,8 @@ func (p *keptReadPacer) wait(ctx context.Context, more time.Duration) error {
 	}
 }
 
-// holdFor moves the next read slot to at least spacing after now, so the wider spacing a slow
-// read set counts from the end of that read, not from its start.
+// holdFor moves the next read slot to at least spacing after now, so a hold after a slow read
+// counts from the end of that read, not from its start.
 func (p *keptReadPacer) holdFor(spacing time.Duration) {
 	if p == nil {
 		return
@@ -319,20 +321,20 @@ func (p *keptReadPacer) holdFor(spacing time.Duration) {
 	}
 }
 
-// roleKeepSlowRead is how long a stretch read may take before the pass spaces its next reads
-// further apart, and roleKeepReadSpacingMax the widest spacing it grows to. The spacing bounds
-// how often a read starts, not how many blocks one read loads.
+// roleKeepSlowRead is how long a read of a kept lane may take before the listener holds its next
+// paced read for roleKeepReadSpacingMax and a pass ends its stretch reads. The pacing bounds how
+// often a read starts, not how many blocks one read loads, so a pass that keeps reading after a
+// slow read can stall the stream's leader again at once.
 const (
 	roleKeepSlowRead       = time.Second
 	roleKeepReadSpacingMax = 4 * time.Second
 )
 
 // keptReadBudget is one pass's reads of the lanes' open stretches: at most left more, each
-// spaced by the listener's pacer and, once a read of the pass was slow, by spacing too.
+// spaced by the listener's pacer.
 type keptReadBudget struct {
 	left, reads int
 	pacer       *keptReadPacer
-	spacing     time.Duration
 }
 
 func (b *keptReadBudget) take(ctx context.Context, n int) bool {
@@ -341,7 +343,7 @@ func (b *keptReadBudget) take(ctx context.Context, n int) bool {
 		return false
 	}
 	for range n {
-		if b.pacer.wait(ctx, b.spacing) != nil {
+		if b.pacer.wait(ctx) != nil {
 			return false
 		}
 	}
@@ -350,21 +352,19 @@ func (b *keptReadBudget) take(ctx context.Context, n int) bool {
 	return true
 }
 
-// timed reports a stretch read of lane that took took: one over roleKeepSlowRead doubles the
-// pass's spacing between reads, from twice roleKeepReadSpacing up to roleKeepReadSpacingMax,
-// holds the listener's next read for that spacing from now, and logs the lane, the read's
-// duration and the new spacing.
+// timed reports a stretch read of lane that took took: one over roleKeepSlowRead ends the pass's
+// stretch reads, holds the listener's next read for roleKeepReadSpacingMax from now, and logs the
+// lane and the read's duration.
 func (b *keptReadBudget) timed(cfg listenerDeliveryHandlerConfig, lane keptLane, took time.Duration) {
 	if took <= roleKeepSlowRead {
 		return
 	}
-	b.spacing = min(max(2*b.spacing, 2*roleKeepReadSpacing), roleKeepReadSpacingMax)
-	b.pacer.holdFor(b.spacing)
-	cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep read a lane slowly, so it spaces the rest of this pass's stretch reads further apart",
+	b.left = 0
+	b.pacer.holdFor(roleKeepReadSpacingMax)
+	cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep ended this pass's stretch reads at a slow read",
 		slog.String("role", lane.role),
 		slog.Duration("keep_for", lane.keepFor),
-		slog.Duration("took", took),
-		slog.Duration("spacing", b.spacing))
+		slog.Duration("took", took))
 }
 
 // errKeptReadsSpent ends a read the pass's read budget had no room for.
@@ -378,9 +378,21 @@ var errKeptReadsSpent = errors.New("the kept-role sweep pass's read budget is sp
 // the last one read, so each pass reads a new part of a stretch and no pass reads one part twice.
 // Before each read by subject it takes what drains found in the stretch meanwhile
 // (keptLaneIndex.foundIn), so it does not read again what a drain already read. A read that
-// fails, or answers no message, leaves the stretch as it is. Once the budget is spent it reads
-// nothing more: the next pass goes on.
-func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, walk *keptCopyWalk, budget *keptReadBudget) int {
+// fails, or answers no message, leaves the stretch as it is. Once the budget is spent, or a read
+// was slow (keptReadBudget.timed), it reads nothing more: the next pass goes on. No stretch starts
+// below floor (readKeptLaneBySubject): it first moves each stretch's start up to floor, and drops
+// a stretch that ends below it.
+func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, floor uint64, walk *keptCopyWalk, budget *keptReadBudget) int {
+	for lane, open := range walk.open {
+		if open.from >= floor {
+			continue
+		}
+		if open.from = floor; open.from > open.through {
+			delete(walk.open, lane)
+		} else {
+			walk.open[lane] = open
+		}
+	}
 	lanes := slices.SortedFunc(maps.Keys(walk.open), func(a, b keptLane) int {
 		return cmp.Or(compareBools(!walk.open[a].unseen, !walk.open[b].unseen), cmp.Compare(a.role, b.role), cmp.Compare(a.keepFor, b.keepFor))
 	})
@@ -418,9 +430,8 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 			if err != nil || head.last == 0 {
 				// The lane is listed, yet the answers tell neither its last copy nor how far its
 				// cursor passed (a cursor no read decodes, or no message for a block the server
-				// cannot read): the pass names the lane's copies from the stretch's start, as a read
-				// by subject from before the stream's first sequence goes straight to the subject's
-				// first block.
+				// cannot read): the pass names the lane's copies from the stretch's start, which is
+				// at or past the floor.
 				head = keptLaneHead{last: open.through, left: true}
 			}
 			stop := min(open.through, head.last)
@@ -448,9 +459,8 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 			if !budget.take(ctx, 1) {
 				break
 			}
-			started := time.Now()
-			stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), next)
-			budget.timed(cfg, lane, time.Since(started))
+			stored, took, err := readKeptLaneBySubject(ctx, cfg, lane, next, floor, keptReadSiteStretch)
+			budget.timed(cfg, lane, took)
 			if err == nil && stored.Sequence > open.through {
 				next = open.through + 1
 				break
@@ -563,14 +573,22 @@ type keptCopyWalk struct {
 	read walkedKeptCopy
 }
 
-func walkKeptCopies(ctx context.Context, client *bus.Client, from, last uint64) (keptCopyWalk, error) {
+func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from, last uint64) (keptCopyWalk, error) {
 	var walk keptCopyWalk
 	if last == 0 || last < from || from == 0 {
 		return walk, nil
 	}
 	const filter = bus.KeptTopicPrefix + ">"
 	for next := from; next <= last; {
-		stored, err := client.NextStoredMessage(ctx, filter, next)
+		began := time.Now()
+		stored, err := cfg.client.NextStoredMessage(ctx, filter, next)
+		if took := time.Since(began); took > roleKeepSlowRead {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep read the kept copies slowly",
+				slog.String("filter", filter),
+				slog.Uint64("start", next),
+				slog.Uint64("last", last),
+				slog.Duration("took", took))
+		}
 		if err == nil && stored.Sequence > last {
 			break
 		}

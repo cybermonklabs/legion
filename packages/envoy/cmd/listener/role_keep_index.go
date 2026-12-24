@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -28,6 +29,11 @@ type keptLaneIndex struct {
 	// the copies they found and where the stretch now starts, for the next pass to take
 	// (takeFound), so it does not read that part of the stretch again.
 	found map[keptLane]keptFound
+	// floor is the read floor of floorStream (readKeptLaneBySubject) that a pass or a drain read
+	// at floorRead.
+	floorStream string
+	floor       uint64
+	floorRead   time.Time
 }
 
 type keptFound struct {
@@ -168,6 +174,33 @@ func (x *keptLaneIndex) clear() {
 	x.published, x.stream, x.through, x.throughAt, x.walk, x.found = false, "", 0, time.Time{}, keptCopyWalk{}, nil
 }
 
+// keepFloor keeps floor, the read floor of stream read at at, for the drains' reads by subject.
+func (x *keptLaneIndex) keepFloor(stream string, floor uint64, at time.Time) {
+	if x == nil {
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.floorStream, x.floor, x.floorRead = stream, floor, at
+}
+
+// keptFloorReuse is how long a read floor serves the drains' reads, one sweep pass interval: a
+// floor older than the current one only lets a read start further back, by the stream traffic of
+// that interval.
+const keptFloorReuse = roleWakeInterval
+
+func (x *keptLaneIndex) keptFloor(stream string, now time.Time) (uint64, bool) {
+	if x == nil {
+		return 0, false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.floorRead.IsZero() || x.floorStream != stream || now.Sub(x.floorRead) >= keptFloorReuse {
+		return 0, false
+	}
+	return x.floor, true
+}
+
 func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
 	if x == nil {
 		return keptIndexView{}
@@ -232,14 +265,87 @@ func recordedSweep(ctx context.Context, client *bus.Client, stream string, last 
 	return state, true, nil
 }
 
+// Sites of readKeptLaneBySubject, which its slow-read line names.
+const (
+	keptReadSiteStretch = "stretch"
+	keptReadSiteDrain   = "drain"
+)
+
+// readKeptLaneBySubject reads lane's first copy at or after start by the lane's subject, from no
+// earlier than floor, the first sequence the stream stored within cfg.keptReadFloorAge() of its
+// newest message (keptReadFloor). A read by subject loads every block from its start to the lane's
+// next copy under the stream's read lock, which every publish waits behind, and nothing else
+// bounds how far back its start lies; a copy below the floor is read only by its exact sequence,
+// when a pass named it. A read over roleKeepSlowRead holds the listener's next paced read for
+// roleKeepReadSpacingMax and is logged with its subject, start, floor and site.
+func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start, floor uint64, site string) (bus.StoredMessage, time.Duration, error) {
+	start = max(start, floor)
+	began := time.Now()
+	stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), start)
+	took := time.Since(began)
+	if took > roleKeepSlowRead {
+		cfg.keptReads.holdFor(roleKeepReadSpacingMax)
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role read a lane by subject slowly, so it holds the listener's next read of a kept lane",
+			slog.String("role", lane.role),
+			slog.Duration("keep_for", lane.keepFor),
+			slog.String("subject", lane.subject()),
+			slog.Uint64("start", start),
+			slog.Uint64("floor", floor),
+			slog.String("site", site),
+			slog.Duration("took", took))
+	}
+	return stored, took, err
+}
+
+// keptReadFloor is the first sequence stream stored within cfg.keptReadFloorAge() of its newest
+// message, or 0 when it holds none: the floor of every read by subject of a kept lane. It reuses a
+// floor a pass or a drain of this listener read within keptFloorReuse.
+func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (uint64, error) {
+	if floor, ok := cfg.keptIndex.keptFloor(stream, time.Now()); ok {
+		return floor, nil
+	}
+	read := time.Now()
+	floor, _, err := cfg.client.FirstSequenceWithin(ctx, cfg.keptReadFloorAge())
+	if err != nil {
+		return 0, fmt.Errorf("read the floor of the reads of the kept lanes: %w", err)
+	}
+	cfg.keptIndex.keepFloor(stream, floor, read)
+	return floor, nil
+}
+
+// keptPassFloor reads the floor of a pass's stretch reads, fresh, and reports whether it read
+// one; a pass with none reads no stretch.
+func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (uint64, bool) {
+	read := time.Now()
+	floor, _, err := cfg.client.FirstSequenceWithin(ctx, cfg.keptReadFloorAge())
+	if err != nil {
+		if ctx.Err() == nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the floor of its stretch reads, so this pass reads no open stretch",
+				slog.String("error", err.Error()))
+		}
+		return 0, false
+	}
+	cfg.keptIndex.keepFloor(stream, floor, read)
+	return floor, true
+}
+
 // nextKeptCopy is lane's first copy past after. It reads the copies the sweep held by exact
 // sequence, a lane's open stretch by subject, and past the sweep's end by subject from there; with
-// no sweep state for the stream it reads by subject from after.
+// no sweep state for the stream it reads by subject from after. Every read by subject starts at or
+// past the read floor (readKeptLaneBySubject).
 func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64) (bus.StoredMessage, error) {
 	subject := lane.subject()
 	stream, first, last, err := cfg.client.StreamPosition(ctx)
 	if err != nil {
 		return bus.StoredMessage{}, err
+	}
+	unnamed := func() (bus.StoredMessage, error) {
+		// No pass named this lane's copies: the read by subject from after walks to its next copy,
+		// so it waits its turn with the sweep's stretch reads (keptReadPacer).
+		if err := cfg.keptReads.wait(ctx); err != nil {
+			return bus.StoredMessage{}, err
+		}
+		return drainLaneRead(ctx, cfg, stream, lane, after+1)
 	}
 	index := cfg.keptIndex.view(lane)
 	if index.ready && index.stream == stream && last >= index.through {
@@ -257,12 +363,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 			return bus.StoredMessage{}, err
 		}
 		if !found {
-			// No pass named this lane's copies: the read by subject from after walks to its next
-			// copy, so it waits its turn with the sweep's stretch reads (keptReadPacer).
-			if err := cfg.keptReads.wait(ctx, 0); err != nil {
-				return bus.StoredMessage{}, err
-			}
-			return cfg.client.NextStoredMessage(ctx, subject, after+1)
+			return unnamed()
 		}
 		index = state.held.view(lane, stream, state.through, state.throughAt)
 	}
@@ -276,7 +377,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		// A read by subject finds the lane's first copy from where it starts, a named one included,
 		// so it may start in the open stretch only when no named copy comes before that start.
 		if start := max(after+1, index.open.from); len(named) == 0 || start < named[0] {
-			stored, err := heldLaneRead(ctx, cfg, lane, start, named)
+			stored, err := heldLaneRead(ctx, cfg, stream, lane, start, named)
 			if err == nil && index.inMemory {
 				cfg.keptIndex.noteFound(lane, start, stored)
 			}
@@ -289,25 +390,35 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		case errors.Is(err, nats.ErrMsgNotFound):
 			// The stream removed the copy from inside its range, or cannot read the block that holds
 			// it: a read by subject from there finds the lane's next copy, and fails on such a block.
-			return heldLaneRead(ctx, cfg, lane, seq, named[i+1:])
+			return heldLaneRead(ctx, cfg, stream, lane, seq, named[i+1:])
 		case err == nil && stored.Subject != subject:
 			return bus.StoredMessage{}, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, seq, stored.Subject)
 		}
 		return stored, err
 	}
-	return cfg.client.NextStoredMessage(ctx, subject, max(after, index.through)+1)
+	return drainLaneRead(ctx, cfg, stream, lane, max(after, index.through)+1)
 }
 
 // heldLaneRead reads lane by subject from start. An answer of no message while the sweep holds a
 // later copy of the lane (later) is no proof the lane is drained, so it fails rather than reading
 // as drained.
-func heldLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, later []uint64) (bus.StoredMessage, error) {
-	if err := cfg.keptReads.wait(ctx, 0); err != nil {
+func heldLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, start uint64, later []uint64) (bus.StoredMessage, error) {
+	if err := cfg.keptReads.wait(ctx); err != nil {
 		return bus.StoredMessage{}, err
 	}
-	stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), start)
+	stored, err := drainLaneRead(ctx, cfg, stream, lane, start)
 	if errors.Is(err, nats.ErrMsgNotFound) && len(later) != 0 {
 		return bus.StoredMessage{}, fmt.Errorf("read role %s's kept lane from %d: the stream answers no message, though the sweep holds the lane's copy at %d (%v)", lane.role, start, later[0], err)
 	}
+	return stored, err
+}
+
+// drainLaneRead is a drain's read of lane by subject from start, at or past the read floor.
+func drainLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, start uint64) (bus.StoredMessage, error) {
+	floor, err := keptReadFloor(ctx, cfg, stream)
+	if err != nil {
+		return bus.StoredMessage{}, err
+	}
+	stored, _, err := readKeptLaneBySubject(ctx, cfg, lane, start, floor, keptReadSiteDrain)
 	return stored, err
 }
