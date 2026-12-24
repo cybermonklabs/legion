@@ -4,7 +4,7 @@
 /// A moved post is a message of the base and the comment of the same id. The mirror triggers
 /// (migrations 20261223091103 to 20261223091135, functions in 20261223091100, armed by
 /// 20261223091136) carry each write of one side to the other in the writer's transaction, under
-/// the transaction's mirroring guard; the copy migrations (20261223091200 to 20261223091227) and
+/// the transaction's mirroring guard; the copy (store.CopyMovedPosts, after the migrations) and
 /// release 1's vector copy (docs.CopyMovedEmbeddings) carry what the base wrote before. The model
 /// holds, for two moved posts and one post with no message side, each side's row, attempts,
 /// reference-queue mark and window, each build's open transaction, and each copy's progress. The
@@ -55,8 +55,8 @@ module post_mirror {
   pure val ATTEMPT = "attempt"
   pure val OWED = "owed"
 
-  /// The copies, in the order they apply: messages to comments, the pending windows' twins, the
-  /// attempts, the marks with the rest of the release's migrations, then release 1's vectors.
+  /// The copies, in the order the copy's steps run: messages to comments, the pending windows'
+  /// twins, the attempts, the marks with the rest of the copy, then release 1's vectors.
   pure val ROWS = "rows"
   pure val WINDOWS = "windows"
   pure val ATTEMPTS = "attempts"
@@ -131,6 +131,11 @@ module post_mirror {
   /// The mark is a pair only for a moved post on an issue (mirror_owed).
   pure def marksPair(p: str): bool = MOVED.contains(p) and ON_ISSUE.contains(p)
 
+  /// A write that changes a moved direct post's comment row owes its mark, the mirror's and the
+  /// copy's writes too: the mark is owed on the comment side alone, and its message's write owed
+  /// none (the owed-record triggers' exception to the guard, 20261223091101).
+  pure def owesUnpaired(p: str, before: Row, after: Row): bool = not(marksPair(p)) and after != before
+
   pure def allowed(side: Side, p: str, kind: str, n: int, body: int): bool = and {
     side.row.stands,
     not(side.row.deleted),
@@ -170,8 +175,10 @@ module post_mirror {
   pure def carryWhole(p: str, src: Side, dst: Side): Side =
     { ...dst, row: src.row, attempts: src.attempts, owed: if (marksPair(p)) src.owed else dst.owed }
 
-  pure def toComment(p: str, f: Fire, src: Side, dst: Side): Side =
-    copyItem(f, src, if (dst.row.stands) dst else carryWhole(p, src, dst))
+  pure def toComment(p: str, f: Fire, src: Side, dst: Side): Side = {
+    val wrote = copyItem(f, src, if (dst.row.stands) dst else carryWhole(p, src, dst))
+    { ...wrote, owed: wrote.owed or owesUnpaired(p, dst.row, wrote.row) }
+  }
 
   pure def toMessage(f: Fire, src: Side, dst: Side): Side = copyItem(f, src, dst)
 
@@ -181,11 +188,11 @@ module post_mirror {
   /// A drain's settle reaches the twin of a paired mark (mirror_owed on the delete).
   pure def settleTwin(twin: Side): Side = { ...twin, owed: false }
 
-  /// The copy of messages writes each comment from its message row as its statement locks it
-  /// (`for share`), so a write that committed after the statement's snapshot is the one it reads.
+  /// A batch of the copy of messages writes each comment from its message row as it locks it
+  /// (`for share`), so a write that committed after the batch's snapshot is the one it reads.
   pure def copySource(current: Row, read: Row): Row = current
 
-  /// The windows' migration (20261223091201), after the copy of messages, parks each pending
+  /// The copy's park-and-twin step, after the copy of messages, parks each pending
   /// message window, and gives it a comment twin with no vector where the comment side has none; a
   /// window embedded before it already reached its twin through the windows' mirror, which stands
   /// from before the arm.
@@ -204,7 +211,7 @@ module post_mirror {
 
   val migrated = copies.get(MARKS) == DONE
   val copied = copies.keys().forall(c => copies.get(c) == DONE)
-  /// Release 1 serves once its boot applied every migration of the release; the base serves
+  /// Release 1 serves once the copy is done, after every migration of the release; the base serves
   /// throughout.
   def served(b: str): bool = b == BASE or migrated
   def lockedBy(p: str): bool = BUILDS.exists(b => txs.get(b).open and txs.get(b).post == p)
@@ -293,7 +300,8 @@ module post_mirror {
       t.firing == NO_FIRES,
       db' = db.set((t.post, MESSAGE), t.message).set((t.post, COMMENT), t.comment),
       txs' = txs.set(b, IDLE),
-      indexed' = if (t.owes and MOVED.contains(t.post)) indexed.set(t.post, 0) else indexed,
+      indexed' = if (MOVED.contains(t.post) and (t.owes or (t.comment.owed and not(db.get((t.post, COMMENT)).owed)))) indexed.set(t.post, 0)
+                 else indexed,
       echoes' = echoes + t.echoes,
       duringCopy' = if (copies.get(ROWS) == RUNNING and MOVED.contains(t.post)) duringCopy.union(Set(t.post)) else duringCopy,
       copies' = copies,
@@ -350,7 +358,8 @@ module post_mirror {
     }
   }
 
-  /// The copy of messages starts its statement: its snapshot holds the message rows committed now.
+  /// A batch of the copy of messages starts its statement: its snapshot holds the message rows
+  /// committed now.
   action copyStart: bool = all {
     copies.get(ROWS) == WAITING,
     copies' = copies.set(ROWS, RUNNING),
@@ -363,14 +372,17 @@ module post_mirror {
     nextBody' = nextBody,
   }
 
-  /// The copy of messages writes each moved post's comment row and commits. Its statement waits
-  /// for any open writer of a row it locks, so it ends with no transaction open.
+  /// The batch writes each moved post's comment row and commits. Its statement waits for any open
+  /// writer of a row it locks, so it ends with no transaction open.
   action copyEnd: bool = all {
     copies.get(ROWS) == RUNNING,
     not(anyOpen),
     copies' = copies.set(ROWS, DONE),
-    db' = MOVED.fold(db, (acc, p) => acc.set((p, COMMENT),
-      { ...acc.get((p, COMMENT)), row: copySource(acc.get((p, MESSAGE)).row, snapshot.get(p)) })),
+    db' = MOVED.fold(db, (acc, p) => {
+      val c = acc.get((p, COMMENT))
+      val row = copySource(acc.get((p, MESSAGE)).row, snapshot.get(p))
+      acc.set((p, COMMENT), { ...c, row: row, owed: c.owed or owesUnpaired(p, c.row, row) })
+    }),
     snapshot' = snapshot,
     duringCopy' = duringCopy,
     txs' = txs,
@@ -511,7 +523,7 @@ module post_mirror {
   val writeDuringCopy = copies.get(ROWS) == DONE and duringCopy != Set()
 
   /// P1's moved comment and the vector of its window stand after the copy of messages while the
-  /// windows' migration still waits: an embed of the message window before the park reached its
+  /// park-and-twin step still waits: an embed of the message window before the park reached its
   /// twin through the windows' mirror.
   val embedBeforePark = and {
     copies.get(ROWS) == DONE,
@@ -567,15 +579,25 @@ module post_mirror {
     .then(commit(RELEASE1))
     .expect(onlyMovedPostsMirror and db.get((D, COMMENT)).attempts == Map(1 -> SENT, 2 -> PENDING))
 
-  /// The windows' migration parks the pending message window and leaves its twin the one eligible
+  /// A base edit of a moved direct post owes its mark on the comment side alone, after a drain of
+  /// release 1 settled the mark the copy's write of its comment owed.
+  run aBaseEditOfADirectPostOwesItsCommentTest = init
+    .then(migrateAll)
+    .then(drain(RELEASE1, P2, COMMENT))
+    .then(write(BASE, P2, EDIT, 1))
+    .then(fire(BASE, { table: ROW, side: MESSAGE, attempt: 0, guarded: false }))
+    .then(commit(BASE))
+    .expect(db.get((P2, COMMENT)).owed and not(db.get((P2, MESSAGE)).owed) and owedTogether and indexed.get(P2) == 0)
+
+  /// The park-and-twin step parks the pending message window and leaves its twin the one eligible
   /// row; the vector copy gives the embedded window's vector to its twin.
   run oneEligibleWindowTest = init
     .then(migrateAll)
     .expect(embeddedOnce and db.get((P1, MESSAGE)).window.parked and eligible(db.get((P1, COMMENT)).window)
             and db.get((P2, COMMENT)).window.vector and sidesEqualAfterCopy)
 
-  /// A base embed of P1's message window after the copy of messages and before the windows'
-  /// migration reaches the comment window through the windows' mirror.
+  /// A base embed of P1's message window after the copy of messages and before the park-and-twin
+  /// step reaches the comment window through the windows' mirror.
   run embedBeforeParkReachesItsTwinTest = init
     .then(copyStart)
     .then(copyEnd)

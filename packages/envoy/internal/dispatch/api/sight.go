@@ -276,8 +276,12 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	if !held || viewerSeesEveryRow(viewer) {
 		return read, nil
 	}
+	direct, err := directPostLinks(ctx, q, read.Links, read.LinkedFrom)
+	if err != nil {
+		return refs.References{}, err
+	}
 	seen := referenceSeen(ctx)
-	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
+	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) && !direct[link.Node.ID] }
 	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
 	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
 	if len(read.Members) == 0 {
@@ -300,6 +304,38 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 		return !slices.Contains(visible, member.RefKey)
 	})
 	return read, nil
+}
+
+// directPostLinks is the ids of the comment nodes of no project among lists that are comments of no
+// issue and no document. Such a post has no project to hold a reader to: the graph read resolved
+// it only for a reader its conversation's session rule admits (refs' loadCommentNodes), so it
+// stays where every other node of no project leaves a reader who does not see every row.
+func directPostLinks(ctx context.Context, q store.Queryer, lists ...[]model.ReferenceLink) (map[string]bool, error) {
+	var ids []string
+	for _, links := range lists {
+		for _, link := range links {
+			if link.Node.Kind == string(refs.ItemComment) && link.Node.Project == "" {
+				ids = append(ids, link.Node.ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	direct := make(map[string]bool, len(found))
+	for _, id := range found {
+		direct[id] = true
+	}
+	return direct, nil
 }
 
 func referenceSeen(ctx context.Context) func(project string) bool {

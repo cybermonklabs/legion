@@ -45,7 +45,8 @@ type releasePassEnv struct {
 }
 
 const (
-	documentSearchReleasePass = iota
+	movedPostsCopyReleasePass = iota
+	documentSearchReleasePass
 	sessionTitlesReleasePass
 	versionCountsReleasePass
 	issueSessionsReleasePass
@@ -61,6 +62,19 @@ const (
 // TestMigrateWaitTimesOutNamingEveryMissingPrerequisite cross-checks the two lists.
 // Other boot passes and background work do not gate release readiness.
 var releasePasses = [...]releasePass{
+	// The copy of the moved posts (store.CopyMovedPosts) carries every message and each row that
+	// names one to the comment side, in committed batches that hold a base row for under a second,
+	// after every migration: the mirror triggers and their arm are migrations before it, so a base
+	// write between two batches is carried by the mirror. Release 1 reads comments alone, so it
+	// serves only once the copy is done, which moved_posts_copy records; a failure fails the release
+	// and leaves the release before serving. The pass drains the block texts the copy queued before
+	// it marks the copy done, and a drain's failure is logged and never fails it (copyMovedPosts).
+	movedPostsCopyReleasePass: {
+		Name: readiness.PassMovedPostsCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return copyMovedPosts(ctx, env.Database, copiedBlockTextsBudget)
+		},
+	},
 	// document_search (migration 20261101182447) holds each document's latest search vector,
 	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
 	// documents stored before that, in committed batches, rather than as migration

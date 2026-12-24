@@ -105,7 +105,7 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Thirty-one entries take no owner lock - thirteen exceptions, since cmd/dispatch-seed's five
+// Thirty-two entries take no owner lock - fourteen exceptions, since cmd/dispatch-seed's five
 // loaders share one, going/eval's two writers share another, the migration runners' five writers
 // of their version tables share a third, the broker's hold store's five writers share a fourth,
 // the baseline cut's two writers share a fifth, the relay's two claims share a sixth, the moved
@@ -278,6 +278,11 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/moved_comment_vectors.go": {
 		"attachMovedCommentVectorPartitionInTx": "none, and none to take: it moves the moved posts' " +
 			"copies from the default partition and queues their repairs, not item rows",
+	},
+	"internal/dispatch/store/moved_posts_copy.go": {
+		"owedQueueSteps": "none, and none to take: its tables are the owed-record queues " +
+			"movedOwedQueues names at run time, no item row, which the copy of the moved posts " +
+			"(store.CopyMovedPosts) writes in committed batches before any process of this release serves",
 	},
 	"internal/dispatch/store/storetest/base_message_index.go": {
 		"IndexBaseMessage": baseIndexFixtureException,

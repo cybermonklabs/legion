@@ -158,8 +158,11 @@ type droppedSchemaSide struct {
 
 // seedDroppedSchemaSide makes the side's issue through a process of the stamped head, writes one
 // post of each message shape by SQL as the base leaves them (storetest.SeedMessageShapes), which
-// the mirror carries, and runs the vector copy to done, so embeddings_copy.done is set before any
-// message table is dropped.
+// the mirror carries, runs the copy's release pass to done (copyMovedPosts: the copy, the drain of
+// the block texts it queued, and its done mark), and runs the vector copy to done, so both copies
+// are done before any message table is dropped. The shapes are written after the side's
+// migrations, where the copy's record starts done; a deployment's messages precede them, so the
+// record starts at the copy's first step, as it is set here before the pass.
 func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string, env map[string]string) {
 	t.Helper()
 	side.process = startDispatchProcessWith(t, databaseURLOf(t, side.database), dispatchOptions{Binary: binary, Env: env})
@@ -171,6 +174,13 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	side.shapes = storetest.SeedMessageShapes(t, side.database, storetest.MessageShapesOn{
 		IssueKey: side.issue, Login: dispatchTestLogin, Sessions: side.sessions, Role: "r-dropped",
 	})
+	releaseOneExecDropped(t, side.database, "start the copy's record at its first step", `update moved_posts_copy set step = '', cursor = null, done = false`)
+	if err := copyMovedPosts(testwait.Context(t), side.database, copiedBlockTextsBudget); err != nil {
+		t.Fatalf("%s: the copy's release pass: %v", side.name, err)
+	}
+	if releaseOneCountDropped(t, side.database, `select count(*) from moved_posts_copy where done`) != 1 {
+		t.Fatalf("%s: the copy's release pass ended and the copy is not done", side.name)
+	}
 	testwait.Until(t, side.name+": the vector copy to record done", func() (string, bool) {
 		done, err := docs.CopyMovedEmbeddings(testwait.Context(t), side.database.Pool)
 		return fmt.Sprintf("done=%v err=%v", done, err), err == nil && done
@@ -291,31 +301,30 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 	return lines
 }
 
-// droppedSchemaTextsTicks is how many block index ticks p logged, and each of those lines whose
-// texts arm recorded the texts of a queued revision (block_texts other than 0). A tick whose arm
-// recorded any logs its line (docs' blockIndexTick).
-func droppedSchemaTextsTicks(p *dispatchProcess) (ticks int, filled []string) {
+// droppedSchemaFilledTexts is each moved posts' tick line p logged whose texts arm recorded the texts
+// of a queued revision (block_texts other than 0). A tick whose arm recorded any logs its line (docs'
+// movedPostsTick).
+func droppedSchemaFilledTexts(p *dispatchProcess) (filled []string) {
 	for line := range strings.Lines(p.Output.String()) {
-		if !strings.Contains(line, `msg="dispatch: block index"`) {
-			continue
-		}
-		ticks++
-		if !strings.Contains(line, " block_texts=0 ") {
+		if strings.Contains(line, `msg="dispatch: moved posts"`) && !strings.Contains(line, " block_texts=0 ") {
 			filled = append(filled, strings.TrimSpace(line))
 		}
 	}
-	return ticks, filled
+	return filled
 }
 
 // TestTheHeadServesOnTheDroppedSchema: two databases at this tree's schema hold one post of each
-// message shape, which the mirror carried, and the vector copy done; on one of them the dropped
-// schema's script runs, and comment_block_texts_owed is dropped too, before any read. The stamped
-// head boots on each and answers each read and write of droppedSchemaRequests on the dropped schema
-// as it answers it on the full one, the session's answer at the v2 message reply route under its
-// broker-delegated token stored on both; an issue's project move and a forms-index settle, the
-// paths of meaning_vectors_owner_changed and refs_result_forms_relay, run with no error; and a
-// texts-arm tick logs no error, fills nothing, and adds no undefined_table error for
-// comment_block_texts_owed to the test server's Postgres log.
+// message shape, which the mirror carried, with the copy of the moved posts and the vector copy
+// done; on one of them the dropped schema's script runs, and comment_block_texts_owed is dropped
+// too, before any read. The stamped head's step-off boot runs its release passes on each, the copy's
+// among them, which reads its done record and sends nothing more, and the head answers each read
+// and write of droppedSchemaRequests on the dropped schema as it answers it on the full one, the
+// session's answer at the v2 message reply route under its broker-delegated token stored on both;
+// an issue's project move and a forms-index settle, the paths of meaning_vectors_owner_changed and
+// refs_result_forms_relay, run with no error; and a texts-arm tick logs no error, fills nothing,
+// and adds no undefined_table error for comment_block_texts_owed to the test server's Postgres log.
+// Production change that fails it: a copy pass that reads a message table before its done record,
+// whose step-off boot fails on the dropped schema.
 func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	t.Parallel()
 	// The two sides' heads serve at once while the row sends its requests.
@@ -371,18 +380,15 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		owed := releaseOneCountDropped(t, dropped.database, `select count(*) from refs_forms_owed where kind = 'comment' and id = '`+settled+`'::uuid`)
 		return owed, owed == 0
 	})
-	releaseOneAwaitPasses(t, dropped.database, docs.BlockIndexLease, 1, "the head's index tick, the texts arm among its arms, on the dropped schema")
+	releaseOneAwaitPasses(t, dropped.database, docs.BlockIndexLease, 1, "the head's index tick on the dropped schema")
+	releaseOneAwaitPasses(t, dropped.database, docs.MovedPostsLease, 1, "the head's moved posts' tick, the texts arm among its arms, on the dropped schema")
 	releaseOneAwaitPasses(t, dropped.database, releaseOneMaintenanceLease, 2, "the head's maintenance sweeps on the dropped schema")
 	if lines := releaseOneErrorLines(dropped.process); len(lines) > 0 {
 		t.Errorf("the head on the dropped schema logged errors:\n%s", strings.Join(lines, "\n"))
 	}
 	// The comment's own index writes comment_block_texts too, for the moved posts it indexes and the
 	// posts the requests write, so only the tick's count of the arm's revisions tells what it filled.
-	ticks, filled := droppedSchemaTextsTicks(dropped.process)
-	if ticks == 0 {
-		t.Error("the head on the dropped schema logged no block index tick, so nothing shows what its texts arm filled")
-	}
-	if len(filled) > 0 {
+	if filled := droppedSchemaFilledTexts(dropped.process); len(filled) > 0 {
 		t.Errorf("the head's texts arm recorded texts with its queue dropped:\n%s", strings.Join(filled, "\n"))
 	}
 	lines := droppedSchemaLogLines(t, logPath)

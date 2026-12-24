@@ -23,6 +23,7 @@ go_library(
         "message_shapes.go",
         "migration_deadline.go",
         "moved_posts.go",
+        "moved_posts_copy.go",
         "plans.go",
         "question_map_revisions.go",
         "rollback.go",

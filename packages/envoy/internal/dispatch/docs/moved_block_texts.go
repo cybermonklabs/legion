@@ -19,7 +19,7 @@ import (
 // movedTextsBatch is the most moved posts one tick's texts arm drains, and movedTextsBudget how
 // long it goes on starting posts, as objectPassBatches bounds the object pass: the copy queues
 // revision 1 of every indexed moved post, so a first deploy's whole queue never holds the
-// block-index lease in one tick. A tick that leaves revisions of posts that stand queued is full,
+// moved-posts lease in one tick. A tick that leaves revisions of posts that stand queued is full,
 // and the next comes blockIndexStep later.
 const (
 	movedTextsBatch  = 200
@@ -56,7 +56,7 @@ type movedTextRevision struct {
 	blocks   []movedTextBlock
 }
 
-// drainMovedBlockTexts is the block-index tick's texts arm. The copy and the mirror carry a moved
+// drainMovedBlockTexts is the moved posts' tick's texts arm. The copy and the mirror carry a moved
 // post's blocks to its comment from the message side, which keeps no block texts, and SQL cannot
 // split a body as itemblocks.Split does, so for each revision they make of a comment that stands
 // they queue a row of comment_block_texts_owed, and this arm records the texts of that revision's
@@ -71,7 +71,7 @@ type movedTextRevision struct {
 // it) for movedTextsBudget, each in a transaction of its own (drainMovedPostTexts), counts the
 // revisions it drained in tick.BlockTexts and answers whether it left revisions of posts that
 // stand queued: a full batch, a budget run out, or a post it failed on, which it logs and leaves.
-func (s *Service) drainMovedBlockTexts(ctx context.Context, tick *BlockIndexTick) (left bool, err error) {
+func (s *Service) drainMovedBlockTexts(ctx context.Context, tick *MovedPostsTick) (left bool, err error) {
 	var queued bool
 	if err := s.store.Pool.QueryRow(ctx, `select to_regclass('public.comment_block_texts_owed') is not null`).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether the catalog holds the moved posts' block-text queue: %w", err)
@@ -100,7 +100,7 @@ func (s *Service) drainMovedBlockTexts(ctx context.Context, tick *BlockIndexTick
 // drainMovedPosts drains each of posts in turn until movedTextsBudget has passed, and answers
 // whether it left revisions of posts that stand queued: full, where posts was a full batch, or a
 // post it did not reach or failed on.
-func (s *Service) drainMovedPosts(ctx context.Context, tick *BlockIndexTick, posts []string, full bool) (left bool, err error) {
+func (s *Service) drainMovedPosts(ctx context.Context, tick *MovedPostsTick, posts []string, full bool) (left bool, err error) {
 	deadline := time.Now().Add(movedTextsBudget)
 	for index, post := range posts {
 		if index > 0 && !time.Now().Before(deadline) {
@@ -113,7 +113,7 @@ func (s *Service) drainMovedPosts(ctx context.Context, tick *BlockIndexTick, pos
 		case ctx.Err() != nil:
 			return false, ctx.Err()
 		case err != nil:
-			s.log().Error("dispatch: block index could not record the block texts of a moved post",
+			s.log().Error("dispatch: moved posts could not record the block texts of a moved post",
 				"comment", post, "error", LoggedError(err))
 			left = true
 		}
@@ -201,7 +201,7 @@ func (s *Service) drainMovedPostTexts(ctx context.Context, post string) (int, er
 	for _, revision := range revisions {
 		body, found := bodies[revision.bodySum]
 		if !found {
-			s.log().Warn("dispatch: block index found no body of a moved post's queued revision; it records no text of the revision",
+			s.log().Warn("dispatch: moved posts found no body of a moved post's queued revision; it records no text of the revision",
 				"comment", post, "revision", revision.revision)
 		} else if ids, texts := movedBlockTexts(itemblocks.Split(body), revision.blocks); len(ids) > 0 {
 			writes.Queue(`
@@ -238,7 +238,7 @@ func movedBlockTexts(blocks []itemblocks.Block, listed []movedTextBlock) (ids []
 	return ids, texts
 }
 
-// copiedRevision is the revision the copy (20261223091206_comment_block_state_copy) queues of each
+// copiedRevision is the revision the copy's block-state step (store.CopyMovedPosts) queues of each
 // moved post the base indexed, the one DrainCopiedBlockTexts drains.
 const copiedRevision = 1
 
@@ -272,8 +272,8 @@ type copiedTextRevision struct {
 // DrainCopiedBlockTexts records the block texts of the revisions the copy queued (copiedRevision).
 // envoy-dispatch migrate runs it after the migrations, before any release-1 process serves: until
 // a revision is recorded, a base process reads each block of its post by the comment's address
-// with no text and refuses a quote of it, and the texts arm, at most movedTextsBatch posts a tick
-// and only in a tick a release-1 process wins, would leave a large project's queue for many ticks.
+// with no text and refuses a quote of it, and the texts arm, at most movedTextsBatch posts a tick,
+// would leave a large project's queue for many ticks.
 // It drains the posts that hold copiedRevision movedTextsBatch at a time, in id order, each batch
 // in a transaction of its own (drainCopiedBatch), and answers how many revisions it drained. It
 // stops at the first error, ctx's among them, leaving the rest to the arm.

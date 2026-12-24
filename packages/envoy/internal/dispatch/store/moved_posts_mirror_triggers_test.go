@@ -24,7 +24,12 @@ const (
 	// the write to the other side and sets the guard back to the value it held.
 	sortedMirror mirrorTriggerSort = iota + 1
 	// sortedOwed writes or relays an owed record: its function returns under the guard, and the
-	// tables it owes on are pairs, whose own mirrors carry the writer's record.
+	// tables it owes on are pairs, whose own mirrors carry the writer's record. A comment of no
+	// issue and no document is the exception, for the comment side's reference-queue triggers:
+	// main queues a message's references only on an issue, so such a post's message owes none and
+	// its queues have no twin (mirror_owed). They are owed on the comment side alone, so the
+	// mirror's and the copy's writes of such a comment, made under the guard, owe as its own write
+	// does (20261223091101).
 	sortedOwed
 	// sortedReturns returns under the guard and owes nothing.
 	sortedReturns
@@ -235,6 +240,7 @@ func mirrorTriggerWorld(t *testing.T) (*store.Store, *strings.Replacer) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply the rest of the migrations: %v", err)
 	}
+	storetest.CopyMovedPosts(t, database)
 	return database, strings.NewReplacer(
 		"{post}", shapes[storetest.ShapeIssueMessage][0],
 		"{cited}", shapes[storetest.ShapeCitedBlock][0],
@@ -360,11 +366,13 @@ func mirrorUpdatedColumn(keys []string) string {
 // copy or a mirror function writes, and sorts each: a mirror, which returns at once under the guard
 // and sets the guard back to the value it held (a write of each mirrored table, with the guard at a
 // test value, leaves the guard at that value); an owed-record trigger, whose write owes outside the
-// guard and owes nothing under it, on tables that are pairs; a trigger that returns under the guard
-// and owes nothing, whose effect its write makes outside the guard and not under it; or one kept
-// under the guard with its reason. An unsorted trigger fails it. Production change that fails it: a
-// trigger added to such a table with no sort, an owed-record function with no guard check, or a pair
-// function that clears the guard on its way out rather than setting it back.
+// guard and owes nothing under it, on tables that are pairs (each fire writes a post on an issue:
+// a comment of no issue and no document is sortedOwed's exception, which
+// TestEachMessageShapeIsCarriedIntoItsComment holds); a trigger that returns under the guard and
+// owes nothing, whose effect its write makes outside the guard and not under it; or one kept under
+// the guard with its reason. An unsorted trigger fails it. Production change that fails it: a
+// trigger added to such a table with no sort, an owed-record function with no guard check, or a
+// pair function that clears the guard on its way out rather than setting it back.
 func TestEveryTriggerOnAMirroredTableIsSorted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

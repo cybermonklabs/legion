@@ -77,6 +77,8 @@ var Sites = []string{
 	"docs/ask_row.go#WriteRestoredAsks asks.Reopened",
 	"docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded",
 	"graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts",
+	"store/moved_posts_copy.go#(package level) insert comments",
+	"store/moved_posts_copy_rootless.go#(package level) insert comments",
 	"store/storetest/message_shapes.go#SeedMessageShapes insert asks",
 	"store/storetest/message_shapes.go#SeedMessageShapes insert messages",
 	"store/storetest/message_shapes.go#message insert messages",

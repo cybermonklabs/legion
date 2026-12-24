@@ -19,9 +19,9 @@ import (
 const movedEmbeddingsBatchRows = 3
 
 // movedEmbeddingsBudget is how long one run of the copy (CopyMovedEmbeddings) goes on starting
-// batches. The block-index tick runs it as an arm of its own under the shared lease, so a backlog
-// holds the lease this long a tick at most; a run that stops with rows left makes the tick full,
-// and the next tick comes blockIndexStep later.
+// batches. The moved posts' tick runs it as an arm of its own (ReconcileMovedPosts), so a backlog
+// holds the moved-posts lease this long a tick at most; a run that stops with rows left makes the
+// tick full, and the next tick comes blockIndexStep later.
 const movedEmbeddingsBudget = 5 * time.Second
 
 // movedBatch is how one batch of the copy ended.
@@ -118,7 +118,7 @@ func CopyMovedEmbeddings(ctx context.Context, pool *store.Pool) (done bool, err 
 
 // copyMovedEmbeddings is CopyMovedEmbeddings settling over bound, also answering whether it left
 // rows to copy (left): a run that ended with no row left and a project still owed its index is not
-// done, yet leaves the block-index tick nothing to hurry, so the tick reads left, not done.
+// done, yet leaves the moved posts' tick nothing to hurry, so the tick reads left, not done.
 func copyMovedEmbeddings(ctx context.Context, pool *store.Pool, bound int) (done, left bool, err error) {
 	if err := pool.QueryRow(ctx, `select done from embeddings_copy where singleton`).Scan(&done); err != nil {
 		return false, false, fmt.Errorf("read whether the copy of the moved posts' windows is done: %w", err)

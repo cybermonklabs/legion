@@ -734,6 +734,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every stored message is a comment with the same id, and the mirror keeps a moved post's two sides equal while the build before this one, which still reads and writes messages, serves beside it ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
   Each process of this build registers at admission as one that writes every plain-text post as a comment (`server_process_comment_posts`), so a live process with no such row is one of the earlier build (`processes.EarlierCommentPosts`).
   Nothing that either build stores is lost, since the comments keep every post.
+  This build serves only once the copy of the moved posts is done: `envoy-dispatch migrate`, or a step-off boot before it listens, runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
   While the two serve, or after a rollback, each sees the other's posts with these costs:
 
   - A page of the earlier build lists each moved issue post twice, once from its message list and once from its comment list, until it reloads, and its agents' answers view can list a moved post twice while a carried attempt is sent or queued.
@@ -751,6 +752,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   - The earlier build's message readers, such as its Agents page, do not show a post this build writes new, but an answer to a moved post or a reply in a moved post's thread, which the mirror carries to the message side.
 
   - Every route of the earlier build that takes a comment id refuses a direct post, moved or new, for every caller with `403 THREAD_FORBIDDEN`, so a read of one that reaches the earlier build fails where the same read on this build succeeds.
+
+  - While the copy runs, a write of the earlier build to a row that a batch of the copy holds (a message, an attempt or another row that names a message) waits for that batch to commit, which is about half a second at 100,000 messages on a 4-CPU build Job ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
 
   - A write that Postgres aborts on a lock cycle between the two builds over one moved post answers an error and changes nothing, and its writer's retry applies it once.
 
@@ -776,7 +779,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     Until the arm records a removal such a revision makes, a read pinned at or after the removing revision and before the current one reports the block removed with its last recorded text and no removing revision (version 0, and no parent version); once the removal is recorded it answers that the revision does not hold the block (`pinnedItemBlockNode` in `internal/dispatch/api/references.go`).
 
   - The earlier build reads the text of a moved post's block, by the comment's address, from what this build recorded in `comment_block_texts` alone, and refuses a quoted reply whose quote that text does not hold.
-    `envoy-dispatch migrate` records the text of each block the copy carried before any process of this build serves (`docs.DrainCopiedBlockTexts`, for at most 5 minutes); a post it did not reach, because it failed or ran out of time and logged `dispatch: record the block texts the copy queued; the block-index pass records the ones left`, reads with empty blocks on the earlier build until the texts arm records it.
+    The copy's release pass records the text of each block the copy carried before it marks the copy done, so before any process of this build serves (`docs.DrainCopiedBlockTexts`, for at most 5 minutes); a post it did not reach, because it failed or ran out of time and logged `dispatch: record the block texts the copy queued; the moved posts' tick records the ones left`, reads with empty blocks on the earlier build until the texts arm records it.
     A block that an edit after the copy changes reads with its last recorded text, and a block the edit adds reads empty, until the arm drains the edit's revision.
 
   - Until the vector copy is done (`embeddings_copy.done`), a moved post whose windows the copy has not reached yet is found by its words alone on this build, which reads the moved posts' meaning from their copies alone, where the earlier build still finds it by meaning as a message.

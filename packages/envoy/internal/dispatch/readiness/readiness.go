@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	PassMovedPostsCopy     = "moved-posts-copy"
 	PassDocumentSearchFill = "document-search-fill"
 	PassSessionTitlesFill  = "session-titles-fill"
 	PassVersionCountsFill  = "version-counts-fill"
@@ -120,6 +121,8 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		args               []any
 		skip               bool
 	}{
+		{name: PassMovedPostsCopy, table: "moved_posts_copy",
+			query: `select exists (select 1 from public.moved_posts_copy where done)`},
 		{name: PassDocumentSearchFill, table: "document_search_backfill",
 			query: `select exists (select 1 from public.document_search_backfill where done = true)`},
 		{name: PassSessionTitlesFill, table: "session_titles_backfill",

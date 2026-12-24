@@ -76,7 +76,7 @@ func readMovedWindow(t *testing.T, ctx context.Context, database *store.Store, k
 //     its twin, which stays claimable, and leaves a twin an embed wrote before the copy reached it.
 //
 // Production change that fails it: a migration without the parking trigger, a park-and-twin
-// statement that copies a stale vector or makes a claimed twin due at once, a parking trigger
+// step of the copy that copies a stale vector or makes a claimed twin due at once, a parking trigger
 // that leaves a renewed claim's twin as it was, a key trigger without the copy-over, or a park
 // twin the vector copy cannot tell from a twin an embed wrote.
 func TestAPendingMessageWindowIsParked(t *testing.T) {
@@ -124,9 +124,10 @@ func TestAPendingMessageWindowIsParked(t *testing.T) {
 	enqueue("message_block", embedded, "An embedded window.")
 	embed("message_block", embedded, "test-model")
 
-	if err := database.MigrateThrough(ctx, movedCopyLastMigration); err != nil {
+	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations over the windows: %v", err)
 	}
+	storetest.CopyMovedPosts(t, database)
 
 	if m := readMovedWindow(t, ctx, database, "message_block", stale); !m.parked {
 		t.Errorf("the message window pending at the migration is due at %s, want parked at %s", m.nextAttemptAt, movedParkedAt)

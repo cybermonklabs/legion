@@ -41,7 +41,7 @@ func listedComments() {
 
 // unlistedComments writes a comments row beside the store write, and the census does not name it.
 func unlistedComments() {
-	_ = "delete from comments where id = $1" // want `^projectionwrites: cmd/server/main\.go#main\.unlistedComments makes, unmakes or sets a projected column of a comments row \(delete from comments at line 44\), and it is none of the 3 writers of comments the rule names`
+	_ = "delete from comments where id = $1" // want `^projectionwrites: cmd/server/main\.go#main\.unlistedComments makes, unmakes or sets a projected column of a comments row \(delete from comments at line 44\), and it is none of the 5 writers of comments the rule names`
 }
 
 // insertQualified writes a projected table named with its schema, as a trigger function names it.
@@ -54,8 +54,9 @@ func pinAnchors(table string) {
 	_ = "update " + table + " set anchor = jsonb_set(anchor, '{block_id}', $1) where id = $2" // allowed: a runtime site the census names, which sets no projected column
 }
 
-// uncovered holds each write no store write reaches.
-func uncovered(id string) {
+// uncovered holds each write no store write reaches. UnstatedWriters names it, and
+// CommentsRowWriters does not, so the entry covers none of them.
+func uncovered(id string) { // want `^projectionwrites: projectionwrites\.UnstatedWriters names cmd/server/main\.go#main\.uncovered, which projectionwrites\.CommentsRowWriters does not name`
 	_ = "insert into document_blocks (node_id) values ($1)"             // want `^projectionwrites: insert into document_blocks inside main\.uncovered, which no store write reaches: a row of a projected table is made, unmade or given a column a tuple projects only beside the store write that states it\. Where a caller in a package above covers it, name it in projectionwrites\.CoveredAbove, as \{Writer: cmd/server/main\.go#main\.uncovered, Caller: <the covering caller>\}$`
 	_ = "delete from block_refs where id = $1"                          // want `^projectionwrites: delete from block_refs inside main\.uncovered, which no store write reaches`
 	_ = "delete from public.document_blocks where id = $1"              // want `^projectionwrites: delete from document_blocks inside main\.uncovered, which no store write reaches`

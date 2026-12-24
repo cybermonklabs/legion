@@ -4324,7 +4324,7 @@ const (
 // by a table lock this test takes, or by the GitHub listing the fake holds - which is the only way
 // two processes' passes are made to overlap on purpose rather than by luck.
 //
-// Five of the fifteen leases are observable here inside a window a test can wait out, and they
+// Five of the sixteen leases are observable here inside a window a test can wait out, and they
 // keep different rules once the hold lets go. webhook-redelivery, block-index and
 // search-term-stats are timer loops whose first pass is immediate, and what this row holds them
 // to is per period: at least one pass across the two processes, and no period served twice.
@@ -4336,10 +4336,13 @@ const (
 // pglisten.Hub wake after its first LISTEN: the process that found the lease held retries (every
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
-// count is held to one. The other ten are not observable, and this row says so rather than
+// count is held to one. The other eleven are not observable, and this row says so rather than
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
-// which it then stops reading, so whether the two processes' passes meet is luck;
+// which it then stops reading, so whether the two processes' passes meet is luck; moved-posts is
+// the block-index loop's second pass (docs.Service.ReconcileMovedPosts), whose passes, on a
+// database that holds no moved post, are a read of the catalog, of the texts queue and of the
+// vector copy's record, so whether the two processes' passes meet is luck too;
 // issue-ask-repair takes the lease for a full first sweep at startup, with no held work on this
 // fixture to make the two startup sweeps overlap; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
@@ -4465,6 +4468,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
 		{"refs-forms-result", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_result_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
+		{"moved-posts", "the block-index loop's second pass, whose passes, on a database that holds no moved post, are a read of the catalog, of comment_block_texts_owed and of embeddings_copy, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},

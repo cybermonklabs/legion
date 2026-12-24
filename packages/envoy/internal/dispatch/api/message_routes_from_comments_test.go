@@ -1274,6 +1274,7 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 				if err := database.Migrate(ctx); err != nil {
 					t.Fatalf("carry the base's message through release one's migrations: %v", err)
 				}
+				storetest.CopyMovedPosts(t, database)
 			}
 			live := false
 			sent := []map[string]any{}

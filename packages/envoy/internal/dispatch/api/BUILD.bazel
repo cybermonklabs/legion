@@ -192,6 +192,7 @@ RELEASE_ONE_PARTS = {
         "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
     ],
     "acceptances_and_answer_routes": [
+        "TestADirectPostCountsTowardNoReferencedByCount",
         "TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt",
         "TestEachAnswerRouteOfADirectPostChecksTheSessionRule",
         "TestEachMessageRouteAnswersInItsShapeFromComments",
@@ -226,9 +227,11 @@ RELEASE_ONE_PARTS = {
     "direct_reply_credentials": [
         "TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays",
     ],
-    "inbox_marks_and_replies": [
+    "inbox_marks": [
         "TestTheInboxReadTypeMessageReadsAsComment",
         "TestTheMarkKindMessageReadsAsComment",
+    ],
+    "message_reply_routes": [
         "TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule",
     ],
     "moved_index_and_session_reads": [
@@ -549,12 +552,6 @@ go_test_part(
         services = ["postgres"],
         shared = True,
         tags = _API_PART_TAGS,
-        tools = [
-            "bun",
-            "bun_checkout",
-            "postgresql",
-            "source_tree",
-        ],
     )
     for name, tests in RELEASE_ONE_PARTS.items()
 ]

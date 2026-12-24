@@ -8,10 +8,11 @@
 -- (mirror_armed, 20261223091100) before it looks for the owner's comment, as every function that
 -- writes the comment side from the message side does, so it writes no twin until the arm, and a
 -- writer that finds it unarmed holds the arm's key shared until it ends. A pending message window
--- written from here on is parked with no twin until 20261223091201, right after the copy of
--- messages, parks the pending rows that stood before and gives each its comment twin. A moved
--- post's windows are its message_block rows, message/<id>#<suffix>, and the comment_block rows of
--- its comment, comment/<id>#<suffix>, which embeddings.moved marks (20261223091022).
+-- written from here on is parked with no twin until the copy's park-and-twin step
+-- (store.CopyMovedPosts), right after its copy of messages, parks the pending rows that stood
+-- before and gives each its comment twin. A moved post's windows are its message_block rows,
+-- message/<id>#<suffix>, and the comment_block rows of its comment, comment/<id>#<suffix>, which
+-- embeddings.moved marks (20261223091022).
 --
 --   embeddings_mirror          each insert, update and delete of such a window reaches its twin in
 --                              the writer's transaction, pending rows included, by the pair's
@@ -60,8 +61,8 @@
 -- Half a second, shorter than deadlock_timeout, makes this migration give up first with 55P03,
 -- having applied nothing, and the runner tries it again within its retry budget
 -- (internal/pgmigrate/doc.go). The release before this one embeds a moved post through its
--- comment twin once 20261223091201 stands; rolling back past this migration is its .down.sql, after
--- which the parked rows wait until a write of their text makes them due again.
+-- comment twin once the copy's park-and-twin step has run; rolling back past this migration is its
+-- .down.sql, after which the parked rows wait until a write of their text makes them due again.
 set local lock_timeout = '500ms';
 
 create function mirror_window_owner(p_key text) returns uuid language sql immutable as $$

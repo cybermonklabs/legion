@@ -81,13 +81,13 @@ func (p *mirrorPosts) expectCopy(what, id string, want bool) {
 // on a database it migrates one migration at a time, and after each write holds
 // moved_comment_vectors to the comment_block windows marked moved that hold a vector and a project
 // and whose comment stands (expectCopies), in their projects' partitions.
-//   - After each migration from the arm (movedFirstCarryMigration) to the last one
-//     before the copy, the base writes by SQL a message, a comment_block window of the comment the
-//     mirror inserted, as its tick writes one, and then a vector on it, as its embed scan commits
-//     one.
+//   - After each migration from the arm (movedFirstCarryMigration) to the newest, before the copy
+//     (store.CopyMovedPosts), the base writes by SQL a message, a comment_block window of the
+//     comment the mirror inserted, as its tick writes one, and then a vector on it, as its embed
+//     scan commits one.
 //   - Right after the migrations, the partition step envoy-dispatch migrate and a step-off boot
 //     run, which moves the copies of the migration window into MIRROR's own partition, and the
-//     repair of the posts it queues.
+//     repair of the posts it queues; then the copy, the release pass after it.
 //   - After the copy: the vector copy's twin of a window embedded before the migrations; the park
 //     twin of a window pending at them, and its vector; a moved post of a project made later, whose
 //     copy is in the default partition; the attach of that project's partition, held after it has
@@ -129,7 +129,7 @@ func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 	p.embedWindow("message_block", windowOf("message", embedded, "b1"), "base-model", 0.5)
 
 	p.migrateOneAtATime(migrationsIn(migrations, 0, movedFirstCarryMigration), nil)
-	p.migrateOneAtATime(migrationsIn(migrations, movedFirstCarryMigration, movedCommentsCopyMigration), func(version int) {
+	p.migrateOneAtATime(migrationsIn(migrations, movedFirstCarryMigration, math.MaxInt), func(version int) {
 		at := func(what string) string { return fmt.Sprintf("after migration %d, %s", version, what) }
 		message := post()
 		p.baseMessage(message, "MIRROR-1", "A message the base writes in the migration window.")
@@ -139,7 +139,6 @@ func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 		p.expectCopy(at("the base's vector on that window"), windowOf("comment", message, "b1"), true)
 		p.expectCopies(at("the base's vector on that window"))
 	})
-	p.migrateOneAtATime(migrationsIn(migrations, movedCommentsCopyMigration, math.MaxInt), nil)
 	// Right after the migrations, envoy-dispatch migrate or a step-off boot gives each project its
 	// partition (cmd/dispatch's ensureMovedCommentVectorPartitions): the copies the base wrote in the
 	// migration window move out of the default, and the attach queues their posts for repair.
@@ -156,7 +155,8 @@ func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 	if repaired, err := store.RepairMovedCommentVectors(p.ctx, p.database.Pool, store.MovedCommentVectorRepairBatch); err != nil || fmt.Sprint(repaired) != queued {
 		t.Fatalf("the repair of the posts the partition step moved repaired %d posts (%v), want %s", repaired, err, queued)
 	}
-	p.expectCopies("after the copy and the partition step")
+	storetest.CopyMovedPosts(t, p.database)
+	p.expectCopies("after the partition step and the copy")
 
 	p.copyMovedVectors()
 	p.expectCopy("the vector copy's twin of the embedded window", windowOf("comment", embedded, "b1"), true)

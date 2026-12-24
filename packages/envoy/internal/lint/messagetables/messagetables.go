@@ -81,22 +81,31 @@ var ColumnTables = []string{
 }
 
 // Exemption is a place of the module that may name a message table: Holder, the function (by the
-// name sqltext gives it, "Recv.Name" for a method) or package-level value, of any file of the
-// package in the directory Package, within packages/envoy; with the reason.
+// name sqltext gives it, "Recv.Name" for a method) or package-level value, of the package in the
+// directory Package, within packages/envoy, in its file named File where File is set and in any of
+// its files otherwise; with the reason.
 type Exemption struct {
-	Package, Holder, Reason string
+	Package, File, Holder, Reason string
 }
+
+// movedPostsCopyReason is the reason of each exemption of the copy of the moved posts, each of its
+// file alone, so a holder of the same name in another file of store, an init among them, is judged.
+const movedPostsCopyReason = "it copies each pair's message side to the comment side until the message tables are deleted"
 
 // Exemptions is every place that may name a message table for as long as the message tables
 // exist. No entry is reported for naming none: an exemption outlasts any one reader.
 var Exemptions = []Exemption{
-	{"internal/dispatch/docs", "CopyMovedEmbeddings", "it copies the moved posts' message-kind windows to their comments until the message tables are deleted"},
-	{"internal/dispatch/asof", "shadows", "the list of the tables a past-time read shadows names each table the database holds while it holds it"},
-	{"internal/dispatch/asof", "CutReadTables", "the list of the tables a past-time read reads under a predicate names each table the database holds while it holds it"},
-	{"internal/lint/itemwriters", "itemRowTables", "a code rule's own list of the tables it holds writers of"},
-	{"internal/lint/searchlabel", "Columns", "a code rule's own list of the tables it holds writers of"},
-	{"internal/lint/messagetables", "Tables", "this rule's own list of the tables it refuses"},
-	{"internal/lint/messagetables", "ColumnTables", "this rule's own list of the tables it refuses"},
+	{Package: "internal/dispatch/docs", Holder: "CopyMovedEmbeddings", Reason: "it copies the moved posts' message-kind windows to their comments until the message tables are deleted"},
+	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "movedPostsCopySteps", Reason: movedPostsCopyReason},
+	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "movedThreadWalk", Reason: movedPostsCopyReason},
+	{Package: "internal/dispatch/store", File: "moved_posts_copy_rootless.go", Holder: "movedRootlessComments", Reason: movedPostsCopyReason},
+	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "owedQueueSteps", Reason: movedPostsCopyReason},
+	{Package: "internal/dispatch/asof", Holder: "shadows", Reason: "the list of the tables a past-time read shadows names each table the database holds while it holds it"},
+	{Package: "internal/dispatch/asof", Holder: "CutReadTables", Reason: "the list of the tables a past-time read reads under a predicate names each table the database holds while it holds it"},
+	{Package: "internal/lint/itemwriters", Holder: "itemRowTables", Reason: "a code rule's own list of the tables it holds writers of"},
+	{Package: "internal/lint/searchlabel", Holder: "Columns", Reason: "a code rule's own list of the tables it holds writers of"},
+	{Package: "internal/lint/messagetables", Holder: "Tables", Reason: "this rule's own list of the tables it refuses"},
+	{Package: "internal/lint/messagetables", Holder: "ColumnTables", Reason: "this rule's own list of the tables it refuses"},
 }
 
 // Allowed is every reader of a message table that the base release this one stands on holds and
@@ -175,7 +184,7 @@ func run(pass *analysis.Pass, allowed []string) error {
 		files[site.Path] = file.Syntax
 		directory = path.Dir(site.Path)
 		judge := func(pos token.Pos, holder, format string, args ...any) {
-			if exempt(directory, holder) {
+			if exempt(site.Path, holder) {
 				return
 			}
 			where := holderPlace(site.Path, holder)
@@ -232,10 +241,11 @@ func holderPlace(path, holder string) string {
 	return path + ": " + holder
 }
 
-// exempt is whether an exemption covers holder in the package in directory.
-func exempt(directory, holder string) bool {
+// exempt is whether an exemption covers holder in the file at file, a path within packages/envoy.
+func exempt(file, holder string) bool {
 	return slices.ContainsFunc(Exemptions, func(exemption Exemption) bool {
-		return exemption.Package == directory && exemption.Holder == holder
+		return exemption.Package == path.Dir(file) && (exemption.File == "" || exemption.File == path.Base(file)) &&
+			exemption.Holder == holder
 	})
 }
 

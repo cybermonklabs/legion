@@ -1,9 +1,9 @@
 # one-direction: the comment-to-message mirror writes nothing, so release 1's writes never reach the message side and sidesEqualAfterCopy fails.
 --- a/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
 +++ b/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
-@@ -173,7 +173,7 @@ module post_mirror {
-   pure def toComment(p: str, f: Fire, src: Side, dst: Side): Side =
-     copyItem(f, src, if (dst.row.stands) dst else carryWhole(p, src, dst))
+@@ -180,7 +180,7 @@ module post_mirror {
+     { ...wrote, owed: wrote.owed or owesUnpaired(p, dst.row, wrote.row) }
+   }
  
 -  pure def toMessage(f: Fire, src: Side, dst: Side): Side = copyItem(f, src, dst)
 +  pure def toMessage(f: Fire, src: Side, dst: Side): Side = dst

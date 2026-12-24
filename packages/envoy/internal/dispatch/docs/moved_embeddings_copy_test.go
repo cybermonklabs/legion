@@ -45,12 +45,14 @@ func openMovedPostsBase(t *testing.T) *store.Store {
 	return database
 }
 
-// migrateMovedPosts applies this release's migrations over database, as the next boot does.
+// migrateMovedPosts applies this release's migrations over database and runs its copy of the moved
+// posts, as the next boot does.
 func migrateMovedPosts(t *testing.T, database *store.Store) {
 	t.Helper()
 	if err := database.Migrate(context.Background()); err != nil {
 		t.Fatalf("apply this release's migrations over the base's rows: %v", err)
 	}
+	storetest.CopyMovedPosts(t, database)
 }
 
 // movedExecer is what the moved posts' fixtures write through: a pool, a transaction or a

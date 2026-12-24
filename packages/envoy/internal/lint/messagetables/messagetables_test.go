@@ -25,12 +25,15 @@ var testAllowed = []string{
 // an operand of ==, a struct tag, a key of a log attribute, a JSON key of an event or a recovery
 // point, a comment table, the comment column of a shared table, another table, a file of the
 // module, words of a sentence, a column chosen at run time (the base's history step), an entry of
-// Allowed, an exemption, a test file, a helper package of tests and the migrations.
+// Allowed, an exemption, an exemption of one file (the copy of the moved posts, whose holder's name
+// in another file of its package, and an init there, are refused), a test file, a helper package of
+// tests and the migrations.
 func TestTheRuleRefusesEachFormThatNamesAMessageTable(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), newAnalyzer(testAllowed),
 		"github.com/sjawhar/envoy/internal/dispatch/api",
 		"github.com/sjawhar/envoy/internal/dispatch/docs",
+		"github.com/sjawhar/envoy/internal/dispatch/store",
 		"github.com/sjawhar/envoy/internal/dispatch/store/storetest",
 		"github.com/sjawhar/envoy/internal/dispatch/store/migrations",
 		"github.com/sjawhar/envoy/cmd/dispatch-seed")

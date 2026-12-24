@@ -332,7 +332,7 @@ const mirrorArmTableLocks = `select coalesce(string_agg(locktype || ' ' || mode,
 // mirrorPairKey, has a case of its own in each of three schedules, whose measured transaction
 // makes that pair's message-side write alone (mirrorArmSelectedWrite): (iii) made while unarmed
 // and still open, it holds the arm's key shared and the arm stays unarmed with the arm migration
-// queued behind it, and once it commits the copies leave its rows and their twins equal; (iii-b)
+// queued behind it, and once it commits the copy leaves its rows and their twins equal; (iii-b)
 // made while the test holds the arm's key, it queues behind the key, and once the test arms and
 // commits it reads the row again and writes the twins; (iv) made once armed, it writes the twins in
 // its own transaction, holds no arm key and holds on mirror_carry_armed only the lock of a plain
@@ -340,14 +340,14 @@ const mirrorArmTableLocks = `select coalesce(string_agg(locktype || ' ' || mode,
 // while the owner has none. Production change that fails it: a mirror function that carries before
 // the arm, or an entry point that skips the gate; a mirror trigger whose migration sorts after the
 // arm; a gate that takes no shared key (the arm then commits while the write is open, and a
-// message the write inserted has no comment after the copies), or does not read the row again
+// message the write inserted has no comment after the copy), or does not read the row again
 // after it, or that takes the key or a locking read once armed.
 func TestNoMirrorCarriesBeforeItsArm(t *testing.T) {
 	t.Parallel()
 	named, versions := mirrorEmbeddedMigrations(t)
-	arm, copyOfMessages := named["mirror_carry_arm"], named["comments_copy"]
-	if arm == 0 || copyOfMessages == 0 {
-		t.Fatalf("the embedded migrations lack mirror_carry_arm (%d) or comments_copy (%d)", arm, copyOfMessages)
+	arm := named["mirror_carry_arm"]
+	if arm == 0 {
+		t.Fatal("the embedded migrations lack mirror_carry_arm")
 	}
 	beforeArm := versions[slices.Index(versions, arm)-1]
 
@@ -467,8 +467,17 @@ func TestNoMirrorCarriesBeforeItsArm(t *testing.T) {
 				if held != "ShareLock" {
 					t.Errorf("the base's open write of %s made while unarmed holds the arm's key as %q, want ShareLock", pair.MessageTable, held)
 				}
+				// As envoy-dispatch migrate runs them: the rest of the migrations, then the copy
+				// (store.CopyMovedPosts), which runs while the write is open where the arm did not
+				// wait for it.
 				migrated := make(chan error, 1)
-				go func() { migrated <- database.Migrate(ctx) }()
+				go func() {
+					err := database.Migrate(ctx)
+					if err == nil {
+						_, err = store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+					}
+					migrated <- err
+				}()
 				state := testwait.Until(t, "the arm migration to queue behind the open write, to arm, or the migrations to end", func() (string, bool) {
 					if len(migrated) > 0 {
 						return "the migrations ended", true
@@ -486,21 +495,22 @@ func TestNoMirrorCarriesBeforeItsArm(t *testing.T) {
 					t.Errorf("while the base's write of %s made unarmed was open, the arm migration (%d) did not queue behind it: %s", pair.MessageTable, arm, state)
 				}
 				if state == "armed" {
-					// The arm did not wait for the open write, so the copies run on, as a boot's
-					// would, until they end or queue behind it: a copy that misses the write shows.
-					testwait.Until(t, "the copies to end or to queue behind the open write", func() (bool, bool) {
+					// The arm did not wait for the open write, so the migrations and the copy run on,
+					// as a release's would, until they end or queue behind it: a copy that misses the
+					// write shows.
+					testwait.Until(t, "the copy to end or to queue behind the open write", func() (bool, bool) {
 						if len(migrated) > 0 {
 							return true, true
 						}
-						blocked := queryOne[bool](t, ctx, database, "the copies' blocker", mirrorArmQueuedBehind, writer)
+						blocked := queryOne[bool](t, ctx, database, "the copy's blocker", mirrorArmQueuedBehind, writer)
 						return blocked, blocked
 					})
 				}
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatalf("commit the base's write of %s: %v", pair.MessageTable, err)
 				}
-				if err := testwait.Receive(t, "the arm and the copies", migrated); err != nil {
-					t.Fatalf("apply the arm and the copies: %v", err)
+				if err := testwait.Receive(t, "the arm and the copy", migrated); err != nil {
+					t.Fatalf("apply the arm and run the copy: %v", err)
 				}
 				mirrorArmAgrees(t, ctx, database.Pool, readMovedCatalog(t, database), pair, shapes, keys)
 			})

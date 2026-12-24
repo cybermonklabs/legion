@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -246,6 +249,7 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 // Three passes record receipts in one table, so each refuses only its own row (when). The parent
 // status repair's row asks for a listed project (listRepairProject).
 var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
+	readiness.PassMovedPostsCopy:     {`update moved_posts_copy set done = false`, "moved_posts_copy", "update", "", "pass moved-posts-copy"},
 	readiness.PassDocumentSearchFill: {`update document_search_backfill set done = false`, "document_search_backfill", "update", "", "pass document-search-fill"},
 	readiness.PassSessionTitlesFill:  {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "", "pass session-titles-fill"},
 	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
@@ -501,26 +505,35 @@ func copiedSecondSection(t *testing.T, db *store.Store, post string, revision in
 		        where b.comment_id = $1 and b.position = 3 and t.revision = $2)`, post, revision)
 }
 
-// copiedTextsDrainFailed is the start of the line the migrate step logs where its drain of the
-// copied block texts fails or runs out of its budget (drainCopiedBlockTexts).
+// copiedTextsDrainFailed is the start of the line the copy's release pass logs where its drain of
+// the copied block texts fails or runs out of its budget (copyMovedPosts).
 const copiedTextsDrainFailed = "dispatch: record the block texts the copy queued"
 
 // TestTheMigrateStepDrainsTheCopiedBlockTexts applies this release's migrations over a base
-// database holding two moved posts the base indexed, whose copy queues revision 1 of each with no
-// text recorded. Drained: with a base edit of one post after the copy, which queues its revision
-// 2, envoy-dispatch migrate exits 0 and logs no failure of the drain, each post's revision 1 holds
-// a text for each of its blocks, the edited one's from the body its edit kept, and the edit's
-// revision 2 stays queued with no text, for release 1's texts arm. The drain's context ended: the
-// step's drain (drainCopiedBlockTexts) logs the context's error and returns, with no text recorded
-// and revision 1 left queued for the arm.
+// database holding moved posts the base indexed, so the copy's record starts not done, and runs
+// every step of the copy (store.CopyMovedPosts), which queues revision 1 of each post with no text
+// recorded and leaves the record not done. Drained: with a base edit of one post after the copy,
+// which queues its revision 2, envoy-dispatch migrate exits 0 and logs no failure of the drain,
+// each post's revision 1 holds a text for each of its blocks, the edited one's from the body its
+// edit kept, the edit's revision 2 stays queued with no text, for release 1's texts arm, and the
+// copy is done. The drain's context ended: the copy's release pass (copyMovedPosts) with a budget
+// already past returns no error, logs the context's error, leaves revision 1 queued with no text
+// for the arm, and marks the copy done. Done with the queue dropped: migrate exits 0, and the test
+// server's Postgres log gains no line of a read of the dropped queue.
 //
-// Production change that fails it: no drain in the step (no text at revision 1), or a drain of
-// every queued revision of a post, as the arm drains (the edit's revision 2 is drained).
+// Production change that fails it: no drain in the pass (no text at revision 1); a drain of every
+// queued revision of a post, as the arm drains (the edit's revision 2 is drained); a drain whose
+// error fails the pass (the ended context's pass fails); or a pass that drains when the copy is
+// already done (the dropped queue's read is logged).
 //
 //nolint:paralleltest // its second row replaces the process's default logger (logtest.SetDefault).
 func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
 	const kept, edited = "00000000-0000-4000-8000-000000000081", "00000000-0000-4000-8000-000000000082"
+	copyDone := func(t *testing.T, db *store.Store) bool {
+		t.Helper()
+		return migrateRead[bool](t, db, `select done from moved_posts_copy`)
+	}
 	copied := func(t *testing.T, posts ...string) *store.Store {
 		t.Helper()
 		db := copiedPostsBase(t)
@@ -531,6 +544,12 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		}
 		if err := db.Migrate(testwait.Context(t)); err != nil {
 			t.Fatalf("apply this release's migrations over the base's posts: %v", err)
+		}
+		if done, err := store.CopyMovedPosts(testwait.Context(t), db.Pool, store.MovedPostsCopy{}); err != nil || done {
+			t.Fatalf("run every step of the copy: done %t, %v; want the steps run over the base's posts", done, err)
+		}
+		if copyDone(t, db) {
+			t.Fatal("every step of the copy ran and the copy is done, want it left for the pass to mark after its drain")
 		}
 		for _, id := range posts {
 			if queued, recorded := copiedQueue(t, db, id), copiedTexts(t, db, id, 1); !slices.Equal(queued, []int32{1}) || recorded != 0 {
@@ -572,14 +591,17 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		if queued, recorded := copiedQueue(t, db, edited), copiedTexts(t, db, edited, 2); !slices.Equal(queued, []int32{2}) || recorded != 0 {
 			t.Errorf("after migrate the edited post queues the revisions %v and records %d texts at revision 2, want revision 2 left for the arm with no text", queued, recorded)
 		}
+		if !copyDone(t, db) {
+			t.Error("after migrate the copy is not done")
+		}
 	})
 	t.Run("the drain's context ended", func(t *testing.T) {
 		db := copied(t, kept)
 		logs := &logtest.Recorder{}
 		logtest.SetDefault(t, logs)
-		ended, cancel := context.WithDeadline(context.Background(), time.Now())
-		defer cancel()
-		drainCopiedBlockTexts(ended, db)
+		if err := copyMovedPosts(testwait.Context(t), db, 0); err != nil {
+			t.Fatalf("the copy's release pass with its drain's budget already past: %v, want no error", err)
+		}
 		var failed []slog.Record
 		for _, record := range logs.Records() {
 			if record.Level == slog.LevelError && strings.HasPrefix(record.Message, copiedTextsDrainFailed) {
@@ -601,7 +623,105 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		if queued, recorded := copiedQueue(t, db, kept), copiedTexts(t, db, kept, 1); !slices.Equal(queued, []int32{1}) || recorded != 0 {
 			t.Errorf("after the drain under an ended context the post queues the revisions %v and records %d texts, want revision 1 left with no text", queued, recorded)
 		}
+		if !copyDone(t, db) {
+			t.Error("after the pass whose drain gave up the copy is not done")
+		}
 	})
+	t.Run("done with the queue dropped", func(t *testing.T) {
+		db := copied(t, kept)
+		if err := store.MarkMovedPostsCopyDone(testwait.Context(t), db.Pool); err != nil {
+			t.Fatal(err)
+		}
+		migrateSQL(t, db, `drop table comment_block_texts_owed`)
+		logPath, logFrom := droppedSchemaPostgresLog(t, db)
+		releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
+		lines := droppedSchemaLogLines(t, logPath)
+		if logFrom > len(lines) {
+			logFrom = 0
+		}
+		for _, line := range lines[logFrom:] {
+			if strings.Contains(line, `relation "comment_block_texts_owed" does not exist`) {
+				t.Errorf("migrate over a done copy read the dropped texts queue: %s", line)
+			}
+		}
+	})
+}
+
+// stepOffCopyPauseKey is the advisory key the copy of TestAStepOffBootRunsTheCopyPassBeforeItListens
+// waits on at its first written comment while the test holds it.
+const stepOffCopyPauseKey = 7074
+
+// TestAStepOffBootRunsTheCopyPassBeforeItListens starts a step-off process over a database the base
+// left holding a message on REL-1, with the copy of the messages' comments held at its first
+// written comment (a trigger only the test installs waits there, under the copy's guard, for an
+// advisory key the test holds): while it holds, the message has no comment, the process has logged
+// no listening line, and a request to its port gets no answer within two seconds. Once the test
+// lets the copy go, the process serves, the message has its comment and the copy's record is done.
+// Production change that fails it: a boot that listens before its copy pass, so a request reaches
+// the process while a moved message has no comment.
+func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := copiedPostsBase(t)
+	message := migrateRead[string](t, db, `
+		insert into messages (issue_key, author, body) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.')
+		returning id::text`)
+	// The pause waits with no lock_timeout of its own, so the batch's 500 ms does not end it.
+	migrateSQL(t, db, fmt.Sprintf(`
+		create function step_off_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
+		begin
+			if current_setting('dispatch.mirroring', true) = 'on' then
+				perform pg_advisory_xact_lock(%d);
+			end if;
+			return new;
+		end $$;
+		create trigger step_off_copy_pause before insert on comments for each row execute function step_off_copy_pause()`,
+		stepOffCopyPauseKey))
+	// A session lock on a connection of its own: a transaction held open would hold a snapshot,
+	// which a concurrent index build of the boot's migrations waits out.
+	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the holder of the copy's pause: %v", err)
+	}
+	defer func() { _ = holder.Close(context.WithoutCancel(ctx)) }()
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, stepOffCopyPauseKey); err != nil {
+		t.Fatalf("hold the copy's pause: %v", err)
+	}
+
+	p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{WebDist: migrateDashboard(t)})
+	testwait.Until(t, "the step-off boot's copy to hold at its pause", func() (bool, bool) {
+		select {
+		case <-p.Exited:
+			t.Fatalf("the step-off process exited before its copy held:\n%s", p.Output.String())
+		default:
+		}
+		waiting := migrateRead[bool](t, db, `
+			select exists (select from pg_locks where locktype = 'advisory' and not granted and classid = 0 and objid = $1 and objsubid = 1)`,
+			stepOffCopyPauseKey)
+		return waiting, waiting
+	})
+	if migrateRead[bool](t, db, `select exists (select from comments where id = $1)`, message) {
+		t.Fatal("the base's message has a comment while the copy holds at its first comment")
+	}
+	client := http.Client{Timeout: 2 * time.Second}
+	if response, err := client.Get(p.url("/livez")); err == nil {
+		_ = response.Body.Close()
+		t.Errorf("a request reached the step-off process (status %d) while the copy held and the base's message had no comment", response.StatusCode)
+	}
+	if strings.Contains(p.Output.String(), p.listeningLine()) {
+		t.Errorf("the step-off process listened while its copy held:\n%s", p.Output.String())
+	}
+
+	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, stepOffCopyPauseKey); err != nil {
+		t.Fatalf("let the copy go: %v", err)
+	}
+	p.waitHealthy(t)
+	if !migrateRead[bool](t, db, `select exists (select from comments where id = $1)`, message) {
+		t.Error("the step-off process serves and the base's message has no comment")
+	}
+	if !migrateRead[bool](t, db, `select done from moved_posts_copy`) {
+		t.Error("the step-off process serves and the copy's record is not done")
+	}
 }
 
 func startReleaseCommand(t *testing.T, env map[string]string, args ...string) *cmdtest.Process {

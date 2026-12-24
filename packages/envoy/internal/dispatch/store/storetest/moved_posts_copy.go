@@ -1,0 +1,43 @@
+package storetest
+
+import (
+	"context"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// CopyMovedPosts runs release 1's copy of the moved posts on database to its end
+// (store.CopyMovedPosts) and marks it done (store.MarkMovedPostsCopyDone), as the release pass
+// moved-posts-copy does after the migrations, failing t on an error. It drains none of the block
+// texts the copy queued, which the pass drains before it marks the copy done: they stay queued for
+// release 1's texts arm. A test that writes the base's rows and then migrates calls it where it
+// reads what the copy carried.
+func CopyMovedPosts(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	done, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+	if err != nil {
+		t.Fatalf("copy the moved posts: %v", err)
+	}
+	if done {
+		return
+	}
+	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err != nil {
+		t.Fatalf("copy the moved posts: %v", err)
+	}
+}
+
+// CopyMovedPostsBatches runs the copy on database inside step: n of its batches, each of at most
+// rows source rows (each step's own size where rows is zero), or to the step's end where it has
+// fewer or n is zero; earlier steps run to their end first. A test writes between two committed
+// batches.
+func CopyMovedPostsBatches(t testing.TB, database *store.Store, step store.MovedPostsCopyStep, n, rows int) {
+	t.Helper()
+	if _, err := store.CopyMovedPosts(context.Background(), database.Pool, store.MovedPostsCopy{
+		BatchRows: rows,
+		StopAt:    store.MovedPostsCopyStop{Step: step, Batches: n},
+	}); err != nil {
+		t.Fatalf("copy the moved posts through %d batches of %s: %v", n, step, err)
+	}
+}

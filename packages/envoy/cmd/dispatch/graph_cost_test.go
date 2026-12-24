@@ -452,8 +452,8 @@ func costBlockIndexDrained(t *testing.T, arm *costArm, within time.Duration) {
 // it serves and gives the lease back, so this is a hang guard on a wait nothing healthy reaches.
 const costLeaseWait = 5 * time.Minute
 
-// costHoldBlockIndex takes the block-index pass's own lease on this arm and answers the call
-// that gives it back, so no tick runs while a window is measured (holdBlockIndexLease,
+// costHoldBlockIndex takes the block-index loop's leases on this arm and answers the call
+// that gives them back, so no tick runs while a window is measured (holdBlockIndexLease,
 // block_index_lease_test.go).
 func costHoldBlockIndex(t *testing.T, arm *costArm) func() {
 	t.Helper()

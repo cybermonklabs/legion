@@ -156,7 +156,7 @@ type memoryServer struct {
 	idle          int64
 	prepareWindow func() error
 	// database is the harness's own handle on the database this server serves, which a measured
-	// window takes the block-index lease on (holdBlockIndexLease).
+	// window takes the block-index loop's leases on (holdBlockIndexLease).
 	database *store.Store
 	writer   bool
 
@@ -550,7 +550,8 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 }
 
 // writeOwedBlockIndex writes, through service, the block index the server would have written, and
-// reports what it indexed.
+// reports what it indexed. Each round runs a moved posts' tick after the block-index tick, so the
+// moved posts' arms run as often as they did while they were the block-index tick's own.
 func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	ctx := context.Background()
@@ -565,6 +566,9 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		tick, err := service.ReconcileBlockIndex(ctx, cursors, nil)
 		if err != nil {
 			t.Fatalf("write the block index a starting server would write: %v", err)
+		}
+		if _, err := service.ReconcileMovedPosts(ctx); err != nil {
+			t.Fatalf("write the moved posts' texts and windows a starting server would write: %v", err)
 		}
 		cursors = tick.Cursor
 		documents += tick.Documents
@@ -850,11 +854,12 @@ func (p *memoryServer) refuseWriter() error {
 }
 
 // noBlockIndexPass returns an error where window, what the server logged during a measured
-// window, holds a line of a block-index pass that ran inside it: one stamped at or after opened,
-// the moment the window's lease was held (holdBlockIndexLease, which measureWindow takes). A
-// block-index pass reads whole documents of its own, so one inside the window would make what the
-// window measured that pass's memory rather than the request's. The lease holds every pass off for
-// the window's length, and this guard stays as the proof that it did.
+// window, holds a line of a tick of the block-index loop that ran inside it: one stamped at or
+// after opened, the moment the window's leases were held (holdBlockIndexLease, which measureWindow
+// takes). A block-index tick reads whole documents of its own and a moved posts' tick moved posts'
+// bodies and windows, so one inside the window would make what the window measured that tick's
+// memory rather than the request's. The leases hold every tick off for the window's length, and
+// this guard stays as the proof that they did.
 //
 // A line in window can still come from a pass that ran before the window opened. A pass logs a
 // line whenever what it did or what it leaves owed differs from the last line it logged, and the
@@ -866,8 +871,8 @@ func (p *memoryServer) refuseWriter() error {
 // each line's own time instead (blockIndexPassIn).
 //
 // The handler is the slog.NewTextHandler main installs with slog.SetDefault in
-// cmd/dispatch/startup_preflight.go, which writes the message mid-line as msg="dispatch: block index", so the
-// substring is the match and not a line's prefix.
+// cmd/dispatch/startup_preflight.go, which writes the message mid-line as msg="dispatch: block
+// index" or msg="dispatch: moved posts", so the substring is the match and not a line's prefix.
 func noBlockIndexPass(window string, opened time.Time) error {
 	if line, found := blockIndexPassIn(window, opened); found {
 		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
@@ -875,16 +880,16 @@ func noBlockIndexPass(window string, opened time.Time) error {
 	return nil
 }
 
-// blockIndexPassIn answers the first line of window that a block-index pass wrote at or after
-// opened, and whether there is one. The line's time is the time= that slog.NewTextHandler writes
-// first, truncated to the millisecond (log/slog's appendRFC3339Millis), so it is compared with
-// opened truncated the same way: a line of the window's own first millisecond counts as inside it.
-// A block-index line with no time it can read counts as inside too, since nothing places it
-// before the window.
+// blockIndexPassIn answers the first line of window that a tick of the block-index loop wrote at
+// or after opened, and whether there is one. The line's time is the time= that slog.NewTextHandler
+// writes first, truncated to the millisecond (log/slog's appendRFC3339Millis), so it is compared
+// with opened truncated the same way: a line of the window's own first millisecond counts as inside
+// it. A tick's line with no time it can read counts as inside too, since nothing places it before
+// the window.
 func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range strings.Split(window, "\n") {
-		if !strings.Contains(line, "dispatch: block index") {
+		if !strings.Contains(line, "dispatch: block index") && !strings.Contains(line, "dispatch: moved posts") {
 			continue
 		}
 		if stamp, ok := logLineTime(line); ok && stamp.Before(since) {
@@ -912,14 +917,15 @@ func logLineTime(line string) (time.Time, bool) {
 // pass never gave its lease back, and the window cannot be measured with the pass held off.
 const blockIndexLeaseWait = 2 * time.Minute
 
-// holdBlockIndexLease takes the block-index pass's own lease (docs.BlockIndexLease) over the
-// harness's pool, through the error-returning form of the helper of block_index_lease_test.go
-// (tryHoldBlockIndexLease), since a window takes it on a goroutine of its own and cannot end the
-// test, and answers the call that gives it back. So no block-index pass runs while this test
-// holds it: a window that owes the index of what it just wrote leaves that work to a tick after
-// the lease is given back. It does not replace drainBeforeStart, which clears what was owed
-// before the server started, work the lease only postpones; the two together leave the window
-// clean. The test's wait bound (p.waitCtx) bounds the take, and blockIndexLeaseWait the wait.
+// holdBlockIndexLease takes the block-index loop's leases (docs.BlockIndexLease and
+// docs.MovedPostsLease) over the harness's pool, through the error-returning form of the helper of
+// block_index_lease_test.go (tryHoldBlockIndexLease), since a window takes them on a goroutine of
+// its own and cannot end the test, and answers the call that gives them back. So no tick of the
+// loop runs while this test holds them: a window that owes the index of what it just wrote leaves
+// that work to a tick after the leases are given back. It does not replace drainBeforeStart, which
+// clears what was owed before the server started, work the leases only postpone; the two together
+// leave the window clean. The test's wait bound (p.waitCtx) bounds the take, and
+// blockIndexLeaseWait the wait.
 func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
 	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, blockIndexLeaseWait, p.outputTail)
 }
@@ -930,8 +936,8 @@ func reportMemoryWindowError(t *testing.T, name string, err error) {
 	t.Helper()
 	var timeout *blockIndexLeaseTimeout
 	if errors.As(err, &timeout) {
-		t.Errorf("the block-index pass held the %q lease for more than %s, so this window could not be measured with the pass held off:\n%s",
-			docs.BlockIndexLease, blockIndexLeaseWait, timeout.output)
+		t.Errorf("the block-index loop held its leases %q for more than %s, so this window could not be measured with its ticks held off:\n%s",
+			blockIndexLoopLeases, blockIndexLeaseWait, timeout.output)
 	}
 	if name == "" {
 		t.Error(err)

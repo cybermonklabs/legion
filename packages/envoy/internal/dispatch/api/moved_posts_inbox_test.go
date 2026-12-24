@@ -36,6 +36,7 @@ func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the base's writes through release one's migrations: %v", err)
 	}
+	storetest.CopyMovedPosts(t, database)
 	return database
 }
 

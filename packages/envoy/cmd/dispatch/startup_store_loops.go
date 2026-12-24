@@ -230,7 +230,9 @@ func (startup *startupState) startStoreLoops() {
 	// The block index: each document version no block-aware write indexed - every document at
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
-	// a build indexed without the block grammar.
+	// a build indexed without the block grammar. Beside it, on the same goroutine and lease
+	// connection, the moved posts' tick under a lease the release before never takes
+	// (docs.MovedPostsLease).
 	// Timer that stays.
 	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
 	// The reference forms drain: each comment, ask, issue message and document a build that

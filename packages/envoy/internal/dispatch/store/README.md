@@ -248,6 +248,11 @@ The wait for a concurrent build or its leftover drop instead uses `pgmigrate.Ind
 With the step off, a series of waits and retries can still outlast the app's startup probe in [`infra/gcp/dispatch_kube.go`](../../../infra/gcp/dispatch_kube.go), so the kubelet can restart the pod before migration finishes; with the step on, the migrate Job's deadline bounds them instead.
 The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
+**A copy of rows the build before still writes runs in committed batches, never in a migration.**
+A migration commits as one transaction, so a migration that reads rows `for share` or writes them holds each row's lock until it commits, and the build before, which serves through the roll, waits that long to write any of those rows.
+Such a copy is a release pass (above) that commits each batch, under a `lock_timeout` below `deadlock_timeout`, with its cursor moved in the batch's own transaction, and with batches small enough that none holds a row for much more than a second on the migrate Job.
+Release 1's copy of the moved posts is one ("Every stored message is a comment with the same id", below).
+
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md) describes their recovery across releases; each expanding migration describes its own schema and rollback in its header.
 
@@ -585,12 +590,25 @@ A trigger carries a write of one side to the other in the writer's transaction, 
 It returns at once while the transaction-local setting `dispatch.mirroring` is `on`, which the mirror and the copy set around their own writes, so a write the mirror makes fires no further mirror.
 A base write to a message the copy has not reached carries that message whole first (`mirror_carry_message`), so no comment-side foreign key fails.
 
-The functions that write the comment side from the message side make no twin until the arm, `mirror_carry_arm`, sets the one row of `mirror_carry_armed`, after every trigger migration and just before the copy.
+The functions that write the comment side from the message side make no twin until the arm, `mirror_carry_arm`, sets the one row of `mirror_carry_armed`, after every trigger migration.
 A writer whose trigger reads the row unarmed takes the arm's key, the advisory lock `(x'41524d44'::int, 0)` (`ARMD`), shared until its transaction ends, and reads the row again.
-The arm takes the key alone under a 500 ms `lock_timeout` before it sets the row, so it commits only after every transaction that wrote while unarmed, and the copy's snapshot holds every write the mirror skipped.
-The copy migrations then carry each message, its attempts and every side record to the comment side, one table to a migration, reading their source rows `for share` and writing a row only where a mapped column differs, so a row a trigger carried first is kept.
+The arm takes the key alone under a 500 ms `lock_timeout` before it sets the row, so it commits only after every transaction that wrote while unarmed, and every batch of the copy reads every write the mirror skipped.
+
+The copy of the moved posts (`store.CopyMovedPosts`, `moved_posts_copy.go`) then carries each message, its attempts and every side record to the comment side, as the release pass `moved-posts-copy`, the first that `envoy-dispatch migrate` or a step-off boot runs after every migration.
+Its steps run in order, each to its end before the next: the messages, by depth in their threads, roots first, since `reply_to` and `answers` are foreign keys that cannot be deferred; the park and twins of the pending windows; then each other pair, the block states before the blocks.
+Each step reads its source rows in key order, in batches that commit on their own, `for share` (or `for update`, where it writes them), and writes a row only where a mapped column differs, so a row a trigger carried first is made equal, an equal one is left, and a batch that runs again changes nothing.
+A base write to a row that a batch holds waits for that batch's commit and then reaches the comment side through the mirror; a base write to a row no batch has reached yet is carried by the mirror, a message whole with its thread first.
+Each batch runs under the mirroring guard, takes the copy's one record, `moved_posts_copy`, `for update` before any base row, and records its last key there in its own transaction, so two runs take turns and a stopped run goes on from the last commit.
+The record holds the step and the keys of the last row carried, never a post's content, so the release that drops the message tables keeps it.
+A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle with a base transaction ends the batch with a lock timeout (55P03) or a deadlock (40P01); the batch rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, and any other error fails the pass, so the release fails and the build before serves on.
+Each step's batch size (`movedPostsCopySteps`) keeps a batch to about half a second: over 100,000 messages and 250,000 other comments on a 4-CPU build Job, the longest batch took 0.58 s, a one-row base write waited at most 0.44 s, and the whole copy took 1 min 55 s.
+That size is each step's first batch and its ceiling: a later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms, never above that size (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
+Once every step has ended, the pass records the texts of the block revisions the copy queued (`docs.DrainCopiedBlockTexts`, for at most 5 minutes, logging a failure and going on) and then marks the copy done (`store.MarkMovedPostsCopyDone`).
+Readiness holds this build until then (`readiness.PassMovedPostsCopy`), so no process of this build serves before every message is a comment.
+A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
+
 The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
-This build's Go code reads and writes no message table and no column that names a message, but the vector copy below (`docs.CopyMovedEmbeddings`); otherwise only the triggers touch them (`internal/lint/messagetables`).
+This build's Go code reads and writes no message table and no column that names a message, but the copy of the moved posts, which ends before any process of this build serves, and the vector copy below (`docs.CopyMovedEmbeddings`); otherwise only the triggers touch them (`internal/lint/messagetables`).
 Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
 [The post mirror model](postmirror/README.md) holds the mirror's rules against a model of its two directions and replays its traces on Postgres.
 
@@ -603,9 +621,10 @@ And it gives the node of a direct post that a build before this one stated with 
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
 
 **The moved posts' windows and block texts reach their comments after the migrations.**
-Every stored message is a comment with the same id, and the copy migrations and the mirror triggers carry each message-side row to its comment, but for two kinds of row.
-The moved posts' `embeddings` rows are copied by a background pass, `docs.CopyMovedEmbeddings`, which the block-index tick runs as an arm of its own: a migration that copied them would take one shared advisory key per owner through `meaning_vectors_sync` until it commits, out of the lock table every session needs.
-Each batch copies at most three `message_block` rows that hold a vector, in (owner, window suffix) order from the cursor in `embeddings_copy`, in a transaction of its own, and fills the twins the parking migration gave the windows pending at the migration.
+Every stored message is a comment with the same id, and the copy and the mirror triggers carry each message-side row to its comment, but for two kinds of row.
+The moved posts' `embeddings` rows are copied by a background pass, `docs.CopyMovedEmbeddings`, since a migration that copied them would take one shared advisory key per owner through `meaning_vectors_sync` until it commits, out of the lock table every session needs.
+The pass and the texts arm below are the two arms of the moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace under a lease of its own, `moved-posts`, that the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold both arms back for as long as it serves.
+Each batch copies at most three `message_block` rows that hold a vector, in (owner, window suffix) order from the cursor in `embeddings_copy`, in a transaction of its own, and fills the twins that the copy's park step (`embeddings_park_and_twin`) gave the windows pending then.
 A batch only tries, and never waits for, each post's owner lock (`store.TryLockOwners`) and then the post's comment-side and message-side `meaning_vectors_sync` keys (`pg_try_advisory_xact_lock`): a writer that holds either ends the batch, which writes nothing and runs again on the next tick, and a writer that arrives later waits in its key trigger until the batch commits.
 The tick gives the pass 5 s, and a tick that leaves rows is full.
 The pass records its end in `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` then sets `embeddings_copy.done` once no project of `moved_comment_vectors` holding more copies than the search reads exactly still owes its partition's index (Meaning vectors, below).

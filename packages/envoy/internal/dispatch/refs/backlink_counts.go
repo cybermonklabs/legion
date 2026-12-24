@@ -528,6 +528,39 @@ func liveNode(kindExpr, address, visible string) string {
 		offset 0)`
 }
 
+// directPost is true of the comment whose uuid the SQL id names where it is of no issue and no
+// document: a direct post, or a message the copy or the mirror carried to one. No arm counts an
+// edge whose source is one or one of its blocks, for any reader: the count is the same for every
+// reader, and a reader the post's sight rule refuses (loadCommentNodes) would learn from it that
+// the post names the node. A comment no row holds is none. It is a scalar subquery, as
+// visibleWhere is, so the planner keeps it a probe of comments_pkey.
+func directPost(id string) string {
+	return `coalesce((select direct_post.issue_key is null and direct_post.artifact_id is null
+		from comments direct_post where direct_post.id = ` + id + `), false)`
+}
+
+// ownedComment is directPost's complement over a comments row an arm reads anyway, aliased alias:
+// the comment is of an issue or a document.
+func ownedComment(alias string) string {
+	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null)`
+}
+
+// directPostSource is directPost of an edge's source whose kind and id the SQL kindExpr and idExpr
+// name: a comment, or the message every stored message's comment shares its id with. An id that is
+// no uuid's canonical text names no comment (store.CanonicalUUID).
+func directPostSource(kindExpr, idExpr string) string {
+	return `(case when ` + kindExpr + ` in ('` + string(ItemComment) + `', '` + string(ItemMessage) + `') then ` +
+		directPost(store.CanonicalUUID(idExpr)) + ` else false end)`
+}
+
+// directPostsAmong is the ids of the comments of no issue and no document among the uuids the SQL
+// query ids selects, read as one probe of comments_pkey for the set, for an arm that holds many
+// sources and leaves those out (directPost).
+func directPostsAmong(ids string) string {
+	return `select direct_post.id from comments direct_post
+		where direct_post.id = any(array(` + ids + `)) and direct_post.issue_key is null and direct_post.artifact_id is null`
+}
+
 // backlinkArm is one arm of graph_edges whose edge kind is a SQL literal rather than a column:
 // kind is that literal, from the relations the arm reads, where the arm's own predicates and
 // toID the address the view selects as its to_id. Because the kind is fixed, a caller excluding
@@ -646,9 +679,13 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 	}
 	relations := `t.kind = '` + a.kind + `' and t.from_kind in (` + store.QuoteLiterals(stored) + `)
 			and ` + graphstore.AddressKindSQL(`t.from_kind`, `t.from_id`) + ` in (` + store.QuoteLiterals(a.storedFrom) + `)`
+	kept := `r.asserted and ` + liveVisibleNodeOf(`r.from_kind`, `r.from_id`)
+	if slices.Contains(a.storedFrom, graphstore.KindComment) {
+		kept += ` and not ` + directPostSource(`r.from_kind`, `r.from_id`)
+	}
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelations(target.kind, toIDIs, relations)
-	}, `r.asserted and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`))
+	}, kept)
 }
 
 // authoredByReasoning is the arm that counts, on a person's or a session's node, the authored_by
@@ -754,14 +791,14 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 	"comment": {
 		// comments_reply_to_text.
-		{kind: "replies_to", from: `comments c`, where: `c.reply_to is not null`, toID: `c.reply_to::text`,
+		{kind: "replies_to", from: `comments c`, where: `c.reply_to is not null and ` + ownedComment("c"), toID: `c.reply_to::text`,
 			fromKind: "comment", fromID: `c.id::text`},
 		// comments_answers_text, partial on answers is not null.
-		{kind: "answers", from: `comments c`, where: `c.answers is not null`, toID: `c.answers::text`,
+		{kind: "answers", from: `comments c`, where: `c.answers is not null and ` + ownedComment("c"), toID: `c.answers::text`,
 			fromKind: "comment", fromID: `c.id::text`},
 		// comment_blocks_comment_id_text. The view's arm counts a current block only, so this
 		// one carries its position filter.
-		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`,
+		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null and not ` + directPost(`b.comment_id`), toID: `b.comment_id::text`,
 			fromKind: "comment_block", fromID: `b.node_id`},
 		lensStandsOn,
 	},
@@ -838,8 +875,8 @@ var backlinkArms = map[string][]backlinkArm{
 	// null, and neither carries a position filter, as the view's arms do not. A lens invoked on an
 	// item's block points at it too.
 	"comment_block": {
-		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: ` not like 'ask/%'`, toID: `c.replies_to_block`,
-			fromKind: "comment", fromID: `c.id::text`},
+		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null and ` + ownedComment("c"), addressIs: ` not like 'ask/%'`,
+			toID: `c.replies_to_block`, fromKind: "comment", fromID: `c.id::text`},
 		lensStandsOn,
 	},
 	"ask_block": {
@@ -907,8 +944,11 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			arms = append(arms, issueCommentBlockArm(target, exclude))
 			continue
 		}
-		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
-			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
+		source := VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)
+		if item == ItemComment {
+			source += ` and not ` + directPost(`r.comment_id`)
+		}
+		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent, source))
 	}
 	return arms
 }
@@ -941,7 +981,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2) and ` + releaseOneEdge("r") + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+` and not `+directPostSource(`r.from_kind`, `r.from_id`))
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a

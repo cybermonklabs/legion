@@ -166,17 +166,19 @@ So a build of rule 1 that drains a document a build of rule 2 marked, during a r
 The tick's `owed_documents` and the sizing's backlog count only the documents the build lists (`TestABuildsBacklogCountsOnlyTheDocumentsItLists`).
 Migration `20261120122600`'s column defaults are constants kept in the catalog, so it rewrites no row, and every row that stands reads rule 1.
 
-Release 1, which makes every stored message a comment with the same id, gives the block-index tick two arms for the moved posts, which the migrations' copy and mirror cannot fill.
+Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`), with two arms that the copy of the moved posts and the mirror cannot fill.
+That tick runs under a lease of its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back: a moved post's block texts and windows wait at most one interval (30 s) for a process of release 1.
+A tick whose texts arm recorded a revision logs `dispatch: moved posts` with `block_texts=`, the revisions it recorded.
 The first copies each moved post's windows, the `message_block` rows of `embeddings`, to its comment as `comment_block` rows (`docs.CopyMovedEmbeddings`), at most three rows in a transaction and for at most 5 s a tick, from the cursor in `embeddings_copy`.
 A batch only tries each post's owner lock and its `meaning_vectors_sync` keys, and ends at once where a writer holds one, so no writer waits on the copy for longer than one batch.
 Once the pass has passed the last row, it records `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` sets `embeddings_copy.done`; from then on each tick reads that row alone.
 The second records the block texts of each revision the copy and the mirror queue in `comment_block_texts_owed` (`drainMovedBlockTexts`), splitting that revision's body as the comment's own index does, at most 200 posts and for at most 2 s a tick, and reads a queue that is gone as empty.
 A tick that leaves rows of either is full, so the next tick comes 2 s later.
-Before any process of release 1 serves, `envoy-dispatch migrate` records, right after the migrations, the texts of the revisions the copy queued, revision 1 of each indexed moved post (`docs.DrainCopiedBlockTexts`), for at most 5 minutes (`copiedBlockTextsBudget` in `cmd/dispatch/migrate.go`).
+Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the texts of the revisions the copy queued, revision 1 of each indexed moved post (`docs.DrainCopiedBlockTexts`), for at most 5 minutes (`copiedBlockTextsBudget` in `cmd/dispatch/migrate.go`).
 It takes up to 200 posts at a time, in one transaction under the owner locks of all of them: one query reads their bodies, each body is split as the arm splits it, one insert writes every text and one delete removes their rows.
 A later revision of a post, which an edit on the release before queues, stays for the arm.
-Where the drain fails or runs out of time, the step logs `dispatch: record the block texts the copy queued; the block-index pass records the ones left` and goes on, and the arm records what it left.
-Neither the tick's drains nor its window arm list a `message` row: the comment twin owes what the message owes, and the mirror carries each settle to the message side.
+Where the drain fails or runs out of time, the pass logs `dispatch: record the block texts the copy queued; the moved posts' tick records the ones left` and still marks the copy done, and the arm records what it left.
+Neither the block-index tick's drains nor its window arm list a `message` row: the comment twin owes what the message owes, and the mirror carries each settle to the message side.
 The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 A row the release before this one deleted is nothing the run reads.

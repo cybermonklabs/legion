@@ -15,7 +15,8 @@ var projections = []projection{{
 	table:    "comments",
 	note: "one node per row; the digest is the row's created_at and author, the artifacts its anchor and its" +
 		" artifact_id name and the author graphstore.AuthorOf reads off it, against the node's made_at and" +
-		" made_by and the anchored_to, owned_by and authored_by tuples it states now",
+		" made_by and the anchored_to, owned_by and authored_by tuples it states now; a moved post's row that" +
+		" names no node is counted apart (moved_rows)",
 	rows: `
 		select 'comment ' || c.id::text, c.node_kind, c.node_address,
 		       md5(c.created_at::text || '|' || c.author::text || '|' || ` + statedLinks(
@@ -24,7 +25,10 @@ var projections = []projection{{
 		authoredLink("c.author"),
 	) + `)
 		from comments c` + refs.CommentStoreJoins + `
-		where ` + refs.CommentInTheStore,
+		where ` + refs.CommentInTheStore + ` and not ` + movedClass,
+	moved: `
+		select count(*) from comments c` + refs.CommentStoreJoins + `
+		where ` + refs.CommentInTheStore + ` and ` + movedClass,
 	nodes: `
 		select n.id, md5(n.made_at::text || '|' || n.made_by::text || '|' || ` + currentLinks(graphstore.KindComment,
 		kindIn("t.kind", commentLinkKinds)) + `)

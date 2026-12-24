@@ -4,9 +4,9 @@
 -- attempts carried it, as message_deliveries_one_acceptance (0054) holds a message to one take. The
 -- take of a direct post inserts the comment's row in the transaction that writes accepted_at
 -- (20261223091008) on the attempt, so the primary key refuses a second take. The copy of
--- message_deliveries (20261223091205) and the mirror of an attempt (20261223091100) insert the row
--- for each accepted attempt they carry, so the table holds exactly the comments with an accepted
--- attempt.
+-- message_deliveries (store.CopyMovedPosts) and the mirror of an attempt (20261223091100) insert
+-- the row for each accepted attempt they carry, so the table holds exactly the comments with an
+-- accepted attempt.
 --
 -- A table and not a unique index over comment_deliveries: the table is empty when it is made, so
 -- its key is built at once in this migration's transaction, where an index over the stored attempts,

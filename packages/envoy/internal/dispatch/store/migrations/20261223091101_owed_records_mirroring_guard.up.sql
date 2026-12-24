@@ -12,6 +12,16 @@
 -- copy, which runs under the guard, carries each owed record of a moved post from the message side
 -- and writes none of its own.
 --
+-- A comment of no issue and no document is the exception. main queues a message's references only
+-- on an issue (messages_refs_grammar_owed, messages_refs_forms_owed, messages_block_grammar_owed),
+-- so a direct message owes no reference queue on its own side, and such a post's queues have no
+-- twin (mirror_owed): they are owed on the comment side alone. So under the guard the queue owes
+-- (block_grammar_owe, refs_forms_owe, refs_grammar_owe) still owe such a comment, and the relays its
+-- block references and its forms queue's deletes feed still relay for it: the mirror's write of the
+-- comment from a base write of its message, and the copy's write of it, owe what a write of the
+-- comment owes. The block index is no exception: its state is a pair for a post with no issue too
+-- (mirror_message_block_state_to_comment), so item_blocks_owe returns under the guard for every kind.
+--
 -- The functions are shared by both kinds: item_blocks_owe, block_grammar_owe, refs_forms_owe and
 -- refs_grammar_owe by the comments, messages and asks triggers, the relays of a refs_forms_owed
 -- delete and refs_forms_owe_deleted by every kind's row. Each new body is the old one behind one
@@ -49,7 +59,12 @@ $$;
 create or replace function block_grammar_owe() returns trigger language plpgsql as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
+    if tg_argv[0] <> 'comment' then
+      return null;
+    end if;
+    if new.issue_key is not null or new.artifact_id is not null then
+      return null;
+    end if;
   end if;
   insert into public.block_grammar_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
@@ -60,7 +75,12 @@ $$;
 create or replace function refs_forms_owe() returns trigger language plpgsql as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
+    if tg_argv[0] <> 'comment' then
+      return null;
+    end if;
+    if new.issue_key is not null or new.artifact_id is not null then
+      return null;
+    end if;
   end if;
   insert into public.refs_forms_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
@@ -71,7 +91,12 @@ $$;
 create or replace function refs_grammar_owe() returns trigger language plpgsql as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
+    if tg_argv[0] <> 'comment' then
+      return null;
+    end if;
+    if new.issue_key is not null or new.artifact_id is not null then
+      return null;
+    end if;
   end if;
   insert into public.refs_grammar_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
@@ -81,13 +106,12 @@ $$;
 
 create or replace function refs_decisions_forms_owe_inserted_comment_block_refs() returns trigger language plpgsql as $$
 begin
-  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
-  end if;
   insert into public.refs_decisions_forms_owed (kind, id)
   select distinct 'comment', fresh.comment_id from fresh
   -- kept for one release: decisions-ref-repair
   where fresh.to_kind = 'artifact' and fresh.to_id like '%/decisions-md'
+    and (pg_catalog.current_setting('dispatch.mirroring', true) is distinct from 'on'
+         or exists (select 1 from public.comments c where c.id = fresh.comment_id and c.issue_key is null and c.artifact_id is null))
   on conflict (kind, id) do nothing;
   return null;
 end;
@@ -110,12 +134,11 @@ $$;
 
 create or replace function refs_forms_owe_deleted_comment_block_refs() returns trigger language plpgsql as $$
 begin
-  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
-  end if;
   insert into public.refs_forms_owed (kind, id)
   select distinct 'comment', gone.comment_id from gone
-  where exists (select 1 from public.comments c where c.id = gone.comment_id)
+  where exists (select 1 from public.comments c where c.id = gone.comment_id
+                  and (pg_catalog.current_setting('dispatch.mirroring', true) is distinct from 'on'
+                       or (c.issue_key is null and c.artifact_id is null)))
   on conflict (kind, id) do nothing;
   return null;
 end;
@@ -151,6 +174,11 @@ $$;
 create or replace function refs_decisions_forms_relay() returns trigger language plpgsql as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+    insert into public.refs_decisions_forms_owed (kind, id)
+    select gone.kind, gone.id from gone
+    where gone.kind = 'comment'
+      and exists (select 1 from public.comments c where c.id = gone.id and c.issue_key is null and c.artifact_id is null)
+    on conflict (kind, id) do nothing;
     return null;
   end if;
   insert into public.refs_decisions_forms_owed (kind, id)
@@ -172,6 +200,11 @@ $$;
 create or replace function refs_result_forms_relay() returns trigger language plpgsql as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+    insert into public.refs_result_forms_owed (kind, id)
+    select gone.kind, gone.id from gone
+    where gone.kind = 'comment'
+      and exists (select 1 from public.comments c where c.id = gone.id and c.issue_key is null and c.artifact_id is null)
+    on conflict (kind, id) do nothing;
     return null;
   end if;
   insert into public.refs_result_forms_owed (kind, id)
@@ -193,6 +226,11 @@ $$;
 create or replace function refs_store_forms_relay() returns trigger language plpgsql as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+    insert into public.refs_store_forms_owed (kind, id)
+    select gone.kind, gone.id from gone
+    where gone.kind = 'comment'
+      and exists (select 1 from public.comments c where c.id = gone.id and c.issue_key is null and c.artifact_id is null)
+    on conflict (kind, id) do nothing;
     return null;
   end if;
   insert into public.refs_store_forms_owed (kind, id)

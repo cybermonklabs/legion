@@ -235,23 +235,24 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	base = roll.startBase(t)
 	stop(t, head)
 	awaitReleaseOnePublisher(t, base, "the base again")
-	pid, letGo := holdReleaseOneOwnerLock(t, roll.database, issue)
+	// The test holds the owner lock throughout, so the pass's cursor moves past the notices only if
+	// the pass takes no owner lock for them. Another base pass may queue behind that lock as well,
+	// so a queued backend alone names no pass.
+	_, letGo := holdReleaseOneOwnerLock(t, roll.database, issue)
 	first := endReleaseOneKeptCopy(t, roll, retried[carried], true)
 	endReleaseOneKeptCopy(t, roll, retried[ownerless], false)
 	last := endReleaseOneKeptCopy(t, roll, own, false)
+	// A base write wakes the base's outbox, whose fallback pass runs the expiry pass right after it
+	// (outbox serve), rather than at the pass's own 30 s tick. The issue is a new one, so its write
+	// takes no lock the test holds.
+	cursorWait := time.Now()
+	base.createIssueIn(t, roll.project, "Release one kept-role wake", "# Spec\n\nA base write that wakes the base's outbox.\n")
 	testwait.Until(t, "the base's kept-role expiry pass to read past the notices of release 1's attempts and of its own role message while the test holds the owner lock of "+
 		issue+", taking no owner lock and reading no owner key for them ("+releaseOneLacksKeptExpirySkip+" where it does not)", func() (string, bool) {
 		cursor := releaseOneKeptExpiryCursor(t, roll.database)
-		if cursor < first && releaseOneCount(t, roll.database, "count the backends queued behind the test's owner lock",
-			`select count(*) from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))`, pid) > 0 {
-			t.Fatalf("a base backend queued behind the owner lock of %s the test holds before the base's expiry pass read past the notice of release 1's queued attempt of %s (cursor %d, notice %d): %s\nqueued statements: %v\n%s's comment.created events: %d",
-				issue, carried, cursor, first, releaseOneLacksKeptExpirySkip,
-				releaseOneStrings(t, roll.database, "read the queued statements", `select query from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))`, pid),
-				carried, releaseOneCount(t, roll.database, "count the carried post's comment.created events",
-					`select count(*) from events where type = 'comment.created' and payload ->> 'id' = $1`, carried))
-		}
 		return fmt.Sprintf("cursor %d, notices %d to %d", cursor, first, last), cursor >= last
 	})
+	t.Logf("phase=expiry cursor wait elapsed=%s", time.Since(cursorWait))
 	for _, post := range []string{carried, ownerless} {
 		kept := retried[post]
 		if attempt := releaseOneAttemptOf(t, roll.database, post, target, kept.attempt); attempt.State != model.DeliveryStateQueued {
@@ -274,10 +275,12 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	releaseOneExec(t, roll.database, "put the records of the end of "+ownerless+"'s copy past their 73 hours", `
 		update kept_delivery_expiries set recorded_at = now() - make_interval(secs => $4)
 		where envelope_id = $1 and role = $2 and post_id = $3::uuid`, aged.envelope, role, ownerless, (store.KeptDeliveryExpiryRetention + time.Hour).Seconds())
+	pruneWait := time.Now()
 	testwait.Until(t, "the base's prune to delete the message-kind record of the end of "+ownerless+"'s copy past its 73 hours", func() ([]string, bool) {
 		records := releaseOneKeptRecords(t, roll.database, aged)
 		return records, !slices.Contains(records, listenerwire.DispatchPostMessage)
 	})
+	t.Logf("phase=base prune wait elapsed=%s", time.Since(pruneWait))
 	if records := releaseOneKeptRecords(t, roll.database, aged); !slices.Contains(records, listenerwire.DispatchPostComment) {
 		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it (%s), or the mirror carried the delete to it",
 			ownerless, releaseOneLacksKeptExpirySkip)

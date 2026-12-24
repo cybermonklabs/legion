@@ -52,27 +52,6 @@ import (
 // assertions pass.
 var releaseOneUpdate = flag.Bool("update", false, "rewrite each row's half of packages/contracts/fixtures/no_route_answers.json from the answers it reads")
 
-// releaseOneOnTime is how soon a delivery a row calls on time reaches the listener after its write
-// answers: a relay pass follows the commit within a second, and a held hold's standby takes over
-// within a few.
-const releaseOneOnTime = 15 * time.Second
-
-// seedReleaseOnePosts writes, through p, a process of the earlier build serving the lane's
-// database alone, an issue message, a direct message, a reply to it and a broadcast: posts with
-// deliveries owed, which seedThroughTheEarlierBuild leaves out of every two-build lane, so every
-// release-one row runs over moved posts whose attempts the copy carries. p delivers through a
-// listener that refuses every send (releaseOneLane), so each attempt is left as that build leaves
-// an attempt it could not send.
-func seedReleaseOnePosts(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	key, _ := p.createIssueIn(t, seedProject, "The release-one seed", "# Spec\n\nThe moved posts' issue.\n")
-	issueMessage := releaseOneIssueMessage(t, p, key, "A seeded issue message for the moved thread.", "session:"+seedCommenter, nil)
-	direct := releaseOneDirectMessage(t, p, seedCommenter, "A seeded direct message.", "steer", nil)
-	releaseOneDirectMessage(t, p, seedCommenter, "A seeded reply in the direct conversation.", "steer", &direct)
-	releaseOneBroadcast(t, p, "A seeded broadcast.", seedCommenter, seedAsker)
-	t.Logf("the release-one seed wrote issue message %s and direct conversation %s on %s", issueMessage, direct, key)
-}
-
 // releaseOneStreamCopy is one message the stream holds on a session's subject.
 type releaseOneStreamCopy struct {
 	subject, msgID string
@@ -116,44 +95,6 @@ func releaseOneOutboxCopies(t *testing.T, roll *releaseOneRoll, session, post st
 		}
 	}
 	return copies
-}
-
-// requireReleaseOneDeliveredOnce fails the test unless the listener stood exactly one stored send
-// of post to session, and no send of it failed, within within.
-func requireReleaseOneDeliveredOnce(t *testing.T, roll *releaseOneRoll, post, session string, within time.Duration, what string) releaseOneSend {
-	t.Helper()
-	began := time.Now()
-	stored := testwait.Until(t, what+": the listener to store one send of "+post+" to "+session, func() ([]releaseOneSend, bool) {
-		var stored []releaseOneSend
-		for _, send := range roll.listener.sendsOf(post, "") {
-			if send.target == session && !send.duplicate && !send.kept {
-				stored = append(stored, send)
-			}
-		}
-		if len(stored) > 1 {
-			t.Fatalf("%s: the listener stored %d sends of %s to %s, want one: %+v", what, len(stored), post, session, roll.listener.sendsOf(post, ""))
-		}
-		return stored, len(stored) == 1
-	})
-	if took := time.Since(began); took > within {
-		t.Fatalf("%s: the listener stored the send of %s to %s after %v, want within %v", what, post, session, took, within)
-	}
-	return stored[0]
-}
-
-// awaitReleaseOneClaimsLapsed waits until no attempt or intent of the posts holds a claim younger
-// than model.DeliveryClaimLapse, as the database's clock reads it: from then on a sweep may take an
-// attempt whose claimant went away.
-func awaitReleaseOneClaimsLapsed(t *testing.T, database *store.Store, what string, posts ...string) {
-	t.Helper()
-	testwait.Until(t, what+": the claims on the posts' attempts and intents to lapse", func() (int, bool) {
-		held := releaseOneCount(t, database, "count the claims not lapsed yet", `
-			select (select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and claimed_at > now() - make_interval(secs => $2))
-			     + (select count(*) from message_deliveries where message_id = any($1::uuid[]) and claimed_at > now() - make_interval(secs => $2))
-			     + (select count(*) from delivery_intents where post_id = any($1::uuid[]) and claimed_at > now() - make_interval(secs => $2))`,
-			posts, model.DeliveryClaimLapse.Seconds())
-		return held, held == 0
-	})
 }
 
 // requireReleaseOneNoFailedAttempt fails the test naming each attempt of the posts that reads
@@ -384,21 +325,6 @@ func releaseOneComment(t *testing.T, p *dispatchProcess, id string) map[string]a
 	return read
 }
 
-// requireReleaseOneKeysOnce fails the test unless the session subjects took each key of post's
-// sends once, duplicates counted.
-func requireReleaseOneKeysOnce(t *testing.T, roll *releaseOneRoll, post, what string) {
-	t.Helper()
-	keys := roll.listener.keysOf(post)
-	if len(keys) == 0 {
-		t.Errorf("%s: post %s was never delivered", what, post)
-	}
-	for key, count := range keys {
-		if count != 1 {
-			t.Errorf("%s: the session subjects took %d publishes of %s under %s, want one", what, count, post, key)
-		}
-	}
-}
-
 // TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne: the base writes, edits, deletes,
 // dismisses, sends, answers and withdraws messages after release 1's migrations, and one write
 // lands between the trigger migrations and the copy, on a message the copy has not reached yet.
@@ -543,166 +469,9 @@ func TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (3) a carried pending attempt is sent once under its message key ─────
-
-type releaseOneCarried struct {
-	shapes   storetest.MessageShapes
-	sessions [3]string
-	role     string
-	issue    string
-	pending  string
-	stranded string
-	// strandedTo is the session the stranded attempt is to.
-	strandedTo string
-}
-
-// seedReleaseOneCarried writes releaseOneCarried but its stranded attempt on roll's database, which
-// the base alone has migrated, and leaves no process running: the shapes are written with no
-// process serving, so no relay takes their attempts before the row's own processes start, and the
-// pending attempt is left with no intent.
-func seedReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) releaseOneCarried {
-	t.Helper()
-	base := roll.startBase(t)
-	carried := releaseOneCarried{
-		issue:    roll.makeIssue(t, base, prefix),
-		sessions: [3]string{releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()},
-		role:     "r-" + strings.ToLower(prefix), strandedTo: releaseOneSessionID(),
-	}
-	stop(t, base)
-	carried.shapes = releaseOneShapes(t, roll.database, carried.issue, carried.sessions, carried.role)
-	carried.pending = carried.shapes[storetest.ShapePendingDirect][0]
-	releaseOneExec(t, roll.database, "leave the carried attempt with no intent",
-		`delete from delivery_intents where post_id = $1::uuid`, carried.pending)
-	return carried
-}
-
-// releaseOneLapseClaims puts the pending attempts of posts and their claims five minutes back,
-// past model.DeliveryClaimLapse.
-func releaseOneLapseClaims(t *testing.T, database *store.Store, posts ...string) {
-	t.Helper()
-	releaseOneExec(t, database, "lapse the attempts' claims", `
-		update message_deliveries set claimed_at = now() - interval '5 minutes', created_at = created_at - interval '5 minutes'
-		where message_id = any($1::uuid[]) and state = 'pending'`, posts)
-}
-
-// strandReleaseOneCarried is seedReleaseOneCarried with its stranded attempt: a base message whose
-// send a killed base process left claimed, its claim put back past the lapse.
-func strandReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) releaseOneCarried {
-	t.Helper()
-	carried := seedReleaseOneCarried(t, roll, prefix)
-	hold := roll.listener.hold(func(sender, _ string) bool { return sender == releaseOneBaseSender })
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base")
-	carried.stranded = releaseOneDirectMessage(t, base, carried.strandedTo, "A base message whose send a kill strands.", "steer", nil)
-	roll.listener.awaitArrival(t, releaseOneRelayWait, "the base's send to strand", func(a releaseOneArrival) bool {
-		return a.sender == releaseOneBaseSender && strings.HasPrefix(a.key, carried.stranded)
-	})
-	killReleaseOneProcess(t, base)
-	hold.Release()
-	releaseOneLapseClaims(t, roll.database, carried.pending, carried.stranded)
-	return carried
-}
-
 func TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives(t *testing.T) {
 	t.Parallel()
 	testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t, true)
-}
-
-func TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops(t *testing.T) {
-	t.Parallel()
-	testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t, false)
-}
-
-func testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T, baseLive bool) {
-	t.Helper()
-	var readings releaseOneOwnerlessReadings
-	t.Run("roll", func(t *testing.T) {
-		roll := newReleaseOneRoll(t, false)
-		defer roll.logActions(t)
-		readings.readRoll(t, roll.database)
-		dispatchSlots.reserve(t, 2)
-		carried := strandReleaseOneCarried(t, roll, "RCP")
-		want := map[string]string{carried.pending: carried.sessions[0], carried.stranded: carried.strandedTo}
-		sender := releaseOneHeadSender
-		var base *dispatchProcess
-		if baseLive {
-			base = roll.startBase(t)
-			awaitReleaseOnePublisher(t, base, "the base")
-			sender = releaseOneBaseSender
-		}
-		head := roll.startHead(t)
-		if !baseLive {
-			awaitReleaseOnePublisher(t, head, "release 1")
-		}
-		for post, session := range want {
-			send := requireReleaseOneDeliveredOnce(t, roll, post, session, releaseOneRelayWait, "the carried attempt")
-			if send.key != post+":steer" || send.sender != sender {
-				t.Errorf("the carried attempt of %s was sent by %s under %s, want %s under %s:steer", post, send.sender, send.key, sender, post)
-			}
-			if !baseLive {
-				frame, _ := decodeReleaseOneFrame(t, send)
-				if !strings.HasPrefix(frame.Event.Type, "comment.") {
-					t.Errorf("release 1 sent the carried attempt of %s as a %s frame, want comment.*", post, frame.Event.Type)
-				}
-			}
-		}
-		releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the carried attempts' sends")
-		for post := range want {
-			requireReleaseOneKeysOnce(t, roll, post, "the carried attempt")
-		}
-		if base != nil {
-			// The guard answers no by-id comment route of a direct post, and the base's comment
-			// Retry of a carried issue message finds no comment of its own; neither writes a row of
-			// the post.
-			for _, leg := range []struct {
-				post, what string
-				status     int
-				code       string
-			}{
-				{carried.pending, "the carried direct post", http.StatusForbidden, "THREAD_FORBIDDEN"},
-				{carried.shapes[storetest.ShapeIssueMessage][0], "the carried issue message", http.StatusNotFound, ""},
-			} {
-				before := releaseOnePostRows(t, roll.database, leg.post)
-				retry := releaseOneCall(t, base, http.MethodPost, "/api/v1/comments/"+leg.post+"/deliveries",
-					map[string]any{"delivery": "steer", "target": "session:" + carried.sessions[0]}, asReleaseOnePerson())
-				if retry.status != leg.status || (leg.code != "" && retry.code() != leg.code) {
-					t.Errorf("a base tab's comment Retry of %s answered %s, want %d %s", leg.what, retry, leg.status, leg.code)
-				}
-				if after := releaseOnePostRows(t, roll.database, leg.post); after != before {
-					t.Errorf("a base tab's comment Retry of %s changed its rows:\nbefore:\n%s\nafter:\n%s", leg.what, before, after)
-				}
-			}
-		}
-	})
-	readings.require(t, 1)
-}
-
-// ───── (17) release 1 holds a base message until the base ends ──────────────
-
-// TestReleaseOneHoldsABaseMessageUntilTheBaseEnds: while release 1 holds the publisher and a base
-// process serves, release 1 sends neither a direct message the base writes nor a carried pending
-// attempt that has no intent; it sends each once after the last base process ends.
-func TestReleaseOneHoldsABaseMessageUntilTheBaseEnds(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, false)
-	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	// The killed base process of the strand stays live in the registry for its window
-	// (processes.LiveWindow), so a base process is live from release 1's first pass on.
-	carried := strandReleaseOneCarried(t, roll, "RHB")
-	head := roll.startHead(t)
-	awaitReleaseOnePublisher(t, head, "release 1")
-	base := roll.startBase(t)
-	s := releaseOneSessionID()
-	message := releaseOneDirectMessage(t, base, s, "A base direct message release 1 holds while the base serves.", "steer", nil)
-	roll.listener.requireNoSend(t, 20*time.Second, "while a base process serves", message, carried.pending)
-	stop(t, base)
-	requireReleaseOneDeliveredOnce(t, roll, message, s, releaseOneRelayWait, "the base's direct message once the base ended")
-	requireReleaseOneDeliveredOnce(t, roll, carried.pending, carried.sessions[0], releaseOneRelayWait, "the carried attempt once the base ended")
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the base ended")
-	requireReleaseOneKeysOnce(t, roll, message, "the base's direct message")
-	requireReleaseOneKeysOnce(t, roll, carried.pending, "the carried attempt")
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (18) a killed head's sends are finished once after a rollback ────────
@@ -720,14 +489,23 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 	// a killed one stays live in the registry until its window lapses, which this row does not test.
 	carried := seedReleaseOneCarried(t, roll, "RKH")
 	releaseOneLapseClaims(t, roll.database, carried.pending)
-	retried := carried.shapes[storetest.ShapeDirectFollowUp][0]
+	// The retried carried post goes to another session than the carried attempt's: release 1 sends
+	// to one session in order, so a retry to that session would wait behind the held attempt. It is
+	// a copy whose attempt was sent: the third copy's pending attempt is the base's own to fail once
+	// it ages past its bound, which is no attempt of release 1's.
+	var retried, retriedTo string
+	releaseOneScan(t, roll.database, "pick a sent carried broadcast copy to another session", `
+		select m.id::text, m.target from messages m where m.id = any($1::uuid[]) and m.target <> 'session:' || $2
+		  and not exists (select from message_deliveries d where d.message_id = m.id and d.state = 'pending')
+		order by m.id limit 1`,
+		[]any{carried.shapes[storetest.ShapeBroadcast], carried.sessions[0]}, &retried, &retriedTo)
 	s := releaseOneSessionID()
 	hold := roll.listener.hold(func(sender, _ string) bool { return sender == releaseOneHeadSender })
 	head := roll.startHead(t)
 	awaitReleaseOnePublisher(t, head, "release 1")
 	post := releaseOneDirectPost(t, head, s, "A release-1 post whose send a kill cuts short.", "steer", nil)
 	requireReleaseOneStatus(t, "release 1's retry of the carried post", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+retried+"/deliveries",
-		map[string]any{"delivery": "steer", "target": "session:" + carried.sessions[0]}, asReleaseOnePerson()), http.StatusCreated)
+		map[string]any{"delivery": "steer", "target": retriedTo}, asReleaseOnePerson()), http.StatusCreated)
 	t.Logf("the direct post is %s, the retried carried post %s, the carried attempt's post %s", post, retried, carried.pending)
 	for _, of := range []string{post, retried, carried.pending} {
 		roll.listener.awaitArrival(t, releaseOneRelayWait, "release 1's send of "+of, func(a releaseOneArrival) bool {
@@ -764,138 +542,15 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (20) a base message Retry of a moved post is published once ──────────
-
-// releaseOneSendsSince is every send of post the listener answered after the first count of them.
-func releaseOneSendsSince(roll *releaseOneRoll, post string, count int) []releaseOneSend {
-	sends := roll.listener.sendsOf(post, "")
-	if len(sends) <= count {
-		return nil
-	}
-	return sends[count:]
-}
-
-// requireReleaseOneRetryOnce fails the test unless, past the first count sends of post, exactly
-// one send was stored, by sender where it is set, and every send was under the one key want.
-func requireReleaseOneRetryOnce(t *testing.T, roll *releaseOneRoll, post string, count int, sender, want, what string) {
-	t.Helper()
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, what)
-	sends := releaseOneSendsSince(roll, post, count)
-	stored := 0
-	for _, send := range sends {
-		if send.key != want {
-			t.Errorf("%s: %s was published under %s, not %s alone: %+v", what, post, send.key, want, sends)
-		}
-		if sender != "" && send.sender != sender {
-			t.Errorf("%s: the %s build published %s, want the %s build alone", what, send.sender, post, sender)
-		}
-		if !send.duplicate {
-			stored++
-		}
-	}
-	if len(sends) == 0 || stored > 1 {
-		t.Errorf("%s: %d publishes of %s (%d stored), want one: %+v", what, len(sends), post, stored, sends)
-	}
-}
-
-// TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey: a base message Retry of a carried
-// message and of a mirrored reply on an issue each publish once under the message's key, and no
-// build publishes either attempt under the mention's key; a release-1 Retry, in the same mode, of a
-// base attempt while the base serves is published once, by release 1, under one key; and a base
-// message Retry that resumes, in the same mode, a pending attempt release 1 opened leaves it
-// published once under one key.
-func TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, true)
-	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base")
-	head := roll.startHead(t)
-	issue := roll.makeIssue(t, base, "RMR")
-	s := releaseOneSessionID()
-	carried := releaseOneDirectMessage(t, base, s, "A carried message the base retries.", "steer", nil)
-	requireReleaseOneDeliveredOnce(t, roll, carried, s, releaseOneOnTime, "the carried message")
-	root := releaseOneIssueMessage(t, base, issue, "A moved issue thread for the mirrored reply.", "session:"+s, nil)
-	requireReleaseOneDeliveredOnce(t, roll, root, s, releaseOneOnTime, "the moved thread's root")
-	reply := releaseOneID(t, "release 1's reply in the moved thread", releaseOneCall(t, head, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
-		map[string]any{"body": "A mirrored reply the base retries.", "reply_to": root, "mentions": []map[string]string{{"target": "session:" + s}}},
-		asReleaseOnePerson()), http.StatusCreated)
-	requireReleaseOneDeliveredOnce(t, roll, reply, s, releaseOneRelayWait, "the mirrored reply")
-	for _, post := range []string{carried, reply} {
-		count := len(roll.listener.sendsOf(post, ""))
-		requireReleaseOneStatus(t, "the base's message Retry of "+post, releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+post+"/deliveries",
-			map[string]any{"delivery": "steer"}, asReleaseOnePerson()), http.StatusCreated)
-		requireReleaseOneRetryOnce(t, roll, post, count, "", post+":steer", "the base's message Retry")
-	}
-
-	taken := releaseOneDirectMessage(t, base, s, "A base attempt release 1 retries.", "steer", nil)
-	requireReleaseOneDeliveredOnce(t, roll, taken, s, releaseOneOnTime, "the base attempt")
-	resumed := releaseOneDirectMessage(t, base, s, "A pending attempt release 1 opens and the base resumes.", "steer", nil)
-	requireReleaseOneDeliveredOnce(t, roll, resumed, s, releaseOneOnTime, "the message whose retry the base resumes")
-	// Release 1 relays a carried post's comment-kind intent only as the outbox's holder (its intent
-	// pass runs under the publisher's hold), and the guard keeps the base off such an intent: the
-	// base hands the publisher to release 1 and serves on beside it.
-	stop(t, base)
-	awaitReleaseOnePublisher(t, head, "release 1")
-	base = roll.startBase(t)
-	count := len(roll.listener.sendsOf(taken, ""))
-	requireReleaseOneStatus(t, "release 1's Retry of the base attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+taken+"/deliveries",
-		map[string]any{"delivery": "steer", "target": "session:" + s}, asReleaseOnePerson()), http.StatusCreated)
-	requireReleaseOneRetryOnce(t, roll, taken, count, releaseOneHeadSender, taken+":steer", "release 1's Retry of a base attempt")
-
-	count = len(roll.listener.sendsOf(resumed, ""))
-	hold := roll.listener.hold(func(sender, key string) bool { return strings.HasPrefix(key, resumed) })
-	requireReleaseOneStatus(t, "release 1's Retry that opens a pending attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+resumed+"/deliveries",
-		map[string]any{"delivery": "steer", "target": "session:" + s}, asReleaseOnePerson()), http.StatusCreated)
-	requireReleaseOneStatus(t, "the base's message Retry that resumes it", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+resumed+"/deliveries",
-		map[string]any{"delivery": "steer"}, asReleaseOnePerson()), http.StatusCreated)
-	hold.Release()
-	requireReleaseOneRetryOnce(t, roll, resumed, count, "", resumed+":steer", "the base's Retry of release 1's pending attempt")
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
-// ───── (25) release 1 relays a base message intent at 48 hours ──────────────
-
-// TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes: under a moved relay clock (the
-// intent's created_at put 48 hours back, since the rule reads the database's clock), release 1
-// relays a base message intent once while a base process is live.
-func TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, true)
-	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	head := roll.startHead(t)
-	awaitReleaseOnePublisher(t, head, "release 1")
-	base := roll.startBase(t)
-	s := releaseOneSessionID()
-	message := releaseOneDirectMessage(t, base, s, "A base message intent release 1 relays at 48 hours.", "steer", nil)
-	roll.listener.requireNoSend(t, 10*time.Second, "before the intent is 48 hours old", message)
-	releaseOneExec(t, roll.database, "move the intent 48 hours back", `
-		update delivery_intents set created_at = now() - interval '48 hours 1 minute', claimed_at = null
-		where post_id = $1::uuid and state = 'pending'`, message)
-	// An update notifies nothing, and release 1 reads again only every 15 s (earlierBuildRecheck)
-	// whether to leave the intent to the live base: the notice an intent's insert sends wakes its
-	// intent pass, as the moved clock's intent would have been read at its insert.
-	releaseOneExec(t, roll.database, "wake the intent pass", `select pg_notify('dispatch_delivery_intents', '')`)
-	send := requireReleaseOneDeliveredOnce(t, roll, message, s, releaseOneRelayWait, "the base message intent at 48 hours")
-	if send.sender != releaseOneHeadSender {
-		t.Errorf("the %s build relayed the 48-hour intent, want release 1", send.sender)
-	}
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the 48-hour relay")
-	requireReleaseOneKeysOnce(t, roll, message, "the base message intent at 48 hours")
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
 // ───── (26) an intent past its bound is failed and never sent ───────────────
 
 // TestAnIntentPastItsBoundIsFailedAndNeverSent: a base message intent untried past its bound,
 // written as the base's writer leaves one, is recorded failed with no publish by the base; and a
-// release-1 intent the base leaves alone, untried past the bound (model.IntentMaxRetryAge), the base
-// never fails and never sends, and release 1 settles it failed with no send, counted on the session
-// subjects. The guard's base bounds an untried intent by its send window
-// (contracts.DeliveryDuplicateWindow), longer than model.IntentMaxRetryAge, so the base's intent is
-// written past that window, which is past the bound of either build.
+// release-1 intent the base leaves alone, untried past its bound, the base never fails and never
+// sends, and release 1 settles it failed with no send, counted on the session subjects. Both builds
+// bound an untried intent by the duplicate window from its commit (contracts.DeliveryDuplicateWindow;
+// model.Bound in release 1, model.RetryDeadline in the guard's base), not by model.IntentMaxRetryAge,
+// which bounds an intent first tried inside it, so both intents are written past that window.
 func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -905,15 +560,15 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 	awaitReleaseOnePublisher(t, base, "the base")
 	head := roll.startHead(t)
 	s := releaseOneSessionID()
+	untried := contracts.DeliveryDuplicateWindow.Seconds()
 	post := releaseOneDirectPost(t, head, s, "A release-1 post past its intent's bound.", "steer", nil)
 	releaseOneExec(t, roll.database, "put release 1's untried intent past its bound", `
 		update delivery_intents set created_at = now() - make_interval(secs => $2) - interval '1 hour', claimed_at = null,
 		       first_tried_at = null, attempt_count = 0, next_attempt_at = now()
-		where post_id = $1::uuid and state = 'pending'`, post, releaseOneBound.Seconds())
+		where post_id = $1::uuid and state = 'pending'`, post, untried)
 	ageReleaseOneAttempts(t, roll.database, post)
 
 	var message string
-	baseAge := contracts.DeliveryDuplicateWindow.Seconds()
 	releaseOneScan(t, roll.database, "write a base message whose intent is past its bound", `
 		with written as (
 			insert into messages (author, body, target, created_at)
@@ -925,7 +580,7 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at, next_attempt_at)
 		select 'message', id, 'session:' || $1, 1, $1, 'direct', 'steer', id::text || ':steer', now() - make_interval(secs => $2) - interval '1 hour', now()
-		from written returning post_id::text`, []any{s, baseAge}, &message)
+		from written returning post_id::text`, []any{s, untried}, &message)
 
 	failed := testwait.Until(t, "the base to record its intent past the bound failed", func() (string, bool) {
 		var state string
@@ -2133,43 +1788,6 @@ func TestTheOwnerCheckRefusesAnUnmarkedCommentWithNoOwner(t *testing.T) {
 	readings.require(t, 1)
 }
 
-// ───── (14) a base reply in a moved thread after a rollback is sent once ────
-
-// TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce: after release 1 has served and stopped, a
-// person's reply with a session mention posted from a base tab in a moved issue thread (the base's
-// comment route appends its comment.created, so it is no carried post) is sent once by the base's
-// comment relay, and the base's message senders leave its message side alone because its
-// comment-kind intent names it.
-func TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, true)
-	defer roll.logActions(t)
-	base := roll.startBase(t)
-	issue := roll.makeIssue(t, base, "RRB")
-	s := releaseOneSessionID()
-	root := releaseOneIssueMessage(t, base, issue, "A moved thread a base tab replies in.", "", nil)
-	stop(t, base)
-	head := roll.startHead(t)
-	awaitReleaseOnePublisher(t, head, "release 1")
-	releaseOneDirectPost(t, head, s, "Release 1 serves before the rollback.", "steer", nil)
-	stop(t, head)
-	base = roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base after the rollback")
-	reply := releaseOneID(t, "the base tab's reply in the moved thread", releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
-		map[string]any{"body": "A base tab's reply in the moved thread.", "reply_to": root, "mentions": []map[string]string{{"target": "session:" + s}}},
-		asReleaseOnePerson()), http.StatusCreated)
-	requireReleaseOneDeliveredOnce(t, roll, reply, s, releaseOneOnTime, "the base tab's reply")
-	awaitReleaseOneClaimsLapsed(t, roll.database, "the base tab's reply", reply)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps after the reply's claims lapsed")
-	requireReleaseOneKeysOnce(t, roll, reply, "the base tab's reply")
-	for _, send := range roll.listener.sendsOf(reply, "") {
-		if send.key == reply+":steer" {
-			t.Errorf("a base message sender sent the reply's message side under %s", send.key)
-		}
-	}
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
 // ───── (19) base writes between the triggers and the copy are equal after it ─
 
 // TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt: release 1's migrations are applied
@@ -2588,6 +2206,9 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 		releaseOneScan(t, roll.database, "read embeddings_copy", `select coalesce(bool_and(done), false) from embeddings_copy`, nil, &done)
 		return done, done
 	})
+	// The seed wrote the moved issue message's window with no vector, so release 1's scan embeds its
+	// twin on its own clock; the meaning hit reads that vector.
+	releaseOneEmbeddedBefore(t, roll.database, "comment", shapes[storetest.ShapeIssueMessage][0])
 	if hit, found := releaseOneFound(releaseOneSearch(t, head, "An issue message", releaseOnePersonReader()), shapes[storetest.ShapeIssueMessage][0]); !found || hit.BlockID == nil {
 		t.Errorf("the moved issue message's hit after the vector copy is %+v (found %v), want a meaning hit carrying a block_id", hit, found)
 		t.Logf("release 1's whole answer: %s", releaseOneCall(t, head, http.MethodGet,
@@ -2782,7 +2403,20 @@ func TestTheVectorPassHoldsEachOwnerKeyUntilItCommits(t *testing.T) {
 		answer, _ := head.trySend(http.MethodDelete, "/api/v1/comments/"+c, "", asReleaseOnePerson())
 		deleted <- answer
 	}()
-	storetest.WaitForLockWaiters(t, batch, 3)
+	// A delete that answers before the batch holds it shows here, as the wait's last read.
+	var answered []httpAnswer
+	testwait.Until(t, "3 backends to queue behind the vector pass's batch (the count last read, and each delete that answered first)", func() (string, bool) {
+		select {
+		case answer := <-deleted:
+			answered = append(answered, answer)
+		default:
+		}
+		waiting, err := storetest.LockWaiters(ctx, batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%d waiting, answered first: %v", waiting, answered), waiting >= 3 && len(answered) == 0
+	})
 	if err := batch.Commit(ctx); err != nil {
 		t.Fatalf("commit the vector pass's batch: %v", err)
 	}
@@ -2930,7 +2564,14 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 		values ($1::uuid, 'y', null, now())
 		on conflict (message_id) do update set owed_at = null, windows_owed_at = now()`, y)
 	z := releaseOneIssueMessage(t, base, issue, "Z holds indiarelease words.", "", nil)
-	pendingZ := releaseOnePendingWindow(t, roll.database, z, "Z's pending window holds indiarelease words.")
+	// Z's window of its one block, pending at the migrations: the base wrote Z's blocks, and its
+	// windows wait behind the index lease the test holds. A window id that names no block of Z would
+	// be retired by release 1's window arm, as a window that stands for no block is.
+	pendingZ := "message/" + z + "#b1"
+	releaseOneExec(t, roll.database, "write Z's pending window", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, covers, next_attempt_at)
+		values ('message_block', $1, $2, encode(sha256(convert_to($2, 'UTF8')), 'hex'), array['b1'], now())`,
+		pendingZ, "Z holds indiarelease words.")
 	stop(t, base)
 	beforeTheCopy := releaseOneEmbeddedWindows(t, roll.database)
 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
@@ -2949,6 +2590,12 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 		select count(*) from embeddings where kind = 'comment_block' and id = $1 and embedding is null and next_attempt_at <= now()`, twinZ); claimable != 1 {
 		t.Errorf("Z's comment_block twin is not claimable right after the migrations")
 	}
+	// The base's claim on Z2's window, carried to its twin; release 1's scan may claim the twin again
+	// once it lapses, and its call too is held, so the wait below reads the base's claim alone.
+	var z2ClaimedUntil time.Time
+	releaseOneScan(t, roll.database, "read the base's claim on Z2's twin", `
+		select coalesce(max(next_attempt_at), now()) from embeddings
+		where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 and embedding is null`, []any{z2}, &z2ClaimedUntil)
 
 	head := roll.startIndexedHead(t)
 	awaitReleaseOneCopyDone(t, roll.database)
@@ -3021,11 +2668,10 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 		}
 	}
 	stop(t, editor)
-	testwait.Until(t, "the base's claim on Z2's window to lapse, so release 1's scan may take its twin", func() (int, bool) {
-		claimed := releaseOneCount(t, roll.database, "count Z2's twins still claimed", `
-			select count(*) from embeddings
-			where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 and embedding is null and next_attempt_at > now()`, z2)
-		return claimed, claimed == 0
+	testwait.Until(t, "the base's claim on Z2's window to lapse, so release 1's scan may take its twin", func() (bool, bool) {
+		var lapsed bool
+		releaseOneScan(t, roll.database, "read the clock against the base's claim on Z2", `select now() > $1::timestamptz`, []any{z2ClaimedUntil}, &lapsed)
+		return lapsed, lapsed
 	})
 	releaseZ2()
 	releaseIndex()
@@ -3050,7 +2696,10 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	if equal := releaseOneCount(t, roll.database, "compare Z's parked row with its twin", `
 		select count(*) from embeddings m join embeddings c on c.kind = 'comment_block' and c.id = 'comment/' || substr(m.id, 9)
 		where m.kind = 'message_block' and m.id = $1 and m.embedding is not null and m.embedding = c.embedding`, pendingZ); equal != 1 {
-		t.Errorf("Z's vector did not carry back to its parked row")
+		t.Errorf("Z's vector did not carry back to its parked row: %v", releaseOneStrings(t, roll.database, "read Z's window rows", `
+			select kind || ' ' || id || ' moved=' || moved::text || ' vector=' || (embedding is not null)::text || ' embedded_hash_is_content='
+			       || (embedded_hash is not distinct from content_hash)::text || ' next=' || next_attempt_at::text
+			from embeddings where id in ($1, 'comment/' || substr($1, 9)) order by kind`, pendingZ))
 	}
 
 	blocks := requireReleaseOneStatus(t, "X's blocks on release 1", releaseOneCall(t, head, http.MethodGet, "/api/v1/comments/"+x+"/blocks", nil, asReleaseOnePerson()), http.StatusOK)
@@ -3256,6 +2905,7 @@ func TestABaseSettleSettlesTheComment(t *testing.T) {
 	forgetReleaseOnePasses(t, roll.database)
 	head := roll.startIndexedHead(t)
 	awaitReleaseOnePassRecorded(t, roll.database, docs.BlockIndexLease, "release 1's index tick once it took the leases")
+	awaitReleaseOnePassRecorded(t, roll.database, docs.MovedPostsLease, "release 1's moved posts' tick once it took the leases")
 	testwait.Span(t, 3*releaseOneSweep, "an embed scan that finds nothing owed claims no row and calls no embedder, so it leaves no state to wait on, and it runs in release 1's process on its own timer, which synctest does not reach; so only a span of its scans shows it made no call for A and B")
 	stop(t, head)
 	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
@@ -3383,6 +3033,11 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 		text := fmt.Sprintf("Phase %d cites %s and dispatch://%s/message/%s#b-%s with quebec%d words.", phase+1, issue, issue, cited, block, phase)
 		moved := releaseOneDirectMessage(t, base, s, text, "steer", nil)
 		reply := releaseOneDirectPost(t, head, s, fmt.Sprintf("Release 1's reply in phase %d cites %s with romeo%d words.", phase+1, issue, phase), "steer", &moved)
+		for name, post := range map[string]string{"moved": moved, "reply": reply} {
+			t.Logf("phase %d: right after the writes the %s post %s holds refs %v and comment-side queue rows %v", phase+1, name, post,
+				releaseOneStrings(t, roll.database, "read the refs of "+post, `select from_kind || ' ' || to_kind || ' ' || to_id from refs where from_id = $1 order by 1`, post),
+				releaseOneQueueRows(t, roll.database, "comment", post))
+		}
 		for _, post := range []string{moved, reply} {
 			for table, rows := range releaseOneQueueRows(t, roll.database, "message", post) {
 				if rows != 0 {

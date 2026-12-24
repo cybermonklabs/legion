@@ -31,8 +31,14 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 	for _, tc := range []struct {
 		name, change, missing string
 		configure             func(*readiness.Build)
+		// copy runs the copy of the moved posts to its last batch, as its release pass does before
+		// the drain and the mark that record the copy done.
+		copy bool
 	}{
 		{name: "every prerequisite met"},
+		{name: "moved posts copy record absent", change: `drop table moved_posts_copy`, missing: "pass moved-posts-copy"},
+		{name: "moved posts copy past its last batch and not marked", change: `update moved_posts_copy set step = '', cursor = null, done = false`,
+			copy: true, missing: "pass moved-posts-copy"},
 		{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
 		{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
 		{name: "document search row absent", change: `delete from document_search_backfill`, missing: "pass document-search-fill"},
@@ -68,6 +74,11 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 			if tc.change != "" {
 				exec(t, database, tc.change)
 			}
+			if tc.copy {
+				if _, err := store.CopyMovedPosts(t.Context(), database.Pool, store.MovedPostsCopy{}); err != nil {
+					t.Fatalf("run the copy of the moved posts: %v", err)
+				}
+			}
 			if tc.configure != nil {
 				tc.configure(&build)
 			}
@@ -91,8 +102,8 @@ func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	for _, migration := range versions {
 		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
-	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill",
-		"pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
+	want = append(want, "pass moved-posts-copy", "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill",
+		"pass issue-sessions-fill", "pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
 	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRepair: true}, want...)
 }
 

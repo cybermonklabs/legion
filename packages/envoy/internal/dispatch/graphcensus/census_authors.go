@@ -87,12 +87,14 @@ func provedSessionOwner(actor string) string {
 }
 
 // commentWriters are the comments the store holds, each as the actor that wrote it and the time it
-// was written: every comments row the store holds (refs.CommentInTheStore). It is who wrote a
-// comment, as commentWriterPeople and recordedSessions read it.
+// was written: every comments row the store holds (refs.CommentInTheStore) but a row of the class
+// of moved rows (movedClass), whose writer the store holds to a node only once release 1's comment
+// pass states the row's node and its author's beside it. It is who wrote a comment, as
+// commentWriterPeople and recordedSessions read it.
 var commentWriters = `
 	select c.author as actor, c.created_at as at
 	from comments c` + refs.CommentStoreJoins + `
-	where ` + refs.CommentInTheStore
+	where ` + refs.CommentInTheStore + ` and not ` + movedClass
 
 // commentWriterPeople is each person a comment the store holds names as its writer
 // (commentWriters), one row for each such comment and person, with the time the comment was

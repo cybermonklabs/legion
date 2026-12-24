@@ -284,9 +284,9 @@ func (r *staleLensRoll) stopEarlierBuilds(t *testing.T) {
 	}
 }
 
-// holdTheLease takes the block-index lease over the run's database (holdBlockIndexLease), so no
-// tick of any build runs until the call it answers gives it back. A test that fails while it holds
-// the lease gives it back as it ends, before its connections close.
+// holdTheLease takes the block-index loop's leases over the run's database (holdBlockIndexLease),
+// so no tick of any build runs until the call it answers gives them back. A test that fails while
+// it holds them gives them back as it ends, before its connections close.
 func (r *staleLensRoll) holdTheLease(t *testing.T) func() {
 	t.Helper()
 	release := holdBlockIndexLease(t, r.pool, "this build", costLeaseWait, r.current.Output.String)

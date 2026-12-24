@@ -1328,11 +1328,15 @@ go_source_tree(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
+    # The release-one rows of twobuild_release_one_moved_test.go run in dispatch_twobuild_same_test
+    # alone, so this target stays under its 1350 s share of the two-build time.
+    args = ["-test.skip=^(TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce|TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes|TestReleaseOneHoldsABaseMessageUntilTheBaseEnds|TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops|TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey)$$"],
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
+        "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
@@ -1453,7 +1457,10 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
-    builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build",
+        "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
+    },
     data = _CURRENT_DATA,
     deadline = 1800,
     declare = _CURRENT_DECLARE,
@@ -1490,11 +1497,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff",
     "TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce",
     "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives",
-    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops",
-    "TestReleaseOneHoldsABaseMessageUntilTheBaseEnds",
     "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
-    "TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey",
-    "TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes",
     "TestAnIntentPastItsBoundIsFailedAndNeverSent",
     "TestAnAnswerThatMeetsABaseProcessReachesReleaseOne",
     "TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase",
@@ -1509,7 +1512,6 @@ RELEASE_ONE_TWOBUILD = [
     "TestABaseWrittenRoleMessageTakesItsOwnerOnReachAfterTheBaseStops",
     "TestABaseWrittenRoleMessageTakesItsOwnerOnReachFromAKeptAttempt",
     "TestTheOwnerCheckRefusesAnUnmarkedCommentWithNoOwner",
-    "TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce",
     "TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt",
     "TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus",
     "TestTheBaseSearchAndReadsGiveNoTextOfADirectPost",

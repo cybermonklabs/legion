@@ -13,13 +13,13 @@ import (
 )
 
 // TestTheTickWindowsNoMovedOwner migrates over a post the base indexed, windowed and embedded, so
-// its message owes no window, and runs one block-index tick: it gives the moved post's comment no
-// window and leaves none of its windows pending, and its copy of the windows brings each with its
-// vector.
+// its message owes no window, and runs one block-index tick and one moved posts' tick: the first
+// gives the moved post's comment no window, neither leaves any of its windows pending, and the
+// second's copy of the windows brings each with its vector.
 //
 // Production change that fails it: a tick that windows a moved owner its message does not owe
-// (the comments copy owing windows, or the window arm listing the message too), or a tick with no
-// arm that copies the moved posts' windows.
+// (the comments copy owing windows, or the window arm listing the message too), or a moved posts'
+// tick with no arm that copies the moved posts' windows.
 func TestTheTickWindowsNoMovedOwner(t *testing.T) {
 	t.Parallel()
 	database := openMovedPostsBase(t)
@@ -33,6 +33,7 @@ func TestTheTickWindowsNoMovedOwner(t *testing.T) {
 	if tick.Windows != 0 {
 		t.Errorf("one tick after the migrations windowed %d owners, want none", tick.Windows)
 	}
+	reconcileMovedPosts(t, service)
 	var pending int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from embeddings

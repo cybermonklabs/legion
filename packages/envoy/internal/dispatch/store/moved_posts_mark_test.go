@@ -331,9 +331,9 @@ func (p *mirrorPosts) expectEveryWindowMarkedAsItsComment(what string) {
 // each comment_block window right after the write that makes it (comments.moved, embeddings.moved).
 //   - Before the migrations, the base writes a post it indexes and windows, its window pending, and
 //     a post whose window holds a vector.
-//   - After each migration from the arm (movedFirstCarryMigration) to the last one
-//     before the copy, the base writes by SQL a message, a reply to it, the message's window, a
-//     comment_block window of the comment the mirror inserted for the message, as its tick writes
+//   - After each migration from the arm (movedFirstCarryMigration) to the newest, before the copy
+//     (store.CopyMovedPosts), the base writes by SQL a message, a reply to it, the message's window,
+//     a comment_block window of the comment the mirror inserted for the message, as its tick writes
 //     one, and a comment reply to that comment, as its comment route writes one: each comment and
 //     window is marked.
 //   - After the copy, every comment that has a message of the same id is marked, and so are the park
@@ -374,7 +374,7 @@ func TestEveryWindowOfAMovedPostCarriesTheMark(t *testing.T) {
 	p.embedWindow("message_block", windowOf("message", embedded, "b1"), "base-model", 0.5)
 
 	p.migrateOneAtATime(migrationsIn(migrations, 0, movedFirstCarryMigration), nil)
-	p.migrateOneAtATime(migrationsIn(migrations, movedFirstCarryMigration, movedCommentsCopyMigration), func(version int) {
+	p.migrateOneAtATime(migrationsIn(migrations, movedFirstCarryMigration, math.MaxInt), func(version int) {
 		at := func(what string) string { return fmt.Sprintf("after migration %d, %s", version, what) }
 		message, reply, commentReply := post(), post(), post()
 		p.baseMessage(message, "MIRROR-1", "A message the base writes in the migration window.")
@@ -387,7 +387,7 @@ func TestEveryWindowOfAMovedPostCarriesTheMark(t *testing.T) {
 		p.baseCommentReply(commentReply, message, "A comment reply the base writes in the migration window.")
 		p.expectCommentMark(at("the base's comment reply to the comment the mirror inserted"), commentReply, true)
 	})
-	p.migrateOneAtATime(migrationsIn(migrations, movedCommentsCopyMigration, math.MaxInt), nil)
+	storetest.CopyMovedPosts(t, p.database)
 	p.expectEveryWindowMarkedAsItsComment("after the copy")
 
 	if unmarked := p.values(`select c.id::text from comments c join messages m on m.id = c.id where not c.moved order by c.id`); len(unmarked) != 0 {

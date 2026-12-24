@@ -48,12 +48,13 @@ func (r *releaseOneIndexRoll) startIndexedHead(t *testing.T) *dispatchProcess {
 	return r.startHead(t, releaseOneEmbedderEnv(r.fake, releaseOneHeadSender))
 }
 
-// holdIndex holds the block-index lease and each name of the forms drain's lease from the test,
-// so no build indexes, windows, embeds through the tick's arms or drains a forms queue until the
-// returned release.
+// holdIndex holds the block-index lease, release 1's moved-posts lease (its texts arm and window
+// copy) and each name of the forms drain's lease from the test, so no build indexes, windows,
+// copies windows, embeds through the tick's arms or drains a forms queue until the returned
+// release.
 func (r *releaseOneIndexRoll) holdIndex(t *testing.T, label string, processes ...*dispatchProcess) func() {
 	t.Helper()
-	return holdWorkerLeases(t, label, r.database, append([]string{docs.BlockIndexLease}, formsLeases...), processes...)
+	return holdWorkerLeases(t, label, r.database, append([]string{docs.BlockIndexLease, docs.MovedPostsLease}, formsLeases...), processes...)
 }
 
 // writeThenStartIndexedBase starts a base process while the test holds the index leases (holdIndex),

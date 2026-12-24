@@ -51,6 +51,21 @@ const (
 // be that pass's memory and not the request's.
 const BlockIndexLease = "block-index"
 
+// MovedPostsLease names the lease the moved posts' tick runs under (ReconcileMovedPosts). Only
+// this build runs that tick: the release before takes BlockIndexLease and serves its periods with
+// ticks of its own that run neither of the tick's arms, so under that lease a process of the
+// release before that served each period first would hold them back for as long as it serves. It
+// is exported for the two-build rows, which hold it to hold both arms back.
+const MovedPostsLease = "moved-posts"
+
+// MovedPostsTick is what one moved posts' tick did (ReconcileMovedPosts): how many queued
+// block-text revisions its texts arm recorded, and whether it left work of either arm, so that the
+// next comes blockIndexStep later.
+type MovedPostsTick struct {
+	BlockTexts int
+	Full       bool
+}
+
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
 // (BlockIndexTick.Cursor): the owed documents, and, for each owner kind the window arm walks
 // ("document", "comment", "ask"), the owner its batch of that kind starts after. A zero value
@@ -73,7 +88,6 @@ type BlockIndexTick struct {
 	Texts                int
 	Windows              int
 	Retired              int
-	BlockTexts           int
 	LiveAhead            int
 	Events               int
 	Marked               int
@@ -119,23 +133,34 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
 // One tick per lease, at start, then every blockIndexStep while a batch is full and every
-// BlockIndexReconcileInterval once none is, until ctx ends.
+// BlockIndexReconcileInterval once none is, until ctx ends. The same loop, on the same goroutine
+// and its one lease connection, makes the moved posts' ticks (ReconcileMovedPosts) under
+// MovedPostsLease in the same way, each at the wait its own last tick asked for.
 //
-// The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
-// that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
-// is full and the full interval once none is, so a tick inside it is one some process already
-// made. A tick whose lease another process holds, or whose period that process has already served,
-// waits the full interval: that process is doing this work.
+// The ticks are duty.RunLeasedPassesAfterEach's, each one the wait the tick of its lease before it
+// asked for after that tick returned, and so is the period each runs under: that wait,
+// blockIndexStep while a batch is full and the full interval once none is, so a tick inside it is
+// one some process already made. A tick whose lease another process holds, or whose period that
+// process has already served, waits the full interval. Under MovedPostsLease, which only this build
+// takes, that process does this work. Under BlockIndexLease, which the release before takes too,
+// it can be a process of that release, which runs that release's block index rather than this
+// build's: this build's block-index arms then wait for a period that a process of this build serves
+// first.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
+	var loggedMoved MovedPostsTick
 	liveAhead := liveAheadDocuments{}
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
-		var wait time.Duration
-		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
-		return wait
-	})
+	duty.RunLeasedPassesAfterEachTo(ctx, s.logger, leases, BlockIndexReconcileInterval,
+		duty.LeasedPass{Lease: BlockIndexLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
+			var wait time.Duration
+			wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
+			return wait
+		}},
+		duty.LeasedPass{Lease: MovedPostsLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
+			return s.movedPostsTick(ctx, &loggedMoved)
+		}})
 }
 
 func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments, logged *BlockIndexTick) (time.Duration, BlockIndexCursors) {
@@ -147,7 +172,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
-		tick.Windows > 0 || tick.Retired > 0 || tick.BlockTexts > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
+		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
@@ -155,7 +180,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		!tick.OldestOwedDocumentAt.Equal(logged.OldestOwedDocumentAt) {
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
-			"retired", tick.Retired, "block_texts", tick.BlockTexts, "events", tick.Events, "marked", tick.Marked,
+			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
 			"stale_lenses_gone", tick.StaleLensesGone,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
@@ -169,6 +194,48 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		return blockIndexStep, tick.Cursor
 	}
 	return BlockIndexReconcileInterval, tick.Cursor
+}
+
+func (s *Service) movedPostsTick(ctx context.Context, logged *MovedPostsTick) time.Duration {
+	tick, err := s.ReconcileMovedPosts(ctx)
+	if err != nil {
+		return BlockIndexReconcileInterval
+	}
+	if tick.BlockTexts > 0 || tick.Full != logged.Full {
+		s.log().Info("dispatch: moved posts", "block_texts", tick.BlockTexts, "full", tick.Full)
+		*logged = tick
+	}
+	if tick.Full {
+		return blockIndexStep
+	}
+	return BlockIndexReconcileInterval
+}
+
+// ReconcileMovedPosts runs one moved posts' tick, the two arms the copy of the moved posts and the
+// mirror cannot fill: one batch of the moved posts' queued block-text revisions
+// (drainMovedBlockTexts), then one run of the copy of the moved posts' windows, which stops at its
+// own time budget (CopyMovedEmbeddings). An arm that fails is logged and leaves the tick as full as
+// the other makes it, so it is tried again at the tick's own pace rather than at once; a copy that
+// has no row left but waits for a project's index to settle done does not hurry the tick either. It
+// answers an error only where ctx ended.
+func (s *Service) ReconcileMovedPosts(ctx context.Context) (MovedPostsTick, error) {
+	var tick MovedPostsTick
+	textsLeft, err := s.drainMovedBlockTexts(ctx, &tick)
+	switch {
+	case ctx.Err() != nil:
+		return tick, ctx.Err()
+	case err != nil:
+		s.log().Error("dispatch: moved posts could not record the block texts of the moved posts", "error", err)
+	}
+	_, copiesLeft, err := copyMovedEmbeddings(ctx, s.store.Pool, s.movedVectorBound)
+	switch {
+	case ctx.Err() != nil:
+		return tick, ctx.Err()
+	case err != nil:
+		s.log().Error("dispatch: moved posts could not copy the moved posts' windows", "error", err)
+	}
+	tick.Full = textsLeft || copiesLeft
+	return tick, nil
 }
 
 type owedDocument struct {
@@ -196,10 +263,8 @@ type liveAheadDocuments map[string]owedDocument
 // lock, taken before it reads the item, so it waits for a write of that item rather than
 // writing over the one that write planned - a direct post has no owner and needs none - and
 // then one batch of the owners whose embedding windows do not stand for their blocks
-// (windowDrift), one slice of the window owners whose whole-text embeddings rows the windows
-// have replaced (retireWholeText), one batch of the moved posts' queued block-text revisions
-// (drainMovedBlockTexts) and one run of the copy of the moved posts' windows, which stops at its
-// own time budget (CopyMovedEmbeddings). No arm lists a message: every stored message is a
+// (windowDrift) and one slice of the window owners whose whole-text embeddings rows the windows
+// have replaced (retireWholeText). No arm lists a message: every stored message is a
 // comment with the same id, whose rows owe what the message's owe, and the mirror carries what
 // the comment's drain writes to the message. The item blocks run after the block grammar's items, so an
 // item that batch indexed, blocks included, is no longer owed, and before the windows, so an
@@ -338,26 +403,9 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if err := s.retireWholeText(ctx, cursors.Retire, &tick); err != nil {
 		return tick, err
 	}
-	textsLeft, err := s.drainMovedBlockTexts(ctx, &tick)
-	switch {
-	case ctx.Err() != nil:
-		return tick, ctx.Err()
-	case err != nil:
-		s.log().Error("dispatch: block index could not record the block texts of the moved posts", "error", err)
-	}
-	// A copy that fails is logged and leaves the tick as full as its other arms make it, so a
-	// failing copy is tried again at the tick's own pace rather than at once. A copy that has no row
-	// left but waits for a project's index to settle done does not hurry the tick either.
-	_, copiesLeft, err := copyMovedEmbeddings(ctx, s.store.Pool, s.movedVectorBound)
-	switch {
-	case ctx.Err() != nil:
-		return tick, ctx.Err()
-	case err != nil:
-		s.log().Error("dispatch: block index could not copy the moved posts' windows", "error", err)
-	}
 	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
-		windowsFull || tick.Retired > 0 || eventsFull || textsLeft || copiesLeft
+		windowsFull || tick.Retired > 0 || eventsFull
 
 	var oldestOwed *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `

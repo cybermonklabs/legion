@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"math/big"
 	"os"
@@ -45,8 +44,8 @@ var postIDs = map[string]string{
 }
 
 // pausePost is a message no action of the model writes, the oldest root the copy of messages
-// reads, so the copy's first row is its own: the copy pauses there (model_copy_pause), after its
-// statement took its snapshot and before it read any post of the model.
+// reads, so its batch reads it first: the copy pauses there (the wrapped mirror_thread_head), after
+// the batch's statement took its snapshot and before it read and locked any post of the model.
 const pausePost = "00000000-0000-4000-8000-0000000000a0"
 
 // pauseKey is the advisory key the paused copy waits on while the test holds it.
@@ -59,20 +58,21 @@ const alice = `{"kind":"user","id":"alice"}`
 
 // TestTheMirrorAgreesWithItsModel replays traces of post_mirror.qnt on Postgres, migrated as a
 // deployment is while the base serves: through the base, with the base's rows, then through every
-// mirror migration of this release, so each copy migration is a step of the trace. Each base write
-// is a statement on the message side and each release-1 write one on the comment side, each in a
-// transaction of its own build that stays open until the model commits it, so the real triggers
-// mirror it; each drain settles a reference queue's mark, each embed scan writes an eligible
-// window's vector, each copy step applies its migrations (the copy of messages pausing after its
-// snapshot so the model's writes can commit while it runs), and the vector copy runs
-// docs.CopyMovedEmbeddings. After every step it compares each side of each post as committed (its
-// row, attempts, refs_grammar_owed mark and window) and the mirror's echoes with the model's
-// state. The traces must cover a write committed while the copy of messages runs and an embed of
-// p1's message window between the copy of messages and the windows' migration (embedBeforePark).
-// Production change that fails it: a mirror trigger that misses a write in either direction, a
-// windows mirror that carries no vector before the windows' migration, a copy that writes an older
-// value over a write that committed while it ran, a settle that leaves the twin's mark, a parked
-// window left eligible, or a trigger that mirrors a write the mirror made.
+// migration of this release, before the copy (store.CopyMovedPosts), whose steps are steps of the
+// trace. Each base write is a statement on the message side and each release-1 write one on the
+// comment side, each in a transaction of its own build that stays open until the model commits
+// it, so the real triggers mirror it; each drain settles a reference queue's mark, each embed scan
+// writes an eligible window's vector, each copy action runs the copy in committed batches through
+// its steps (the copy of messages pausing in its batch's read, after its snapshot, so the model's
+// writes can commit while it runs), and the vector copy runs docs.CopyMovedEmbeddings.
+// After every step it compares each side of each post as committed (its row, attempts,
+// refs_grammar_owed mark and window) and the mirror's echoes with the model's state. The traces
+// must cover a write committed while the copy of messages runs and an embed of p1's message window
+// between the copy of messages and the park-and-twin step (embedBeforePark). Production change
+// that fails it: a mirror trigger that misses a write in either direction, a windows mirror that
+// carries no vector before the park-and-twin step, a copy that writes an older value over a write
+// that committed before it, a settle that leaves the twin's mark, a parked window left eligible,
+// or a trigger that mirrors a write the mirror made.
 func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	opts := modelreplay.RunOptions{Main: modelFile, Seed: "0x51a7", Traces: 12, Samples: 12, Steps: 60}
 	t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
@@ -80,7 +80,6 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	if len(traces) != opts.Traces {
 		t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
 	}
-	versions := readVersions(t)
 	taken := map[string]int{}
 	writtenDuringCopy, embeddedBeforePark := 0, 0
 	var tally sync.Mutex
@@ -90,7 +89,7 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 		for _, trace := range traces {
 			t.Run(trace.Name, func(t *testing.T) {
 				t.Parallel()
-				w := newWorld(t, versions)
+				w := newWorld(t)
 				modelreplay.Replay(t, trace, w.step)
 				tally.Lock()
 				defer tally.Unlock()
@@ -125,59 +124,23 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 		t.Errorf("no trace of %d committed a write while the copy of messages ran: the replay compared no copy against such a write", len(traces))
 	}
 	if embeddedBeforePark == 0 {
-		t.Errorf("no trace of %d embedded p1's message window after the copy of messages and before the windows' migration: the replay compared no twin the windows' mirror wrote before the park", len(traces))
+		t.Errorf("no trace of %d embedded p1's message window after the copy of messages and before the park-and-twin step: the replay compared no twin the windows' mirror wrote before the park", len(traces))
 	}
 	t.Logf("%d traces replayed, %d with a write committed during the copy, %d with p1's window embedded before the park; actions taken: %v",
 		len(traces), writtenDuringCopy, embeddedBeforePark, taken)
 }
 
-// versions are the migrations the replay applies, by the name of their file: the newest before the
-// copy, and the copy of each pair the model steps through.
-type versions struct {
-	beforeCopy, commentsCopy, windowsCopy, attemptsCopy int
-}
-
-func readVersions(t *testing.T) versions {
+// openBeforeTheCopy is a database as a deployment leaves it when its release pass reaches the
+// copy: the base's rows written on the base's schema (the pause post; p1 on issue MOVED-1, owed by
+// refs_grammar_owed, with a pending window; p2 to session s1 with a pending attempt and an
+// embedded window), then every migration of this release, then release 1's direct post d with its
+// attempt. It holds the replay's two instruments: model_echo_probe, a row for each entry to the
+// mirror (mirror_enter, wrapped) made while the guard is already on, and the wrapped
+// mirror_thread_head, which holds the copy of messages at the pause post while the test holds
+// pauseKey.
+func openBeforeTheCopy(t *testing.T) *store.Store {
 	t.Helper()
-	entries, err := fs.ReadDir(store.Migrations(), "migrations")
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	named := map[string]int{}
-	var numbers []int
-	for _, entry := range entries {
-		base, up := strings.CutSuffix(entry.Name(), ".up.sql")
-		digits, name, _ := strings.Cut(base, "_")
-		number, err := strconv.Atoi(digits)
-		if !up || err != nil {
-			continue
-		}
-		named[name] = number
-		numbers = append(numbers, number)
-	}
-	v := versions{commentsCopy: named["comments_copy"], windowsCopy: named["embeddings_park_and_twin"], attemptsCopy: named["comment_deliveries_copy"]}
-	if v.commentsCopy == 0 || v.windowsCopy == 0 || v.attemptsCopy == 0 {
-		t.Fatalf("the embedded migrations lack a copy the model steps through: %+v", v)
-	}
-	for _, number := range numbers {
-		if number < v.commentsCopy && number > v.beforeCopy {
-			v.beforeCopy = number
-		}
-	}
-	return v
-}
-
-// openBeforeTheCopy is a database as a deployment leaves it when its boot reaches the copy: the
-// base's rows written on the base's schema (the pause post; p1 on issue MOVED-1, owed by
-// refs_grammar_owed, with a pending window; p2 to session s1 with a pending attempt and an embedded
-// window), then every migration of this release before the copy, then release 1's direct post d
-// with its attempt. It holds the replay's two instruments: model_echo_probe, a row for each entry
-// to the mirror (mirror_enter, wrapped) made while the guard is already on, and model_copy_pause,
-// which holds the copy of messages at the pause post while the test holds pauseKey.
-func openBeforeTheCopy(t *testing.T, v versions) *store.Store {
-	t.Helper()
-	key := fmt.Sprintf("the post mirror model's database, through %d before the copy", v.beforeCopy)
-	return storetest.OpenFrom(t, key, func(databaseURL string) error {
+	return storetest.OpenFrom(t, "the post mirror model's database, before the copy", func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -190,8 +153,8 @@ func openBeforeTheCopy(t *testing.T, v versions) *store.Store {
 		if err := execAll(ctx, database.Pool, baseRows()); err != nil {
 			return fmt.Errorf("write the base's rows: %w", err)
 		}
-		if err := database.MigrateThrough(ctx, v.beforeCopy); err != nil {
-			return fmt.Errorf("migrate through the mirror: %w", err)
+		if err := database.Migrate(ctx); err != nil {
+			return fmt.Errorf("apply this release's migrations: %w", err)
 		}
 		if err := execAll(ctx, database.Pool, instruments()); err != nil {
 			return fmt.Errorf("install the replay's instruments: %w", err)
@@ -233,17 +196,20 @@ func instruments() []string {
 		  end if;
 		  return v_saved;
 		end $$`,
-		// The pause waits with no lock_timeout of its own: the copy's 500 ms would end it while the
-		// test writes; the function's setting ends with its call, so the copy's own bound stands.
-		`create function model_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
+		// The copy of messages names each message's thread head (mirror_thread_head) as it reads the
+		// message, before it locks it `for share`, so a batch that pauses in the pause post's call has
+		// its snapshot and holds no post of the model. The pause waits with no lock_timeout of its
+		// own: the batch's 500 ms would end it while the test writes, and the batch's next try would
+		// read the writes from a later snapshot; the function's setting ends with its call, so the
+		// batch's own bound stands.
+		`alter function mirror_thread_head(uuid) rename to model_mirror_thread_head`,
+		`create function mirror_thread_head(p_message uuid) returns uuid language plpgsql set lock_timeout = 0 as $$
 		begin
-		  if new.id = '` + pausePost + `' and current_setting('dispatch.mirroring', true) = 'on' then
+		  if p_message = '` + pausePost + `' and current_setting('dispatch.mirroring', true) = 'on' then
 		    perform pg_advisory_xact_lock(` + strconv.Itoa(pauseKey) + `);
 		  end if;
-		  return new;
+		  return public.model_mirror_thread_head(p_message);
 		end $$`,
-		`create trigger model_copy_pause before insert or update on comments
-			for each row execute function model_copy_pause()`,
 	}
 }
 
@@ -271,7 +237,6 @@ type world struct {
 	t                 *testing.T
 	ctx               context.Context
 	database          *store.Store
-	versions          versions
 	writers           map[string]*pgx.Conn
 	open              map[string]pgx.Tx
 	holder            *pgx.Conn
@@ -280,14 +245,14 @@ type world struct {
 	taken             map[string]int
 	writtenDuringCopy bool
 	// embeddedBeforePark is the model's embedBeforePark witness reached: p1's comment and its
-	// window's vector stand after the copy of messages and before the windows' migration.
+	// window's vector stand after the copy of messages and before the park-and-twin step.
 	embeddedBeforePark bool
 }
 
-func newWorld(t *testing.T, v versions) *world {
+func newWorld(t *testing.T) *world {
 	t.Helper()
 	ctx := context.Background()
-	w := &world{t: t, ctx: ctx, database: openBeforeTheCopy(t, v), versions: v,
+	w := &world{t: t, ctx: ctx, database: openBeforeTheCopy(t),
 		writers: map[string]*pgx.Conn{}, open: map[string]pgx.Tx{}, taken: map[string]int{}}
 	connect := func(what string) *pgx.Conn {
 		conn, err := pgx.ConnectConfig(ctx, w.database.Pool.Config().ConnConfig)
@@ -337,11 +302,11 @@ func (w *world) step(state modelreplay.State) error {
 	case "copyEnd":
 		err = w.copyEnd()
 	case "copyWindows":
-		err = w.migrate("the park and twins of the pending windows", w.versions.windowsCopy)
+		err = w.copyThrough("the park and twins of the pending windows", store.MovedPostsCopyWindows)
 	case "copyAttempts":
-		err = w.migrate("the copy of attempts", w.versions.attemptsCopy)
+		err = w.copyThrough("the copy of attempts", store.MovedPostsCopyAttempts)
 	case "copyOwed":
-		err = w.migrateAll()
+		err = w.copyThrough("the copy of the owed marks and the rest of the copy", "")
 	case "copyVectors":
 		err = w.copyVectors()
 	default:
@@ -548,14 +513,20 @@ func (w *world) inTransaction(what string, write func(pgx.Tx) error) error {
 	return nil
 }
 
-// copyStart starts the copy of messages and waits until it holds at the pause post: its statement
-// has its snapshot and has read no post of the model.
+// copyStart starts the copy of messages and waits until its batch, of the production size and so
+// over every post, holds at its pause: its statement has its snapshot and has read no post of the
+// model.
 func (w *world) copyStart() error {
 	if _, err := w.holder.Exec(w.ctx, `select pg_advisory_lock($1)`, pauseKey); err != nil {
 		return fmt.Errorf("hold the copy's pause: %w", err)
 	}
 	w.copying = make(chan error, 1)
-	go func(done chan<- error) { done <- w.database.MigrateThrough(w.ctx, w.versions.commentsCopy) }(w.copying)
+	go func(done chan<- error) {
+		_, err := store.CopyMovedPosts(w.ctx, w.database.Pool, store.MovedPostsCopy{
+			StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyMessages},
+		})
+		done <- err
+	}(w.copying)
 	paused := testwait.Until(w.t, "the copy of messages to hold at its pause", func() (string, bool) {
 		if len(w.copying) > 0 {
 			return "ended", true
@@ -572,7 +543,7 @@ func (w *world) copyStart() error {
 	return nil
 }
 
-// copyEnd lets the copy of messages go on from its pause and waits for its commit.
+// copyEnd lets the copy of messages go on from its pause and waits for its last batch's commit.
 func (w *world) copyEnd() error {
 	if w.copying == nil {
 		return errors.New("the model ends a copy of messages that is not running")
@@ -583,21 +554,21 @@ func (w *world) copyEnd() error {
 	err := testwait.Receive(w.t, "the copy of messages to commit", w.copying)
 	w.copying = nil
 	if err != nil {
-		return fmt.Errorf("apply the copy of messages: %w", err)
+		return fmt.Errorf("run the copy of messages: %w", err)
 	}
 	return nil
 }
 
-func (w *world) migrate(what string, version int) error {
-	if err := w.database.MigrateThrough(w.ctx, version); err != nil {
-		return fmt.Errorf("apply %s (through %d): %w", what, version, err)
+// copyThrough runs the copy's committed batches to the end of step, or where step is empty to the
+// copy's end, and marks the copy done there as its release pass does.
+func (w *world) copyThrough(what string, step store.MovedPostsCopyStep) error {
+	if _, err := store.CopyMovedPosts(w.ctx, w.database.Pool, store.MovedPostsCopy{StopAt: store.MovedPostsCopyStop{Step: step}}); err != nil {
+		return fmt.Errorf("run %s: %w", what, err)
 	}
-	return nil
-}
-
-func (w *world) migrateAll() error {
-	if err := w.database.Migrate(w.ctx); err != nil {
-		return fmt.Errorf("apply the copy of the owed marks and the rest of the release's migrations: %w", err)
+	if step == "" {
+		if err := store.MarkMovedPostsCopyDone(w.ctx, w.database.Pool); err != nil {
+			return fmt.Errorf("run %s: %w", what, err)
+		}
 	}
 	return nil
 }

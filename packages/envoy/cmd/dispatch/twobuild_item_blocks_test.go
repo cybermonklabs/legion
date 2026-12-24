@@ -17,11 +17,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -414,13 +416,16 @@ func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markIt
 // the previous build wrote of that body.
 func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *testing.T) {
 	t.Parallel()
+	resumed := time.Now()
 	builds := newTwoBuilds(t)
 	previousWritesComments := builds.previousWritesComments(t)
 	dispatchSlots.reserve(t, 2)
+	t.Logf("phase=slots reserved elapsed=%s", time.Since(resumed))
 	// One origin for both builds, so a reference each reads in a body and the excerpt each cuts
 	// around it are read against the same server.
 	previous := builds.startPrevious(t, referenceEnv())
 	current := builds.startCurrent(t, referenceEnv())
+	t.Logf("phase=both builds started elapsed=%s", time.Since(resumed))
 	project := uniqueProjectKey(t, "MARK")
 	current.createProject(t, project, "Byte order marks")
 	issue, _ := current.createIssueIn(t, project, "Comments and messages that start with a byte order mark", "A spec.")
@@ -443,13 +448,31 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 			}
 		}
 	}
+	t.Logf("phase=items written elapsed=%s", time.Since(resumed))
+	// Release 1's moved posts' tick records a carried twin's block texts under a lease only release
+	// 1 takes, so the twins written above drain within one of its intervals, whichever build's
+	// block-index pass serves each period.
+	writtenAt := time.Now()
+	drainBound := docs.BlockIndexReconcileInterval + 15*time.Second
 	for _, items := range written {
 		for _, item := range items {
 			waitForItemIndexed(t, builds, item)
+			t.Logf("phase=indexed item=%s elapsed=%s", item.label(builds), time.Since(resumed))
 			if item.twin {
 				waitForTwinTextsRecorded(t, builds, item)
+				drained := time.Since(writtenAt)
+				t.Logf("phase=twin texts drained item=%s elapsed=%s", item.label(builds), time.Since(resumed))
+				if drained > drainBound {
+					t.Errorf("%s: release 1 recorded its comment twin's block texts %s after the writes, past one moved posts' tick interval (%s) and %s of slack",
+						item.label(builds), drained, docs.BlockIndexReconcileInterval, drainBound-docs.BlockIndexReconcileInterval)
+				}
 			}
 		}
+	}
+	for _, build := range []*dispatchProcess{previous, current} {
+		t.Logf("diag %s lease lines:\n%s", builds.buildName(build), strings.Join(slices.Concat(
+			build.logLines("lease=block-index"), build.logLines(`msg="dispatch: block index"`),
+			build.logLines("lease=moved-posts"), build.logLines(`msg="dispatch: moved posts"`)), "\n"))
 	}
 
 	// written[0] and written[1] hold the same kinds and bodies in the same order, one through each
@@ -479,4 +502,5 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 		requireBothBuildsReadTheBlocks(t, builds, ofPrevious, previousRows)
 		requireBothBuildsReadTheBlocks(t, builds, ofCurrent, currentRows)
 	}
+	t.Logf("phase=both builds' reads compared elapsed=%s", time.Since(resumed))
 }

@@ -13,8 +13,8 @@ import (
 )
 
 // mirrorTriggersMigration is the arm of this release's mirror (mirror_carry_arm): a database
-// migrated through it holds every mirror trigger, armed, and no copy, as a deployment does while its
-// boot runs the copy migrations after it. A restamp moves it with the migration.
+// migrated through it holds every mirror trigger, armed, and no copy, as a deployment does until
+// its release pass runs the copy (store.CopyMovedPosts). A restamp moves it with the migration.
 const mirrorTriggersMigration = 20261223091136
 
 // mirrorPairsOfTheWindows are the windows pairs, embeddings and its window states, which the window

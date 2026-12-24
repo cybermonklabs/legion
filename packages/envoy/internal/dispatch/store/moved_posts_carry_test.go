@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// movedPairsCopiedLater are the pairs the migrations do not carry: the moved posts' windows are
-// carried by the background vector copy (docs.CopyMovedEmbeddings), so their pair is compared once
-// that copy has run here to its end.
+// movedPairsCopiedLater are the pairs the copy (store.CopyMovedPosts) does not carry: the moved
+// posts' windows are carried by the background vector copy (docs.CopyMovedEmbeddings), so their
+// pair is compared once that copy has run here to its end.
 var movedPairsCopiedLater = []string{"embeddings"}
 
 // movedCopyRuns bounds the runs of the vector copy the carry test makes before it gives up: each
@@ -26,13 +26,18 @@ const movedCopyRuns = 100
 
 // TestEachMessageShapeIsCarriedIntoItsComment writes one post of each shape a base build stores as
 // a message (storetest.SeedMessageShapes) into a database migrated through the base's newest
-// migration, applies this release's migrations as the next boot does, and compares each pair of
-// storetest.MovedPairs row by row and column by column by its rule, naming the shape, the table
-// and the column of each difference, and each comment-side table or column the catalog lacks; the
-// moved posts' windows it compares once the vector copy has run until embeddings_copy.done.
-// Production change that fails it: a migration of this release, or the vector copy, that leaves a
-// moved post, or a row that names one, without its comment-side twin, or writes a twin whose
-// column breaks its rule.
+// migration, applies this release's migrations and runs the copy (store.CopyMovedPosts) as the
+// next release does, and compares each pair of storetest.MovedPairs row by row and column by
+// column by its rule, naming the shape, the table and the column of each difference, and each
+// comment-side table or column the catalog lacks; the moved posts' windows it compares once the
+// vector copy has run until embeddings_copy.done. Each direct post (no issue) then holds its
+// reference queue rows on the comment side alone (refs_grammar_owed, refs_forms_owed, and
+// block_grammar_owed where its body holds a block ref), since main queues a message's references
+// only on an issue; so does a direct post the base writes after the copy, which the mirror carries.
+// Production changes that fail it: a migration of this release, the copy, or the vector copy, that
+// leaves a moved post, or a row that names one, without its comment-side twin, or writes a twin
+// whose column breaks its rule; and queue owes that return under the guard for every comment, so a
+// direct post's comment owes no reference queue.
 func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -55,6 +60,7 @@ func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations over the seeded shapes: %v", err)
 	}
+	storetest.CopyMovedPosts(t, database)
 
 	catalog := readMovedCatalog(t, database)
 	var later []storetest.MovedPair
@@ -65,6 +71,28 @@ func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 		}
 		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
+
+	directQueues := func(what string, ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			blockRef := queryOne[bool](t, ctx, database, "whether "+what+" cites a block", `select body like '%#b-%' from messages where id = $1`, id)
+			for _, queue := range []string{"refs_grammar_owed", "refs_forms_owed", "block_grammar_owed"} {
+				comment := queryOne[bool](t, ctx, database, "the comment-side row of "+queue,
+					`select exists (select from `+queue+` where kind = 'comment' and id = $1)`, id)
+				message := queryOne[bool](t, ctx, database, "the message-side row of "+queue,
+					`select exists (select from `+queue+` where kind = 'message' and id = $1)`, id)
+				if want := queue != "block_grammar_owed" || blockRef; comment != want || message {
+					t.Errorf("%s %s: %s holds a comment-side row %t and a message-side row %t, want %t and false", what, id, queue, comment, message, want)
+				}
+			}
+		}
+	}
+	direct := queryOne[[]string](t, ctx, database, "the direct posts",
+		`select coalesce(array_agg(id::text order by id), '{}') from messages where issue_key is null`)
+	if len(direct) == 0 {
+		t.Fatal("the shapes hold no direct post, so nothing shows where its reference queues are owed")
+	}
+	directQueues("the copied direct post", direct...)
 
 	for runs := 1; ; runs++ {
 		done, err := docs.CopyMovedEmbeddings(ctx, database.Pool)
@@ -81,6 +109,11 @@ func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	for _, pair := range later {
 		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
+	written := queryOne[string](t, ctx, database, "the direct post the base writes after the copy", `
+		insert into messages (author, body, target)
+		values ('{"kind":"user","id":"alice"}', 'After the copy, see dispatch://MOVED-1/message/'||$1||'#b-1.', 'session:s-moved-one')
+		returning id::text`, direct[0])
+	directQueues("the direct post written after the copy", written)
 }
 
 // movedCheck is one compared column of a pair: the condition that holds where its two sides are

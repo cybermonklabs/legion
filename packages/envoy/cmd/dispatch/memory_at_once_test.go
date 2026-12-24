@@ -32,8 +32,9 @@ type memoryWindow struct {
 	err    error
 }
 
-// measureWindow holds the lease until the closing reading and the log check have both run. A
-// failure in a test-goroutine operation also releases the lease before the test's cleanup runs.
+// measureWindow holds the block-index loop's leases until the closing reading and the log check
+// have both run. A failure in a test-goroutine operation also releases them before the test's
+// cleanup runs.
 func (p *memoryServer) measureWindow(kind memoryWindowKind, during func() error) (peak int64, err error) {
 	release, err := p.holdBlockIndexLease()
 	if err != nil {

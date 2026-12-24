@@ -129,9 +129,9 @@ func requireTopStatements(t *testing.T, rig *releaseOneRig) {
 }
 
 // passEachJob runs one pass of each background job a server runs beside the outbox the rig runs:
-// the delivery sweep, the graph census's owed object nodes, the block-index tick, the decisions
-// step's boot phase, the reviewer's record of an ask, the keyword fill and the search items
-// worker.
+// the delivery sweep, the graph census's owed object nodes, the block-index tick, the moved posts'
+// tick, the decisions step's boot phase, the reviewer's record of an ask, the keyword fill and the
+// search items worker.
 func (rig *releaseOneRig) passEachJob(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -147,6 +147,9 @@ func (rig *releaseOneRig) passEachJob(t *testing.T) {
 	}
 	if _, err := documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 		t.Errorf("the block-index tick: %v", err)
+	}
+	if _, err := documents.ReconcileMovedPosts(ctx); err != nil {
+		t.Errorf("the moved posts' tick: %v", err)
 	}
 	if err := docs.NewDecisionStep(rig.database, "", nil).Boot(ctx); err != nil {
 		t.Errorf("the decisions step's boot phase: %v", err)

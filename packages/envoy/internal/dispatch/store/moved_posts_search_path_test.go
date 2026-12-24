@@ -91,6 +91,7 @@ func noPathWorld(t *testing.T, edit func(name string, text []byte) []byte) (*sto
 	if err := database.MigrateSet(ctx, noPathMigrations(t, math.MaxInt, edit)); err != nil {
 		t.Fatalf("apply the rest of the migrations: %v", err)
 	}
+	storetest.CopyMovedPosts(t, database)
 	noPathPin(t, ctx, database, base)
 	return database, strings.NewReplacer(
 		"{post}", shapes[storetest.ShapeIssueMessage][0],

@@ -1,5 +1,3 @@
-//go:build twobuild_release_one
-
 package main
 
 import (

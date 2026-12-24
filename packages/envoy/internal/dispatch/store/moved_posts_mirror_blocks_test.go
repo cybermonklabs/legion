@@ -338,6 +338,7 @@ func TestADeleteOnEitherSideLeavesNoCopyOfTheDeletedText(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
+	storetest.CopyMovedPosts(t, database)
 
 	body := func(id string) string {
 		return "A post about " + mirrorDeletedWord + " " + id + ".\n\nIts second paragraph."

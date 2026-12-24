@@ -201,13 +201,15 @@ func (startup *startupState) openDatabase() {
 		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
 	}
 	if !boot.MigrateStep {
-		// Fill the four reader tables and finish decisions phase 1 before serving. Each pass
-		// commits its batches separately, so a process killed here leaves progress for the next.
+		// Copy the moved posts, fill the four reader tables and finish decisions phase 1 before
+		// serving. Each pass commits its batches separately, so a process killed here leaves progress
+		// for the next.
 		// Boot fill.
 		for _, pass := range [...]struct {
 			index   int
 			failure string
 		}{
+			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
 			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},

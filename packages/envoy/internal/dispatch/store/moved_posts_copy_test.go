@@ -4,31 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The copy's migrations, each of one pair, in the order they apply: the messages copy first, the
-// embeddings mirror right after it, and the copy of message_block_state after both.
-const (
-	movedCommentsCopyMigration   = 20261223091200
-	movedBlockStateCopyMigration = 20261223091206
-	movedCopyLastMigration       = 20261223091227
-)
-
 // movedPostsBeforeTheCopy answers a database migrated through the base, holding one post of each
-// shape storetest.SeedMessageShapes writes, then through every mirror migration of this release
-// that comes before the copy, and the shapes' ids.
+// shape storetest.SeedMessageShapes writes, then through every migration of this release, with no
+// batch of the copy (store.CopyMovedPosts) run, and the shapes' ids.
 func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShapes) {
 	t.Helper()
 	ctx := context.Background()
@@ -48,34 +38,38 @@ func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShape
 		Sessions: [3]string{"s-moved-one", "s-moved-two", "s-moved-gone"},
 		Role:     "moved-role",
 	})
-	if err := database.MigrateThrough(ctx, migrationBelow(t, movedCommentsCopyMigration)); err != nil {
-		t.Fatalf("apply this release's migrations before the copy: %v", err)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply this release's migrations: %v", err)
 	}
 	return database, shapes
 }
 
-// migrationBelow is the newest embedded migration whose version is below version.
-func migrationBelow(t *testing.T, version int) int {
+// movedOldestRoot writes, as the base writes a post on MOVED-1, a root older than every post of
+// the shapes, so the copy of the messages' comments reads it first. Under the guard no mirror
+// carries it, as a base write before the arm leaves it; otherwise the mirror carries it whole.
+func movedOldestRoot(t *testing.T, ctx context.Context, database *store.Store, guarded bool) string {
 	t.Helper()
-	entries, err := fs.ReadDir(store.Migrations(), "migrations")
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+		t.Fatalf("begin the base's oldest root: %v", err)
 	}
-	below := 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil || !strings.HasSuffix(entry.Name(), ".up.sql") {
-			continue
-		}
-		if number < version && number > below {
-			below = number
+	defer func() { _ = tx.Rollback(ctx) }()
+	if guarded {
+		if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
+			t.Fatalf("set the mirroring guard: %v", err)
 		}
 	}
-	if below == 0 {
-		t.Fatalf("no embedded migration is below %d", version)
+	var id string
+	if err := tx.QueryRow(ctx, `
+		insert into messages (issue_key, author, body, created_at)
+		values ('MOVED-1', '{"kind":"user","id":"alice"}', 'The oldest root.', '2000-01-01T00:00:00Z')
+		returning id::text`).Scan(&id); err != nil {
+		t.Fatalf("write the base's oldest root: %v", err)
 	}
-	return below
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the base's oldest root: %v", err)
+	}
+	return id
 }
 
 // execUnderTheGuard runs statements in one transaction with the mirroring guard on, as a trigger
@@ -178,9 +172,7 @@ func TestTheCopyMakesARowAnEarlierTriggerCarriedEqual(t *testing.T) {
 			delete from refs_grammar_owed where kind = 'message' and id = $1`, []any{owed}},
 	)
 
-	if err := database.MigrateThrough(ctx, movedCopyLastMigration); err != nil {
-		t.Fatalf("apply the copy: %v", err)
-	}
+	storetest.CopyMovedPosts(t, database)
 
 	if body, moved := queryOne[string](t, ctx, database, "the edited comment's body",
 		`select c.body from comments c where c.id = $1`, issueMessage),
@@ -309,18 +301,18 @@ var movedMessageSideAudits = []struct{ table, events, when string }{
 }
 
 // movedKeyRecorders are the tables TestTheCopyWritesNoMessageSideRow reads pg_locks from at the
-// commit of each copy migration that writes them: the comments copy, the park-and-twin statement
-// and the copy of the window states.
+// commit of each batch of the copy that writes them: the comments copy, the park-and-twin step and
+// the copy of the window states.
 var movedKeyRecorders = []string{"comments", "embeddings", "embedding_window_states"}
 
 // TestTheCopyWritesNoMessageSideRow counts, with an audit trigger on each message-side table of
-// storetest.MovedPairs, every write of a message-side row the copy migrations make, and finds
-// none: each copy runs under the mirroring guard, so no pair function carries its comment-side
-// writes back, and the park-and-twin statement changes only the claim of a parked row, which no
-// pair maps. At the commit of each copy migration that writes comments, embeddings or window
-// states, it reads from pg_locks the message-side meaning_vectors keys the migration's backend
-// holds, and finds none: the key triggers return under the guard, so the copy takes no key per
-// moved owner. Production change that fails it: a copy that runs with the guard off, or a key
+// storetest.MovedPairs, every write of a message-side row the copy (store.CopyMovedPosts) makes,
+// and finds none: each batch runs under the mirroring guard, so no pair function carries its
+// comment-side writes back, and the park-and-twin step changes only the claim of a parked row,
+// which no pair maps. At the commit of each batch that writes comments, embeddings or window
+// states, it reads from pg_locks the message-side meaning_vectors keys the batch's backend holds,
+// and finds none: the key triggers return under the guard, so the copy takes no key per moved
+// owner. Production change that fails it: a copy that runs with the guard off, or a key
 // trigger that takes its key under the guard.
 func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 	t.Parallel()
@@ -380,9 +372,7 @@ func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 		}
 	}
 
-	if err := database.MigrateThrough(ctx, movedCopyLastMigration); err != nil {
-		t.Fatalf("apply the copy: %v", err)
-	}
+	storetest.CopyMovedPosts(t, database)
 
 	rows, err := database.Pool.Query(ctx, `select tbl, op, row_text from moved_copy_audit order by tbl, op`)
 	if err != nil {
@@ -406,28 +396,29 @@ func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 			t.Fatalf("read the keys held at the commit of the copy of %s: %v", table, err)
 		}
 		if recorded == 0 {
-			t.Errorf("no copy migration wrote %s, so pg_locks was never read at its commit", table)
+			t.Errorf("no batch of the copy wrote %s, so pg_locks was never read at its commit", table)
 		}
 		if held != 0 {
-			t.Errorf("at the commit of a copy migration that wrote %s, its backend held %d message-side meaning_vectors keys, want none: a key trigger took its key under the guard", table, held)
+			t.Errorf("at the commit of a batch of the copy that wrote %s, its backend held %d message-side meaning_vectors keys, want none: a key trigger took its key under the guard", table, held)
 		}
 	}
 }
 
-// movedCopyPauses are the copy migrations TestAWriteThatCommitsDuringTheCopyIsKept holds inside
-// their copy statement, each by its target table and the advisory key the held statement waits on.
+// movedCopyPauses are the steps of the copy TestAWriteThatCommitsDuringTheCopyIsKept holds inside
+// a batch's statement, each by its target table and the advisory key the held statement waits on.
 var movedCopyPauses = []struct {
 	table string
 	key   int64
 }{{"comments", 7071}, {"comment_block_state", 7072}}
 
-// TestAWriteThatCommitsDuringTheCopyIsKept holds the messages copy, and then the block-state copy,
-// inside its copy statement, at its first written row: a trigger only the test installs waits
-// there for an advisory key the test holds. While the messages copy waits, a base edit and a base
-// delete of two other messages commit; while the block-state copy waits, a base settle of a
-// message's block index commits. After the copy each comment stands as the base write left its
-// message. Production change that fails it: a copy that reads its source rows without `for
-// share`, so it writes the older value its statement's snapshot holds over the mirror's newer one.
+// TestAWriteThatCommitsDuringTheCopyIsKept holds a batch of the copy of messages, and then one of
+// the copy of block states, each of the production size and so over every shape, inside its
+// statement, at its first written row: a trigger only the test installs waits there for an
+// advisory key the test holds. While the messages' batch waits, a base edit and a base delete of
+// two other messages commit; while the block states' batch waits, a base settle of a message's
+// block index commits. After the copy each comment stands as the base write left its message.
+// Production change that fails it: a copy that reads its source rows without `for share`, so it
+// writes the older value its statement's snapshot holds over the mirror's newer one.
 func TestAWriteThatCommitsDuringTheCopyIsKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -442,7 +433,10 @@ func TestAWriteThatCommitsDuringTheCopyIsKept(t *testing.T) {
 
 	setup := []string{
 		`create table moved_copy_pause (tbl text primary key, armed boolean not null)`,
-		`create function moved_copy_pause() returns trigger language plpgsql as $$
+		// The pause waits with no lock_timeout of its own: the batch's 500 ms would end it while the
+		// test writes, and the batch's next try would read the writes from a later snapshot. The
+		// function's setting ends with its call, so the batch's own bound stands.
+		`create function moved_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
 		declare
 			v_key bigint;
 		begin
@@ -480,7 +474,10 @@ func TestAWriteThatCommitsDuringTheCopyIsKept(t *testing.T) {
 	}
 
 	migrated := make(chan error, 1)
-	go func() { migrated <- database.MigrateThrough(ctx, movedCopyLastMigration) }()
+	go func() {
+		_, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+		migrated <- err
+	}()
 
 	// baseWrite sends a base write on a connection of its own while the copy statement waits at
 	// its pause, and answers once the write has committed or waits on a lock the copy holds, which
@@ -564,7 +561,7 @@ func TestAWriteThatCommitsDuringTheCopyIsKept(t *testing.T) {
 // other. After the copy each has its comment: the first with no owner and its raw target as
 // carried_role, the others with their answers and no reply_to, since no head starts their thread.
 // Production change that fails it: a copy that skips a message the owner rule gives no session or
-// role, or one no root reaches, or a copy that fails the boot on either.
+// role, or one no root reaches, or a copy that fails on either.
 func TestTheCopyCarriesEveryMessage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -609,9 +606,7 @@ func TestTheCopyCarriesEveryMessage(t *testing.T) {
 		returning id::text`, first)
 	write("the cycle's close", `update messages set in_reply_to = $2 where id = $1 returning id::text`, first, second)
 
-	if err := database.MigrateThrough(ctx, movedCopyLastMigration); err != nil {
-		t.Fatalf("apply the copy over messages no writer of the base makes: %v", err)
-	}
+	storetest.CopyMovedPosts(t, database)
 	if missing := queryOne[int](t, ctx, database, "the messages with no comment",
 		`select count(*) from messages m where not exists (select from comments c where c.id = m.id)`); missing != 0 {
 		t.Errorf("after the copy %d messages have no comment of the same id, want none", missing)
@@ -641,41 +636,466 @@ func TestTheCopyCarriesEveryMessage(t *testing.T) {
 	}
 }
 
-// TestTheCopyOwesNoBlockOfAMovedPost applies the copy of messages, and then every migration
-// before the copy of message_block_state, over the shapes, and lists after each the comments
-// owed a block index (refs.OwedItemBlocks) and those owed windows (refs.ItemsOwedWindows): none is
-// a moved post, so a base tick between the two copies indexes and re-windows no moved owner.
-// Production change that fails it: a messages copy that runs with the mirroring guard off, so the
-// comments' owed-record triggers owe each inserted comment a block index.
+// TestTheCopyOwesNoBlockOfAMovedPost runs the copy over the shapes one source row to a batch,
+// through the copy of the attempts, the last step before the copy of the block states, and lists
+// after each committed batch the comments owed a block index (refs.OwedItemBlocks) and those owed
+// windows (refs.ItemsOwedWindows): none is a moved post, so a base tick between two batches
+// indexes and re-windows no moved owner. Production change that fails it: a copy of messages that
+// runs with the mirroring guard off, so the comments' owed-record triggers owe each inserted
+// comment a block index.
 func TestTheCopyOwesNoBlockOfAMovedPost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, shapes := movedPostsBeforeTheCopy(t)
-	for _, through := range []int{movedCommentsCopyMigration, migrationBelow(t, movedBlockStateCopyMigration)} {
-		if err := database.MigrateThrough(ctx, through); err != nil {
-			t.Fatalf("apply the migrations through %d: %v", through, err)
-		}
-		owedBlocks, err := refs.OwedItemBlocks(ctx, database.Pool, 1000)
-		if err != nil {
-			t.Fatalf("list the items owed a block index: %v", err)
-		}
-		for _, item := range owedBlocks {
-			if shape, moved := shapes.ShapeOf(item.ID); moved && item.Kind == refs.ItemKind("comment") {
-				t.Errorf("through %d: comment %s (%s) is owed a block index, which the copy of messages must not owe", through, item.ID, shape)
+	listed := 0
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+		BatchRows: 1,
+		StopAt:    store.MovedPostsCopyStop{Step: store.MovedPostsCopyAttempts},
+		AfterBatch: func(ctx context.Context, step store.MovedPostsCopyStep, batches, _ int) error {
+			at := fmt.Sprintf("after batch %d of step %s", batches, step)
+			owedBlocks, err := refs.OwedItemBlocks(ctx, database.Pool, 1000)
+			if err != nil {
+				return fmt.Errorf("%s: list the items owed a block index: %w", at, err)
 			}
-		}
-		owedWindows, err := refs.ItemsOwedWindows(ctx, database.Pool, refs.ItemKind("comment"), "", 1000)
-		if err != nil {
-			t.Fatalf("list the comments owed windows: %v", err)
-		}
-		for _, id := range owedWindows {
-			if shape, moved := shapes.ShapeOf(id); moved {
-				t.Errorf("through %d: comment %s (%s) is owed windows, which the copy of messages must not owe", through, id, shape)
+			for _, item := range owedBlocks {
+				if shape, moved := shapes.ShapeOf(item.ID); moved && item.Kind == refs.ItemKind("comment") {
+					t.Errorf("%s: comment %s (%s) is owed a block index, which the copy of messages must not owe", at, item.ID, shape)
+				}
 			}
+			owedWindows, err := refs.ItemsOwedWindows(ctx, database.Pool, refs.ItemKind("comment"), "", 1000)
+			if err != nil {
+				return fmt.Errorf("%s: list the comments owed windows: %w", at, err)
+			}
+			for _, id := range owedWindows {
+				if shape, moved := shapes.ShapeOf(id); moved {
+					t.Errorf("%s: comment %s (%s) is owed windows, which the copy of messages must not owe", at, id, shape)
+				}
+			}
+			listed++
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("run the copy through the copy of the attempts: %v", err)
+	}
+	if carried := queryOne[int](t, ctx, database, "the carried comments",
+		`select count(*) from comments where id in (select id from messages)`); carried == 0 || listed <= carried {
+		t.Fatalf("the copy carried %d messages to comments in %d batches, want some, each in a batch of its own", carried, listed)
+	}
+}
+
+// movedProbe runs statement in a transaction of its own on database under a lock_timeout of
+// bound, as a base write that waits no longer than that for a row the copy holds.
+func movedProbe(ctx context.Context, database *store.Store, bound, statement string, args ...any) error {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, bound); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// TestACopyBatchHoldsNoBaseRowPastItsCommit runs the copy of the messages' comments over the
+// shapes one message to a batch, and once the first batch has committed (AfterBatch) a probe, a
+// base edit under a lock_timeout of 1 s, updates the message that batch copied, the oldest root
+// (movedOldestRoot): the edit commits, since the batch's `for share` ended with its commit. After
+// the copy the message's comment holds the edit. Production change that fails it: the step run as
+// one transaction that holds every message it read `for share` until its end, so the probe's
+// edit times out.
+func TestACopyBatchHoldsNoBaseRowPastItsCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _ := movedPostsBeforeTheCopy(t)
+	oldest := movedOldestRoot(t, ctx, database, true)
+	const edit = "The oldest root, edited between two batches."
+	probed := false
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+		BatchRows: 1,
+		StopAt:    store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments},
+		AfterBatch: func(ctx context.Context, step store.MovedPostsCopyStep, batches, _ int) error {
+			if step != store.MovedPostsCopyComments || batches != 1 {
+				return nil
+			}
+			probed = true
+			if err := movedProbe(ctx, database, "1s", `update messages set body = $2, edited_at = now() where id = $1`, oldest, edit); err != nil {
+				return fmt.Errorf("the probe's edit of the message the first batch copied: %w", err)
+			}
+			var copied string
+			if err := database.Pool.QueryRow(ctx, `select cursor[3] from moved_posts_copy`).Scan(&copied); err != nil {
+				return fmt.Errorf("read the last key the first batch recorded: %w", err)
+			}
+			if copied != oldest {
+				return fmt.Errorf("the first batch copied %s, not the oldest root %s", copied, oldest)
+			}
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("run the copy of the messages' comments one message to a batch: %v", err)
+	}
+	if !probed {
+		t.Fatal("no batch of the copy of the messages' comments committed, so no probe ran")
+	}
+	storetest.CopyMovedPosts(t, database)
+	if body := queryOne[string](t, ctx, database, "the oldest root's comment", `select body from comments where id = $1`, oldest); body != edit {
+		t.Errorf("after the copy the oldest root's comment reads %q, want the probe's edit %q", body, edit)
+	}
+}
+
+// movedBatch is what AfterBatch received for one committed batch of the copy.
+type movedBatch struct {
+	step              store.MovedPostsCopyStep
+	batches, attempts int
+}
+
+// TestACopyBatchRetriesALockCycle has a probe, release 1's edit of the comment of the oldest root
+// (movedOldestRoot, which the mirror carried), hold that comment and, through the mirror in the
+// same statement, its message; the copy, one source row to a batch, then waits in the first batch
+// of the messages' comments for that message `for share`, and the probe waits for the copy's record,
+// which that batch holds `for update`: a lock cycle, which the batch's lock_timeout ends as a lock
+// timeout (55P03) before either deadlock_timeout runs out. The probe then commits, and the batch
+// runs again from the copy's last commit and commits: AfterBatch receives 2 attempts for that
+// batch and 1 for every other, and each pair of storetest.MovedPairs but the windows compares
+// equal, the oldest root's two sides holding the probe's body. Production change that fails it: a
+// batch whose lock timeout or deadlock fails the copy instead of running the batch again.
+func TestACopyBatchRetriesALockCycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	oldest := movedOldestRoot(t, ctx, database, false)
+	const edit = "The oldest root, edited by release 1 in a lock cycle with the copy."
+	probe, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the probe: %v", err)
+	}
+	defer func() { _ = probe.Rollback(ctx) }()
+	var probePID int
+	if err := probe.QueryRow(ctx, `select pg_backend_pid() from set_config('lock_timeout', '10s', true)`).Scan(&probePID); err != nil {
+		t.Fatalf("read the probe's backend: %v", err)
+	}
+	if _, err := probe.Exec(ctx, `update comments set body = $2, edited_at = now() where id = $1`, oldest, edit); err != nil {
+		t.Fatalf("release 1's edit of the oldest root's comment: %v", err)
+	}
+
+	var committed []movedBatch
+	copied := make(chan error, 1)
+	go func() {
+		_, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+			BatchRows: 1,
+			AfterBatch: func(_ context.Context, step store.MovedPostsCopyStep, batches, attempts int) error {
+				committed = append(committed, movedBatch{step, batches, attempts})
+				return nil
+			},
+		})
+		copied <- err
+	}()
+	testwait.Until(t, "the copy's first batch of comments to wait for the probe", func() (bool, bool) {
+		if len(copied) > 0 {
+			return false, true
 		}
-		if carried := queryOne[int](t, ctx, database, "the carried comments",
-			`select count(*) from comments where id in (select id from messages)`); carried == 0 {
-			t.Fatalf("through %d no message is carried to a comment, so nothing shows what the copy owes", through)
+		blocked := queryOne[bool](t, ctx, database, "the probe's waiters",
+			`select exists (select from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`, probePID)
+		return blocked, blocked
+	})
+	if _, err := probe.Exec(ctx, `select from moved_posts_copy for update`); err != nil {
+		t.Fatalf("the probe's wait for the copy's record: %v", err)
+	}
+	if err := probe.Commit(ctx); err != nil {
+		t.Fatalf("commit the probe: %v", err)
+	}
+	if err := testwait.Receive(t, "the copy to end", copied); err != nil {
+		t.Fatalf("run the copy over the lock cycle: %v", err)
+	}
+
+	var retried []movedBatch
+	for _, batch := range committed {
+		if batch.attempts != 1 {
+			retried = append(retried, batch)
 		}
+	}
+	if want := []movedBatch{{store.MovedPostsCopyComments, 1, 2}}; !slices.Equal(retried, want) {
+		t.Errorf("the batches that took more than one attempt are %+v, want the first batch of %s alone, in 2 attempts", retried, store.MovedPostsCopyComments)
+	}
+	for _, side := range []string{"comments", "messages"} {
+		if body := queryOne[string](t, ctx, database, "the oldest root's "+side+" row", `select body from `+side+` where id = $1`, oldest); body != edit {
+			t.Errorf("after the copy the oldest root's %s row reads %q, want release 1's edit %q", side, body, edit)
+		}
+	}
+	catalog := readMovedCatalog(t, database)
+	for _, pair := range storetest.MovedPairs {
+		if !slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
+			compareMovedPair(t, ctx, database, catalog, pair, shapes)
+		}
+	}
+}
+
+// movedTwoRunnersKey is the advisory key the first runner of TestTwoCopyRunnersTakeDifferentBatches
+// waits on inside its first batch of the messages' comments while the test holds it.
+const movedTwoRunnersKey = 7073
+
+// TestTwoCopyRunnersTakeDifferentBatches runs two copies at once over the shapes, one source row to
+// a batch. The first runner's first batch of the messages' comments holds at its first written row
+// (a trigger only the test installs waits there for an advisory key the test holds, with no
+// lock_timeout of its own) while the second runner waits for the copy's record, which that batch
+// holds; the test lets the first go once the second has waited for it longer than the span of a
+// batch's tries (copyBatchRetries tries of a 500 ms lock_timeout and the pauses between them,
+// about 9.3 s). Neither runner fails, every batch of either commits in its first attempt, the two
+// take different batches (the same trigger records each comment a committed batch offered to
+// insert, and none is offered twice; no comment-side row of post_body_history or
+// going_request_posts, whose steps insert where none stands, is written twice), and each pair but
+// the windows compares equal. Production changes that fail it: a batch that sets its lock_timeout
+// before it takes the record, so the second runner's wait for it times out at each attempt and
+// fails past copyBatchRetries; and a batch that reads the record without its lock, so both runners
+// take the batch past one cursor and offer its comment twice.
+func TestTwoCopyRunnersTakeDifferentBatches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	for _, statement := range []string{
+		`create sequence moved_copy_pause_once`,
+		`create table moved_copy_offers (id uuid not null)`,
+		// The pause waits with no lock_timeout of its own, so only the second runner's wait for the
+		// record meets one; the function's setting ends with its call. A batch that rolls back takes
+		// its offers with it.
+		fmt.Sprintf(`create function moved_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
+		begin
+			insert into public.moved_copy_offers (id) values (new.id);
+			if current_setting('dispatch.mirroring', true) = 'on' and nextval('moved_copy_pause_once') = 1 then
+				perform pg_advisory_xact_lock(%d);
+			end if;
+			return new;
+		end $$`, movedTwoRunnersKey),
+		`create trigger moved_copy_pause before insert on comments for each row execute function moved_copy_pause()`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("install the first runner's pause: %v\n%s", err, statement)
+		}
+	}
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the holder of the pause's key: %v", err)
+	}
+	defer func() { _ = holder.Close(ctx) }()
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, movedTwoRunnersKey); err != nil {
+		t.Fatalf("hold the pause's key: %v", err)
+	}
+
+	run := func(committed *[]movedBatch) <-chan error {
+		ended := make(chan error, 1)
+		go func() {
+			_, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+				BatchRows: 1,
+				AfterBatch: func(_ context.Context, step store.MovedPostsCopyStep, batches, attempts int) error {
+					*committed = append(*committed, movedBatch{step, batches, attempts})
+					return nil
+				},
+			})
+			ended <- err
+		}()
+		return ended
+	}
+	var firstBatches, secondBatches []movedBatch
+	first := run(&firstBatches)
+	testwait.Until(t, "the first runner to hold at its pause", func() (bool, bool) {
+		if len(first) > 0 {
+			t.Fatalf("the first runner ended before its pause: %v", <-first)
+		}
+		waiting := queryOne[bool](t, ctx, database, "the pause's waiter", `
+			select exists (select from pg_locks where locktype = 'advisory' and not granted and classid = 0 and objid = $1 and objsubid = 1)`,
+			movedTwoRunnersKey)
+		return waiting, waiting
+	})
+	second := run(&secondBatches)
+	testwait.Until(t, "the second runner to wait for the copy's record past a batch's tries, or to end", func() (string, bool) {
+		if len(second) > 0 {
+			return "ended", true
+		}
+		waited := queryOne[bool](t, ctx, database, "the second runner's wait", `
+			select exists (select from pg_stat_activity
+			               where wait_event_type = 'Lock' and query like '%from moved_posts_copy for update%'
+			                 and now() - query_start > interval '10 seconds')`)
+		return "waited", waited
+	})
+	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, movedTwoRunnersKey); err != nil {
+		t.Fatalf("let the first runner go: %v", err)
+	}
+	for name, ended := range map[string]<-chan error{"the first runner": first, "the second runner": second} {
+		if err := testwait.Receive(t, name+" to end", ended); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+
+	if len(firstBatches) == 0 || len(secondBatches) == 0 {
+		t.Errorf("the first runner committed %d batches and the second %d, want each some", len(firstBatches), len(secondBatches))
+	}
+	for _, batch := range append(firstBatches, secondBatches...) {
+		if batch.attempts != 1 {
+			t.Errorf("batch %d of step %s took %d attempts, want 1: the second runner's wait for the record met a lock_timeout", batch.batches, batch.step, batch.attempts)
+		}
+	}
+	if offered := queryOne[int](t, ctx, database, "the comments the batches offered", `select count(*) from moved_copy_offers`); offered == 0 {
+		t.Error("no batch offered a comment, so nothing shows a batch taken twice")
+	}
+	if twice := queryOne[[]string](t, ctx, database, "the comments offered twice",
+		`select coalesce(array_agg(id::text order by id), '{}') from (select id from moved_copy_offers group by id having count(*) > 1) d`); len(twice) != 0 {
+		t.Errorf("committed batches offered the comments %q twice: two runners took one batch", twice)
+	}
+	for _, twice := range []struct{ what, rows, repeated string }{
+		{"post_body_history", `select count(*) from post_body_history where comment_id is not null`,
+			`select count(*) from (select from post_body_history where comment_id is not null
+			                       group by comment_id, edited_at, edited_by having count(*) > 1) d`},
+		{"going_request_posts", `select count(*) from going_request_posts where comment_id is not null`,
+			`select count(*) from (select from going_request_posts where comment_id is not null
+			                       group by request_id, comment_id having count(*) > 1) d`},
+	} {
+		if rows := queryOne[int](t, ctx, database, "the comment-side rows of "+twice.what, twice.rows); rows == 0 {
+			t.Errorf("the copy wrote no comment-side row of %s, so nothing shows a row written twice", twice.what)
+		}
+		if repeated := queryOne[int](t, ctx, database, "the repeated comment-side rows of "+twice.what, twice.repeated); repeated != 0 {
+			t.Errorf("%d comment-side rows of %s are written twice: two runners took one batch", repeated, twice.what)
+		}
+	}
+	catalog := readMovedCatalog(t, database)
+	for _, pair := range storetest.MovedPairs {
+		if !slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
+			compareMovedPair(t, ctx, database, catalog, pair, shapes)
+		}
+	}
+}
+
+// TestACopyRunResumesWhereItStopped stops a run of the copy over the shapes, one source row to a
+// batch, once the first batch of the messages' comments has committed (StopAt), and runs the copy
+// again: the record names that step and the first post of its order, and the second run starts at
+// the step's second batch, the first batch it commits recording the second post, then each later
+// post in order. The second run inserts the comment of each post the first batch did not reach
+// once and none of that post, and once the copy has ended each pair but the windows compares
+// equal. Production change that fails it: a run that starts its step again from the first batch,
+// so the second run's first batch copies the first post again.
+func TestACopyRunResumesWhereItStopped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	carried := func(into *[]string) func(context.Context, store.MovedPostsCopyStep, int, int) error {
+		return func(_ context.Context, step store.MovedPostsCopyStep, _, _ int) error {
+			if step != store.MovedPostsCopyComments {
+				return nil
+			}
+			if last := queryOne[*string](t, ctx, database, "the record's last carried post", `select cursor[3] from moved_posts_copy`); last != nil {
+				*into = append(*into, *last)
+			}
+			return nil
+		}
+	}
+	var first, second []string
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+		BatchRows:  1,
+		StopAt:     store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 1},
+		AfterBatch: carried(&first),
+	}); err != nil {
+		t.Fatalf("run the copy to the first batch of the messages' comments: %v", err)
+	}
+	order := queryOne[[]string](t, ctx, database, "the order of the messages' comments",
+		`select array_agg(id::text order by depth, created_at, id) from moved_posts_copy_threads`)
+	if len(order) < 3 || !slices.Equal(first, order[:1]) {
+		t.Fatalf("the stopped run carried %q of the step's order %q, want its first post alone, of at least three", first, order)
+	}
+	if step := queryOne[string](t, ctx, database, "the record's step", `select step from moved_posts_copy`); step != string(store.MovedPostsCopyComments) {
+		t.Fatalf("the stopped run left the record at step %q, want %q", step, store.MovedPostsCopyComments)
+	}
+	for _, statement := range []string{
+		`create table moved_copy_inserts (id uuid not null)`,
+		`create function moved_copy_insert() returns trigger language plpgsql as $$
+		begin
+			insert into public.moved_copy_inserts (id) values (new.id);
+			return new;
+		end $$`,
+		`create trigger moved_copy_insert after insert on comments for each row execute function moved_copy_insert()`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("install the audit of comment inserts: %v\n%s", err, statement)
+		}
+	}
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+		BatchRows:  1,
+		StopAt:     store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments},
+		AfterBatch: carried(&second),
+	}); err != nil {
+		t.Fatalf("run the copy again to the end of the messages' comments: %v", err)
+	}
+	if len(second) == 0 || second[0] != order[1] {
+		t.Errorf("the second run's first batch carried %q, want the step's second post %s: it did not resume past %s", second[:min(1, len(second))], order[1], order[0])
+	}
+	if !slices.Equal(second, order[1:]) {
+		t.Errorf("the second run carried %q, want the posts the first batch did not reach, in order: %q", second, order[1:])
+	}
+	inserted := queryOne[map[string]int](t, ctx, database, "the comment inserts of the second run",
+		`select coalesce(jsonb_object_agg(id::text, n), '{}') from (select id, count(*) as n from moved_copy_inserts group by id) i`)
+	for i, id := range order {
+		if want := min(i, 1); inserted[id] != want {
+			t.Errorf("the second run inserted the comment of post %d of the step's order (%s) %d times, want %d", i+1, id, inserted[id], want)
+		}
+	}
+	storetest.CopyMovedPosts(t, database)
+	catalog := readMovedCatalog(t, database)
+	for _, pair := range storetest.MovedPairs {
+		if !slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
+			compareMovedPair(t, ctx, database, catalog, pair, shapes)
+		}
+	}
+}
+
+// TestTheCopyIsDoneOnlyAfterItsLastBatch runs the copy over the shapes one source row to a batch
+// and reads the record's done after each committed batch: false after every one, the last step's
+// last included. Once the run has ended the block texts the copy queued still wait and done is
+// still false; the release pass then drains them (docs.DrainCopiedBlockTexts) and marks the copy
+// (store.MarkMovedPostsCopyDone), and only then is done true. Production change that fails it: a
+// last batch that records the copy done as it ends the last step, before the pass's drain.
+func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _ := movedPostsBeforeTheCopy(t)
+	done := func() bool {
+		return queryOne[bool](t, ctx, database, "the record's done", `select done from moved_posts_copy`)
+	}
+	steps := store.MovedPostsCopyStepNames()
+	var batches int
+	var last store.MovedPostsCopyStep
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+		BatchRows: 1,
+		AfterBatch: func(_ context.Context, step store.MovedPostsCopyStep, _, _ int) error {
+			batches++
+			last = step
+			if done() {
+				t.Errorf("after batch %d of the run, of step %s, the copy reads done, want not done before the pass marks it", batches, step)
+			}
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("run the copy one source row to a batch: %v", err)
+	}
+	if last != steps[len(steps)-1] {
+		t.Errorf("the run's last batch was of step %s, want the last step %s", last, steps[len(steps)-1])
+	}
+	if queued := queryOne[int](t, ctx, database, "the block texts the copy queued", `select count(*) from comment_block_texts_owed`); queued == 0 {
+		t.Error("the copy queued no block text, so nothing shows the drain runs before the copy is done")
+	}
+	if done() {
+		t.Error("after the run's last batch the copy reads done, want not done before the pass's drain")
+	}
+	if _, err := docs.DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
+		t.Fatalf("drain the block texts the copy queued: %v", err)
+	}
+	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err != nil {
+		t.Fatalf("mark the copy done: %v", err)
+	}
+	if !done() {
+		t.Error("after the pass's drain and mark the copy reads not done")
 	}
 }
