@@ -1693,8 +1693,6 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	if tellOperationsApart {
 		blockText = pmdoc.BlockText(tree.node)
 	}
-	// The first write whose read-back waits for the batch's last tree (batchTree.deferReadBack),
-	// and the field its refusal names; -1 where none does.
 	deferredAt, deferredField := -1, ""
 	for index, op := range ops {
 		op = withLineFeeds(op)
@@ -3214,9 +3212,6 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		return nil, err
 	}
 	if !blocks {
-		// The one-line path judges only the shape and the readability of the blocks it changed,
-		// which a reference read back as text keeps, so a reference it writes ahead of its
-		// definition is read back at the batch's end.
 		tree.deferReadBack("with", next, with)
 		return next, nil
 	}
