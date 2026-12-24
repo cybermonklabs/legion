@@ -195,24 +195,8 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 
 	older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 		`{"name":"verification.md","content":":::check{#upkeep surface=\"cli\" run=\"go test\"}\nA check with a stored result.\n:::\n"}`, http.StatusCreated)
-	var laterComment string
-	var lastRound time.Time
-	for n := 0; ; n++ {
-		if wait := 2*time.Second - time.Since(lastRound); n > 0 && wait > 0 {
-			select {
-			case <-t.Context().Done():
-				t.Fatal(t.Context().Err())
-			case <-time.After(wait):
-			}
-		}
-		if laterComment != "" && upkeepSQLBool(t, db, `select exists (select from embeddings
-			where kind = 'comment_block' and split_part(id, '#', 1) = $1)`, "comment/"+laterComment) {
-			break
-		}
-		if n >= 30 {
-			t.Fatalf("the older index wrote no window of the comment %s after %d rounds of writes", laterComment, n)
-		}
-		lastRound = time.Now()
+	var lastComment string
+	for n := range 2 {
 		upkeepTitle(t, older, issue.Key, fmt.Sprintf("A title written after rollback %d", n))
 		upkeepVersion(t, older, issue.Key, fmt.Sprintf("A version written after rollback %d.", n))
 		var comment struct {
@@ -220,14 +204,13 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		}
 		upkeepRequire(t, json.Unmarshal(older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			`{"body":"A window the older index must write."}`, http.StatusCreated), &comment))
-		if laterComment == "" {
-			laterComment = comment.ID
-		}
+		lastComment = comment.ID
 		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", fmt.Sprintf(`{"check":"upkeep","verdict":"pass","commit":"%040x","surface":"cli","negative_control":"Dropped the stored result's write and saw the run fail."}`, n+1), http.StatusCreated)
 		recordUpkeepHandoff(t, older, issue.Key)
-		wakeTwoBuildBlockIndex(t, db)
 	}
-	upkeepWaitFor(t, db, "the older index to write a comment window", `select exists (select from embeddings where kind='comment_block')`)
+	waitForBlockIndex(t, db, "the release before's block index to write the last comment's window and owe no owner blocks or windows",
+		`select exists (select from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = $1) and `+noOwnerOwedWindows,
+		"comment/"+lastComment)
 	if !upkeepSQLBool(t, db, `select not marking and activated_at is null from search_upkeep_state where id`) {
 		t.Fatal("search upkeep stayed on while only the release before ran")
 	}
@@ -764,13 +747,14 @@ func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	requireNoUpkeepMarks(t, db)
 }
 
+const noOwnerOwedWindows = `not exists (select from document_block_versions where version is null or windows_owed_at is not null)
+	and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
+	and not exists (select from message_block_state where owed_at is not null or windows_owed_at is not null)
+	and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`
+
 func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
 	t.Helper()
-	waitForBlockIndex(t, db, "the head's block index to owe no owner blocks or windows", `select
-		not exists (select from document_block_versions where version is null or windows_owed_at is not null)
-		and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
-		and not exists (select from message_block_state where owed_at is not null or windows_owed_at is not null)
-		and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`)
+	waitForBlockIndex(t, db, "the head's block index to owe no owner blocks or windows", `select `+noOwnerOwedWindows)
 }
 
 func waitForLiveQueueStored(t *testing.T, db *store.Store) {
