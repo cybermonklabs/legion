@@ -92,6 +92,9 @@ func requestChars(req agentloop.CallRequest) int {
 		for _, m := range msgs {
 			for _, b := range m.Blocks {
 				n += len(b.Text)
+				for _, piece := range b.Pieces {
+					n += len(piece)
+				}
 			}
 		}
 	}

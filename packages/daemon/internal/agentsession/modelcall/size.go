@@ -38,7 +38,7 @@ func AdmissionTokens(req Request, kind agentloop.Kind, entry agentdef.ModelEntry
 			if b.Kind == agentloop.ImageBlock {
 				n += ImageTokens(b.Data, "", kind)
 			} else {
-				n += admissionTextTokens(b.Text)
+				n += admissionTextTokens(b.Text, b.Pieces...)
 			}
 		}
 	}
@@ -46,16 +46,24 @@ func AdmissionTokens(req Request, kind agentloop.Kind, entry agentdef.ModelEntry
 }
 
 // Admission has no provider tokenizer. Keep the prose estimate based on byte length,
-// and account for structural delimiters in code or JSON when they dominate it.
-func admissionTextTokens(text string) int {
-	symbols := 0
-	for i := range len(text) {
-		switch text[i] {
-		case '{', '}', '[', ']', '(', ')', '<', '>', ':', ';', ',', '"', '\\', '=', '/':
-			symbols++
+// and account for structural delimiters in code or JSON when they dominate it. The text is text
+// and then pieces, one after another (agentloop.Block.Pieces).
+func admissionTextTokens(text string, pieces ...string) int {
+	size, symbols := 0, 0
+	count := func(s string) {
+		size += len(s)
+		for i := range len(s) {
+			switch s[i] {
+			case '{', '}', '[', ']', '(', ')', '<', '>', ':', ';', ',', '"', '\\', '=', '/':
+				symbols++
+			}
 		}
 	}
-	return max((len(text)+3)/4, symbols)
+	count(text)
+	for _, piece := range pieces {
+		count(piece)
+	}
+	return max((size+3)/4, symbols)
 }
 
 var noVisionMarkerFixed = len(event.HarnessNotice(imageMarkerPrefix + "0000 () " + noVisionReason + imageMarkerSuffix))
@@ -120,8 +128,18 @@ func blockTokens(blocks []agentloop.Block, kind agentloop.Kind) int {
 		case agentloop.ToolCallBlock:
 			n += TextTokens(b.Name) + TextTokens(string(b.Input))
 		default:
-			n += TextTokens(b.Text) + blockTokens(b.Content, kind)
+			n += textTokens(b.Text, b.Pieces...) + blockTokens(b.Content, kind)
 		}
 	}
 	return n
+}
+
+// textTokens is TextTokens of text and then pieces, one after another (agentloop.Block.Pieces),
+// counted without writing them out.
+func textTokens(text string, pieces ...string) int {
+	runes := utf8.RuneCountInString(text)
+	for _, piece := range pieces {
+		runes += utf8.RuneCountInString(piece)
+	}
+	return (runes + 3) / 4
 }

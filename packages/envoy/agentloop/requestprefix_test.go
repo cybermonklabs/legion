@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/sjawhar/envoy/clock"
@@ -114,6 +118,246 @@ func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// summaryPieces is a summary request's text given as pieces, as reqctx gives it: labels, the
+// window's long and short strings, an empty piece, and every escaped character class, valid UTF-8.
+func summaryPieces() []string {
+	odd := "quote \" backslash \\ <tag> & amp \u2028 \u2029 ctl \x01\x1f\x7f tab\t nl\n cr\r bs\b ff\f é 🚀 end"
+	return []string{"The conversation to summarize:\n\nuser: ", strings.Repeat("an excerpt <output> & \"quoted\"\n", 400),
+		"\n\nassistant called read(", `{"path":"a&b"}`, ")\n\n", "", "output of call_1: ", strings.Repeat(odd, 300),
+		"\n\nassistant: ", odd, "\n\n"}
+}
+
+// summaryCall is the summary's call as reqctx makes it, through s on kind: the instructions as the
+// system prompt, no tool, and one user message, the text given in blocks.
+func summaryCall(t *testing.T, s *standIn, kind Kind, blocks ...Block) CallRequest {
+	t.Helper()
+	req := callRequest(t, s, kind)
+	req.System, req.Tools = "You write the summary that replaces the earlier part of the conversation.", nil
+	req.Input = []Message{{Role: User, Blocks: blocks}}
+	return req
+}
+
+// summaryAnswer is a reply of kind the stand-in sends.
+func summaryAnswer(t *testing.T, kind Kind) reply {
+	switch kind {
+	case AnthropicMessages, AzureAnthropic:
+		return reply{body: recording(t, claudeToolCalls)}
+	case OpenAIResponses:
+		return reply{body: recording(t, gptToolCall)}
+	}
+	return answerCall(kind, "read")
+}
+
+// A text given as pieces sends the bytes the same text given whole sends, on each protocol the
+// summary's call can take, with a request prefix and without, and again through the same prefix,
+// as the next summary route of the same model sends it. On the Anthropic protocols, with a prefix,
+// pieces that are each valid UTF-8 go by reference (spliceNewest), and the SDK never sees the text;
+// a text whose pieces cut a character, or hold an invalid byte, is written out whole for the SDK,
+// and so is the text on the other protocols, since the joined pieces would encode differently.
+func TestATextGivenAsPiecesSendsTheBytesOfTheTextWhole(t *testing.T) {
+	t.Parallel()
+	pieces := summaryPieces()
+	cut := slices.Concat(pieces[:3], []string{"\xe2\x80", "\xa8 a line separator cut between two pieces"}, pieces[3:])
+	invalid := slices.Concat(pieces, []string{"an invalid byte \xff in a piece"})
+	cases := []struct {
+		name        string
+		block       Block
+		byReference bool
+	}{
+		{name: "valid pieces", block: Block{Kind: TextBlock, Pieces: pieces}, byReference: true},
+		{name: "text then pieces", block: Block{Kind: TextBlock, Text: "a text before the pieces <&>\n", Pieces: pieces}, byReference: true},
+		{name: "a character cut between pieces", block: Block{Kind: TextBlock, Pieces: cut}},
+		{name: "an invalid byte", block: Block{Kind: TextBlock, Pieces: invalid}},
+	}
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic, OpenAIResponses, OpenAIChat} {
+		for _, c := range cases {
+			t.Run(string(kind)+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
+				s := newStandInAnsweringEvery(t, summaryAnswer(t, kind))
+				whole := Block{Kind: TextBlock, Text: c.block.wholeText()}
+				var cache RequestPrefix
+				for _, call := range []struct {
+					block  Block
+					prefix *RequestPrefix
+				}{{whole, nil}, {whole, new(RequestPrefix)}, {c.block, nil}, {c.block, &cache}, {c.block, &cache}} {
+					req := summaryCall(t, s, kind, call.block)
+					req.Prefix = call.prefix
+					if r, err := Call(t.Context(), req); err != nil || r.Fault != "" {
+						t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
+					}
+				}
+				got := s.requests()
+				if len(got) != 5 {
+					t.Fatalf("recorded %d requests, want 5", len(got))
+				}
+				for i := 1; i < len(got); i++ {
+					sameRequest(t, got[i].body, got[0].body)
+				}
+				byReference, want := c.byReference && anthropicKind(kind), 0
+				if byReference {
+					want = 1
+				}
+				if held := len(cache.pieces); held != want {
+					t.Fatalf("the prefix holds %d texts given as pieces, want %d", held, want)
+				}
+				if byReference && cache.spliced != 2 {
+					t.Fatalf("%d texts spliced over two calls, want 2", cache.spliced)
+				}
+			})
+		}
+	}
+}
+
+// Every resend of a text given as pieces sends the bytes the text given whole sends: the
+// transport's retry after the provider answered 500; a second Call with the same request and
+// prefix, as modelcall makes it on the next route; the same request with no prefix, as
+// modelcall's history-refusal resend makes it (withoutOpaque); and the SDK's own resend, which
+// calls DoStream again with the same options (retryWithExponentialBackoff, which agentloop turns
+// off with WithMaxRetries(0)).
+func TestATextGivenAsPiecesIsSentAgainByteForByte(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			overloaded := reply{status: http.StatusInternalServerError, headers: map[string]string{"Retry-After": "0"},
+				body: []byte(`{"type":"error","error":{"type":"api_error","message":"overloaded"}}`)}
+			answer := summaryAnswer(t, kind)
+			s := newStandIn(t, overloaded, answer, overloaded, answer, answer, answer)
+			pieces := Block{Kind: TextBlock, Pieces: summaryPieces()}
+			var cache RequestPrefix
+			for _, call := range []struct {
+				block  Block
+				prefix *RequestPrefix
+			}{{Block{Kind: TextBlock, Text: pieces.wholeText()}, nil}, {pieces, &cache}, {pieces, &cache}, {pieces, nil}} {
+				req := summaryCall(t, s, kind, call.block)
+				req.Prefix = call.prefix
+				if r, err := Call(t.Context(), req); err != nil || r.Fault != "" {
+					t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
+				}
+			}
+			got := s.attempts()
+			if len(got) != 6 {
+				t.Fatalf("the provider got %d requests, want 6: two calls each retried once, and two more", len(got))
+			}
+			for i := 1; i < len(got); i++ {
+				sameRequest(t, got[i].body, got[0].body)
+			}
+			if cache.spliced != 2 {
+				t.Fatalf("%d texts spliced, want 2: the two calls through the prefix, the retry reading the first's body again", cache.spliced)
+			}
+			whole, resent := streamTwice(t, kind, Block{Kind: TextBlock, Text: pieces.wholeText()}, nil), streamTwice(t, kind, pieces, new(RequestPrefix))
+			for i, body := range append(whole, resent...) {
+				if i > 0 {
+					sameRequest(t, body, whole[0])
+				}
+			}
+		})
+	}
+}
+
+// streamTwice calls DoStream twice with the same options, as the SDK's resend does, for the one
+// message block on kind, through prefix where it is not nil, and answers the bodies the provider got.
+func streamTwice(t *testing.T, kind Kind, block Block, prefix *RequestPrefix) [][]byte {
+	t.Helper()
+	s := newStandInAnsweringEvery(t, summaryAnswer(t, kind))
+	req := summaryCall(t, s, kind, block)
+	req.System, req.Prefix = "", prefix
+	if prefix != nil {
+		prefix.resetFor(req)
+	}
+	c, err := newCaller(callSpec{model: req.Model, input: req.Input, outputTokens: req.OutputTokens, time: req.Time,
+		base: req.base, blocks: true, prefix: prefix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &callStreamModel{LanguageModel: c.model, transport: c.transport}
+	if prefix != nil {
+		field, shape := promptFormat(kind)
+		m.prompt, m.skip = prefix.prepare(field, shape, c.messages, c.marked)
+		m.pieces = prefix.pieces
+	}
+	opts := provider.CallOptions{Prompt: c.messages, MaxOutputTokens: &req.OutputTokens}
+	for range 2 {
+		result, err := m.DoStream(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range result.Stream {
+		}
+	}
+	var bodies [][]byte
+	for _, r := range s.requests() {
+		bodies = append(bodies, r.body)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("the provider got %d requests, want 2", len(bodies))
+	}
+	return bodies
+}
+
+// While the model answers, a Call holds a text given as pieces only in those pieces, which the
+// caller holds anyway: no copy of the text, written out or encoded, is held once the request is
+// sent. The provider reads the whole request and keeps none of it, then holds its answer back.
+// Not parallel: it reads the heap, which only this test may change while it does.
+func TestATextGivenAsPiecesIsNotHeldOnceSent(t *testing.T) {
+	pieces := make([]string, 64)
+	for i := range pieces {
+		pieces[i] = strings.Repeat(fmt.Sprintf("piece %d <&> \"quoted\"\n", i), (128<<10)/24)
+	}
+	total := len(Block{Pieces: pieces}.wholeText())
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
+		// Each request's bytes read and its Content-Length.
+		read := make(chan [2]int64)
+		s := &standIn{}
+		s.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n, _ := io.Copy(io.Discard, r.Body)
+			select {
+			case read <- [2]int64{n, r.ContentLength}:
+			case <-r.Context().Done():
+			}
+			<-r.Context().Done()
+		}))
+		t.Cleanup(s.server.Close)
+		req := summaryCall(t, s, kind, Block{Kind: TextBlock, Pieces: pieces})
+		// The call's bound ends a request the provider cannot read whole.
+		req.Prefix, req.Time = new(RequestPrefix), 20*time.Second
+		ctx, cancel := context.WithCancel(t.Context())
+		before := heap()
+		done := make(chan error, 1)
+		go func() {
+			r, err := Call(ctx, req)
+			if err == nil && r.Fault != "" {
+				err = fmt.Errorf("fault %s: %s", r.Fault, r.Detail)
+			}
+			done <- err
+		}()
+		var sent [2]int64
+		select {
+		case sent = <-read:
+		case err := <-done:
+			t.Fatalf("%s: the call ended before the provider read its request: %v", kind, err)
+		}
+		held := heap() - before
+		cancel()
+		<-done
+		if sent[0] != sent[1] || sent[0] < int64(total) {
+			t.Fatalf("%s: the provider read %d bytes of a %d-byte request that carries %d bytes of text", kind, sent[0], sent[1], total)
+		}
+		if held > int64(total)/16 {
+			t.Fatalf("%s: while the model answers, the call holds %d bytes beside the %d bytes of its pieces", kind, held, total)
+		}
+		t.Logf("%s: while the model answers, the call holds %d bytes beside the %d bytes of its pieces", kind, held, total)
+		runtime.KeepAlive(pieces)
 	}
 }
 

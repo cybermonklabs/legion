@@ -335,10 +335,14 @@ func newCaller(spec callSpec) (*caller, error) {
 	var history, input []provider.Message
 	var historyAt, inputAt []int
 	var err error
+	newest := -1
+	if len(spec.input) > 0 {
+		newest = len(spec.history) + len(spec.input) - 1
+	}
 	if spec.prefix == nil {
 		history, historyAt, err = toProvider(spec.history, kind, spec.places)
 	} else {
-		history, historyAt, err = spec.prefix.convert(make([]provider.Message, 0, len(spec.history)+len(spec.input)), spec.history, 0, spec.places)
+		history, historyAt, err = spec.prefix.convert(make([]provider.Message, 0, len(spec.history)+len(spec.input)), spec.history, 0, newest, spec.places)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's history: %w", err)
@@ -346,7 +350,7 @@ func newCaller(spec callSpec) (*caller, error) {
 	if spec.prefix == nil {
 		input, inputAt, err = toProvider(spec.input, kind, spec.places)
 	} else {
-		input, inputAt, err = spec.prefix.convert(history[len(history):], spec.input, len(spec.history), spec.places)
+		input, inputAt, err = spec.prefix.convert(history[len(history):], spec.input, len(spec.history), newest, spec.places)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
