@@ -191,15 +191,16 @@ To recapture another answer, name only that answer and the listener its fixture 
 `504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`, and `200-holder`,
 `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` use
 `e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`.
-It builds `packages/envoy/cmd/listener` at that commit in a worktree
-of its own, and in the same worktree that commit's `fixturebuckets` where its tree holds one
-(below), `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
-the listeners at `1917c68` and `d05a4bb`), and, at the checkout's own commit, the capture program;
-it fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
-`.github/scripts/fetch-ci-tool.sh`. Every listener and NATS server it starts listens on loopback
-alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and
-the settings the script gives it. The capture program reads each bearer from a file in
-`CAPTURE_WORK` (`-token-file`).
+It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of its own,
+and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
+`nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
+the listeners at `1917c68` and `d05a4bb`), and, at the
+checkout's own commit, the capture program and notify package's test binary (`go test -c`); it
+fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
+`scripts/fetch-ci-tool.sh`.
+Every listener and NATS server it starts listens on loopback alone.
+Each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and the settings the script gives it.
+The capture program reads each bearer from a file in `CAPTURE_WORK` (`-token-file`).
 
 The ports are fixed, since the fixtures record them: each request's `Host`, and `421-host`'s response body.
 So after each server's readiness wait, the script requires that every port the server binds (client, monitoring, route and listener ports alike) is held by that server's process alone, and otherwise stops, naming the port and each process that holds it with its command, before another program can answer in the server's place.
