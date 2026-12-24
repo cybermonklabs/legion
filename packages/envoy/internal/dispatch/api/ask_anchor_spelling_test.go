@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// An anchor artifact_id that spells a real document id in upper case, or inside braces, casts to
-// that document's uuid. The readers that resolve an ask's anchor document (askRowFrom, behind the
-// issue's ask list and the single-ask read, and the event log's ask hydration) answer what base
-// answered for every anchor that casts: the document it names. Only a value that cannot cast
-// resolves to none. Both rows here carry block_artifact_id too, the shape asks_anchor_artifact
-// (0032) never cast, which is how an earlier release could leave such a spelling stored.
 func TestAskReadersResolveAnUpperCaseOrBracedAnchorToItsDocument(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

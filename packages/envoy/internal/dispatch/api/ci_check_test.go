@@ -12,47 +12,32 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 )
 
-// The check run every ci_check of these tests names, and the negative control a check CI proves
-// names.
 const (
 	ciCheckRun             = "go-test"
 	ciCheckNegativeControl = "Break the build and watch the run fail."
 )
 
-// ciCheckKept is the attributes of a check CI proves that keeps every rule while no result is
-// recorded against it, and ciCheckOrdinary those of an ordinary check with the same negative
-// control.
 const (
 	ciCheckKept     = `negative_control="` + ciCheckNegativeControl + `" ci_check="` + ciCheckRun + `"`
 	ciCheckOrdinary = `negative_control="` + ciCheckNegativeControl + `"`
 )
 
-// ciCheckRecordedRule is the message of the rule a block holding a recorded result breaks.
 const ciCheckRecordedRule = "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one"
 
-// ciCheckBlock is check block id carrying attributes as markdown writes them.
 func ciCheckBlock(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
 }
 
-// ciCheckRefusal is the message a write is refused with when check id breaks rule.
 func ciCheckRefusal(id, rule string) string {
 	return ciCheckRefusalOf(id, ciCheckRun, rule)
 }
 
-// ciCheckRefusalOf is the message a write is refused with when check id, carrying the ci_check
-// value, breaks rule.
 func ciCheckRefusalOf(id, value, rule string) string {
 	return "check " + id + ` (ci_check "` + value + `"): ` + rule
 }
 
-// ciCheckSelfDependentRule is the message of the rule a ci_check naming merge-bot or merge-window
-// breaks.
 const ciCheckSelfDependentRule = "ci_check names merge-bot or merge-window, which proves no check: its run waits on the decision it would gate"
 
-// ciCheckSelfDependentBreaks is a check whose ci_check names the merge bot's or the merge window's
-// run and that keeps every other rule: its ci_check, and its attributes as markdown writes them and
-// as a retype sets them.
 var ciCheckSelfDependentBreaks = []struct {
 	ciCheck    string
 	markdown   string
@@ -70,9 +55,6 @@ var ciCheckSelfDependentBreaks = []struct {
 	},
 }
 
-// ciCheckBreaks is each rule a check carrying ci_check can break while no result is recorded
-// against it: its attributes as markdown writes them and as a retype sets them, and the rule's
-// message.
 var ciCheckBreaks = []struct {
 	name       string
 	markdown   string
@@ -99,8 +81,6 @@ var ciCheckBreaks = []struct {
 	},
 }
 
-// uploadVerification uploads content as the issue's verification.md, naming the token of the
-// version it replaces where the issue already holds one, as every replacement does.
 func uploadVerification(t *testing.T, handler http.Handler, issueKey, content string) *httptest.ResponseRecorder {
 	t.Helper()
 	artifacts := "/api/v1/issues/" + issueKey + "/artifacts"
@@ -110,7 +90,6 @@ func uploadVerification(t *testing.T, handler http.Handler, issueKey, content st
 	}, "alice")
 }
 
-// applyOp edits the document with one operation.
 func applyOp(t *testing.T, handler http.Handler, artifactID string, op map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return editDocument(t, handler, artifactID, map[string]any{"ops": []map[string]any{op}})
@@ -288,7 +267,6 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 		t.Fatalf("a replacement carrying the broken check on: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
-	// The control: a write that changes the broken block meets the rule it breaks.
 	expectRefusal(t, "a retype changing the broken check's run", applyOp(t, handler, id, map[string]any{
 		"op": "retype", "block": "c1", "type": "check",
 		"attributes": map[string]any{"run": "go test ./internal/...", "negative_control": ciCheckNegativeControl, "ci_check": ciCheckRun},
@@ -328,15 +306,12 @@ func TestACheckWithNeitherCICheckNorRunStoresAsToday(t *testing.T) {
 	}
 }
 
-// ciCheckRefusalEvent is one block.invalid event of an issue, the members a check's refusal fills
-// in.
 type ciCheckRefusalEvent struct {
 	BlockID   string `json:"block_id"`
 	Reason    string `json:"reason"`
 	BlockType string `json:"block_type"`
 }
 
-// ciCheckRefusalEvents is every block.invalid event of the issue, oldest first.
 func ciCheckRefusalEvents(t *testing.T, handler http.Handler, issueKey string) []ciCheckRefusalEvent {
 	t.Helper()
 	var found []ciCheckRefusalEvent
@@ -407,20 +382,14 @@ func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 	assertSettled("an edit elsewhere settled")
 }
 
-// The repository every valid ci_repo of these tests names, as markdown writes it.
 const ciRepoWidgets = `ci_repo="acme/widgets"`
 
-// Repository applicability is independent of CI derivation; only the repository grammar
-// can make ci_repo invalid.
 const ciRepoRuleRepository = "ci_repo names one GitHub repository as owner/repo"
 
-// ciRepoRefusal is the message a write is refused with when check id, carrying the ci_repo repo,
-// breaks rule.
 func ciRepoRefusal(id, repo, rule string) string {
 	return "check " + id + ` (ci_repo "` + repo + `"): ` + rule
 }
 
-// ciRepoBreaks is invalid repository applicability, beside otherwise valid CI derivation.
 var ciRepoBreaks = []struct {
 	name       string
 	repo       string

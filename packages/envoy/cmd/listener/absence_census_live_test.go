@@ -34,9 +34,6 @@ func censusMetric(body, name string) (float64, bool) {
 	return 0, false
 }
 
-// The actual /metrics of two listener processes reports one owner and one aggregate. The
-// surviving process takes over after the owner stops, reads the records through its existing
-// known-session watcher and keeps the count; a restarted listener exports no second aggregate.
 func TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{

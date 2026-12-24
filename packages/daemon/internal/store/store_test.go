@@ -35,17 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
-// to test: the store has no in-memory mode by design, so a test is skipped, and on GitHub Actions,
-// whose store_test starts its server, failed (testdb.ServerDSN). A pool a test opens on it keeps
-// the pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
-// (testdb.PoolBounded): each URL this package's tests build from it goes only to a pool, Open's or
-// pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
-// connections than it allows.
-//
-// These tests use testdb directly: internal/testpg imports this package to migrate its
-// fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
-// lifecycle while TestMain supplies this package's migration callback.
 func testDSN(t testing.TB) string {
 	t.Helper()
 	dsn := testdb.ServerDSN(t)
@@ -56,9 +45,6 @@ func testDSN(t testing.TB) string {
 	return bounded
 }
 
-// emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows. Its pool's transactions take
-// testProject's barrier.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	dsn := emptyDatabase(t)
@@ -71,14 +57,12 @@ func emptyStore(t *testing.T) *Store {
 	return store
 }
 
-// emptyDatabase is the URL of a database of its own, with no schema, dropped when t ends.
 func emptyDatabase(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
 
 	base, err := url.Parse(testDSN(t))
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
 	adminURL := *base
@@ -90,7 +74,6 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -110,16 +93,8 @@ func emptyDatabase(t *testing.T) string {
 	return testURL.String()
 }
 
-// testProject, takeExclusiveForTest and heldForTest are testpg.Project, testpg.TakeExclusive and
-// testpg.Held for this package's own tests: testpg imports store, so a test in package store
-// cannot import it.
-
-// testProject is the project whose barrier the transactions of a test store's pool take
-// (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld).
 const testProject = "TEST"
 
-// migratedStore is an empty database with the schema applied, its pool's transactions taking
-// testProject's barrier.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
@@ -131,16 +106,10 @@ func migratedStore(t *testing.T) *Store {
 	return store
 }
 
-// takeExclusiveForTest takes the project barrier exclusive in tx, as a write the store runs under
-// treelock.Exclusive does, so the store's writes wait for tx (treelock.HoldExclusiveForTests).
 func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
 	return treelock.HoldExclusiveForTests(ctx, tx, testProject)
 }
 
-// heldForTest is ctx carrying a held record of testProject, for a test that calls a function
-// taking the barrier (treelifecycle, treelock) on a transaction it began itself: such a caller
-// states its project, and its transaction stands for the runner's (treelock.Held.MarkRunner). The
-// record ends with the test.
 func heldForTest(t *testing.T, ctx context.Context) context.Context {
 	t.Helper()
 	ctx = treelock.WithHeld(ctx, testProject, pgx.ReadCommitted)
@@ -172,19 +141,6 @@ func TestOpenNamesTheUnreachableAddressAndNotThePassword(t *testing.T) {
 	}
 }
 
-// Each connection error of dispatch://INFRA-2597/spec R3, as Open itself returns it, is read as R3
-// reads it (c-boot-db-retry case 4): no answer — a refused connection, a reset, a connection
-// closed before an answer, an attempt's own deadline, a host name that does not resolve — and the
-// codes that tell a client to try again later can clear at the next attempt; every other answer,
-// a DSN pgx cannot parse, a TLS failure (a certificate the client cannot verify, an alert of the
-// handshake, the server's or the client's own) and a stop of the caller cannot.
-//
-// It needs no database: each row is a listener of its own, or an address nothing listens on. Each
-// row also holds the type its error carries, measured against PostgreSQL 18.6 through pgx on
-// Open's own path, so a row that passes passes on the error pgx really builds, not on whatever
-// its listener happened to make it return. The server's codes come from a listener that answers
-// the startup message with one ErrorResponse (refusingBackend): 57P01, 57P02 and class 08 cannot
-// be made on a scratch server in a test, and the rest answer the same way from a real one.
 func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 	t.Parallel()
 	refused := "postgres://legion@127.0.0.1:1/legion?sslmode=disable"
@@ -196,21 +152,16 @@ func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 	answering := func(code, message string) func(*testing.T) string {
 		return at(func(t *testing.T) string { return refusingBackend(t, code, message) })
 	}
-	// clientCertificateDemanded is a server that demands a certificate of the client, which pgx has
-	// none of: under TLS 1.3 the server sends its alert once it reads the client's answer.
 	clientCertificateDemanded := func(t *testing.T) string {
 		return tlsBackend(t, func(config *tls.Config) { config.ClientAuth = tls.RequireAnyClientCert })
 	}
 	for _, row := range []struct {
-		name string
-		dsn  func(*testing.T) string
-		// attempt is Open's deadline; zero is ten seconds, an attempt's limit at the daemon's start.
-		attempt time.Duration
-		// cancelled hands Open a context its caller has already cancelled.
+		name      string
+		dsn       func(*testing.T) string
+		attempt   time.Duration
 		cancelled bool
-		// carries is the identity the row's error must carry, for the row to be the row it names.
-		carries func(error) bool
-		want    bool
+		carries   func(error) bool
+		want      bool
 	}{
 		{name: "a refused connection", dsn: func(*testing.T) string { return refused }, carries: carriesType[*net.OpError], want: true},
 		{name: "a connection reset as it is accepted", dsn: at(resettingListener), carries: carriesType[*net.OpError], want: true},
@@ -231,16 +182,10 @@ func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 		{name: "a DSN pgx cannot parse", dsn: func(*testing.T) string { return "postgres://x@127.0.0.1/x?sslmode=bogus" },
 			carries: carriesType[*pgconn.ParseConfigError], want: false},
 		{name: "a certificate verify-full cannot verify, beside a refused dial", dsn: func(t *testing.T) string {
-			// Two hosts, as localhost is two addresses, 127.0.0.1 and ::1: pgx tries each, and its
-			// error carries the refused certificate at the first beside the refused dial at the
-			// second, so the row holds that a TLS failure is read before the network's.
 			return "postgres://legion@" + tlsBackend(t, nil) + ",127.0.0.1:1/legion?sslmode=verify-full"
 		}, carries: func(err error) bool {
 			return carriesType[*tls.CertificateVerificationError](err) && carriesType[*net.OpError](err)
 		}, want: false},
-		// Over TCP, Go's TLS client returns an alert the server sent as a *net.OpError whose Op is
-		// "remote error", and one it sent itself as a *net.OpError whose Op is "local error"
-		// (crypto/tls/conn.go): each row holds the Op pgx v5.13.0 returned on Open's path.
 		{name: "a server that demands a client certificate, which alerts the client", dsn: func(t *testing.T) string {
 			return "postgres://legion@" + clientCertificateDemanded(t) + "/legion?sslmode=require"
 		}, carries: carriesOp("remote error"), want: false},
@@ -251,16 +196,12 @@ func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 		}, carries: carriesOp("remote error"), want: false},
 		{name: "a handshake message of a type TLS does not define, which the client alerts", dsn: func(t *testing.T) string {
 			return "postgres://legion@" + sslBackend(t, func(conn net.Conn) {
-				// One handshake record (22, TLS 1.2, 4 bytes) holding a handshake message of type
-				// 255, which no version of TLS defines, and of length 0.
 				if _, err := conn.Write([]byte{22, 3, 3, 0, 4, 255, 0, 0, 0}); err == nil {
 					_, _ = io.Copy(io.Discard, conn)
 				}
 			}) + "/legion?sslmode=require"
 		}, carries: carriesOp("local error"), want: false},
 		{name: "a server that demands a client certificate, after a refused dial", dsn: func(t *testing.T) string {
-			// The refused dial comes first in the error, so the row holds that the alert is read
-			// wherever it stands, and not only at the chain's first *net.OpError.
 			return "postgres://legion@127.0.0.1:1," + clientCertificateDemanded(t) + "/legion?sslmode=require"
 		}, carries: func(err error) bool {
 			return carriesOp("dial")(err) && carriesOp("remote error")(err)
@@ -293,18 +234,15 @@ func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 	}
 }
 
-// carriesType is whether err carries an error of type T anywhere in its chain.
 func carriesType[T error](err error) bool {
 	var target T
 	return errors.As(err, &target)
 }
 
-// carriesError is whether an error carries target anywhere in its chain.
 func carriesError(target error) func(error) bool {
 	return func(err error) bool { return errors.Is(err, target) }
 }
 
-// carriesCode is whether an error carries a server's answer of code.
 func carriesCode(code string) func(error) bool {
 	return func(err error) bool {
 		var pgErr *pgconn.PgError
@@ -312,7 +250,6 @@ func carriesCode(code string) func(error) bool {
 	}
 }
 
-// carriesOp is whether an error carries, anywhere in its chain, a *net.OpError whose Op is op.
 func carriesOp(op string) func(error) bool {
 	var carries func(error) bool
 	carries = func(err error) bool {
@@ -330,8 +267,6 @@ func carriesOp(op string) func(error) bool {
 	return carries
 }
 
-// fakePostgres listens on 127.0.0.1 for the test, hands each connection it accepts to serve, and
-// returns its address. The listener closes when the test ends.
 func fakePostgres(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -351,7 +286,6 @@ func fakePostgres(t *testing.T, serve func(net.Conn)) string {
 	return listener.Addr().String()
 }
 
-// resettingListener ends each connection with a TCP reset (SO_LINGER 0) as soon as it is accepted.
 func resettingListener(t *testing.T) string {
 	return fakePostgres(t, func(conn net.Conn) {
 		_ = conn.(*net.TCPConn).SetLinger(0)
@@ -359,8 +293,6 @@ func resettingListener(t *testing.T) string {
 	})
 }
 
-// closingListener reads each connection's startup message and closes the connection before it
-// answers.
 func closingListener(t *testing.T) string {
 	return fakePostgres(t, func(conn net.Conn) {
 		defer conn.Close()
@@ -368,8 +300,6 @@ func closingListener(t *testing.T) string {
 	})
 }
 
-// silentListener accepts each connection and never answers it; the connection ends when its
-// client closes it.
 func silentListener(t *testing.T) string {
 	return fakePostgres(t, func(conn net.Conn) {
 		defer conn.Close()
@@ -377,8 +307,6 @@ func silentListener(t *testing.T) string {
 	})
 }
 
-// refusingBackend answers each connection's startup message with one FATAL ErrorResponse of code
-// and message, as a server that refuses the connection answers it.
 func refusingBackend(t *testing.T, code, message string) string {
 	return fakePostgres(t, func(conn net.Conn) {
 		defer conn.Close()
@@ -391,8 +319,6 @@ func refusingBackend(t *testing.T, code, message string) string {
 	})
 }
 
-// sslBackend answers each connection's SSLRequest with S, as a server that speaks TLS does, and
-// then hands the connection to serve.
 func sslBackend(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	return fakePostgres(t, func(conn net.Conn) {
@@ -411,10 +337,6 @@ func sslBackend(t *testing.T, serve func(net.Conn)) string {
 	})
 }
 
-// tlsBackend answers each connection's SSLRequest with S and then serves a TLS handshake with a
-// self-signed certificate no client can verify, under the settings tune makes (nil makes none).
-// Whatever the handshake ends in, the server reads the connection to its end, so its close sends
-// no reset that could overtake the alert it sent.
 func tlsBackend(t *testing.T, tune func(*tls.Config)) string {
 	t.Helper()
 	config := &tls.Config{Certificates: []tls.Certificate{selfSignedCertificate(t)}}
@@ -427,8 +349,6 @@ func tlsBackend(t *testing.T, tune func(*tls.Config)) string {
 	})
 }
 
-// selfSignedCertificate is a certificate for localhost that signs itself, which no root a client
-// trusts has signed.
 func selfSignedCertificate(t *testing.T) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -469,8 +389,6 @@ func TestSchemaVersionIsZeroBeforeAnyMigration(t *testing.T) {
 	}
 }
 
-// latestMigration is the highest embedded migration and how many there are: what a fresh
-// database is brought to, whatever stage added the newest file.
 func latestMigration(t *testing.T) (count, version int) {
 	t.Helper()
 	all, err := migrations.All()
@@ -524,12 +442,6 @@ func TestMigrateAppliesNothingASecondTime(t *testing.T) {
 	}
 }
 
-// Two branches can each take the next migration number, and they land in either order: a database
-// migrated by a daemon with the higher one first has to take the lower one when it arrives. Migrate
-// applies every embedded migration the database has not recorded, not only those above its highest,
-// so a database holding every migration but 20261201154351 takes that one — admission_rank, a
-// table no later migration names (the tree fence gives triggers to the tables of tree state, and
-// admission_rank's fence class is open) — and ends with every version recorded.
 func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -591,19 +503,6 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	}
 }
 
-// A migration whose own text runs a session SET, one without LOCAL, leaves that setting on its
-// connection after the commit. The migration's session resets that connection before the connection
-// returns to the pool (pg.Session.Release). So after migrate returns, no connection that the pool
-// can give carries the migration's statement_timeout or search_path. The test holds as many
-// connections as the pool can give at once (its MaxConns) and reads each one, because the
-// migration ran on one of them. Each one must read what a new connection reads, and the idle bound
-// too, which the reset must keep (idleBound). The control runs the same SETs in a committed
-// transaction on a connection of its own and reads them back. The SETs survive a commit, so the
-// row shows that the reset clears them.
-//
-// Control: remove the discard all and the DeallocateAll from pg.Session's end, so the connection
-// returns to the pool as the migration left it, and this fails: a pooled connection reads 77s and
-// the row's schema.
 func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -615,7 +514,6 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	if all[0].Version != 1 {
 		t.Fatalf("the first embedded migration is %s, want 0001_init, which creates schema_version", all[0].Name)
 	}
-	// The schema is the row's own, in the database of the test's own that emptyStore drops.
 	schema := "migrate_leak_" + randomSuffix(t)
 	leaked := schema + ", public"
 	set := []migrations.Migration{
@@ -626,12 +524,9 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	if _, err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// The server compares the idle bound as an interval, as requireSetting does.
 	const read = "select current_setting('statement_timeout'), current_setting('search_path'), " +
 		"current_setting('idle_in_transaction_session_timeout')::interval = $1::text::interval"
 
-	// A new connection, opened as the pool opens its own, reads the values that the reset must
-	// give back on every pooled connection.
 	fresh, err := pgx.ConnectConfig(ctx, store.pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect a new connection: %v", err)
@@ -656,8 +551,6 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		}
 	})
 	for i := range maxConns {
-		// acquiring carries no mark, so the pool refuses none of these and the release that
-		// acquire returns has nothing to clear.
 		conn, _, err := store.pool.PG().Acquire(acquiring)
 		if err != nil {
 			t.Fatalf("acquire pooled connection %d of %d: %v", i+1, maxConns, err)
@@ -678,7 +571,6 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		}
 	}
 
-	// The control: the same SETs on a connection of the test's own, in a transaction that commits.
 	control, err := pgx.ConnectConfig(ctx, store.pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("control: connect: %v", err)
@@ -688,7 +580,6 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		t.Fatalf("control: run the SETs in a committed transaction: %v", err)
 	}
 	var controlTimeout, controlSearchPath string
-	// The control's SETs do not change the idle bound, so its column is not read (nil).
 	if err := control.QueryRow(ctx, read, idleBound.String()).Scan(&controlTimeout, &controlSearchPath, nil); err != nil {
 		t.Fatalf("control: read the settings: %v", err)
 	}
@@ -837,10 +728,6 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 	}
 }
 
-// migrateThrough applies each embedded migration whose stamp is at most version and returns the
-// count applied. It builds a stamp-bounded fixture, not a shipped release, and does not undo any
-// higher-stamped migration already applied. Passing the prefix to Migrate as a set lets it read
-// recorded versions once, while still applying each missing migration in its own transaction.
 func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	ctx := context.Background()
@@ -861,9 +748,6 @@ func migrateThrough(t *testing.T, store *Store, version int) int {
 	return applied
 }
 
-// applyVersion applies the one embedded migration stamped version, out of stamp order when a
-// fixture built with migrateThrough stops below it. A test that reads such a fixture through this
-// release's readers applies first each later migration that adds a column those readers name.
 func applyVersion(t *testing.T, store *Store, version int) {
 	t.Helper()
 	all, err := migrations.All()
@@ -879,36 +763,22 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
-// claimStartObligationVersion is the version of 20261217084906_claim_start_obligation, which adds
-// claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
-// that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
 
-// claimWakePlaceVersion and claimAnsweredModelVersion are the versions of
-// 20261220022004_claim_wake_place and 20261220022005_claim_answered_model, which add
-// claims.wake_place and claims.answered_model: the store's read and write of a claim name both,
-// so a fixture below them that reads or writes a claim through the store applies them first.
 const (
 	claimWakePlaceVersion     = 20261220022004
 	claimAnsweredModelVersion = 20261220022005
 )
 
-// coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
-// plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
-// name it, so a fixture below it that reads through record applies it first (applyVersion).
+const deliveryPluginContractFloorVersion = 20261223101324
+
 const coreAgentWaitVersion = 20261217084907
 
-// answerRecordVersions are the answer records' seven migrations, 20261202073000 through
-// 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
-// them leaves each one recorded and its tables and columns standing.
 var answerRecordVersions = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003,
 	20261202073004, 20261202073005, 20261202073007,
 }
 
-// migrateThroughKeepingTheAnswerRecords applies every embedded migration up to and including
-// version, then each of answerRecordVersions above it: the store that a rollback to the release of
-// version leaves, since no way back takes the answer records out.
 func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version int) {
 	t.Helper()
 	migrateThrough(t, store, version)
@@ -926,16 +796,8 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 	}
 }
 
-// startFreshVersion names the migration that adds plan_tasks.start_fresh:
-// record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
-// it first (applyVersion).
 const startFreshVersion = 20261222023602
 
-// phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
-// now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
-// which the releases these migrations meet raised on the row, of rows level on it the later step),
-// and the zero row stamped with role where it holds none. The migration tests read a row through
-// the store they migrated and through one reopened as a daemon restart reopens it.
 func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	ctx := context.Background()
@@ -950,10 +812,6 @@ func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.P
 	return recordtest.RowNow(rows, nil, issue, role)
 }
 
-// A daemon upgraded in place has workers holding tasks delivered before the delivery carried its
-// run. A completion attributed to no run is refused, so those phases would stall until every
-// worker happened to be handed a new task: 0011 gives each such delivery the run its issue is on,
-// and leaves a claim on an issue no workflow records — an operator's own (LEGION-272) — at zero.
 func TestTheDeliveryGenerationBackfillsFromTheIssuesRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1002,11 +860,6 @@ func TestTheDeliveryGenerationBackfillsFromTheIssuesRun(t *testing.T) {
 	}
 }
 
-// A worker between turns at an in-place upgrade holds no delivery at all, so nothing tells the
-// daemon which run it is working and its next completion is refused: 0012 gives each live claim
-// the run its issue is on. A claim whose process is gone is left at zero — it is relaunched, and
-// the task its new process is given carries its own run — as is one on an issue no workflow
-// records.
 func TestTheServingRunBackfillsForClaimsBetweenTurns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1053,11 +906,6 @@ func TestTheServingRunBackfillsForClaimsBetweenTurns(t *testing.T) {
 	}
 }
 
-// A tree close and a workspace removal name the root generation of the linger they expire, and
-// the outbox decodes rows strictly. 0016 gives each one queued in the older shape (a close naming
-// no linger, a removal naming its issue's generation) the generation of its tree's root when that
-// root still lingers, so the row goes on to expire that linger, and deletes the rest: their linger
-// has ended, and a row that never decodes would fail every tick and every promotion of its tree.
 func TestQueuedLingerRowsOfTheOlderShapeNameTheirLingerOrGo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1135,12 +983,6 @@ func TestQueuedLingerRowsOfTheOlderShapeNameTheirLingerOrGo(t *testing.T) {
 	}
 }
 
-// A worker whose process died mid-task leaves a claim launching, shim_connected or
-// launch_uncertain: the relaunch resumes that session and is given no task, because the claim
-// already holds one. 0014 gives such a claim the issue's run. A first launch has no session and
-// keeps zero — the task it is given attributes it. Started from 0010 the two backfills run in one
-// boot and together cover every live claim; started from 0013, a claim already past relaunching
-// with a zero run is out of 0014's reach, which is the limit its header states.
 func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1202,11 +1044,6 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 	}
 }
 
-// A database can hold issue_suspend rows the previous release queued with a `release` key when
-// 0051 arrives. An issue's close now deletes its Sandbox in every case, the field is gone, and the
-// payload decodes strictly (record.DecodeOutboxPayload), so a row still carrying the key would
-// fail to decode and stall its issue's lifecycle lane. The migration strips the key and leaves
-// everything else of the row as it is; a row that never had it is untouched.
 func TestTheIssueSuspendMigrationStripsTheReleaseKeyFromQueuedRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

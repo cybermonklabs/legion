@@ -14,16 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// readinessPolicyLockKey serializes a repository's policy event and observation writes.
 const readinessPolicyLockKey = `hashtextextended('merge-window-readiness-policy:' || $1, 0)`
 
-// windowReadinessPolicy is a ruleset revision delivered by GitHub, possibly without its body.
 type windowReadinessPolicy struct {
 	Action string `json:"action"`
 	githubapp.BranchRulesetSnapshot
 }
 
-// recordReadinessPolicy records a ruleset's newest delivery under the repository's policy lock.
 func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	witness := source.readinessPolicy
 	if witness == nil {
@@ -33,8 +30,6 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 			witness.UpdatedAt = *at
 		}
 	}
-	// This is also the barrier for the first observation, before any facts row exists.
-	// The writer takes the shared lock only for a short DB transaction, never on GitHub I/O.
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+readinessPolicyLockKey+`)`, source.repo); err != nil {
 		return err
 	}
@@ -46,7 +41,6 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 	return err
 }
 
-// readReadinessPolicies returns every policy witness and the latest database time among them.
 func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string) ([]windowReadinessPolicy, time.Time, error) {
 	rows, err := r.pool.Query(ctx, `select witness, recorded_at from merge_window_readiness_policy_fences where repo = $1`, repo)
 	if err != nil {
@@ -69,8 +63,6 @@ func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string
 	return policies, policyAt, rows.Err()
 }
 
-// matches requires an inactive or non-applying ruleset to be absent from the effective branch
-// rules. For an active ruleset, the exact contribution must match the witnessed revision.
 func (p windowReadinessPolicy) matches(branch string, effective []githubapp.BranchRuleEvidence) bool {
 	if p.ID <= 0 {
 		return false
@@ -104,7 +96,6 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 	return want != nil && got != nil && slices.Equal(want, got)
 }
 
-// readinessRuleValues normalizes each rule for an order-independent comparison.
 func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
 	values := make([]string, 0, len(rules))
 	for _, rule := range rules {
@@ -129,8 +120,6 @@ func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
 	return values
 }
 
-// verifyReadinessPolicies checks which revisions the effective rules show. If a delivery omitted
-// its body, only a repository-visible snapshot at least as recent can stand in for it.
 func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo windowRepo, rules windowRulesRead,
 	policies []windowReadinessPolicy) error {
 	for _, p := range policies {
@@ -139,9 +128,6 @@ func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo wind
 			continue
 		}
 		if p.ID > 0 && p.Action != "deleted" && p.Rules == nil && !p.UpdatedAt.IsZero() {
-			// An omitted body can be recovered with a repository-visible revision read.
-			// Read it every time until another webhook supplies the full witness, so
-			// a later worker cannot restore older branch rules using the omitted body.
 			token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 			if err != nil {
 				return err

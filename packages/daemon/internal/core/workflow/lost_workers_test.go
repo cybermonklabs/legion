@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Only the end of a step's worker's session writes the points the core keeps of lost workers
-// (keepLost): every other event, whatever it decides, leaves State.LostWorkers as it found them.
-// As a control, the end of a worker's session adds one lost-worker point.
 func TestOnlyALostWorkerWritesTheLostWorkers(t *testing.T) {
 	t.Parallel()
 	points := []LostWorker{{Claim: "t", Task: "a", Place: 3, Entry: 1, At: 100, N: 1}, {Claim: "i", Task: "a", Place: 2, Entry: 1, At: 150, N: 1}}

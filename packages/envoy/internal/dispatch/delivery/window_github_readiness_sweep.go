@@ -15,39 +15,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// errReadinessIncomplete means one or more subjects did not give enough evidence for coverage.
 var errReadinessIncomplete = errors.New("readiness sweep incomplete")
 
 const (
-	// windowReadinessSweepLease serves one repository sweep pass per interval.
-	windowReadinessSweepLease = "merge-window-github-readiness-sweep"
-	// windowReadinessSweepInterval is the minimum gap between sweeps.
+	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"
 	windowReadinessSweepInterval = 5 * time.Minute
-	// windowReadinessSweepTimeout bounds one repository sweep.
 	// 578 candidates took an estimated 95 GitHub seconds. At 18 seconds per minute
 	// that is 5m17s before storage; two complete 6m30s attempts fit the 15-minute limit.
 	windowReadinessSweepTimeout = 6*time.Minute + 30*time.Second
-	// windowReadinessSweepShare and windowReadinessEventShare cap each reader's GraphQL
-	// time per minute independently of the ordinary window and CI readers.
 	// In a 24-hour window of production GitHub receipts, the busiest installation's
 	// active-minute p95 was 18.08 s for ordinary window reads and 4.08 s for CI rollups.
 	windowReadinessSweepShare = 18 * time.Second
 	windowReadinessEventShare = 6 * time.Second // a measured 2.2s batch becomes 22s after pacing
-	// windowReadinessCheckBatch bounds the number of full candidate reads in one query.
 	windowReadinessCheckBatch = 20
 )
 
-// windowReadinessIdentity asks for the pull request identity and fields that select candidates.
 const windowReadinessIdentity = `number state headRefOid baseRefName isDraft mergeable reviewDecision stack{number baseRefName}`
 
-// windowReadinessSubjectSelection adds the base and test merge identities, without check rollups.
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
-// windowReadinessReviewNodes adds author node IDs to verify replacements across login changes.
 const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
 
-// runGitHubReadinessSweep runs the periodic sweep under its own lease after first.
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,
 		Pass: func(ctx context.Context) time.Time {
@@ -65,8 +54,6 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 	})
 }
 
-// sweepGitHubReadiness reads configured repositories with their own deadlines and pacing share.
-// The targeted event reader can take its own lease while a sweep is in flight.
 func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	var errs []error
 	for _, full := range r.readiness {
@@ -92,8 +79,6 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// sweepGitHubReadinessRepository advances coverage only after reading the queue and accounting
-// for every open pull request, with full rollups for the selected candidates.
 func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) error {
 	queue, err := r.readQueueForCoverage(ctx, repo, cost)
 	if err != nil {
@@ -186,7 +171,6 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if uncovered != nil {
 		return uncovered
 	}
-	// Only a completed sweep advances this clock. The ordinary census owns its queue record.
 	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
 		where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,
 		repo.full, queue.started)
@@ -196,14 +180,11 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	return err
 }
 
-// windowReadinessRepo names a repository and the trunk for which readiness rules are read.
 type windowReadinessRepo struct {
 	windowRepo
 	trunk string
 }
 
-// windowReadinessRulesRef returns the target of the stack, or the direct base for a single pull.
-// It returns no target when GitHub has not answered the stack fields.
 func windowReadinessRulesRef(p windowGitHubPull) string {
 	if p.StackUnread {
 		return ""
@@ -214,21 +195,17 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 	return p.BaseRef
 }
 
-// candidate reports whether this subject needs the full readiness selection.
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review := windowReviewDecision(p.ReviewDecision)
 	return p.State == "OPEN" && !p.Draft && p.Mergeable != "CONFLICTING" &&
 		(review == "APPROVED" || review == "NONE") && repo.trunk != "" && windowReadinessRulesRef(p) == repo.trunk
 }
 
-// windowReadinessSubject is a pull request and the database time its query began.
 type windowReadinessSubject struct {
 	pull    windowGitHubPull
 	started time.Time
 }
 
-// readReadinessBatch reads one page of candidate details and writes every valid answer,
-// even if a different pull request's answer was missing.
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, cost *windowPassCost) error {
 	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
 	if err != nil {
@@ -272,8 +249,6 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 	return missing
 }
 
-// storeReadinessSubjects records the batch and returns the first incomplete subject, without
-// letting one unread subject prevent the later subjects from being stored.
 func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) error {
 	if len(subjects) == 0 {
 		return nil
@@ -314,8 +289,6 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete
 }
 
-// covered reports whether o answers enough about p for repository coverage. A candidate
-// needs rules and head checks, and MERGEABLE also needs test-merge checks.
 func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
 	if p.State != "OPEN" {
 		return p.State == "CLOSED" || p.State == "MERGED"
@@ -338,9 +311,6 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	return o.Rules != nil && o.HeadChecks != nil && (p.Mergeable != "MERGEABLE" || o.MergeChecks != nil)
 }
 
-// storeReadinessSubject joins the observation to the latest fences and check settlement.
-// A read that started before an invalidation cannot write over it, and a check settlement
-// that changes while the write waits invalidates the observation.
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,
 	o *mergewindow.GitHubReadiness, verified map[windowReadinessReviewProof]bool) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
@@ -379,8 +349,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
-		// The event explicitly marked this subject unread. Leave the old answer masked
-		// and let the event reader repair it without expiring repository coverage.
 		return true, tx.Commit(ctx)
 	}
 	newerHeld := held != nil && held.ReadAt.After(started)
@@ -411,9 +379,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if fence != nil {
 		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 	}
-	// The join's snapshot can predate a check settlement that committed while the
-	// facts lock was contended. Recheck its version at the write's fresh snapshot.
-	// Do not take the checks lock here: its writer takes checks before facts.
 	var checksUnchanged bool
 	checkedHead := checkHead
 	if newerHeld {

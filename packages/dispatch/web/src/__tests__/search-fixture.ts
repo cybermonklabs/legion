@@ -6,25 +6,14 @@ import type {
   SearchResult,
 } from "../api/types";
 
-/**
- * What `GET /api/v1/search` answers for `hits`: one whole page holding all of them, which is
- * what a fixture that writes out its own hits stands for - `total` and `reachable` are the hits
- * themselves, the page starts at the first, and `limit` is the route's own default (20). Name
- * `took_ms`, `degraded` or a paging field on top for a test about paging, about a degraded
- * search, or about how long the search took.
- */
 export function searchResponse(
   hits: readonly SearchResult[],
   fields: Partial<SearchResponse> = {}
 ): SearchResponse {
   return {
-    // The route echoes the four filters it narrowed by on every answer; a fixture narrows by
-    // none, so it echoes none.
     filters: {},
     limit: 20,
     offset: 0,
-    // Every answer names the forms the query was read as, and broadened, false for a query that
-    // writes no operator; a fixture's query holds none.
     query: { broadened: false, operators: [] },
     reachable: hits.length,
     results: [...hits],
@@ -34,13 +23,6 @@ export function searchResponse(
   };
 }
 
-/**
- * The three reads behind a box that hosts the reference picker, as a test that is about
- * something else answers them: a project with no components, an issue with no agent on it, and
- * one live session. A read no handler answers fails its test, so every such box needs all
- * three; `overrides` carries whatever the test is actually about - the person on the issue, the
- * component the picker lists - as `searchResponse`'s own does.
- */
 export function architectureTree(overrides: Partial<ArchitectureTree> = {}): ArchitectureTree {
   return {
     components: [],
@@ -60,7 +42,6 @@ export function architectureTree(overrides: Partial<ArchitectureTree> = {}): Arc
   };
 }
 
-/** CORE-1's collaborators, the registry answering and no agent on the issue. */
 export function issueCollaborators(
   overrides: Partial<IssueCollaborators> = {}
 ): IssueCollaborators {
@@ -73,9 +54,6 @@ export function issueCollaborators(
   };
 }
 
-/** The live session every picker fixture lists: running, seen just now, holding the planner
- *  role. `last_seen` is read against the clock the test runs on, so the row reads as seen just
- *  now wherever it is drawn. */
 export function plannerAgent(overrides: Partial<Agent> = {}): Agent {
   const now = Date.now();
   return {

@@ -28,16 +28,6 @@ The first paragraph of the upload.
 A closing paragraph.
 `
 
-// An upload parses the markdown it stores back, to refuse a document that reads back otherwise,
-// and hands that parse to the rest of its request (Ledger.ReadBackOf). The parse is a whole tree
-// of the document, and what outlives the request is the context the request ran on: a pooled pgx
-// connection keeps the context of the query it last served (pgconn's PgConn holds its last
-// ResultReader and MultiResultReader, each with that query's context, until the connection serves
-// another query), and that context carries the ledger. So the request's end must leave the ledger
-// holding no tree (Ledger.Discard): kept, a parsed document stays resident beside its room for as
-// long as its connection sits idle in the pool, which is what took the retention of an upload
-// from about 1 KB to between 6 and 12 KB a write (TestUploadsToARoomInUseKeepMemoryWithinTheBound).
-//
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the upload's read-back tree to going in them.
 func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -82,15 +72,6 @@ func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 	runtime.KeepAlive(joined)
 }
 
-// A live write keeps the document as its transaction's read of it found it (liveWrite.readTree):
-// the transaction's versions compare that tree with the block index for the room's removals
-// (roomReadTree), and for an upload it is the whole document the upload replaces. The request's
-// context outlives the request in a pooled pgx connection, as above, and carries the ledger that
-// holds the write, so the write's end must let go of that tree whether its transaction committed
-// (publishLiveWrite) or not (Ledger.Discard), both through finishLiveWrite: kept, a whole copy of
-// the document as it stood before the request stays resident beside its room for as long as the
-// connection sits idle in the pool.
-//
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the tree the upload read of the document it replaced to going in them.
 func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 	for _, ending := range []struct {

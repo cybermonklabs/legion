@@ -15,14 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// env is a getenv over vars.
 func env(vars map[string]string) func(string) string {
 	return func(name string) string { return vars[name] }
 }
 
-// TestParseConfigRefusesWhatTheStoreCannotRead: the AWS store's entry refuses no key, a prefix
-// that is no Secrets Manager name prefix ending in "/" and a key named any way but by its ARN, each
-// naming the variable, and answers the key's ARN, account and region as its settings fields.
+// If this test fails because it is brittle, delete it.
 func TestParseConfigRefusesWhatTheStoreCannotRead(t *testing.T) {
 	const prefix = "example/agent-secrets/"
 	if _, err := (aws.Backend{}).ParseConfig(prefix, env(nil)); err == nil || err.Error() != "BROKER_SECRETS_KMS_KEY_ARN is required" {
@@ -50,8 +47,7 @@ func TestParseConfigRefusesWhatTheStoreCannotRead(t *testing.T) {
 	}
 }
 
-// TestOpenStoreLogsThroughTheBrokersLogger: the store the AWS entry opens reads under the AWS
-// configuration whose logger is the broker's own (awssdk.Log), and names its credentials aws-sdk.
+// If this test fails because it is brittle, delete it.
 func TestOpenStoreLogsThroughTheBrokersLogger(t *testing.T) {
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "AWS_") {

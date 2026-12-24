@@ -1,27 +1,3 @@
-// Package issuecolumns holds every write of an issue's status, labels or parent to the writers
-// Writers names. R24, the parent-status rule, judges each write of an issue's status or parent
-// through parentStatusConflictOf (internal/dispatch/api/parent_status_rule.go), so the rule holds
-// only while every such write goes through that check or judges the rule itself: a route or a job
-// that writes one of the columns past the check can leave a parent's status out of line with its
-// children's.
-//
-// The rule reads every non-test file of the module, in three shapes: a statement as package
-// sqltext folds it that writes one of the three columns (an update that sets one, an insert or a
-// copy that lists one, and a fragment that assigns one, the shape of the pieces the PATCH builds
-// its update from); a call set("status" | "labels" | "parent_key", ...), the way the PATCH names
-// a column of the update it builds; and a CopyFrom into pgx.Identifier{"issues"} whose column
-// list names one of the three, or is no literal the rule can read. It reports:
-//
-//   - a write outside the writers Writers names;
-//   - a named writer in which the rule finds no write, because a rule that finds nothing proves
-//     nothing;
-//   - the judged writer, internal/dispatch/api/issue_patch.go, calling parentStatusConflictOf
-//     nowhere, by a plain call or through a selector.
-//
-// A test writes rows directly on purpose, so test files are outside it. The migrations are SQL,
-// and a migration runs once, at the boot of the release that brings it, and no caller's request
-// runs it, so it makes no call for the rule to judge. A new writer belongs behind the check: make
-// it call parentStatusConflictOf before its first write, then name it in Writers.
 package issuecolumns
 
 import (
@@ -41,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 )
 
-// Analyzer reports each write of an issue's status, labels or parent outside Writers, each writer
-// of Writers in which it finds none, and a judged writer that does not call the plan's check.
 var Analyzer = &analysis.Analyzer{
 	Name:     "issuecolumns",
 	Doc:      "reports a write of an issue's status, labels or parent in a non-test file outside the writers issuecolumns.Writers names, a named writer that writes none, and a PATCH that does not call parentStatusConflictOf, R24's check of its plan",
@@ -54,18 +28,11 @@ const judgedIssueWriter = "internal/dispatch/api/issue_patch.go"
 
 const issueWritePlanCheck = "parentStatusConflictOf"
 
-// Writer is a place of the module that may write an issue's status, labels or parent: a file by
-// its path within packages/envoy, or, where Path ends in a slash, a directory, every Go file under
-// which is that writer, with the reason it may. ServerImportsNone marks a writer that no request
-// reaches only because no package of the server imports its package, which the code-rule analyzer
-// fixtureimports (internal/lint/fixtureimports) holds to the server's own packages; its Reason
-// says so for the reader.
 type Writer struct {
 	Path, Reason      string
 	ServerImportsNone bool
 }
 
-// Writers is every place of the module that may write an issue's status, labels or parent.
 var Writers = []Writer{
 	{Path: judgedIssueWriter, Reason: "the PATCH's write core: it calls " + issueWritePlanCheck + ", which judges R24, before its first write"},
 	{Path: "internal/dispatch/api/issue_create.go", Reason: "the creation of an issue, which judges R24 itself (createParentConflict): it writes the new issue's parent and labels, and no status"},

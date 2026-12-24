@@ -14,8 +14,6 @@ const (
 	gqlBad    = '?'
 )
 
-// gqlCursor keeps a position in the document without copying or tokenizing a whole query.
-// String decoding is the same as in the rule scan. Uncertain syntax cannot clear a mutation.
 type gqlCursor struct {
 	rest, text string
 	kind       byte
@@ -153,9 +151,6 @@ type ghPrivateOperation struct {
 	fragments       map[string]gqlCursor
 }
 
-// selectedPrivateOperation identifies the operation GitHub will execute. A read may carry a
-// mutation elsewhere in the document, but only an unambiguous operation name can select a read
-// from a multi-operation document.
 func selectedPrivateOperation(source, operation string) (ghPrivateOperation, bool) {
 	var selected ghPrivateOperation
 	c := gqlCursor{rest: source}
@@ -213,8 +208,6 @@ func selectedPrivateOperation(source, operation string) (ghPrivateOperation, boo
 	return selected, selected.kind != ""
 }
 
-// privateGraphQLTargets lists mutations for which this guard knows the input's repository-bearing
-// field. A node ID in an unrelated argument is never evidence for the mutation's destination.
 var privateGraphQLTargets = map[string]string{
 	"addComment":                      "subjectId",
 	"addDiscussionComment":            "discussionId",
@@ -327,7 +320,7 @@ func (op ghPrivateOperation) visitFields(variables map[string]any, visit func(st
 type ghPrivateGraphQLWalk struct {
 	variables map[string]any
 	fragments map[string]gqlCursor
-	seen      map[string]bool // false when a fragment is still being walked
+	seen      map[string]bool
 	visit     func(string, map[string]any) bool
 }
 
@@ -472,7 +465,6 @@ func collectPrivateGraphQLDestinations(ids, repos map[string]struct{}, value any
 			repos[repo] = struct{}{}
 		}
 		for key, child := range value {
-			// Encoded file text must not escape as a node lookup variable.
 			if key == "contents" {
 				if text, ok := child.(string); ok && privateGraphQLLooksLikeID(text) {
 					return false
@@ -492,8 +484,6 @@ func collectPrivateGraphQLDestinations(ids, repos map[string]struct{}, value any
 	return true
 }
 
-// The placeholders can change part of a value, but cannot remove literal
-// characters. An expanded ID still has to use a GraphQL node ID alphabet.
 func couldExpandToPrivateGraphQLID(text string) bool {
 	for {
 		match := ghAPIPlaceholder.FindStringIndex(text)
@@ -514,8 +504,6 @@ func couldExpandToPrivateGraphQLID(text string) bool {
 	}
 }
 
-// GitHub's modern IDs have an uppercase type prefix and an opaque base64url suffix. Its legacy
-// IDs are standard base64 for a decimal prefix, a colon, and a type name followed by an ID.
 func privateGraphQLLooksLikeID(value string) bool {
 	if len(value) < 4 || len(value) > 256 || strings.ContainsAny(value, "\r\n") {
 		return false

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowTestFeed is a WindowEventFeed that answers stream and consumer, or err.
 type windowTestFeed struct {
 	stream   WindowStream
 	consumer WindowConsumer
@@ -20,13 +19,10 @@ type windowTestFeed struct {
 func (f *windowTestFeed) Stream(context.Context) (WindowStream, error)     { return f.stream, f.err }
 func (f *windowTestFeed) Consumer(context.Context) (WindowConsumer, error) { return f.consumer, f.err }
 
-// caughtUpFeed is a feed whose delivery durable is bound and has acknowledged every message of a
-// stream with an identity, its last sequence 10 and a MaxAge of 72 hours.
 func caughtUpFeed() *windowTestFeed {
 	return &windowTestFeed{stream: WindowStream{ID: "stream-1", LastSeq: 10, MaxAge: 72 * time.Hour}, consumer: WindowConsumer{Bound: true, AckFloor: 10}}
 }
 
-// windowReadAt is acme/widgets' read_at and complete_read_at.
 func windowReadAt(t *testing.T, ctx context.Context, pool *store.Pool) (readAt, complete time.Time) {
 	t.Helper()
 	if err := pool.QueryRow(ctx, `select read_at, complete_read_at from merge_window_repositories where repo = 'acme/widgets'`).Scan(&readAt, &complete); err != nil {
@@ -58,8 +54,6 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 		t.Fatalf("control: the cold start stamped read_at %s and complete_read_at %s, want one time", cold, complete)
 	}
 
-	// Behind: a window event the durable has not delivered, below the stream's last sequence. A
-	// floor below that sequence with nothing pending is caught up (another lane's message came last).
 	feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the repair pass while the events lag: %v", err)
@@ -181,8 +175,6 @@ func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the cold start: %v", err)
 	}
-	// run checks one base move's run: its own complete read, windowUnknownReads more while the answer
-	// is missing, and none past them.
 	run := func(move string, moveBase func()) {
 		t.Helper()
 		moveBase()

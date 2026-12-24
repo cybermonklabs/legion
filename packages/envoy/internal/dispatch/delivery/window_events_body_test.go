@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowBodyEnvelope is an envelope of GitHub's lane on acme/widgets' subject kind (pr.7,
-// pr.7.review, push.branch.main, ...) that carries body whole as event's body and no payload: what
-// a listener with GitHub's bodies on publishes once the capped payload goes, delivery being the
-// GitHub delivery it carries.
 func windowBodyEnvelope(t *testing.T, delivery, kind, event string, body map[string]any) *contracts.Envelope {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -24,8 +20,6 @@ func windowBodyEnvelope(t *testing.T, delivery, kind, event string, body map[str
 		Topic: contracts.GithubTopicPrefix + "acme.widgets." + kind, GithubEvent: event, GithubBody: string(raw)}
 }
 
-// windowPullRequestBody is GitHub's pull_request body of acme/widgets#number for action, at head
-// on main, updated at updatedAt, with the counts GitHub gives the change.
 func windowPullRequestBody(action string, number int, head, updatedAt string, changedFiles, additions, deletions int) map[string]any {
 	return map[string]any{
 		"action": action, "number": number,
@@ -42,8 +36,6 @@ func windowPullRequestBody(action string, number int, head, updatedAt string, ch
 	}
 }
 
-// windowReviewBody is GitHub's pull_request_review body of a review reviewer submitted in state of
-// acme/widgets#number at commit, the pull request's head being head.
 func windowReviewBody(number int, id int64, reviewer, state, commit, head, submittedAt string) map[string]any {
 	return map[string]any{
 		"action": "submitted",
@@ -56,7 +48,6 @@ func windowReviewBody(number int, id int64, reviewer, state, commit, head, submi
 	}
 }
 
-// windowPushBody is GitHub's push body of main from before to after, whose commits touched paths.
 func windowPushBody(before, after string, paths ...string) map[string]any {
 	return map[string]any{
 		"ref": "refs/heads/main", "before": before, "after": after, "forced": false, "created": false, "deleted": false,
@@ -67,8 +58,6 @@ func windowPushBody(before, after string, paths ...string) map[string]any {
 	}
 }
 
-// windowFactsCounts is acme/widgets#number's facts as one line: the head and the counts the last
-// pull_request body gave its change.
 func windowFactsCounts(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
 	t.Helper()
 	var line string
@@ -101,7 +90,7 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 		t.Fatalf("the cold start's read: %v", err)
 	}
 	requests := fake.requests.Load()
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelopes := []*contracts.Envelope{
 		windowBodyEnvelope(t, "delivery-synchronize", "pr.7", "pull_request", windowPullRequestBody("synchronize", 7, "head-7b", "2026-09-03T12:02:00Z", 3, 40, 2)),
 		windowBodyEnvelope(t, "delivery-review", "pr.7.review", "pull_request_review", windowReviewBody(7, 701, "bob", "approved", "head-7b", "head-7b", "2026-09-03T12:03:00Z")),

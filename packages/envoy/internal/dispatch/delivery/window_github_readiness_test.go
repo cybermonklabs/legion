@@ -20,25 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newReadinessTestReconcile serves readiness replies on the fixture clock.
 func newReadinessTestReconcile(t *testing.T, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	return newReadinessTestReconcileWithClock(t, clocktest.New(windowTestStart), repos...)
 }
 
-// newReadinessTestReconcileWithClock supplies the test's own pacing clock and
-// enables the independent reader for acme/widgets only.
 func newReadinessTestReconcileWithClock(t *testing.T, clock clock.Clock, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
-	// A GraphQL fixture with no CI check runs must not be paired with the legacy test's
-	// synthetic passing CI record, which names runs the observation correctly rejects.
 	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clock, repos...)
 	r.WithGitHubReadiness([]string{"acme/widgets"})
 	fake.readinessRepos = map[string]bool{"acme/widgets": true}
 	return r, fake
 }
 
-// primeReadiness records ordinary facts, then completes the first readiness sweep.
 func primeReadiness(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	if err := r.Pass(t.Context()); err != nil {
@@ -249,7 +243,6 @@ func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 	}
 }
 
-// readinessTestPull builds a pull request at a fixed head and configurable test-merge parent.
 func readinessTestPull(mergeable, parent string) map[string]any {
 	p := windowTestPull(7, "main")
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
@@ -262,8 +255,6 @@ func readinessTestPull(mergeable, parent string) map[string]any {
 	return p
 }
 
-// Read through the actual reconciliation transaction. On a baseline image the row exists but
-// the independent GitHub observation does not; a baseline column must not satisfy the test.
 func readGitHubReadinessTest(t *testing.T, r *WindowReconcile) map[string]any {
 	t.Helper()
 	var raw []byte
@@ -310,8 +301,6 @@ func TestGitHubReadinessRepair(t *testing.T) {
 	}
 }
 
-// newPrimedReadinessIntake starts with a complete observation of pull request 7
-// and routes later GitHub deliveries to the same store.
 func newPrimedReadinessIntake(t *testing.T) (*WindowReconcile, *windowTestGitHub, *Intake) {
 	t.Helper()
 	r, fake := newReadinessTestReconcile(t)
@@ -432,15 +421,11 @@ func TestGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt(t *testing.T) {
 	}
 }
 
-// testReadinessRepairWhileCensusWaits proves that the targeted wake can repair a
-// masked observation without releasing the ordinary reader.
 func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake *windowTestGitHub,
 	in *Intake, event *contracts.Envelope, kind, unread string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// Force the ordinary loop to start a cold read, then keep its first list response on the
-	// wire. The independent completeness sweep is not due before the end of this test.
 	r.WithEventFeed(CaughtUpWindowEventFeed())
 	if err := recordWindowGap(ctx, r.pool, "acme/widgets", "test census gap"); err != nil {
 		t.Fatal(err)
@@ -491,8 +476,6 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the real wake from the committed delivery", notifications)
-	// The control holds that wake. With neither the census nor the fast lane able to read,
-	// the old value must still be masked.
 	if got := readGitHubReadinessTest(t, r)[unread]; got != nil && got != "" {
 		t.Fatalf("%s became readable while its wake was held: %v", unread, got)
 	}
@@ -516,14 +499,13 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	})
 }
 
-// readinessDelivery normalizes a GitHub delivery on the readiness subject.
 func readinessDelivery(t *testing.T, event string, body map[string]any) *contracts.Envelope {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	delivery, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: event, Body: body, Raw: raw})
+	delivery, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: event, Body: body, BodyProjection: string(raw)})
 	if !ok {
 		t.Fatalf("the configured App did not emit a GitHub %s observation", event)
 	}
@@ -712,7 +694,6 @@ func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// GitHub's aggregate view still has the approval from before Bob asked for changes.
 	if err := r.sweepGitHubReadiness(ctx); err == nil {
 		t.Error("the sweep accepted a stale approval after the changes request")
 	}
@@ -883,8 +864,6 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 	}
 	observation.ReadAt = started
 
-	// Commit an unread mark after the joined read, at the write boundary. This old-image
-	// operation can change the checks row without the application writing a readiness fence.
 	gate := storetest.NewStatementGate()
 	changed := make(chan error, 1)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {

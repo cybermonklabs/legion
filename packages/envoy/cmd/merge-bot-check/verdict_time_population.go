@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// verdictManifestEvent comes from a separate capture of the day's source events, not the
-// decisions or the subset of pulls that the timing checker managed to read.
 type verdictManifestEvent struct {
 	Source   string    `json:"source"`
 	Kind     string    `json:"kind"`
@@ -97,9 +95,6 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 	}
 }
 
-// intervalPullNumbers enumerates the repository, not Dispatch's links or GitHub's capped search
-// index. A currently open pull request is a candidate even if it has not changed for years.
-// A currently closed one whose last update predates the interval cannot have closed in or after it.
 func (c *apiClient) intervalPullNumbers(ctx context.Context, repo string, day, end time.Time) ([]int, error) {
 	seen := map[int]bool{}
 	var numbers []int
@@ -201,7 +196,6 @@ func (r *verdictTimeRecord) associationMoves() []dispatchEvent {
 			return 0
 		}
 	})
-	// Dispatch journals both issue events, but they describe one association move.
 	return slices.CompactFunc(moves, func(a, b dispatchEvent) bool {
 		return a.IssueKey != nil && b.IssueKey != nil && !strings.EqualFold(*a.IssueKey, *b.IssueKey) &&
 			a.CreatedAt.Equal(b.CreatedAt) && a.Payload.Number == b.Payload.Number &&

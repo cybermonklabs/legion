@@ -17,18 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// bigPromptBytes is the size of the role prompt the tests here launch: well over the 131072 bytes
-// Linux allows one argv string, NUL included (MAX_ARG_STRLEN), so a launch that carried the prompt
-// as an argument could not exec its agent at all.
 const bigPromptBytes = 200_000
 
-// longestArgument is the most bytes the tests here allow any one argument the agent is started
-// with: a path is a few dozen bytes, and a prompt is far more.
 const longestArgument = 4096
 
-// stubAgent writes an executable that stands for the pane's agent only as far as the exec: it
-// records the arguments it was started with, each ended by a NUL, into the file STUB_ARGV names,
-// and exits 0.
 func stubAgent(t *testing.T) string {
 	t.Helper()
 	stub := filepath.Join(t.TempDir(), "agent-stub")
@@ -38,8 +30,6 @@ func stubAgent(t *testing.T) string {
 	return stub
 }
 
-// bigRolePrompt writes a role prompt file of exactly bigPromptBytes bytes, ending in no newline, so
-// a spec that names it alone, with no addressing and no instructions, composes exactly its bytes.
 func bigRolePrompt(t *testing.T) (path, text string) {
 	t.Helper()
 	var b strings.Builder
@@ -54,11 +44,6 @@ func bigRolePrompt(t *testing.T) (path, text string) {
 	return path, text
 }
 
-// execAsThePane runs words, a command line of the pane's, as the pane's shell runs it — `sh -c`,
-// which expands and unquotes the words and execs the first — and returns the arguments the stub
-// agent recorded. A shell that could not exec the stub, as one handed a single argument over
-// Linux's bound cannot ("Argument list too long"), fails the test with its exit status and what it
-// wrote on stderr.
 func execAsThePane(t *testing.T, words string) []string {
 	t.Helper()
 	recorded := filepath.Join(t.TempDir(), "argv")
@@ -82,9 +67,6 @@ func execAsThePane(t *testing.T, words string) []string {
 	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 }
 
-// checkPromptFileArgument fails the test unless args, the arguments an agent was started with,
-// hold no argument longer than longestArgument and name, as flag's value, an absolute path whose
-// file holds text byte for byte.
 func checkPromptFileArgument(t *testing.T, args []string, flag, text string) {
 	t.Helper()
 	for i, arg := range args {
@@ -109,12 +91,6 @@ func checkPromptFileArgument(t *testing.T, args []string, flag, text string) {
 	}
 }
 
-// A role whose system prompt is 200,000 bytes launches in an Oh My Pi pane: the words the shim
-// execs, run the way the pane's shell runs them, start the agent with no argument longer than a
-// path, and its --append-system-prompt value is the absolute path of a file that holds the whole
-// prompt. Were the prompt carried as one argument, by the text itself or by a command substitution
-// the pane's shell expands into one, the shell's exec of the agent would fail with E2BIG ("Argument
-// list too long"), which the failure prints.
 func TestAPromptOver131072BytesLaunchesInAPaneAsAPath(t *testing.T) {
 	t.Parallel()
 	stub := stubAgent(t)
@@ -124,8 +100,6 @@ func TestAPromptOver131072BytesLaunchesInAPaneAsAPath(t *testing.T) {
 	spec.Prompt = runtime.PromptParts{RolePromptPaths: []string{role}}
 
 	argv, _ := newWindow(t, f, spec)
-	// The pane's shell command, its last argv word, runs the shim, which execs the words after its
-	// own `--` separator: the inner command.
 	_, inner, ok := strings.Cut(argv[len(argv)-1], " -- ")
 	if !ok {
 		t.Fatalf("the pane's command runs no shim:\n%s", argv[len(argv)-1])
@@ -133,10 +107,6 @@ func TestAPromptOver131072BytesLaunchesInAPaneAsAPath(t *testing.T) {
 	checkPromptFileArgument(t, execAsThePane(t, inner), "--append-system-prompt", text)
 }
 
-// A Claude Code role whose system prompt is 200,000 bytes launches in its pane the same way: the
-// words the bridge runs Claude Code with, run the way the pane's shell runs them, start it with no
-// argument longer than a path, and its --append-system-prompt-file value is the absolute path of a
-// file that holds the whole prompt.
 func TestAPromptOver131072BytesLaunchesInAClaudeCodePaneAsAPath(t *testing.T) {
 	t.Parallel()
 	stub := stubAgent(t)
@@ -151,7 +121,6 @@ func TestAPromptOver131072BytesLaunchesInAClaudeCodePaneAsAPath(t *testing.T) {
 	spec.Prompt = runtime.PromptParts{RolePromptPaths: []string{role}}
 
 	argv, _ := newWindow(t, f, spec)
-	// The bridge starts Claude Code on the words after its own `--` separator.
 	_, claude, ok := strings.Cut(argv[len(argv)-1], " claude-bridge -- ")
 	if !ok {
 		t.Fatalf("the pane's command runs no Claude Code bridge:\n%s", argv[len(argv)-1])

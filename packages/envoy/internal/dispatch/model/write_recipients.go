@@ -1,15 +1,11 @@
 package model
 
-// WriteRecipients is a write-time routing snapshot, not a delivery receipt. An absent field
-// establishes no audience, including older servers and unnegotiated legacy answers.
 type WriteRecipients struct {
 	Known    bool             `json:"known"`
 	Items    []WriteRecipient `json:"items"`
 	EventIDs []int64          `json:"event_ids"`
 }
 
-// WriteRecipient names a person, session or addressed role. Attempts retain the delivery
-// records separately from the routing snapshot.
 type WriteRecipient struct {
 	Kind      string                  `json:"kind"`
 	ID        string                  `json:"id"`
@@ -28,8 +24,6 @@ type WriteRecipientAttempt struct {
 	Delivery  string  `json:"delivery"`
 }
 
-// WriteEventDestinations is the non-publishing selector's answer. Subjects are event subjects
-// whose receiving subscribers the API resolves. They are never themselves recipients.
 type WriteEventDestinations struct {
 	Event    Event
 	Subjects []string

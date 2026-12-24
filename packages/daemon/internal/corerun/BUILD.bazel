@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "apply_in_test.go",
         "apply_time_test.go",
+        "epoch_gate_test.go",
         "fact_gate_test.go",
         "keep_before_carry_test.go",
         "point_lock_test.go",
@@ -34,9 +35,6 @@ go_test(
         "settle_test.go",
         "tally_test.go",
     ],
-    # Its tests need the Postgres server LEGION_TEST_PG_DSN names, and the sandbox reaches no
-    # server of the job's (.bazelrc's nosandbox_default_allow_network), so the target starts one
-    # of its own.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [

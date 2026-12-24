@@ -169,6 +169,7 @@ describe("postSlackReply", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a pending grant posts nothing and names the broker's state", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("pending", slack.url);
@@ -226,6 +227,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a broker that exits before reading the reply reports its state, not a broken pipe", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("pending", slack.url);
@@ -236,6 +238,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a denied grant posts nothing and names the broker's state", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("denied", slack.url);
@@ -246,6 +249,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a poster that dies after the injection line may have posted, without quoting its stderr", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("crash-after-inject", slack.url);
@@ -261,6 +265,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("any other broker failure posts nothing and quotes the client", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("unenrolled", slack.url);
@@ -420,6 +425,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toHaveLength(1);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a Slack that does not answer is a failure that says the message may have been posted", async () => {
     const { env } = brokerEnvironment("granted", `${refusingOrigin()}/api`);
 
@@ -437,6 +443,7 @@ describe("postSlackReply", () => {
     expect(() => readFileSync(args)).toThrow();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a session without the broker's client says so and posts nothing", async () => {
     const env = { PATH: makeDirectory("empty") };
 

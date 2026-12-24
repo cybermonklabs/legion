@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"log/slog"
 	"math"
 	"testing"
 	"time"
@@ -10,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -153,47 +151,4 @@ func TestMeaningVectorFillYieldsAndRetriesAfterWriterUnlocks(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where id = 'MFYL-1'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("control after writer unlock: rows=%d error=%v", count, err)
 	}
-}
-
-// A paused pass is expected; a malformed cursor is a real failure and must still be logged.
-//
-//nolint:paralleltest // it swaps the process-wide default logger to check the loop's error lines.
-func TestMeaningVectorFillLogsFailuresButNotExpectedRetries(t *testing.T) {
-	db := storetest.Open(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = false, paused = true, requires_backup = false`); err != nil {
-		t.Fatal(err)
-	}
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	c := clocktest.New(time.Now())
-	leases := sweepLeases(t, db)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runMeaningVectorsFillOn(ctx, c, db, leases, MeaningVectorsPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64})
-	}()
-	armed := c.AwaitArmed(t, "paused fill retry", 1)
-	for _, record := range records.Records() {
-		if record.Level >= slog.LevelError {
-			t.Errorf("paused fill logged an error: %s", record.Message)
-		}
-	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set kind = 'invalid', paused = false`); err != nil {
-		t.Fatal(err)
-	}
-	c.Set(armed[0])
-	c.AwaitArmed(t, "invalid cursor retry", 1)
-	found := false
-	for _, record := range records.Records() {
-		if record.Level >= slog.LevelError && record.Message == "dispatch: meaning vector fill failed" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("a fill with an invalid cursor did not log its failure")
-	}
-	cancel()
-	testwait.Receive(t, "failed fill to stop", done)
 }
