@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The Slack-login tests of `internal/cipher/secrets` read the lines of a logger of their own:
+  `SlackLogin` takes a `Log` logger, `slog.Default()` when it is nil. None of them sets the
+  process's default logger any more, so the seven that did now run in parallel, and a loaded
+  runner no longer takes the package's test binary past its give-up behind them.
+time: 2026-12-24T00:39:14Z
+custom:
+  Issue: INFRA-8088
