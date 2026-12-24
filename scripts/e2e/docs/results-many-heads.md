@@ -175,6 +175,8 @@ Every cell starts cold: the cell's database is dropped and copied again from the
 
 Where `RESULTS_MANY_HEADS_PG_DELAY` is `on`, the default, a cold-read cell's server reaches its database through `lib/pg-delay-proxy.ts`, a TCP proxy on `127.0.0.1` in front of the address and port the PostgreSQL server accepts the run on.
 It holds each chunk for one hold before it forwards it, in each direction and in the order the chunks came, so a burst of chunks waits one hold and a statement's round trip about two; it reads nothing of the protocol.
+Each socket sends with Nagle's algorithm off, since it would hold a statement's small chunks for an acknowledgement on top of the hold, as long as the peer's delayed acknowledgement.
+Both sides are half-open, so an end reaches the other side only after the chunks before it have.
 The server's connection string is the cell's with the proxy's `host` and `port` after it, the values libpq and pgx read of a keyword given twice.
 The hold is half of 3.5 ms less this runner's own cost of a statement, which the head's cold read on the cold-read seed measures with no proxy (its request line's `db_ms` over `db_calls`), its statements overlapping its GitHub calls as a cell's do: on a runner whose statements cost 0.86 ms the hold is 1.32 ms each way.
 A timer fires on whole milliseconds, so a hold with a fraction of one waits up to that millisecond more; the cells judge the cost a statement then has, never the hold.

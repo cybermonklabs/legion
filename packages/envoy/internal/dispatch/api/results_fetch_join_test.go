@@ -892,6 +892,9 @@ func TestAFailedMarkNamesTheLeaderOnlyForCausesOfItsFlight(t *testing.T) {
 // fetches fill the pool and the third read's call waits.
 func TestOverlappingCutReadsLeaveAThirdReadItsPoolCall(t *testing.T) {
 	// Not parallel: its reads keep 32 of the pool's calls in flight, and each call's fetch takes a
+	// connection of the server's shared pool (store's shared pool) for its statements and the
+	// rate-limit ledger's read, more than one slot of the test connection budget
+	// (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	rig := newPoolRig(t)
 	cut := rig.issue(t, "the cut reads", "POOLJ", parityRepo, parityBeforeMergeCheck, "k1", 40)
 	third := rig.issue(t, "the third read", "POOLK", parityRepo, parityDefaultBranchCheck, "d1", 2)

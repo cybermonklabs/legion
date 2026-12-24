@@ -181,6 +181,9 @@ func TestTheWalkAppliesAnAnswerBeforeTheLastFetchLands(t *testing.T) {
 // the read's calls are in flight at once than its slots.
 func TestAPipelinedReadAsksEachCommitOnceAndKeepsItsSlots(t *testing.T) {
 	// Not parallel: its read's fetches, 32 at once, each take a connection of the server's shared
+	// pool (store's shared pool) for their statements and the rate-limit ledger's read before each
+	// call, which held 36 connections in the pod, more than one slot of the test connection budget
+	// (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	handler, database, served, fake := readThroughGitHub(t, parityRepo)
 	clock := standingResultsClock(served)
 	issue := issueInRepository(t, handler, "PIPS", parityRepo, "More commits than slots").Key

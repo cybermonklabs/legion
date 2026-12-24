@@ -1695,6 +1695,19 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 which widens the check as the cutover's own widening does, so the announcer's next pass makes the
 cutover again.
 
+Before rolling Dispatch back to a release before migrations `20261224055601` to
+`20261224055604`, which mark the rows a whole commit-history read wrote and record the read that
+left a head row incomplete, run their down files by hand, with no process of the release that
+carries them serving, the last first:
+`20261224055604`'s, then `20261224055603`'s, `20261224055602`'s and `20261224055601`'s, each with
+`psql --single-transaction -v ON_ERROR_STOP=1`, so each file is one transaction that runs its
+statements in order and rolls back whole at its first error.
+`20261224055604`'s comes first because that migration replaces the trigger function
+`pull_request_heads_whole_read`, which `20261224055602`'s down file drops: it puts the function
+back as `20261224055602` made it and drops the stamp's trigger, its function and its three
+columns. Each down file deletes its version row last, so the next boot of a release that carries
+the migration applies it again.
+
 ## The HTTP API
 
 Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
