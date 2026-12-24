@@ -15,7 +15,8 @@ func TestLostKeyedSessionUsesTheNewestReservationAndNamesOriginalWork(t *testing
 	path := "/api/v2/issues/" + key
 	decision := workLedgerBody(revision)
 	decision["actions"] = []engineevent.EngineSessionRequestAction{{ActionID: uuid.NewString(), Kind: "session_request", TaskID: "original-task",
-		Role: "implementer", AgentKey: new("original-key"), Brief: "private task instructions", Inputs: []string{}, Checkout: engineevent.EngineCheckout{Repo: "example/project"}}}
+		Role: "implementer", AgentKey: new("original-key"), WorkLabel: "Implement the original task",
+		Brief: "private task instructions", Inputs: []string{}, Checkout: engineevent.EngineCheckout{Repo: "example/project", Ref: "main"}}}
 	asked := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", decision))
 	requireWorkEngineStatus(t, asked, http.StatusOK)
 	answer := decodeBody[engineevent.EngineHTTPAnswer](t, asked)
@@ -28,7 +29,8 @@ func TestLostKeyedSessionUsesTheNewestReservationAndNamesOriginalWork(t *testing
 	writeFact := func(state, cause, session string) {
 		t.Helper()
 		fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
-			RequestIDOfSession: result.Actions[0].RequestID, SessionAttempt: attempt, Role: "implementer", State: state, Cause: cause, SessionID: &session}
+			RequestIDOfSession: result.Actions[0].RequestID, SessionAttempt: attempt, Role: "implementer", State: state, Cause: cause, SessionID: &session,
+			AgentKey: new("original-key")}
 		requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
 	}
 	writeFact("starting", "starting", "old-session")

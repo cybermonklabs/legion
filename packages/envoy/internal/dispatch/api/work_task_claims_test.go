@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/engineevent"
 )
 
 func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
@@ -22,22 +23,24 @@ func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
 	`, source); err != nil {
 		t.Fatal(err)
 	}
-	decision := func(issue, actor string, revisionAt int, action map[string]any) *http.Request {
+	decision := func(issue, actor string, revisionAt int, action any) *http.Request {
 		t.Helper()
 		body := workLedgerBody(revision)
 		body["expected_record_revision"] = revisionAt
-		action["action_id"] = uuid.NewString()
 		body["actions"] = []any{action}
 		return caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/work-record/decisions", actor, body)
 	}
-	startAction := func(taskIssue *string) map[string]any {
-		return map[string]any{"kind": "session_request", "task_id": "race", "task_issue_key": taskIssue,
-			"role": "implementer", "brief": "Run the original work", "inputs": []any{}, "checkout": map[string]any{"repo": "example/project"}}
+	startAction := func(taskIssue *string) engineevent.EngineSessionRequestAction {
+		return engineevent.EngineSessionRequestAction{ActionID: uuid.NewString(), Kind: "session_request", TaskID: "race", TaskIssueKey: taskIssue,
+			Role: "implementer", Brief: "Run the original work", WorkLabel: "Run the original work", Inputs: []string{},
+			Checkout: engineevent.EngineCheckout{Repo: "example/project", Ref: "main"}}
 	}
-	claim := decision(parent, "architect", 0, map[string]any{
-		"kind": "plan_select", "source": "architect", "plan_revision": 1, "roles": []any{}, "dispositions": []any{},
-		"tasks": []any{map[string]any{"task_id": "uses-race", "needs": []any{map[string]any{"issue_key": source, "task_id": "race"}},
-			"steps": []any{}, "pull_requests": []any{}}},
+	claim := decision(parent, "architect", 0, engineevent.EnginePlanSelectAction{
+		ActionID: uuid.NewString(), Kind: "plan_select", Source: "architect", PlanRevision: 1,
+		Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
+		Tasks: []engineevent.EnginePlanSelectionTask{{TaskID: "uses-race", Text: "Use the original work",
+			Needs: []engineevent.EnginePlanNeed{{IssueKey: &source, TaskID: "race"}}, Steps: []engineevent.EnginePlanSelectionStep{},
+			PullRequests: []engineevent.EngineEventPullRequest{}}},
 	})
 	direct := decision(source, "source-owner", 0, startAction(nil))
 	start := make(chan struct{})

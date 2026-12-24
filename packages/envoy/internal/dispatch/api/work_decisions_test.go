@@ -503,7 +503,7 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	}
 	path := "/api/v2/issues/" + issue
 	set := map[string]any{"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "authority_epoch": 1,
-		"expected_revision": revision, "expected_record_revision": 0, "verification_version": 1, "delivers": "Original work",
+		"expected_revision": revision, "expected_record_revision": 0, "verification_version": 1, "delivers": "repository",
 		"pull_requests": []any{map[string]any{"repo": "example/project", "number": 44, "task_id": "first", "carrier_issue": issue}}}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "outgoing-owner", set)), http.StatusOK)
 	move := func() *httptest.ResponseRecorder {
