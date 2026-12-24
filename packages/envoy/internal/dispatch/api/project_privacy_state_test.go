@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -219,7 +218,7 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 		if strings.HasSuffix(path, "/privacy-state/acks/x") {
 			path = strings.TrimSuffix(path, "/x") + "/archive"
 		}
-		request := newDispatchRequest(t, route.Method, path, json.RawMessage(routeProbeBody(route)), accessOwner)
+		request := newDispatchRequest(t, route.Method, path, routeProbePayload(route), accessOwner)
 		ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
 		f.handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(ctx))
 		cancel()
