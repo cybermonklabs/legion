@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -327,12 +329,15 @@ func TestAReleasedPaneSessionTradesNoMore(t *testing.T) {
 
 // TestAPaneRegistrationOfAReservedSessionIsRefused: a session name that is another caller's own is
 // refused 400 SESSION_INVALID and writes nothing, since a pane that traded under it would act as
-// that caller: the daemon's own fixed session, another project's Legion daemon session and a
-// person's pod's session. The twin: the same daemon's registration of an ordinary name is answered
-// 200, and the pane trades under it.
+// that caller: the daemon's own fixed session, another project's Legion daemon session, a person's
+// pod's session and the actor pilot's session (BROKER_ACTOR_PILOT). The twin: the same daemon's
+// registration of an ordinary name is answered 200, and the pane trades under it.
 func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	const pilotSession = "pilot-session"
+	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithActorPilot(exchange.ActorPilot{
+		Account: "pilot@example-project.iam.gserviceaccount.com", Session: pilotSession,
+	}))
 	token := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
 	daemon := kubernetes.Principal(ciphertest.DaemonExchangeAccount)
 	key := newSigningKey(t)
@@ -341,6 +346,7 @@ func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 		{"the daemon's own fixed session", ciphertest.DaemonExchangeSession},
 		{"another project's Legion daemon session", oauthwire.LegionDaemonSessionPrefix + ciphertest.OtherProject},
 		{"a person's pod's session", oauthwire.PersonPodSessionPrefix + "example-pod-uid"},
+		{"the actor pilot's session", pilotSession},
 	} {
 		status, body := ts.registerPane(t, token, reserved.session, k, 1)
 		if got := decode[wireError](t, body); status != http.StatusBadRequest || got.Code != "SESSION_INVALID" {

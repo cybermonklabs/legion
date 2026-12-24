@@ -76,7 +76,10 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 }
 
 // TestPilotPaneRowTradesNothing writes the registration rows to the store directly, as a row left
-// from before the pilot was configured would be, so the trade's own fence is the one tested.
+// from before the pilot was configured, or before registration refused the pilot's session, would
+// be, so the trade's own fence is the one tested. The ordinary registrar's first trade reserves the
+// pilot's session name for the pilot; that hold has lapsed by the trade under the name, so the
+// fixed claim at mint, which the hold makes, does not refuse it.
 func TestPilotPaneRowTradesNothing(t *testing.T) {
 	t.Parallel()
 	f := pilotPaneFixture(t)
@@ -84,12 +87,19 @@ func TestPilotPaneRowTradesNothing(t *testing.T) {
 		name, machine, session string
 		trades                 bool
 	}{
-		{"pilot", google.Principal(signInMachine), "pilot-pane", false},
 		{"ordinary registrar", kubernetes.Principal(daemonAccount), "daemon-pane", true},
+		{"pilot", google.Principal(signInMachine), "pilot-pane", false},
+		{"ordinary registrar under the pilot's session", kubernetes.Principal(daemonAccount), pilotSession, false},
 	} {
 		key := newKey(t)
 		if _, err := f.store.RegisterPaneSession(t.Context(), row.machine, row.session, thumbprint(t, key), 1); err != nil {
 			t.Fatalf("%s: write the pane registration row: %v", row.name, err)
+		}
+		if row.session == pilotSession {
+			lapsed, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, pilotSession)
+			if err != nil || lapsed.RowsAffected() != 1 {
+				t.Fatalf("%s: lapse the pilot's hold on its session name: %d rows, %v; want 1", row.name, lapsed.RowsAffected(), err)
+			}
 		}
 		status, body := f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, row.session), key)
 		if row.trades {
