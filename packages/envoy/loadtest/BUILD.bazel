@@ -350,7 +350,7 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
