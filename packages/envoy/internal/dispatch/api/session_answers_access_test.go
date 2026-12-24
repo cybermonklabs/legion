@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
 func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
@@ -183,7 +182,7 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 			union all
 			select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
 		) written`, comment, conversationSession, contracts.LegacyAgentSubject(conversationSession))
-	catchUpPublished(t, f)
+	f.catchUpAnswers(t)
 
 	checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
 		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
@@ -216,7 +215,7 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
 		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
 		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(conversationSession))
-	catchUpPublished(t, f)
+	f.catchUpAnswers(t)
 
 	requireComment := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		t.Helper()
@@ -227,14 +226,6 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 	checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
 		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
 	}, 1, requireComment)
-}
-
-func catchUpPublished(t *testing.T, f *answersFixture) {
-	t.Helper()
-	f.database.RecipientsCatchUpMargin = time.Microsecond
-	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("run the catch-up pass: %v", err)
-	}
 }
 
 func makeAnswersProjectPrivate(t *testing.T, f *answersFixture) {
@@ -301,8 +292,8 @@ func checkAnswerAccessReads(t *testing.T, session, cursor string, read func(*tes
 // The answers cursor carries the time of a session's pending intent only to a reader who may read
 // its post (sessionanswers.PositionAt): with the session's comment on a now private project
 // published and passed by the catch-up pass, a pending intent of that comment leaves a
-// nonmember's cursor, from the full read and from the changes read alike, at the two numbers it
-// read before the intent, and gives the member the intent's created_at as the third.
+// nonmember's cursor, from the full read and from the changes read alike, at the position it
+// read before the intent, and gives the member the intent's created_at as its Unsettled.
 func TestTheAnswersCursorCarriesAPendingIntentOnlyToAReaderOfItsPost(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -313,22 +304,29 @@ func TestTheAnswersCursorCarriesAPendingIntentOnlyToAReaderOfItsPost(t *testing.
 	f.publishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
 	f.publishOutbox(t)
-	catchUpPublished(t, f)
+	f.catchUpAnswers(t)
 	full := "/api/v1/agents/" + answersSession + "/answers"
-	cursor := func(t *testing.T, login, path string, changes bool) string {
+	position := func(t *testing.T, login, path string, changes bool) sessionanswers.Position {
 		t.Helper()
 		response := dispatchRequest(t, f.handler, http.MethodGet, path, nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s reads %s: status=%d body=%s", login, path, response.Code, response.Body.String())
 		}
+		var cursor string
 		if changes {
-			return decodeBody[displaymodel.SessionAnswersChanges](t, response).Cursor
+			cursor = decodeBody[displaymodel.SessionAnswersChanges](t, response).Cursor
+		} else {
+			cursor = decodeBody[displaymodel.SessionAnswersResponse](t, response).Cursor
 		}
-		return decodeBody[displaymodel.SessionAnswersResponse](t, response).Cursor
+		parsed, err := sessionanswers.ParseCursor(cursor)
+		if err != nil {
+			t.Fatalf("%s reads %s with cursor %q: %v", login, path, cursor, err)
+		}
+		return parsed
 	}
-	before := cursor(t, "bob", full, false)
-	if strings.Count(before, ".") != 1 {
-		t.Fatalf("the nonmember's cursor before the intent is %q, want two numbers, or the reads below prove nothing", before)
+	before := position(t, "bob", full, false)
+	if !before.Unsettled.IsZero() {
+		t.Fatalf("the nonmember's cursor before the intent is %q, want no Unsettled, or the reads below prove nothing", before.Cursor())
 	}
 	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	if _, err := f.database.Pool.Exec(t.Context(), `
@@ -339,20 +337,21 @@ func TestTheAnswersCursorCarriesAPendingIntentOnlyToAReaderOfItsPost(t *testing.
 	`, comment, answersSession, at); err != nil {
 		t.Fatalf("write the pending intent, which the fixture's relay leaves for an hour: %v", err)
 	}
-	withThird := before + "." + strconv.FormatInt(at.UnixMicro(), 10)
-	changes := full + "?after=" + url.QueryEscape(before)
+	withIntent := before
+	withIntent.Unsettled = at
+	changes := full + "?after=" + url.QueryEscape(before.Cursor())
 	for _, read := range []struct {
 		login, path string
 		changes     bool
-		want        string
+		want        sessionanswers.Position
 	}{
 		{"bob", full, false, before},
 		{"bob", changes, true, before},
-		{"alice", full, false, withThird},
-		{"alice", changes, true, withThird},
+		{"alice", full, false, withIntent},
+		{"alice", changes, true, withIntent},
 	} {
-		if got := cursor(t, read.login, read.path, read.changes); got != read.want {
-			t.Errorf("%s reads %s with cursor %q, want %q", read.login, read.path, got, read.want)
+		if got := position(t, read.login, read.path, read.changes); got.Cursor() != read.want.Cursor() {
+			t.Errorf("%s reads %s with cursor %q, want %q", read.login, read.path, got.Cursor(), read.want.Cursor())
 		}
 	}
 	var pending bool
