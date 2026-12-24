@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -32,6 +31,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -244,7 +244,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations:
+			jobEventStoreMigrations, jobPushSender:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -1132,6 +1132,8 @@ const (
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
+const ciLaneTakeoverTest = "TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt"
+
 const takeoverFillIssues = max(store.EmbeddingProjectKeyBatch, store.SearchItemsFillBatch) + 1
 
 var workerTakeovers = []workerTakeover{
@@ -1166,8 +1168,11 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-consumer-" + bus.DispatchJobDurable},
 	{name: "delivery-intake-" + bus.DispatchJobDurable, durable: bus.DispatchJobDurable,
 		doneSQL: `select exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`},
-	{name: "delivery-intake-" + bus.DispatchCIDurable, pull: bus.DispatchCIDurable,
-		doneSQL: `select exists (select from ci_event_positions where durable = '` + bus.DispatchCIDurable + `' and last_applied_seq > 0)`},
+	{name: "delivery-intake-" + bus.DispatchCICopiesPosition, pull: bus.DispatchCICopiesPosition,
+		doneSQL: `select exists (select from ci_event_positions where durable = '` + bus.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
+	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: ciLaneTakeoverTest},
+	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: ciLaneTakeoverTest},
+	{name: "push-sender", otherTest: "TestTheNextHolderSendsTheDueDeliveries"},
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
 	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
@@ -1333,7 +1338,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				t.Fatalf("%s: C no longer holds the durable with a pending message: %+v", row.name, info)
 			}
 		case row.pull != "":
-			info := rig.consumer(row.pull)
+			info := rig.ciCopyConsumer()
 			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) || info.NumPending == 0 {
 				t.Fatalf("%s: C no longer holds the durable with an undelivered message: %+v", row.name, info)
 			}
@@ -1403,7 +1408,10 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				})
 			case row.durable != "" || row.pull != "":
 				testwait.Eventually(t, "D to acknowledge the durable's pending message", func() bool {
-					info := rig.consumer(cmp.Or(row.durable, row.pull))
+					info := rig.ciCopyConsumer()
+					if row.durable != "" {
+						info = rig.consumer(row.durable)
+					}
 					return info.NumPending == 0 && info.NumAckPending == 0
 				})
 			}
@@ -1508,6 +1516,15 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 	})
 }
 
+func (r *workerTakeoverRig) ciCopyConsumer() *natsgo.ConsumerInfo {
+	r.t.Helper()
+	info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	if err != nil {
+		r.t.Fatalf("read consumer %s of %s: %v", bus.DispatchCIDurable, cievidence.CopiesStream, err)
+	}
+	return info
+}
+
 func (r *workerTakeoverRig) consumer(name string) *natsgo.ConsumerInfo {
 	r.t.Helper()
 	info, err := r.js.ConsumerInfo(bus.Stream, name)
@@ -1558,7 +1575,7 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 		}
 		for durable, before := range r.pulls {
 			hold := readDurableHold(t, r.database, durable)
-			takes := d.logLines(`msg="dispatch ci intake: took the hold"`, "durable="+durable)
+			takes := d.logLines(`msg="dispatch ci intake: took the hold"`, "durable="+bus.DispatchCIDurable)
 			if !hold.live || hold.holder == before.holder || len(takes) == 0 {
 				return false
 			}
@@ -1574,9 +1591,9 @@ func (r *workerTakeoverRig) awaitPullHold(p *dispatchProcess, durable string) du
 	r.t.Helper()
 	return testwait.Until(r.t, "the process to take "+durable+"'s hold", func() (durableHold, bool) {
 		hold := readDurableHold(r.t, r.database, durable)
-		_, err := r.js.ConsumerInfo(bus.Stream, durable)
+		_, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
 		return hold, hold.live && err == nil &&
-			len(p.logLines(`msg="dispatch ci intake: took the hold"`, "durable="+durable)) > 0
+			len(p.logLines(`msg="dispatch ci intake: took the hold"`, "durable="+bus.DispatchCIDurable)) > 0
 	})
 }
 
@@ -1856,10 +1873,10 @@ func (r *workerTakeoverRig) publishIntakes() {
 			{"seq":2,"kind":"change","issue":"TAKE-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
 		takeoverStateRun, takeoverStateID, time.Now().UTC().Format(time.RFC3339Nano)))
 	testwait.Until(r.t, "C's last fetch of "+bus.DispatchCIDurable+" to expire", func() (int, bool) {
-		waiting := r.consumer(bus.DispatchCIDurable).NumWaiting
+		waiting := r.ciCopyConsumer().NumWaiting
 		return waiting, waiting == 0
 	})
-	subject := contracts.GithubCICopySubject("acme", "takeover", "workflow_job", "completed")
+	subject := contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "takeover", "workflow_job", "completed"))
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "event-ci-takeover", Source: "github", SourceEventID: "ci-takeover", Topic: subject,
 		DedupeKey: contracts.GithubCICopyDedupeKey("ci-takeover"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: `{}`,
@@ -2074,7 +2091,7 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: workerAloneSQL(`select exists (
-		select from ci_event_positions where durable = '` + bus.DispatchCIDurable + `' and last_applied_seq > 0)`)},
+		select from ci_event_positions where durable = '` + bus.DispatchCICopiesPosition + `' and last_applied_seq > 0)`)},
 	{job: jobPrivateProjects, seed: (*workerAloneRig).seedPrivateProject, check: (*workerAloneRig).checkPrivateProject},
 }
 
@@ -2337,10 +2354,10 @@ func (r *workerAloneRig) seedLegacyReview() {
 func (r *workerAloneRig) publishCICopy() {
 	r.t.Helper()
 	r.waitFor("the CI intake's durable", func() bool {
-		_, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
+		_, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
 		return err == nil
 	})
-	subject := contracts.GithubCICopySubject("acme", "ci-alone", "workflow_job", "completed")
+	subject := contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "ci-alone", "workflow_job", "completed"))
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "event-ci-alone", Source: "github", SourceEventID: "ci-alone", Topic: subject,
 		DedupeKey: contracts.GithubCICopyDedupeKey("ci-alone"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: `{}`,
@@ -2450,7 +2467,7 @@ func (r *workerAloneRig) seedFileText() {
 	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 		values ('ACME-1', 'ACME', 'alone.txt', 'alone.txt', 'file', `+workerAloneActor+`) returning id::text`, nil, &id)
 	r.exec(`insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-		values ($1, 1, $2, 'text/plain', length($2), encode(sha256($2), 'hex'), '[]')`, id, []byte("A file the worker reads."))
+		values ($1, 1, $2::bytea, 'text/plain', length($2::bytea), encode(sha256($2::bytea), 'hex'), '[]')`, id, []byte("A file the worker reads."))
 }
 
 func (r *workerAloneRig) seedDocument(slug, markdown string) string {
@@ -3846,10 +3863,10 @@ func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) 
 	env := map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "1s"}
 	var api, workers []*dispatchProcess
 	for _, tag := range []string{"bm25-a", "bm25-b"} {
-		api = append(api, startTaggedRole(t, database, tag, "api,rooms", dispatchOptions{Env: env}))
+		api = append(api, startTaggedRole(t, database, tag, "api,rooms", dispatchOptions{Env: env, SigningKey: multiprocessSigningKey}))
 	}
 	for _, tag := range []string{"bm25-c", "bm25-d"} {
-		workers = append(workers, startTaggedRole(t, database, tag, "worker", dispatchOptions{Env: env}))
+		workers = append(workers, startTaggedRole(t, database, tag, "worker", dispatchOptions{Env: env, SigningKey: multiprocessSigningKey}))
 	}
 	for _, p := range slices.Concat(api, workers) {
 		p.waitHealthy(t)
