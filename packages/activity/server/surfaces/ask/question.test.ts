@@ -705,7 +705,10 @@ test("a host name that contains a scope word does not refuse a session question"
       parseQuestion(`What did session ${session} on ${host} do?`, projects, now).sessionHost
     ).toBe(host);
   }
-  expect(check("Show me a transcript of a session on host legion-linux.")).not.toThrow();
+  // A host named outside a session question is not blanked, so its scope word refuses (safe).
+  expect(check("Show me a transcript of a session on host legion-linux.")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
   expect(check("Count issues across all of Legion.")).toThrow(
     expect.objectContaining({ code: "scope_conflict" })
   );
@@ -749,7 +752,6 @@ test("a word after 'host' or a session's host does not hide a scope word elsewhe
   ])
     expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
   expect(check(`What did session ${session} on company do?`)).not.toThrow();
-  expect(check("Show me a transcript of a session on host legion-linux.")).not.toThrow();
 });
 
 // Fails if a window or scope wording the review recheck at 8f6eadcf found still passes (W1, W2).
@@ -775,4 +777,29 @@ test("refuses the window and scope wordings the 8f6eadcf recheck found", () => {
     expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
   expect(check("What happened in the last 24 hours?")).not.toThrow();
   expect(check("What happened on DEMO-16?")).not.toThrow();
+});
+
+// Fails if a scope word in a hyphenated wording passes (review H2), if "number N" outside a pull
+// request reference narrows a read (acceptance N1), or if "ahead of the window" or "the last day
+// plus" passes (acceptance N2, N3), at 80429f4b.
+test("refuses the wordings the 80429f4b recheck found", () => {
+  for (const question of [
+    "How many issues does the whole-company have?",
+    "How many issues are there at the company-level?",
+    "How many issues are open in cross-team trees?",
+    "How many issues are open org-level?",
+    "How many issues does everyone-else have?",
+    "How many issues are in the rest-of-dispatch view?",
+    "How many issues had sessions, minus the one numbered 16?",
+    "How many issues had sessions, excluding number 16?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  for (const question of [
+    "What happened ahead of the window?",
+    "How many sessions ran in the last day plus?",
+    "How many sessions ran in the last day or more?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  expect(check("Merged pull request number 31")).not.toThrow();
+  expect(check("Show pull request #16.")).not.toThrow();
 });

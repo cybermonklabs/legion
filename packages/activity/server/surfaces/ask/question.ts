@@ -131,7 +131,7 @@ const projectToken = /\b([A-Z][A-Z0-9]*)\b(?!-[A-Za-z0-9])/g;
 const rolling =
   /\b(?:last|past|trailing|recent)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
 const vague =
-  /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|(?:minutes?|hours?|days?|weeks?|months?)\s+or\s+(?:\d+|two|three|four|five|so|more|less)|last night|this morning|this afternoon|this evening|(?:over|during|on|at)?\s*(?:the|this|last)\s+weekend)\b/i;
+  /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|(?:minutes?|hours?|days?|weeks?|months?)\s+or\s+(?:\d+|two|three|four|five|so|more|less)|(?:minutes?|hours?|days?|weeks?|months?)\s*(?:plus|\+|and\s+(?:change|more|up))|last night|this morning|this afternoon|this evening|(?:over|during|on|at)?\s*(?:the|this|last)\s+weekend)\b/i;
 // Named periods that the rules above and chrono-node miss. Each names a span outside the URL's
 // window, so Ask refuses it rather than answer over the selected window.
 // "previous", "prior" and "preceding" name the span before another one, not the selected window.
@@ -149,7 +149,7 @@ const windowPhrase =
 // periods means the question may ask about a span other than the window, so it is refused. A bare
 // year counts too; an issue key's or a pull request's number is not a year.
 const timeWord = new RegExp(
-  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|previously|past|while\\s+(?:back|ago)|ytd|mtd|qtd|wtd|\\d+(?:d|h|w|mo|y|yrs?|hrs?|mins?)|predat\\w*|postdat\\w*|antedat\\w*|preced\\w*|and\\s+a\\s+bit|or\\s+so|give\\s+or\\s+take|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
+  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|previously|past|ahead|while\\s+(?:back|ago)|ytd|mtd|qtd|wtd|\\d+(?:d|h|w|mo|y|yrs?|hrs?|mins?)|predat\\w*|postdat\\w*|antedat\\w*|preced\\w*|and\\s+a\\s+bit|or\\s+so|give\\s+or\\s+take|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
     .flat()
     .filter((name) => name !== "may")
     .join(
@@ -174,6 +174,8 @@ const keyVariant = /\b([A-Za-z]+)[\s_/.]*([1-9]\d*)\b/g;
 // Other spellings that may name an issue: an unknown upper-case prefix and a number, or "issue 12".
 const otherKeyWording =
   /\b(?:[A-Z]{2,}[A-Z0-9]*[\s_/.]+[1-9]\d*|[A-Z]{2,}\d{2,}|(?:issues?|tickets?|stor(?:y|ies)|tasks?|bugs?|epics?)\s+(?:(?:numbered|number|no\.?|num\.?)\s*)?#?[1-9]\d*|[A-Za-z][A-Za-z0-9]*-0\d+)\b/g;
+// "number 16" or "the one numbered 16" may name an issue; after "pull request" it names a pull request.
+const numberedWording = /\b(?:numbered|number|no\.|num\.?)\s*#?[1-9]\d*\b/gi;
 const isoDate = /\b(since|from|on|after)?\s*(\d{4}-\d{2}-\d{2})\b/i;
 const monthDate = new RegExp(
   `\\b(since|from|on|after)?\\s*${monthWord}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`,
@@ -406,12 +408,6 @@ export function parseQuestion(
       const end = match.index + match[0].length;
       if (pattern === scopeWord && phrases.some(([from, to]) => match.index < to && end > from))
         continue;
-      // A scope word inside a hyphenated name ("legion" in "legion-vlx") is part of that name.
-      if (
-        pattern === scopeWord &&
-        (/-$/.test(text.slice(0, match.index)) || /^-\w/.test(text.slice(end)))
-      )
-        continue;
       if (pattern !== scopeWord) phrases.push([match.index, end]);
       scope.push({
         phrase: match[0],
@@ -466,6 +462,9 @@ export function parseQuestion(
         ...[...scanned.matchAll(keyShaped)]
           .map(([token]) => token)
           .filter((token) => !recognized(token, projects, real, tokens)),
+        ...[...scanned.matchAll(numberedWording)]
+          .filter(({ index }) => !/(?:pull\s+requests?|prs?)\s*$/i.test(before(scanned, index)))
+          .map(([token]) => token),
         ...[...scanned.matchAll(otherKeyWording)]
           .map(([token]) => token)
           .filter((token) => !/^PRS?\b/i.test(token)),
