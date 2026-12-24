@@ -771,13 +771,13 @@ func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistrat
 }
 
 // requireAbsentPopulation runs absent_population.sql over in, with the repeated registry read that
-// in's accepted registration records wrote, and fails unless it answers each minute of the window
-// with the sessions the copy shows absent there. In a window of 5 minutes at most, a session with
-// an accepted registration record before a minute registered within the 300 seconds before it, so
-// it is present; a session the copy shows only by its relay sockets is absent at a minute where no
-// socket of it is open in a lifetime whose records reach that minute. Where some minute finds a
-// registered session with no such socket, the copy of the file that takes presence from relay
-// sockets alone answers otherwise.
+// in's accepted registration records wrote, each minute's holding each session's latest accepted
+// registration at or before it, and fails unless it answers each minute of the window with the
+// sessions the copy shows absent there: seen by an accepted registration or a relay-socket record
+// at or before the minute, with no accepted registration in the 300 seconds before it and no socket
+// open in a lifetime whose records reach it. Where some minute finds a session present by its
+// registration alone, the copy of the file that takes presence from relay sockets alone answers
+// otherwise.
 func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 	t.Helper()
 	type socket struct {
@@ -841,17 +841,14 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 					latest = at
 				}
 			}
-			switch {
-			case latest.IsZero():
-				if !socketOpen(session, minute) {
-					absent++
-				}
-			case latest.Before(minute.Add(-contracts.SessionLiveWindow)):
-				t.Fatalf("the copy holds %s's registration at %s, more than %s before the minute %s: a window of 5 minutes at most does not",
-					session, latest.Format(time.RFC3339Nano), contracts.SessionLiveWindow, minute.Format(time.RFC3339Nano))
-			default:
+			if !latest.IsZero() {
 				in.Registry = append(in.Registry, linequery.RegistryEntry{ReadTime: minute, SessionID: session, UpdatedAt: latest})
+			}
+			switch {
+			case !latest.IsZero() && !latest.Before(minute.Add(-contracts.SessionLiveWindow)):
 				socketsAlone = socketsAlone || !socketOpen(session, minute)
+			case !socketOpen(session, minute):
+				absent++
 			}
 		}
 		want = append(want, fmt.Sprintf(`{"minute":%q,"absent":%d}`, duckMinute(minute), absent))
