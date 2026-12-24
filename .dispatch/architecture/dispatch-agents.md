@@ -5,6 +5,7 @@ depends_on: {dispatch-posts: build, dispatch-asks: build, dispatch-identity: bui
 paths:
   - packages/envoy/internal/dispatch/sessionanswers
   - packages/envoy/internal/dispatch/agentstream
+  - packages/envoy/internal/dispatch/podview
   - packages/envoy/internal/dispatch/model/agents_model.go
   - packages/envoy/internal/dispatch/api/apicode/agents_codes.go
   - packages/envoy/internal/dispatch/api/apicode/agents_conditions.go
