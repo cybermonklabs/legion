@@ -20,7 +20,7 @@ Dispatch owns the issue, current run epoch, custody, committed rank, check and d
 
 An active release is a recorded wait on its operator or release lane, with the named external assumption `releaseEventuallyEnds`. The daemon does not set a release deadline or close it automatically. After a release ends, the daemon sends its owed starts before it accepts another pause; `releaseCanPauseOnlyAfterOwedStartsAreSent` checks that rule. `daemonStartStrongFair` is scheduler fairness for a daemon start that is enabled at arbitrarily late times, not an assumption of a release-free suffix. The alternating-release control shows why weak fairness by itself does not suffice with release draining disabled. Neither release assumption is used by the per-attempt timeout theorem.
 
-An answered person wait can wake even when no architect runs, keeping the slot and making the architect wanted again. A refusal writes the current architect's next duty atomically with the reply and the current architect can record its decision.
+An answered person wait can wake even when no architect runs, keeping the slot and making the architect wanted again. An accepted declared wait of the current run wakes at its own deadline (`wakeDeclaredWait`, [R54](dispatch://INFRA-3570/spec#w-engine-wait-order@v169)); the write is the one a person wake makes, so the registration is cleared and the same native decider makes it. A refusal writes the current architect's next duty atomically with the reply and the current architect can record its decision.
 
 ## R9: what the proof checks
 
@@ -70,7 +70,7 @@ The control branch prefix is `infra-6532/engine-model-control/`. `bash models/en
 | §9 / `section-9` | `TerminalCommit.stop`: Dispatch stops open children and raises each epoch in the parent stop commit | `Engine.V7.TerminalCommit.stopAlsoStopsChild`; `Engine.V7.RuleRunner.parentStopCascadeControl`. |
 | §11 / `section-11` | `OpaqueModeDrain.Step.fence`, `commit`, `dispose`, `finishSwitch`: one current decider and exactly one disposition per old effect | `Engine.V7.RuleRunner.modeStepSafe`, `Engine.V7.RuleRunner.modeCommitUsesIssueEpoch`; `Engine.V7.RuleRunner.opaqueModeControls` checks a late A1 start and missing drain disposition. |
 
-Decision 6's A1 step cursor and decision 9a's temporary A1 behaviors are outside the model under section 12 of the approved design. Section 10's event and command list supplies the interfaces above rather than separate rules. The [R12](dispatch://INFRA-6532/spec#b-r-live-stalls) code-fault replays for the daemon's Go implementation are separate from these model traces.
+Decision 6's A1 step cursor and decision 9a's temporary A1 behaviors are outside the model under section 12 of the approved design. A declared wait's matching-event wake ([R54](dispatch://INFRA-3570/spec#w-engine-wait-order@v169)) is outside the model: a wait declaration names its child issue, not the typed events that end it. Section 10's event and command list supplies the interfaces above rather than separate rules. The [R12](dispatch://INFRA-6532/spec#b-r-live-stalls) code-fault replays for the daemon's Go implementation are separate from these model traces.
 
 ## Historical and diagnostic traces
 

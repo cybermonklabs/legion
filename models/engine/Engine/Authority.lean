@@ -400,6 +400,7 @@ inductive Event where
   | authorAsk (id : Nat) (attempt : SessionId) | commitAsk (id : Nat) | answerAsk (id : Nat)
   | declarePersonWait (issue : IssueId) (id : Nat) (attempt : SessionId)
   | acceptPersonWait (issue : IssueId) | wakePersonWait (issue : IssueId)
+  | wakeDeclaredWait (issue : IssueId)
   deriving DecidableEq, Repr
 
 -- Every writer of the current design takes this transition. Historical
@@ -570,6 +571,12 @@ inductive Move : World → Part → Event → World → Prop where
       (registered : s.daemon.personWaits i = some id) (answered : s.dispatch.personAnswers id = some ()) :
       Move s .daemon (.wakePersonWait i) { s with daemon := { s.daemon with
         personWaits := put s.daemon.personWaits i none } }
+  -- R54: the deadline of an accepted declared wait wakes the session. The
+  -- write is the one a person wake makes: the registration is cleared.
+  | wakeDeclaredWait (s : World) (i : IssueId) (w : WaitDeclaration)
+      (accepted : s.daemon.acceptedWaits i = some w) :
+      Move s .daemon (.wakeDeclaredWait i) { s with daemon := { s.daemon with
+        acceptedWaits := put s.daemon.acceptedWaits i none } }
   | reboot (s : World) : Move s .daemon .reboot s
 
 theorem Move.parentLinkGenerationUnchanged {s t : World} {p : Part} {e : Event}

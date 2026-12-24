@@ -101,6 +101,13 @@ def State.wakeReady (s : State) (issue : IssueId) : Prop :=
     s.fleet.engine.world.dispatch.issues issue = some row ∧
     ask.key = row.key issue ∧ row.active
 
+/-- R54: the accepted declared wait of the current run whose own deadline has come. -/
+def State.declaredWakeDue (s : State) (issue : IssueId) : Prop :=
+  ∃ w row,
+    s.fleet.engine.world.daemon.acceptedWaits issue = some w ∧ w.deadline ≤ s.now ∧
+    s.fleet.engine.world.dispatch.issues issue = some row ∧
+    w.key = row.key issue ∧ row.active
+
 /-- R50: an act recorded by architect attempt `id` of run `key`. Each record
 names its acting attempt. A person ask does not, so an open ask on the run with
 its declared wait counts: person silence is never an unproductive exit. -/
@@ -124,6 +131,7 @@ def State.baseGuard (s : State) : Fleet.Action → Prop
     ∃ a, s.fleet.engine.world.daemon.attempts id = some a ∧ a.phase = .running ∧
       (a.role = .architect → s.current a.key → s.actedBy id a.key)
   | .engine (.engine (.wakePersonWait i)) => s.wakeReady i
+  | .engine (.engine (.wakeDeclaredWait i)) => s.declaredWakeDue i
   | _ => True
 
 def State.pending (s : State) (id : SessionId) (ticket : StartClock) : Prop :=
