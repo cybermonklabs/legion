@@ -12,16 +12,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
-part=${1:-}
-case $part in
-  '' | attestations | inputs) ;;
-  *)
-    echo "jj-pin-attestation.test.sh: there is no part '$part'; the parts are attestations and inputs" >&2
-    exit 2
-    ;;
-esac
-in_part() { [ -z "$part" ] || [ "$part" = "$1" ]; }
-
 mkdir -p "$work/bin"
 printf '{"stand-in trusted root":true}\n' > "$work/root"
 {
@@ -223,6 +213,13 @@ hide() {
   for i in "${!new[@]}"; do
     line=${new[$i]}
     if [ -z "$line" ] && [ "${#tail[@]}" -gt 0 ]; then
+      case $how in
+        folded) printf '    note: >-\n' ;;
+        double-quoted)
+          printf '    note: "moved\n'
+          tail[-1]+='"'
+          ;;
+      esac
       printf '%s\n' "${tail[@]}"
       tail=()
     fi
@@ -231,13 +228,33 @@ hide() {
       key=${key%%:*}
       printf -v esc '\\x%02x' "'${key:0:1}"
       case $how in
+        next-line) line+=" # note"$'\xc2\x85'"${old[$i]}" ;;
         line-separator) line+=" # note"$'\xe2\x80\xa8'"${old[$i]}" ;;
+        paragraph-separator) line+=" # note"$'\xe2\x80\xa9'"${old[$i]}" ;;
         repeated) tail+=("${old[$i]}") ;;
         quoted) tail+=("    \"$esc${key:1}\":${old[$i]#*:}") ;;
+        folded | double-quoted)
+          tail+=("      ${line#    }")
+          line=${old[$i]}
+          ;;
       esac
     fi
     printf '%s\n' "$line"
   done > "$work/$name/checkout/.github/ci-tools.yaml"
+  run_script "$name"
+}
+
+hide_rows() {
+  local name=$1 how=$2 head=s/^// base=s/^//
+  case $how in
+    repeated) ;;
+    quoted) base='s/^  - name: \(.*\)$/  - name: \x27\1\x27/' ;;
+    notes) head='s/^  - name: \(.*\)$/  - name: notes-\1\n    example: >-\n      name: \1/; s/^    \([a-z]\)/      \1/' ;;
+  esac
+  {
+    sed "$head" "$work/$name/ci-tools.yaml"
+    sed -n "4,\$ { $base; p }" "$work/$name/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
+  } > "$work/$name/checkout/.github/ci-tools.yaml"
   run_script "$name"
 }
 
@@ -254,195 +271,206 @@ old=(sjawhar/jj 0.45.1-sami.20260910-043938 released "${jj_from[@]}")
 x86=$(archive_of cli/cli 2.98.0 x86_64 released)
 arm=$(archive_of cli/cli 2.98.0 aarch64 released)
 
-if in_part inputs; then
-  echo "case: an unchanged jj pin reads no archive and no trusted root, and passes"
-  archives=absent no_root=1 run_case unchanged genuine \
-    sjawhar/jj 0.46.0-sami.20261128-120945 released - - \
-    sjawhar/jj 0.46.0-sami.20261128-120945 released "${jj_from[@]}"
-  check "exits 0" "$(is "$status" 0)"
-  check "says the jj pin did not change" "$(contains "$out" "^jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read$")"
-  check "and names each row's release and archive" \
-    "$(contains "$out" '^  jj-aarch64: github:sjawhar/jj@0.46.0-sami.20261128-120945, binary sha256 [0-9a-f]\{64\}, archive https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz sha256 [0-9a-f]\{64\}$')"
-  check "and asks gh nothing" "$(is "$gh_calls" "")"
+echo "case: an unchanged jj pin reads no archive and no trusted root, and passes"
+archives=absent no_root=1 run_case unchanged genuine \
+  sjawhar/jj 0.46.0-sami.20261128-120945 released - - \
+  sjawhar/jj 0.46.0-sami.20261128-120945 released "${jj_from[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "says the jj pin did not change" "$(contains "$out" "^jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read$")"
+check "and names each row's release and archive" \
+  "$(contains "$out" '^  jj-aarch64: github:sjawhar/jj@0.46.0-sami.20261128-120945, binary sha256 [0-9a-f]\{64\}, archive https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz sha256 [0-9a-f]\{64\}$')"
+check "and asks gh nothing" "$(is "$gh_calls" "")"
 
-  echo "case: a run with no change base staged refuses before any read"
-  state=unset archives=absent run_case unstaged genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "exits 2" "$(is "$status" 2)"
-  check "and names what stages a base" \
-    "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's state is unset: no change base was staged, so no pin of the head's can be compared with the base's; a run stages one with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS (bazel/change_base.bzl)$")"
-  check "and gh asked nothing" "$(is "$gh_calls" "")"
-  state=missing archives=absent run_case no-state genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "no state file named: exits 2" "$(is "$status" 2)"
-  check "and names the test that names it" \
-    "$(contains "$out" "^::error::jj-pin-attestation: no change base state file at .*; run bazel test //:jj_pin_attestation$")"
-  paths=.github/ci-tools.yaml archives=absent run_case other-paths genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "a base of other paths: exits 2" "$(is "$status" 2)"
-  check "and names the declaration that sets them" \
-    "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base reads other paths than .github/ci-tools-attestations/trusted-root.jsonl and .github/ci-tools.yaml; set them in MODULE.bazel's jj_pin_base$")"
+echo "case: a run with no change base staged, unset or the no-base fact, refuses before any read"
+state=unset archives=absent run_case unstaged genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 2" "$(is "$status" 2)"
+check "and names what stages a base" \
+  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's state is unset: no change base was staged, so no pin of the head's can be compared with the base's; a run stages one with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS (bazel/change_base.bzl)$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+state=none archives=absent run_case no-base genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "the no-base fact: exits 2" "$(is "$status" 2)"
+check "and says no change base was staged" \
+  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's state is none: no change base was staged, so no pin of the head's can be compared with the base's; a run stages one with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS (bazel/change_base.bzl)$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+state=missing archives=absent run_case no-state genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "no state file named: exits 2" "$(is "$status" 2)"
+check "and names the test that names it" \
+  "$(contains "$out" "^::error::jj-pin-attestation: no change base state file at .*; run bazel test //:jj_pin_attestation$")"
+paths=.github/ci-tools.yaml archives=absent run_case other-paths genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "a base of other paths: exits 2" "$(is "$status" 2)"
+check "and names the declaration that sets them" \
+  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base reads other paths than .github/ci-tools-attestations/trusted-root.jsonl and .github/ci-tools.yaml; set them in MODULE.bazel's jj_pin_base$")"
 
-  echo "case: a run whose change base is the no-base fact compares no pin, reads nothing, and passes"
-  state=none archives=absent run_case no-base genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "exits 0" "$(is "$status" 0)"
-  check "and says it compared no pin" \
-    "$(contains "$out" "^jj-pin-attestation: the run has no change base (CI_COMPARISON_KIND=none), so no jj pin is compared, and no archive and no attestation is read$")"
-  check "and gh asked nothing" "$(is "$gh_calls" "")"
-fi
-
-if in_part attestations; then
-  echo "case: a changed pin whose archive's attestation verifies passes"
-  run_case verifies genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "exits 0" "$(is "$status" 0)"
-  check "and asks gh once for each archive its row's primary_digest holds, against the bundle committed for it and the base's trusted root, for the repository, the whole identity and the ref the row names" \
-    "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |; s|--custom-trusted-root [^ ]*/jj_pin_base/files/\.github/ci-tools-attestations/trusted-root\.jsonl |--custom-trusted-root <the base'"'"'s root> |' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$x86.jsonl --custom-trusted-root <the base's root> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $x86
+echo "case: a changed pin whose archive's attestation verifies passes"
+run_case verifies genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "and asks gh once for each archive its row's primary_digest holds, against the bundle committed for it and the base's trusted root, for the repository, the whole identity and the ref the row names" \
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |; s|--custom-trusted-root [^ ]*/jj_pin_base/files/\.github/ci-tools-attestations/trusted-root\.jsonl |--custom-trusted-root <the base'"'"'s root> |' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$x86.jsonl --custom-trusted-root <the base's root> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $x86
 attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$arm.jsonl --custom-trusted-root <the base's root> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $arm")"
-  check "and says each attestation verifies, made by that workflow on that ref" \
-    "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
-  check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
+check "and says each attestation verifies, made by that workflow on that ref" \
+  "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
+check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
 
-  echo "case: a changed pin whose bundle does not verify fails and says it does not verify"
-  run_case does-not-verify altered "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "exits 1" "$(is "$status" 1)"
-  check "after it asked gh to verify each archive against its bundle, held to the row's identity and ref and then to the ref alone" \
-    "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s|--bundle [^ ]*|--bundle <bundle>|; s|--custom-trusted-root [^ ]*|--custom-trusted-root <root>|; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --bundle <bundle> --custom-trusted-root <root> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners
+echo "case: a changed pin whose bundle does not verify fails and says it does not verify"
+run_case does-not-verify altered "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "after it asked gh to verify each archive against its bundle, held to the row's identity and ref and then to the ref alone" \
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s|--bundle [^ ]*|--bundle <bundle>|; s|--custom-trusted-root [^ ]*|--custom-trusted-root <root>|; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --bundle <bundle> --custom-trusted-root <root> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners
 2 attestation verify <archive> --bundle <bundle> --custom-trusted-root <root> --repo cli/cli --source-ref refs/heads/trunk --deny-self-hosted-runners --format json")"
-  check "says the attestation does not verify, naming the row, the archive, the repository and gh's words" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) in .github/ci-tools-attestations/sha256-$x86.jsonl does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
-  check "and names no other cause" \
-    "$(is "$(contains "$out" 'is committed:\|another workflow\|another ref')" false)"
+check "says the attestation does not verify, naming the row, the archive, the repository and gh's words" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) in .github/ci-tools-attestations/sha256-$x86.jsonl does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
+check "and names no other cause" \
+  "$(is "$(contains "$out" 'is committed:\|another workflow\|another ref')" false)"
 
-  echo "case: a changed pin whose archive is not the one its bundle attests fails for each row"
-  run_case other-archive other-archive "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "exits 1" "$(is "$status" 1)"
-  check "after it asked gh for each archive with the bundle committed under that archive's own digest" \
-    "$(is "$(grep -c -- "^attestation verify [^ ]*/jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$x86.jsonl .* | $x86$" <<<"$gh_calls")" 2)"
-  check "and says jj's does not verify" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) in .github/ci-tools-attestations/sha256-$x86.jsonl does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
-  check "and says jj-aarch64's does not verify" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
+echo "case: a changed pin whose archive is not the one its bundle attests fails for each row"
+run_case other-archive other-archive "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "after it asked gh for each archive with the bundle committed under that archive's own digest" \
+  "$(is "$(grep -c -- "^attestation verify [^ ]*/jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$x86.jsonl .* | $x86$" <<<"$gh_calls")" 2)"
+check "and says jj's does not verify" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) in .github/ci-tools-attestations/sha256-$x86.jsonl does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
+check "and says jj-aarch64's does not verify" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
 
-  echo "case: a changed pin whose attestation another workflow or a run on another ref made fails and names what does not match"
-  run_case other-workflow genuine "${old[@]}" cli/cli 2.98.0 released .github/workflows/deploy refs/heads/trunk
-  check "another workflow: exits 1" "$(is "$status" 1)"
-  check "and asked gh for the whole identity the row names" \
-    "$(is "$(grep -c -- "--cert-identity https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk --source-ref refs/heads/trunk --deny-self-hosted-runners | " <<<"$gh_calls")" 2)"
-  check "and names the identity the attestation carries beside the one the row holds it to" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) verifies for cli/cli on refs/heads/trunk, but another workflow made it: its identity is $cli_identity, and this row holds it to https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk$")"
-  run_case other-ref genuine "${old[@]}" cli/cli 2.98.0 released .github/workflows/deployment.yml refs/heads/other
-  check "another ref: exits 1" "$(is "$status" 1)"
-  check "and every read held the archive to the row's ref" \
-    "$(is "$(grep -c -v -- '--source-ref refs/heads/other\( \|$\)' <<<"$gh_calls")" 0)"
-  check "after it asked gh four times, held to the row's identity and ref and then to the ref alone" \
-    "$(is "$(grep -c -- '--source-ref refs/heads/other' <<<"$gh_calls")" 4)"
-  check "and names the ref the attestation's run was on beside the row's" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) was made by a run on another ref than refs/heads/other, which this row holds it to: Error: expected SourceRepositoryRef to be refs/heads/other, got refs/heads/trunk$")"
-fi
+echo "case: a changed pin whose attestation another workflow or a run on another ref made fails and names what does not match"
+run_case other-workflow genuine "${old[@]}" cli/cli 2.98.0 released .github/workflows/deploy refs/heads/trunk
+check "another workflow: exits 1" "$(is "$status" 1)"
+check "and asked gh for the whole identity the row names" \
+  "$(is "$(grep -c -- "--cert-identity https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk --source-ref refs/heads/trunk --deny-self-hosted-runners | " <<<"$gh_calls")" 2)"
+check "and names the identity the attestation carries beside the one the row holds it to" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) verifies for cli/cli on refs/heads/trunk, but another workflow made it: its identity is $cli_identity, and this row holds it to https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk$")"
+run_case other-ref genuine "${old[@]}" cli/cli 2.98.0 released .github/workflows/deployment.yml refs/heads/other
+check "another ref: exits 1" "$(is "$status" 1)"
+check "and every read held the archive to the row's ref" \
+  "$(is "$(grep -c -v -- '--source-ref refs/heads/other\( \|$\)' <<<"$gh_calls")" 0)"
+check "after it asked gh four times, held to the row's identity and ref and then to the ref alone" \
+  "$(is "$(grep -c -- '--source-ref refs/heads/other' <<<"$gh_calls")" 4)"
+check "and names the ref the attestation's run was on beside the row's" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) was made by a run on another ref than refs/heads/other, which this row holds it to: Error: expected SourceRepositoryRef to be refs/heads/other, got refs/heads/trunk$")"
 
-if in_part inputs; then
-  echo "case: a changed pin whose row names no signer workflow or no source ref fails before any read"
-  archives=absent run_case no-workflow genuine "${old[@]}" cli/cli 2.98.0 released - refs/heads/trunk
-  check "no signer workflow: exits 1" "$(is "$status" 1)"
-  check "and names the field the row lacks" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj: the row's signer_workflow is '', and a changed pin's row names the path of the workflow that attests its releases")"
-  check "and gh asked nothing" "$(is "$gh_calls" "")"
-  archives=absent run_case no-ref genuine "${old[@]}" cli/cli 2.98.0 released .github/workflows/deployment.yml -
-  check "no source ref: exits 1" "$(is "$status" 1)"
-  check "and names the field the row lacks" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj-aarch64: the row's source_ref is '', and a changed pin's row names the ref that workflow publishes from")"
-  check "and gh asked nothing" "$(is "$gh_calls" "")"
+echo "case: a changed pin whose row names no signer workflow or no source ref fails before any read"
+archives=absent run_case no-workflow genuine "${old[@]}" cli/cli 2.98.0 released - refs/heads/trunk
+check "no signer workflow: exits 1" "$(is "$status" 1)"
+check "and names the field the row lacks" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the row's signer_workflow is '', and a changed pin's row names the path of the workflow that attests its releases")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+archives=absent run_case no-ref genuine "${old[@]}" cli/cli 2.98.0 released .github/workflows/deployment.yml -
+check "no source ref: exits 1" "$(is "$status" 1)"
+check "and names the field the row lacks" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj-aarch64: the row's source_ref is '', and a changed pin's row names the ref that workflow publishes from")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
 
-  control="holds a control character (U+0000 to U+001F, or U+007F), which no"
-  not_a_name="is not \[a-z\]\[a-z0-9_\]\*, the form every field name takes"
-  unread="which a line reader of the manifest does not read as YAML does"
+control="holds a control character (U+0000 to U+001F, or U+007F), which no"
+not_a_name="is not \[a-z\]\[a-z0-9_\]\*, the form every field name takes"
+unread="which a line reader of the manifest does not read as YAML does"
+bazel_reads="Bazel's line reader (bazel/ci_tools.bzl) reads"
 
-  echo "case: a row field whose name is no lower-case word fails before any read, so no field the reader does not see can stand in for one it does"
-  edit='s|^    primary_digest: |    null: primary_digest\n&|' archives=absent run_case field-names genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  refused "a null name" "jj: the field name None in .* $not_a_name"
-  rerun field-names 's|^    primary_digest: |    "": primary_digest\n&|'
-  refused "an empty name" "line [0-9]* of .* holds the quoted key '', $unread"
-  rerun field-names 's|^    primary_digest: |    "primary_dig\\0est": "0000000000000000000000000000000000000000000000000000000000000000"\n&|'
-  refused "a name holding a NUL" "line [0-9]* of .* holds the quoted key 'primary_dig\\\\x00est', $unread"
-  rerun field-names 's|^    primary_digest: |    Primary_digest: primary_digest\n&|'
-  refused "an upper-case name" "jj: the field name 'Primary_digest' in .* $not_a_name"
+echo "case: a row field whose name is no lower-case word fails before any read, so no field the reader does not see can stand in for one it does"
+edit='s|^    primary_digest: |    null: primary_digest\n&|' archives=absent run_case field-names genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+refused "a null name" "line [0-9]* of .* starts a row where $bazel_reads the field 'null' as 'primary_digest' and YAML reads no field 'null'"
+rerun field-names 's|^    primary_digest: |    "": primary_digest\n&|'
+refused "an empty name" "line [0-9]* of .* holds the quoted key '', $unread"
+rerun field-names 's|^    primary_digest: |    "primary_dig\\0est": "0000000000000000000000000000000000000000000000000000000000000000"\n&|'
+refused "a name holding a NUL" "line [0-9]* of .* holds the quoted key 'primary_dig\\\\x00est', $unread"
+rerun field-names 's|^    primary_digest: |    Primary_digest: primary_digest\n&|'
+refused "an upper-case name" "jj: the field name 'Primary_digest' in .* $not_a_name"
 
-  echo "case: a control character in a row name, the registry or a field's value fails before any read, so no value can add a field to its row"
-  rerun field-names 's|^    primary: \(.*\)$|    primary: "\1\\nsigner_workflow\\t.github/workflows/evil.yml\\nsource_ref\\trefs/heads/evil"|'
-  refused "a line break and a tab in a value" "jj: the value of the field 'primary' in .* $control field may hold"
-  rerun field-names '$s|$|\n  - name: "evil\\u0001"|'
-  refused "a row name" "the row name 'evil\\\\x01' in .* $control row name may hold"
-  rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u001b"|'
-  refused "the registry" "jj: the value of the field 'registry' in .* $control field may hold"
-  rerun field-names 's|^    max_time: 7$|    max_time: "7\\u007f"|'
-  refused "a DEL in a value" "jj: the value of the field 'max_time' in .* $control field may hold"
+echo "case: a control character in a row name, the registry or a field's value fails before any read, so no value can add a field to its row"
+rerun field-names 's|^    primary: \(.*\)$|    primary: "\1\\nsigner_workflow\\t.github/workflows/evil.yml\\nsource_ref\\trefs/heads/evil"|'
+refused "a line break and a tab in a value, as escapes" "line [0-9]* of .* starts a row where $bazel_reads the field 'primary' as '.*' and YAML reads the field 'primary' as '.*'"
+rerun field-names 's|^    max_time: 7$|    max_time: "7\tx"|'
+refused "a tab in a value" "jj: the value of the field 'max_time' in .* $control field may hold"
+rerun field-names '$s|$|\n  - name: "evil\\u0001"|'
+refused "a row name, as an escape" "line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'evil.*u0001' and YAML reads the field 'name' as 'evil.*x01'"
+rerun field-names '$s|$|\n  - name: "evil\tx"|'
+refused "a tab in a row name" "the row name 'evil\\\\tx' in .* $control row name may hold"
+rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u001b"|'
+refused "the registry" "jj: the value of the field 'registry' in .* $control field may hold"
+rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u007f"|'
+refused "a DEL in the registry" "jj: the value of the field 'registry' in .* $control field may hold"
+rerun field-names 's|^    max_time: 7$|    max_time: "7\\u007f"|'
+refused "a DEL in a value, as an escape" "line [0-9]* of .* starts a row where $bazel_reads the field 'max_time' as '7.*u007f' and YAML reads the field 'max_time' as '7.*x7f'"
 
-  echo "case: a manifest that PyYAML reads otherwise than its lines fails before any read, so no line only PyYAML sees can keep the old pin"
-  hide field-names line-separator
-  refused "the old pin behind a U+2028 in a comment" "line [0-9]* of .* holds U+2028, which YAML reads as a line break and a line reader does not"
-  hide field-names repeated
-  refused "the old pin as repeated keys" "line [0-9]* of .* holds the key version a second time in its mapping, $unread"
-  hide field-names quoted
-  refused "the old pin as quoted keys with an escape" "line [0-9]* of .* holds the quoted key 'version', $unread"
-fi
+echo "case: a manifest that PyYAML reads otherwise than its lines fails before any read, so no line only PyYAML sees can keep the old pin"
+hide field-names next-line
+refused "the old pin behind a U+0085 in a comment" "line [0-9]* of .* holds U+0085, which YAML reads as a line break and a line reader does not"
+hide field-names line-separator
+refused "the old pin behind a U+2028 in a comment" "line [0-9]* of .* holds U+2028, which YAML reads as a line break and a line reader does not"
+hide field-names paragraph-separator
+refused "the old pin behind a U+2029 in a comment" "line [0-9]* of .* holds U+2029, which YAML reads as a line break and a line reader does not"
+hide field-names repeated
+refused "the old pin as repeated keys" "line [0-9]* of .* holds the key version a second time in its mapping, $unread"
+hide field-names quoted
+refused "the old pin as quoted keys with an escape" "line [0-9]* of .* holds the quoted key 'version', $unread"
+rerun field-names 's|^    max_time: 7$|    max_time: \&seven 7|'
+refused "an anchor" "line [0-9]* of .* holds an anchor, $unread"
+rerun field-names 's|^    max_time: 7$|&\n    note: *seven|'
+refused "an alias" "line [0-9]* of .* holds an alias, $unread"
+rerun field-names 's|^    max_time: 7$|&\n    <<: {max_time: 8}|'
+refused "a merge key" "line [0-9]* of .* holds a merge key, $unread"
+rerun field-names 's|^    max_time: 7$|    max_time: !!str 7|'
+refused "an explicit tag" "line [0-9]* of .* holds the explicit tag tag:yaml.org,2002:str, $unread"
 
-if in_part attestations; then
-  echo "case: gh's words that carry a carriage return stay on the refusal's own line"
-  : > "$work/planted.out"
-  printf 'Error: verifying\r::warning::planted\n' > "$work/planted.err"
-  echo 1 > "$work/planted.status"
-  run_case planted planted "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "exits 1" "$(is "$status" 1)"
-  check "keeps no carriage return of gh's words" "$(is "$(grep -c $'\r' <<<"$out" || true)" 0)"
-  check "and quotes gh's line on the refusal's own line" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of .* does not verify for cli/cli: gh attestation verify exited 1: Error: verifying ::warning::planted$")"
-fi
+echo "case: a manifest whose rows Bazel's line reader reads otherwise than YAML fails before any read, so no fetch takes a pin the check does not read"
+hide_rows field-names repeated
+refused "the old pin as a second row of its name" "line [0-9]* of .* starts a second row named 'jj': Bazel's line reader (bazel/ci_tools.bzl) takes the first row of a name, and this file the last"
+hide_rows field-names quoted
+refused "the old pin as a second row of its name, quoted" "line [0-9]* of .* starts a row where $bazel_reads the field 'name' as \"'jj'\" and YAML reads the field 'name' as 'jj'"
+hide_rows field-names notes
+refused "the new pin in a block scalar of a row before the old pin's" "line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'jj' and YAML reads the field 'name' as 'notes-jj'"
+hide field-names folded
+refused "the new pin in a folded scalar of the old pin's row" "line [0-9]* of .* starts a row where $bazel_reads the field 'version' as '2.98.0' and YAML reads the field 'version' as '0.45.1-sami.20260910-043938'"
+hide field-names double-quoted
+refused "the new pin in a double-quoted value of the old pin's row" "line [0-9]* of .* starts a row where $bazel_reads the field 'version' as '2.98.0' and YAML reads the field 'version' as '0.45.1-sami.20260910-043938'"
+rerun field-names 's|^  - |- |; s|^    \([a-z]\)|  \1|'
+refused "rows that YAML reads and the line reader does not" "\.github/ci-tools\.yaml holds 2 rows under tools as YAML reads it and 0 as $bazel_reads it"
 
-if in_part inputs; then
-  echo "case: a changed pin whose archive has no bundle committed fails before gh is asked and names the release"
-  run_case no-attestation none "${old[@]}" sjawhar/jj 0.46.0-sami.20261128-120945 released "${jj_from[@]}"
-  jj_x86=$(archive_of sjawhar/jj 0.46.0-sami.20261128-120945 x86_64 released)
-  jj_arm=$(archive_of sjawhar/jj 0.46.0-sami.20261128-120945 aarch64 released)
-  check "exits 1" "$(is "$status" 1)"
-  check "and asked gh nothing" "$(is "$gh_calls" "")"
-  check "names the archive, the release and the bundle the change must commit, with a command that writes nothing when gh fails" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj: no attestation of jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz (sha256 $jj_x86), the archive of the release v0.46.0-sami.20261128-120945 of sjawhar/jj, is committed: commit GitHub's attestations of it as .github/ci-tools-attestations/sha256-$jj_x86.jsonl with: b=\$(gh api repos/sjawhar/jj/attestations/sha256:$jj_x86 --jq '.attestations\[\]\.bundle | tojson') && printf '%s\\\\n' \"\$b\" > .github/ci-tools-attestations/sha256-$jj_x86.jsonl\. ")"
-  check "and refuses jj-aarch64's archive by its own digest" \
-    "$(contains "$out" "^::error::jj-pin-attestation: jj-aarch64: no attestation of jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz (sha256 $jj_arm), ")"
-  check "and says a person decides a release with none" \
-    "$(contains "$out" "Where GitHub holds none, gh exits 1 and that writes nothing: the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release$")"
-  check "and names no other cause" \
-    "$(is "$(contains "$out" 'does not verify\|another workflow\|another ref')" false)"
-fi
+echo "case: gh's words that carry a carriage return stay on the refusal's own line"
+: > "$work/planted.out"
+printf 'Error: verifying\r::warning::planted\n' > "$work/planted.err"
+echo 1 > "$work/planted.status"
+run_case planted planted "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "keeps no carriage return of gh's words" "$(is "$(grep -c $'\r' <<<"$out" || true)" 0)"
+check "and quotes gh's line on the refusal's own line" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of .* does not verify for cli/cli: gh attestation verify exited 1: Error: verifying ::warning::planted$")"
 
-if in_part attestations; then
-  echo "case: an archive replaced under the same release and binary is a changed pin, and is verified"
-  run_case repacked genuine cli/cli 2.97.0 released "${cli_from[@]}" cli/cli 2.97.0 repacked "${cli_from[@]}"
-  repacked_x86=$(archive_of cli/cli 2.97.0 x86_64 repacked)
-  check "exits 0" "$(is "$status" 0)"
-  check "and asked gh to verify each, against the bundle committed for it" \
-    "$(is "$(grep -c -- "--bundle .github/ci-tools-attestations/sha256-[0-9a-f]\{64\}\.jsonl --custom-trusted-root " <<<"$gh_calls")" 2)"
-  check "and says the replaced archive's attestation verifies" \
-    "$(contains "$out" "^jj-pin-attestation: jj: the attestation of jj-v2.97.0-x86_64-unknown-linux-musl.tar.gz (sha256 $repacked_x86) in .github/ci-tools-attestations/sha256-$repacked_x86.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
-fi
+echo "case: a changed pin whose archive has no bundle committed fails before gh is asked and names the release"
+run_case no-attestation none "${old[@]}" sjawhar/jj 0.46.0-sami.20261128-120945 released "${jj_from[@]}"
+jj_x86=$(archive_of sjawhar/jj 0.46.0-sami.20261128-120945 x86_64 released)
+jj_arm=$(archive_of sjawhar/jj 0.46.0-sami.20261128-120945 aarch64 released)
+check "exits 1" "$(is "$status" 1)"
+check "and asked gh nothing" "$(is "$gh_calls" "")"
+check "names the archive, the release and the bundle the change must commit, with a command that writes nothing when gh fails" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: no attestation of jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz (sha256 $jj_x86), the archive of the release v0.46.0-sami.20261128-120945 of sjawhar/jj, is committed: commit GitHub's attestations of it as .github/ci-tools-attestations/sha256-$jj_x86.jsonl with: b=\$(gh api repos/sjawhar/jj/attestations/sha256:$jj_x86 --jq '.attestations\[\]\.bundle | tojson') && printf '%s\\\\n' \"\$b\" > .github/ci-tools-attestations/sha256-$jj_x86.jsonl\. ")"
+check "and refuses jj-aarch64's archive by its own digest" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj-aarch64: no attestation of jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz (sha256 $jj_arm), ")"
+check "and says a person decides a release with none" \
+  "$(contains "$out" "Where GitHub holds none, gh exits 1 and that writes nothing: the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release$")"
+check "and names no other cause" \
+  "$(is "$(contains "$out" 'does not verify\|another workflow\|another ref')" false)"
 
-if in_part inputs; then
-  echo "case: a changed pin whose base holds no trusted root fails before gh is asked and names the command that writes it"
-  no_root=1 head_root='{"a root the change committed":true}' run_case no-root genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "exits 1" "$(is "$status" 1)"
-  check "and asked gh nothing" "$(is "$gh_calls" "")"
-  check "names the trusted root a change of its own must commit and the command that writes it" \
-    "$(contains "$out" "^::error::jj-pin-attestation: the change base holds no trusted root at .github/ci-tools-attestations/trusted-root.jsonl, which gh verifies the committed attestations against with no network read: commit it in a change of its own, written by: gh attestation trusted-root > .github/ci-tools-attestations/trusted-root.jsonl$")"
+echo "case: an archive replaced under the same release and binary is a changed pin, and is verified"
+run_case repacked genuine cli/cli 2.97.0 released "${cli_from[@]}" cli/cli 2.97.0 repacked "${cli_from[@]}"
+repacked_x86=$(archive_of cli/cli 2.97.0 x86_64 repacked)
+check "exits 0" "$(is "$status" 0)"
+check "and asked gh to verify each, against the bundle committed for it" \
+  "$(is "$(grep -c -- "--bundle .github/ci-tools-attestations/sha256-[0-9a-f]\{64\}\.jsonl --custom-trusted-root " <<<"$gh_calls")" 2)"
+check "and says the replaced archive's attestation verifies" \
+  "$(contains "$out" "^jj-pin-attestation: jj: the attestation of jj-v2.97.0-x86_64-unknown-linux-musl.tar.gz (sha256 $repacked_x86) in .github/ci-tools-attestations/sha256-$repacked_x86.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 
-  echo "case: a change that commits its own trusted root is held to the base's"
-  head_root='{"a root the change committed":true}' run_case own-root genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-  check "exits 0" "$(is "$status" 0)"
-  check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '--custom-trusted-root ' <<<"$gh_calls")" 2)"
-  check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
-  check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
-fi
+echo "case: a changed pin whose base holds no trusted root fails before gh is asked and names the command that writes it"
+no_root=1 head_root='{"a root the change committed":true}' run_case no-root genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "and asked gh nothing" "$(is "$gh_calls" "")"
+check "names the trusted root a change of its own must commit and the command that writes it" \
+  "$(contains "$out" "^::error::jj-pin-attestation: the change base holds no trusted root at .github/ci-tools-attestations/trusted-root.jsonl, which gh verifies the committed attestations against with no network read: commit it in a change of its own, written by: gh attestation trusted-root > .github/ci-tools-attestations/trusted-root.jsonl$")"
 
-attestations="jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line"
-inputs="jj-pin-attestation.sh reads nothing for an unchanged jj pin, refuses a run with no change base staged and passes one whose base is the no-base fact, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in a row name, the registry or a field's value and on a manifest whose lines PyYAML reads otherwise than a line reader, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
-case $part in
-  attestations) summary "$attestations" ;;
-  inputs) summary "$inputs" ;;
-  *) summary "$attestations; $inputs" ;;
-esac
+echo "case: a change that commits its own trusted root is held to the base's"
+head_root='{"a root the change committed":true}' run_case own-root genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '--custom-trusted-root ' <<<"$gh_calls")" 2)"
+check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
+check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
+
+summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in a row name, the registry or a field's value, on a manifest whose lines PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"

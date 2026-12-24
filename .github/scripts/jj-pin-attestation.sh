@@ -24,18 +24,15 @@ if [ "$(<"$base_root/paths")" != "$trusted_root"$'\n'"$manifest" ]; then
   echo "::error::jj-pin-attestation: @jj_pin_base reads other paths than $trusted_root and $manifest; set them in MODULE.bazel's jj_pin_base" >&2
   exit 2
 fi
-case $(<"$state") in
+kind=$(<"$state")
+case $kind in
   base) ;;
-  none)
-    echo "jj-pin-attestation: the run has no change base (CI_COMPARISON_KIND=none), so no jj pin is compared, and no archive and no attestation is read"
-    exit 0
-    ;;
-  unset)
-    echo "::error::jj-pin-attestation: @jj_pin_base's state is unset: no change base was staged, so no pin of the head's can be compared with the base's; a run stages one with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS (bazel/change_base.bzl)" >&2
+  none | unset)
+    echo "::error::jj-pin-attestation: @jj_pin_base's state is $kind: no change base was staged, so no pin of the head's can be compared with the base's; a run stages one with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS (bazel/change_base.bzl)" >&2
     exit 2
     ;;
   *)
-    echo "::error::jj-pin-attestation: $state holds '$(<"$state")', and a change base's state is base, none or unset" >&2
+    echo "::error::jj-pin-attestation: $state holds '$kind', and a change base's state is base, none or unset" >&2
     exit 2
     ;;
 esac

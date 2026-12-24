@@ -256,6 +256,7 @@ ci_tools__manifest() {
 }
 
 IFS= read -r -d '' ci_tools__reader <<'PY' || true
+import re
 import sys
 
 import yaml
@@ -264,6 +265,52 @@ import yaml
 def refuse(who, why):
     sys.stderr.write(f"::error::ci-tools: {who}{why}\n")
     raise SystemExit(1)
+
+
+def control(text):
+    return any(ord(character) < 0x20 or ord(character) == 0x7F for character in text)
+
+
+def field_text(value):
+    return "" if value is None else str(value)
+
+
+def as_bazel_reads(text):
+    return text.encode("utf-8").decode("latin-1")
+
+
+def shown(text):
+    return repr(text.encode("latin-1").decode("utf-8", "backslashreplace"))
+
+
+def reading(fields, field):
+    if field in fields:
+        return f"the field {shown(field)} as {shown(fields[field])}"
+    return f"no field {shown(field)}"
+
+
+def bazel_rows(text):
+    rows = []
+    in_tools = False
+    for number, line in enumerate(re.split("\r\n|\r|\n", as_bazel_reads(text)), 1):
+        if line.startswith("tools:"):
+            in_tools = True
+            continue
+        if not in_tools:
+            continue
+        if line and not line.startswith(" ") and not line.startswith("#"):
+            break
+        if line.startswith("  - ") or line.rstrip() == "  -":
+            rows.append((number, {}))
+            line = "    " + line[len("  - "):]
+        if not rows:
+            continue
+        stripped = line.strip()
+        if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
+            continue
+        key, _, value = stripped.partition(":")
+        rows[-1][1][key.strip()] = value.strip().strip("\"")
+    return rows
 
 
 def read_manifest(path, who):
@@ -305,9 +352,25 @@ def read_manifest(path, who):
             line = text.count("\n", 0, text.index(character)) + 1
             refuse(who, f"line {line} of {path} holds U+{ord(character):04X}, which YAML reads as a line break and a line reader does not")
     try:
-        return yaml.load(text, Loader=LineReadable) or {}
+        document = yaml.load(text, Loader=LineReadable) or {}
     except yaml.YAMLError as error:
         refuse(who, f"{path} is not YAML ({error})")
+    tools = document.get("tools") if isinstance(document, dict) else None
+    rows = tools if isinstance(tools, list) else []
+    bazel = bazel_rows(text)
+    if len(rows) != len(bazel):
+        refuse(who, f"{path} holds {len(rows)} rows under tools as YAML reads it and {len(bazel)} as Bazel's line reader (bazel/ci_tools.bzl) reads it")
+    names = set()
+    for row, (number, starlark) in zip(rows, bazel):
+        fields = {as_bazel_reads(str(field)): as_bazel_reads(field_text(value)) for field, value in (row.items() if isinstance(row, dict) else ())}
+        for field in [*starlark, *(field for field in fields if field not in starlark)]:
+            if starlark.get(field) != fields.get(field):
+                refuse(who, f"line {number} of {path} starts a row where Bazel's line reader (bazel/ci_tools.bzl) reads {reading(starlark, field)} and YAML reads {reading(fields, field)}")
+        if "name" in fields:
+            if fields["name"] in names:
+                refuse(who, f"line {number} of {path} starts a second row named {shown(fields['name'])}: Bazel's line reader (bazel/ci_tools.bzl) takes the first row of a name, and this file the last")
+            names.add(fields["name"])
+    return document
 PY
 
 # The rows this process has already read, keyed by the manifest's path and the row's name, and
@@ -363,16 +426,10 @@ FIELD_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 def line(field, value):
     if not isinstance(field, str) or not FIELD_NAME.fullmatch(field):
-        sys.stderr.write(
-            f"::error::ci-tools: {want}: the field name {field!r} in {path} is not {FIELD_NAME.pattern}, the form every field name takes\n"
-        )
-        raise SystemExit(1)
-    text = "" if value is None else str(value)
-    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in text):
-        sys.stderr.write(
-            f"::error::ci-tools: {want}: the value of the field {field!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no field may hold\n"
-        )
-        raise SystemExit(1)
+        refuse(f"{want}: ", f"the field name {field!r} in {path} is not {FIELD_NAME.pattern}, the form every field name takes")
+    text = field_text(value)
+    if control(text):
+        refuse(f"{want}: ", f"the value of the field {field!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no field may hold")
     return f"{field}\t{text}"
 
 
@@ -537,7 +594,6 @@ ci_tools_rows() {
   manifest=$(ci_tools__manifest) || return 1
   names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" CI_TOOLS_READER="$ci_tools__reader" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
-import sys
 
 exec(os.environ["CI_TOOLS_READER"])
 
@@ -548,11 +604,8 @@ for row in document.get("tools") or []:
     name = row.get("name")
     if not name:
         continue
-    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in str(name)):
-        sys.stderr.write(
-            f"::error::ci-tools: the row name {str(name)!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no row name may hold\n"
-        )
-        raise SystemExit(1)
+    if control(str(name)):
+        refuse("", f"the row name {str(name)!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no row name may hold")
     if want and row.get("second_source") != want:
         continue
     print(name)
