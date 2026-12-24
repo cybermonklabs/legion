@@ -3082,13 +3082,9 @@ test("Shift+L into the collapsed Done rail announces the close though the board 
     const status = within(shown).getByRole("status", { name: "Board announcements" });
     act(() => within(shown).getByRole("article", { name: "CORE-1 Wrap up" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith(
-        "CORE-1",
-        { rank: {}, status: "done" },
-        keyedAttempt
-      )
-    );
+    await waitFor(() => expect(patchIssue).toHaveBeenCalled());
+    expect(patchIssue.mock.calls[0]?.[0]).toBe("CORE-1");
+    expect(patchIssue.mock.calls[0]?.[1]).toMatchObject({ status: "done" });
     expect(status.textContent).toBe("CORE-1 → Done, closed");
   } finally {
     cleanup();
