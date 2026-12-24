@@ -90,7 +90,7 @@ func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount
 		if len(rows) == 0 {
 			return
 		}
-		changes, err := c.apply(t, acc, rows)
+		changes, err := c.apply(t, acc, rows, true)
 		if err != nil {
 			t.Fatalf("apply the rows %v on %s: %v", rows, acc.name, err)
 		}
@@ -181,10 +181,16 @@ func copiedBuckets(list storesites.List) []string {
 	return buckets
 }
 
+// applyWidth is how many rows the rig's Apply makes at once. A hub that makes all of them at once,
+// beside the other runs of a loaded Job, leaves a create unanswered past bus.RequestTimeout.
+const applyWidth = 4
+
 // apply runs the table's Apply of the rows named (all of topology.Declared() where none is named)
-// on acc as its admin, each row's at once beside the others: Apply reads and makes each row's
-// stream and its consumers alone, so its changes are those of the rows' Applies in the table's order.
-func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconcile.Change, error) {
+// on acc as its admin, applyWidth rows at a time: Apply reads and makes each row's stream and its
+// consumers alone, so its changes are those of the rows' Applies in the table's order. A fill whose
+// changes nothing judges sets again: a row whose request went unanswered, which may have been
+// applied, is then read and applied again.
+func (c *cluster) apply(t *testing.T, acc *runAccount, named []string, again bool) ([]reconcile.Change, error) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
@@ -198,9 +204,20 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconc
 	defer cancel()
 	changes := make([][]reconcile.Change, len(stores))
 	errs := make([]error, len(stores))
+	slots := make(chan struct{}, applyWidth)
 	var applied sync.WaitGroup
 	for i, store := range stores {
-		applied.Go(func() { changes[i], errs[i] = reconcile.Apply(ctx, conn, []topology.Store{store}) })
+		applied.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			for {
+				made, err := reconcile.Apply(ctx, conn, []topology.Store{store})
+				changes[i], errs[i] = append(changes[i], made...), err
+				if !again || err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+					return
+				}
+			}
+		})
 	}
 	applied.Wait()
 	return slices.Concat(changes...), errors.Join(errs...)
@@ -325,7 +342,7 @@ func (c *cluster) fillApplied(t *testing.T, list storesites.List, acc *runAccoun
 	var changes []reconcile.Change
 	created := c.bucketsCreateBeside(t, acc, copiedBuckets(list), 3, func() {
 		var err error
-		if changes, err = c.apply(t, acc, nil); err != nil {
+		if changes, err = c.apply(t, acc, nil, true); err != nil {
 			t.Fatalf("apply the table on %s: %v", acc.name, err)
 		}
 	})
@@ -364,7 +381,7 @@ func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount)
 	}
 	did = append(did, c.runMakers(t, list, acc, makers, nil)...)
 	before := c.streamsOf(t, acc)
-	changes, err := c.apply(t, acc, nil)
+	changes, err := c.apply(t, acc, nil, false)
 	if err != nil {
 		did = append(did, fmt.Sprintf("apply refused: %v", err))
 		t.Errorf("the table's Apply on the first hub %s refused: %v", acc.name, err)
