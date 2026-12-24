@@ -93,12 +93,11 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	if err != nil {
 		return zero, err
 	}
-	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, "issue.closed", payload); err != nil {
-		return zero, err
-	}
-	status := engineevent.IssueStatusChangedArchitect{}.Payload
-	status.OldStatus, status.NewStatus = before.Status, "done"
-	status.WriterKind, status.Writer = "architect", actor.ID
+	var projection engineevent.IssueStatusChangedEngine
+	projection.RunEpoch, projection.Mode, projection.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
+	status := &projection.Payload
+	status.OldStatus, status.NewStatus = before.Status, after.Status
+	status.WriterKind = "architect"
 	if actor.Credential.Holds(model.ScopeLegionStatus) {
 		status.WriterKind = "daemon"
 	}
@@ -107,21 +106,24 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 		status.Reason = "cancelled_by_parent"
 	}
 	status.RequestID, status.PreviousRunEpoch = &request, before.RunEpoch
-	var projection engineevent.IssueStatusChangedEngine
-	projection.RunEpoch, projection.Mode, projection.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
-	projection.Payload.OldStatus, projection.Payload.NewStatus = status.OldStatus, status.NewStatus
-	projection.Payload.WriterKind, projection.Payload.Reason = status.WriterKind, status.Reason
-	projection.Payload.RequestID, projection.Payload.PreviousRunEpoch = status.RequestID, status.PreviousRunEpoch
-	row := issueOwner(issue.Key).event(engineevent.EngineEventIssueStatusChanged, actor.Recorded(), status)
-	row.Engine = projection
-	appended, err := s.deps.Events.Append(ctx, tx, row)
+	recorded := actor.Recorded()
+	var closed model.Event
+	err = store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		if err := s.deps.Events.QueueAppend(batch, issueOwner(issue.Key).event("issue.closed", recorded, payload), func(row model.Event) {
+			closed = row
+		}); err != nil {
+			return err
+		}
+		queueIssueEngineFact(batch, issue.Key, recorded, engineevent.EngineEventIssueStatusChanged, projection)
+		return nil
+	})
 	if err != nil {
 		return zero, err
 	}
 	if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
-		*pending = append(*pending, appended)
+		*pending = append(*pending, closed)
 	}
-	return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(appended.Seq)})
+	return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(closed.Seq)})
 }
 
 func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, raw json.RawMessage) (engineevent.EngineHTTPAnswer, error) {

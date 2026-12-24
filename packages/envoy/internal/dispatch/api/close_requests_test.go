@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -149,15 +150,38 @@ func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T)
 	checkRefused(post("worker", "cancelled", &reason), "writer_not_permitted")
 	checkRefused(post("architect", "verified", nil), "close_basis_unmet")
 	checkRefused(post("architect", "cancelled", nil), "writer_not_permitted")
-	if answer := post("architect", "cancelled", &reason); answer.Answer != "committed" {
+	var lastSeq int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key=$1`, child).Scan(&lastSeq); err != nil {
+		t.Fatal(err)
+	}
+	answer := post("architect", "cancelled", &reason)
+	var decision engineevent.EngineRequestWorkDecisionResult
+	if answer.Answer != "committed" || json.Unmarshal(answer.Result, &decision) != nil || decision.DecisionID == "" {
 		t.Fatalf("the managing parent's cancellation did not commit: %+v", answer)
 	}
-	var status, disposition, recordedReason string
+	history := dispatchRequest(t, rig.handler, http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d", child, lastSeq), nil, "alice")
+	requireTaken(t, "read the child's ordinary close history", history, http.StatusOK)
+	legacy := decodeBody[[]struct {
+		Seq  int    `json:"seq"`
+		Type string `json:"type"`
+	}](t, history)
+	if len(legacy) != 1 || legacy[0].Type != "issue.closed" || legacy[0].Seq != lastSeq+1 {
+		t.Errorf("ordinary close history after %d: %+v; want just issue.closed at %d", lastSeq, legacy, lastSeq+1)
+	}
+	var status, recordedReason string
+	var fact engineevent.IssueStatusChangedEngine
 	if err := rig.database.Pool.QueryRow(t.Context(), `select status,
-		(select engine_payload->'payload'->>'reason' from events where issue_key=$1 and type='issue.status_changed' order by seq desc limit 1),
-		(select payload->'actions'->0->>'reason' from work_decisions where issue_key=$2)
-		from issues where key=$1`, child, parent).Scan(&status, &disposition, &recordedReason); err != nil ||
-		status != "done" || disposition != "cancelled_by_parent" || recordedReason != reason {
-		t.Fatalf("child cancellation returned status=%q disposition=%q reason=%q: %v", status, disposition, recordedReason, err)
+		(select engine_payload from events where engine_issue_key=$1 and type='issue.status_changed'),
+		(select payload->'actions'->0->>'reason' from work_decisions where decision_id=$2)
+		from issues where key=$1`, child, decision.DecisionID).Scan(&status, &fact, &recordedReason); err != nil {
+		t.Fatal(err)
+	}
+	if status != "done" || recordedReason != reason {
+		t.Errorf("child cancellation returned status=%q reason=%q; want done and %q", status, recordedReason, reason)
+	}
+	if fact.IssueKey != child || fact.Revision != int64(lastSeq+1) ||
+		fact.Payload.Reason != "cancelled_by_parent" || fact.Payload.WriterKind != "architect" ||
+		fact.Payload.RequestID == nil || *fact.Payload.RequestID != decision.DecisionID {
+		t.Errorf("close fact = %+v; want the child, revision %d, and architect cancellation %s", fact, lastSeq+1, decision.DecisionID)
 	}
 }

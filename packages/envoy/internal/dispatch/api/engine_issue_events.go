@@ -7,11 +7,19 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func queueIssueEngineEvent(ledger *docs.Ledger, issue string, actor model.Actor, kind string, engine any) error {
-	return queueExec(ledger, `insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload)
+func queueIssueEngineFact(batch *store.WriteBatch, issue string, actor model.Actor, kind string, engine any) {
+	batch.Queue("", `insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload)
 		values ($1, 0, $2, $3, '{}'::jsonb, false, $4)`, issue, kind, actor, engine)
+}
+
+func queueIssueEngineEvent(ledger *docs.Ledger, issue string, actor model.Actor, kind string, engine any) error {
+	return ledger.Queue(func(batch *store.WriteBatch) error {
+		queueIssueEngineFact(batch, issue, actor, kind, engine)
+		return nil
+	})
 }
 
 func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller bool, before, after model.Issue, changed []string, writeID string) error {
