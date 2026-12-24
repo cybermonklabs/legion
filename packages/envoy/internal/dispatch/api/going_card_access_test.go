@@ -63,7 +63,8 @@ func TestShortCardWithholdsFirstTextWhenItsPromptSourceBecomesPrivate(t *testing
 	held := make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	answerer, provider := newGoingModelAnswerer(t, goingtest.Reply{
-		Final: &goingtest.Final{Answer: marker + " [Vault issue](1)"},
+		// The source can influence prose without ever producing an item frame.
+		Final: &goingtest.Final{Answer: marker},
 		Chunk: 1, HoldAfter: 1, Hold: held,
 	})
 	f := seedProjectAccessWithAnswerer(t, true, answerer)
