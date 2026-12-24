@@ -406,7 +406,7 @@ export const PHASE_OP_SENTENCES = {
     "For a named pull request, `head` is the full commit you read. If you omit it, the daemon uses the head of the reviewer's matching assignment, or the pull request's recorded head if none matches. " +
     "The daemon clears the exact matching assignment when it records a confirmed review for a named target or returns that review for an identical request. " +
     "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. " +
-    "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
+    "The daemon records whose review it is and the head it read, and decides from that record alone. It ends the review's body with a Legion footer naming your session and that head, for readers outside Legion, so write no footer yourself. " +
     "Only an approval may leave `body` out. Submit the review first, then call handoff_complete with your report. " +
     "The daemon refuses a role that submits no review this way (REVIEW_ROLE_FORBIDDEN: only the reviewer and a role whose step is of the review type do), " +
     "an event that is none of the three (REVIEW_EVENT_INVALID), a request for changes or a comment with no body (REVIEW_BODY_REQUIRED), " +
