@@ -980,8 +980,8 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	machine, _ := sup.Machine(worker)
 	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.Pending == nil || got.Pending.Task != resume || got.Pending.Phase != carried.Phase {
-		t.Fatalf("the member's implementer holds %+v, want the phase's resume task carried by the row that waited for the slot", got.Pending)
+	if got := machine.Claim(); got.Pending == nil || !implementerStartHolds(got.Pending.Task, resume, claim.IssueBranch(member.Key)) || got.Pending.Phase != carried.Phase {
+		t.Fatalf("the member's implementer holds %+v, want the phase's resume task with its branch preparation, carried by the row that waited for the slot", got.Pending)
 	}
 	if got, _ := sup.Machine(earlier); got.Claim().Pending != nil {
 		t.Fatalf("the member's planner holds %+v, want a role with nothing to do brought back and told nothing", got.Claim().Pending)
