@@ -74,9 +74,9 @@ theorem silentNativeFenceRecovers (r : Runner Original) (input : InputTrace) (bo
       ∃ b : WorkAbortFrame r origin id owed res, a.atAbort < b.atAbort ∧
         ∀ j, first.atAbort < j → j ≤ b.atAbort+1 → (world (r.state j)).currentArchitect owed.key reader := by
     let generation := a.old+2
-    have afterOrigin : origin ≤ a.atAbort+1 := by have := a.lower; have := a.later; omega
+    have afterOrigin : origin ≤ a.atAbort := Nat.le_trans a.lower (Nat.le_of_lt a.later)
     have owner := R9BSilent.actualAbortRestoresNativeOwnership r a.atAbort (a.old+1) owed.key .a1 limits
-      (config a.atAbort) (currentAt _ (by omega)) a.selected
+      (config a.atAbort) (currentAt a.atAbort afterOrigin) a.selected
     have era : ((r.state (a.atAbort+1)).native.drain.ledger (timed (r.state (a.atAbort+1))) owed.key.issue).epoch = generation :=
       a.selected.2.2.2.2.2.2.1
     have startTicket := R9A.startTicketPersists r (first.atAbort+1) reader ticket saved (a.atAbort+1) (by omega)
@@ -147,7 +147,7 @@ theorem silentNativeFenceRecovers (r : Runner Original) (input : InputTrace) (bo
         · exact continuing j after prior
         · exact noLoss j (by omega) before
     · obtain ⟨j, later, window, _, owes⟩ := finalRestorationExposesOwedArchitect r input boot service.1 limits config
-        a.atAbort reader stamp generation id owed res ticket a.installed owner era (slotAt _ afterOrigin).2
+        a.atAbort reader stamp generation id owed res ticket a.installed owner era (slotAt (a.atAbort+1) (by omega)).2
         (continuing _ (by omega) (Nat.le_refl _)) startTicket ticketKey ticketRole startStamp stampBound
         (fun k after => ⟨currentAt k (by omega), storedAt k (by omega), (survives k (by omega)).2⟩)
         (fun k later target fenced => more ⟨k, later, target, fenced⟩)
