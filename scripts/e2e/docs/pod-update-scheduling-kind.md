@@ -11,7 +11,7 @@ LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-sche
 ```
 
 Run on an amd64 Linux host with privileged Docker, Go, Git, kubectl, curl, jq, Bun, zstd and GNU tar with `--zstd`.
-Set `TMPDIR` to the run's scratch volume.
+Set `TMPDIR` to the run's scratch volume; on a GitHub Actions runner the script also accepts `RUNNER_TEMP`.
 `LEGION_E2E_KIND` can name an installed kind binary.
 Otherwise the script installs the pinned kind used by `lib/kind-sandbox.sh` into its scratch directory.
 `POD_UPDATE_SCHEDULING_EVIDENCE_DIR` optionally names the retained evidence directory.
@@ -24,9 +24,14 @@ Run it on an amd64 Linux VM with a privileged Docker daemon, as [Running end-to-
 A GKE build or grade worker cannot run this proof: those workers reject privileged containers.
 Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
 `LEGION_E2E_IMAGE` names, by digest, the worker image built from the tested commit.
-Where it is unset, the script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest and fails naming the tag if it is absent; a `worker-image.yaml` dispatch from that ref publishes the tag.
+Where it is unset, the script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest and fails naming the commit if the tag is absent; a `worker-image.yaml` dispatch from that ref publishes the tag.
 The image's own `legion version` is checked against that head before the builds, and its output is retained as `worker-image-version.txt`.
 An older compatible image or a merge-ref image is not accepted.
+Each arm's daemon launches its pods on the worker image of its own revision, since a launcher speaks the daemon it was built with: the head and holdgate arms on the head's image, the base and partial controls on `b7563a82`'s, and the standing control on `9b6ba5cb`'s.
+The script resolves those two by digest from their `sha-` tags, failing naming the commit if a tag is absent, checks each image's `legion version` against its revision, retains it as `worker-image-version-<12 hex>.txt`, and loads all three images into the cluster.
+The base and partial controls share one image, so they still differ only in the scheduler.
+The driver container runs the head's image, which only hosts the arm's test binary, and so does the fake broker, which only the head and holdgate trees configure their pods for: the script lays the broker fixture over neither control tree.
+Before each case deletes its Sandboxes, the script keeps that case's pod and launcher logs as `<arm>-<case>/pods.log`; the cluster's tokens are the run's placeholders.
 
 ## Real parts and substitutions
 
@@ -34,7 +39,7 @@ The driver calls `startDaemonLoggingFor`, which calls `run`, the function used b
 Three package-private, nil-default test seams substitute the agent command, stand in for the worker-image probe and decorate the configured runtime.
 They do not replace the configured factory.
 The worker-image probe needs a model route for the roles' models, which a kind cluster lacks.
-In the base and partial controls it would also refuse the head's worker image, whose plugin speaks a newer daemon API contract than the base daemon requires.
+Each control arm's pods run its own revision's image (above), and the agent command and the probe stand-in come from the driver, not from any image.
 The probe is not on the pod-update path, and the roles run the Bun stub agent, so no Oh My Pi runs in any pod.
 Boot still builds the actual Sandbox runtime and binds its launch-round, replacement-record, memory and volume hooks.
 The probe stand-in refuses the boot unless it is handed that concrete runtime, and the wrapper is applied to that runtime after the stand-in.

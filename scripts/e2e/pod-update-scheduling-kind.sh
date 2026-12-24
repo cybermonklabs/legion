@@ -61,12 +61,20 @@ fi
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail 'LEGION_E2E_IMAGE must be <worker image>@sha256:<64 hex>'
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail 'GNU tar with --zstd is required'
 if [ -n "${LEGION_E2E_KIND:-}" ]; then command -v "$kind_bin" >/dev/null || fail "$kind_bin is not installed"; fi
-docker pull "$image" >/dev/null
-image_version=$(docker run --rm --entrypoint /opt/legion/bin/legion "$image" version)
-IFS= read -r image_build <<<"$image_version"
-[[ $image_build == "legion "*" commit $head_revision" ]] ||
-  fail "the worker image must be built from $head_revision; it reports: $image_build"
-printf '%s\n' "$image_version" >"$evidence/worker-image-version.txt"
+worker_image_of() {
+  local revision=$1 named=$2 file=$3 version build
+  docker pull "$named" >/dev/null
+  version=$(docker run --rm --entrypoint /opt/legion/bin/legion "$named" version)
+  IFS= read -r build <<<"$version"
+  [[ $build == "legion "*" commit $revision" ]] ||
+    fail "the worker image $named must be built from $revision; it reports: $build"
+  printf '%s\n' "$version" >"$evidence/$file"
+}
+worker_image_of "$head_revision" "$image" worker-image-version.txt
+base_image=$(kind_sandbox_worker_image "$base") || fail "no worker image for $base; dispatch worker-image.yaml at $base"
+standing_image=$(kind_sandbox_worker_image "$standing") || fail "no worker image for $standing; dispatch worker-image.yaml at $standing"
+worker_image_of "$base" "$base_image" "worker-image-version-${base:0:12}.txt"
+worker_image_of "$standing" "$standing_image" "worker-image-version-${standing:0:12}.txt"
 
 begin drivers
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
@@ -168,7 +176,7 @@ if [ -z "${LEGION_E2E_KIND:-}" ]; then kind_sandbox_install_kind "$work"; fi
 kind_sandbox_create "$cluster" "$work"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
-kind_sandbox_load_image "$image"
+for named in "$image" "$base_image" "$standing_image"; do kind_sandbox_load_image "$named"; done
 kind_broker_start "$root" "$work" "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
@@ -181,10 +189,10 @@ docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null || fail 'Postgr
 
 run_case() {
   local arm=$1 variant=$2 test=$3 db=${1}_${2} status=0 dir=$evidence/$1-$2 missing
-  local revision=$base
+  local revision=$base arm_image=$base_image
   case $arm in
-    head | holdgate) revision=$head_revision ;;
-    standing) revision=$standing ;;
+    head | holdgate) revision=$head_revision arm_image=$image ;;
+    standing) revision=$standing arm_image=$standing_image ;;
   esac
   begin "$arm-$variant"
   mkdir -p "$dir/home" "$dir/tmp"
@@ -195,13 +203,15 @@ run_case() {
     --entrypoint /bin/bash -v "$work:$work" -v "$evidence:$evidence" \
     -e HOME="$dir/home" -e TMPDIR="$dir/tmp" -e XDG_CACHE_HOME="$dir/tmp/cache" \
     -e LEGION_E2E_WORK="$dir" -e LEGION_E2E_CASE="$variant" \
-    -e LEGION_E2E_REVISION="$revision" -e LEGION_E2E_IMAGE="$image" \
+    -e LEGION_E2E_REVISION="$revision" -e LEGION_E2E_IMAGE="$arm_image" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_TEST_NATS_URL="nats://$nats:4222" -e LEGION_TEST_NATS_MONITOR_URL="http://$nats:8222" \
     --env-file "$work/driver.env" "$image" -c \
     'LEGION_E2E_STREAM_HOST=$(getent ahostsv4 "$(cat /etc/hostname)" | awk "NR==1{print \$1}"); [ -n "$LEGION_E2E_STREAM_HOST" ] || { echo "the driver container has no IPv4 address for its hostname $(cat /etc/hostname)" >&2; exit 1; }; export LEGION_E2E_STREAM_HOST; exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
     scheduling-driver "$work/$arm.test" "$test" 2>&1 | tee "$dir/driver.log" || status=$?
+  kind_k -n legion logs --all-containers --prefix --tail=2000 --max-log-requests=50 -l legion.dev/project >"$dir/pods.log" 2>&1 ||
+    note "$arm-$variant: kubectl could not read every pod's logs; $dir/pods.log keeps what it read"
   grep -Fq 'IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime' "$dir/driver.log" ||
     { note "$arm-$variant: the driver log shows no run of the image-probe stand-in"; failed=1; }
   if [ "$arm" = head ]; then
