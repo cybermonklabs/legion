@@ -578,4 +578,19 @@ select pg_advisory_xact_lock(hashtextextended('session-moves:' || :'session', 0)
 \echo '# captured at 884c8e3b (internal/dispatch/api/session_moves.go:216)'
 select 'session-moves', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
 rollback;
+
+-- 27881922 internal/dispatch/cievents/lanestart.go:60, the lock of the CI lane's controls
+begin;
+select pg_advisory_xact_lock(hashtext('ci_lane_controls')) \g /dev/null
+\echo '# captured at 27881922 (internal/dispatch/cievents/lanestart.go:60)'
+select 'ci-lane-controls', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 27881922 internal/dispatch/cievents/repair_receipts.go:193, the lock of one receipt debt
+\set receipt 1:fixture-receipt
+begin;
+select pg_advisory_xact_lock(hashtextextended('ci-loss:' || :'receipt', 0)) \g /dev/null
+\echo '# captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)'
+select 'ci-loss', 'exclusive', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
+rollback;
 \endif

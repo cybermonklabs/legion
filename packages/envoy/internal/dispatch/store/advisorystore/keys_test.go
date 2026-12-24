@@ -280,6 +280,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockCIMergedHead(in["repo"], in["sha"])
 	case &SessionMoves:
 		return LockSessionMoves(in["session"])
+	case &CILaneControls:
+		return LockCILaneControls()
+	case &CILoss:
+		return LockCILoss(in["receipt"])
 	case &HNSWFreezeWork:
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:

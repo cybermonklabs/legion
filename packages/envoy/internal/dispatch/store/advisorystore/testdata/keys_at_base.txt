@@ -112,3 +112,7 @@ going-runs|exclusive|transaction|login=alice|advisory|2142091799|3004485781|1|Ex
 going-runs|tried|transaction|login=alice|advisory|2142091799|3004485781|1|ExclusiveLock
 # captured at 884c8e3b (internal/dispatch/api/session_moves.go:216)
 session-moves|exclusive|transaction|session=fixture-session|advisory|4215476706|3245853277|1|ExclusiveLock
+# captured at 27881922 (internal/dispatch/cievents/lanestart.go:60)
+ci-lane-controls|exclusive|transaction||advisory|0|1748386486|1|ExclusiveLock
+# captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)
+ci-loss|exclusive|transaction|receipt=1:fixture-receipt|advisory|896038643|1530843069|1|ExclusiveLock

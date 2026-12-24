@@ -109,6 +109,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `merge-bot-staging-start`
 - `ci-merged-head`
 - `session-moves`
+- `ci-lane-controls`
+- `ci-loss`
 - `backlink-counts-expansion`
 - `backlink-counts-ask`
 - `search-coverage-counts`

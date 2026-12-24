@@ -454,6 +454,17 @@ func LockSessionMoves(session string) Take {
 	return take(&SessionMoves, Exclusive, Transaction, session, session)
 }
 
+// LockCILaneControls takes the lock of the CI lane's controls.
+func LockCILaneControls() Take {
+	return take(&CILaneControls, Exclusive, Transaction, "")
+}
+
+// LockCILoss takes the lock of one receipt debt, receipt being its stream epoch and the receipted
+// object's key, joined by a colon.
+func LockCILoss(receipt string) Take {
+	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
+}
+
 // LockHNSWFreezeWork takes the HNSW freeze's work guard, tried by a pass or held, waiting, by
 // freezetest's fixture, on a connection of the caller's own.
 func LockHNSWFreezeWork(mode Mode) Take {

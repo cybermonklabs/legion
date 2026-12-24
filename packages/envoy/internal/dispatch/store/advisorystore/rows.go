@@ -267,6 +267,8 @@ const (
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
 	ciMergedHeadSQL               = `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
+	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
+	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
@@ -670,6 +672,20 @@ var (
 		KeyCapturedAt: "884c8e3b",
 		Statements:    []Statement{{Exclusive, Transaction, sessionMovesSQL}},
 	}
+	CILaneControls = Row{
+		Name: "ci-lane-controls", Key: single(hashName("ci_lane_controls")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The CI lane's controls: an applied control's read of the latest control and its insert of the next generation.",
+		Why:           "The deployment has one CI lane, and each control's generation is the latest plus one, so two controls applied at once would read the same latest generation and both write the next.",
+		KeyCapturedAt: "27881922",
+		Statements:    []Statement{{Exclusive, Transaction, ciLaneControlsSQL}},
+	}
+	CILoss = Row{
+		Name: "ci-loss", Key: single(extendedHash("ci-loss:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One receipt debt of a stream epoch: the repair step's claim of an expired receipt, its update of the debt's claimed_through once no earlier claim of the object covers it.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "27881922",
+		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}},
+	}
 	// The freeze pass tries HNSWFreezeWork; only freezetest's fixture holds it, waiting, to hold
 	// every pass off until both of its processes have booted.
 	HNSWFreezeWork = Row{
@@ -709,8 +725,8 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk, &GitHubGraphQLSlot,
-	&DeferredIndexBuild, &GoingAgent, &GoingRuns,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
