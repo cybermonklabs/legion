@@ -119,17 +119,20 @@ type Rig struct {
 type Option func(*rigConfig)
 
 type rigConfig struct {
-	lease                time.Duration
-	maxConns             int
-	minters              map[string]requests.Minter
-	accessLifetime       time.Duration
-	personPods           []personPod
-	exchangeAccounts     string
-	exchangeJobAccounts  string
-	podRegistrars        api.PodRegistrars
-	projectAccess        *projectaccess.Client
-	projectAccessNow     func() time.Time
-	projects             projectaccess.Access
+	lease               time.Duration
+	maxConns            int
+	minters             map[string]requests.TypeMinter
+	accessLifetime      time.Duration
+	personPods          []personPod
+	exchangeAccounts    string
+	exchangeJobAccounts string
+	podRegistrars       api.PodRegistrars
+	projectAccess       *projectaccess.Client
+
+	projectAccessNow func() time.Time
+
+	projects projectaccess.Access
+
 	holdRequiresDeadline bool
 	profiles             string
 	startAirlock         func(*requests.Machine)
@@ -202,7 +205,7 @@ func WithPoolMaxConns(n int) Option {
 	return func(c *rigConfig) { c.maxConns = n }
 }
 
-func WithMinters(minters map[string]requests.Minter) Option {
+func WithMinters(minters map[string]requests.TypeMinter) Option {
 	return func(c *rigConfig) { c.minters = minters }
 }
 
@@ -635,7 +638,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enrollments.RevokeReusedCredential
-	secret, err := oauthStore.Secret(context.Background())
+	_, err = oauthStore.Secret(context.Background())
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)
 	}
@@ -657,7 +660,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
 	}
 	provider, err := oauth.New(oauth.Config{
-		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
+		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
 	}, oauthStore)
@@ -768,6 +771,15 @@ func InsertSession(t *testing.T, db Execer, operator string) (enrollmentID strin
 		t.Fatalf("insert enrollments: %v", err)
 	}
 	return enrollmentID, key
+}
+
+func Principal(t testing.TB, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
+	t.Helper()
+	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	if err != nil {
+		t.Fatalf("read enrollment %s: %v", enrollmentID, err)
+	}
+	return m.ProvedSession(proof.Subject{EnrollmentID: enrollmentID, Enrollment: row})
 }
 
 const RereaderOperator = "rereader@example.com"

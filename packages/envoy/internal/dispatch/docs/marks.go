@@ -245,6 +245,9 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (ki
 	return kind, true, nil
 }
 
+// AcceptSuggestion applies the replacement for a suggestion mark. The replacement is the
+// suggestion's own, text the server already holds, so no count of deletes is judged for it
+// (withCallerContent).
 func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
 	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
 	return err

@@ -241,9 +241,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, r.dsn, r.st)
 	r.operatorTokenFile = r.secretFile("operator-token", testOperatorToken)
 	r.envoyToken = "role-profile-" + randomSuffix(t)
 	r.envoyTokenFile = r.secretFile("envoy-token", r.envoyToken)
@@ -804,7 +802,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		listen: heldListen, workflowTokens: roleProfileTokens{&workflowTokenRecorder{}}, githubAPI: r.github, holdOutbox: l.hold,
 	}
 	if r.tmux {
-		environ := l.daemonEnviron()
+		environ := sharedScratchBroker().withDaemonIdentity(l.daemonEnviron())
 		lookup := environLookup(environ)
 		getenv := func(name string) string { value, _ := lookup(name); return value }
 		o.runtime, o.paneLegion, o.environ, o.getenv = l.tmuxRuntime(environ, lookup, getenv, log), r.legion, environ, getenv

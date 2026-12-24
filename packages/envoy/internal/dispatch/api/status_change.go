@@ -140,7 +140,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
 		return
 	}
 	var ran []statusChangeEntry
@@ -480,7 +480,7 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: issue, Changed: changed})
 }
 
 func (run *statusChangeRun) namedIssue() (model.Issue, error) {

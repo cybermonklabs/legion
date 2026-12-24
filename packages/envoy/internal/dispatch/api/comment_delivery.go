@@ -90,6 +90,7 @@ type resolvedDelivery struct {
 	wanted         contracts.ExpectsReply
 	frame          []byte
 	connectedOnly  bool
+	directSend     *listenerwire.DirectSend
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
@@ -109,6 +110,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
+	input.DirectSend = d.directSend
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)

@@ -132,6 +132,8 @@ type routeDecl struct {
 
 	WriteClass writeScope
 
+	WritesContent bool
+
 	ID *idRoute
 
 	HidesRow func(id string) error

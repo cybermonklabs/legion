@@ -2234,16 +2234,10 @@ test("a failed claim carries its cause", async () => {
     record: Record<string, unknown>;
   };
   expect(answered.record).toEqual(golden.issues["LEGION-210"]);
-  const held = answered.record as {
-    heldFrom?: string;
-    holdReason?: string;
+  const issue = answered.record as {
     workers: Record<string, { claim: { failure?: Record<string, unknown> } }>;
   };
-  expect(held.workers.implementer?.claim.failure).toEqual(failure);
-  expect({ heldFrom: held.heldFrom, holdReason: held.holdReason }).toEqual({
-    heldFrom: "implementing",
-    holdReason: "escalated",
-  });
+  expect(issue.workers.implementer?.claim.failure).toEqual(failure);
 
   const state = await ops.daemon.state(ops.claim);
   expect(state.issues["LEGION-210"] as unknown).toEqual(golden.issues["LEGION-210"]);
