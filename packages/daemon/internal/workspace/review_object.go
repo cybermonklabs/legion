@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-var reviewStagingRoot = "/tmp"
+var reviewStagingRoot = os.TempDir
 
 type reviewBounds struct {
 	objectBytes int64
@@ -113,7 +113,7 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*review
 	if err != nil {
 		return nil, err
 	}
-	store, err := newReviewStore(ctx, run, reviewStagingRoot, format)
+	store, err := newReviewStore(ctx, run, reviewStagingRoot(), format)
 	if err != nil {
 		return nil, err
 	}
