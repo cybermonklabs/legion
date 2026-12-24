@@ -38,7 +38,7 @@ theorem reopenedParentHasNoOldTypedRows (r : Runner Original) (boot : Boots r)
     (fun j lo hi => draining j lo (Nat.le_trans hi upper))
     (fun j lo hi => epochs j lo (Nat.le_trans hi upper)) (.parent parent)
   have noSnapshot := stableSnapshot.trans initialSnapshot
-  exact ⟨noSnapshot, (R9BSilent.typedRowsRequireSnapshot r boot k issue old (.parent parent) noSnapshot noLegacy).2⟩
+  exact ⟨noSnapshot, R9BSilent.typedRowsRequireSnapshot r boot k issue old (.parent parent) noSnapshot noLegacy⟩
 
 #print axioms reopenedParentHasNoOldTypedRows
 

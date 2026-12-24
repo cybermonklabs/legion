@@ -82,7 +82,7 @@ theorem legacyBirthHasEntryBeforeActiveCut (r : Runner Original) (boot : Boots r
     have targetNative : target = .a2 := by cases target <;> first | exact (distinct rfl).elim | rfl
     subst target
     obtain ⟨actualStart, reverseEnd, epoch, beforeProbe, afterProbe, beforeLimit, reverse, inReverse, aborted⟩ :=
-      reverseDrainHadActualAbortBeforeA1 r boot configured (Nat.le_of_lt bornByLimit) phase legacyAtLimit
+      reverseDrainHadActualAbortBeforeA1 r boot configured (show birth + 1 ≤ limit by omega) phase legacyAtLimit
         (fun k lo hi => (tenure k (by omega) hi).2.2)
     have abortAfterInstall : install < actualStart := by
       apply Classical.byContradiction
