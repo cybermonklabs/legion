@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -41,7 +41,7 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	watchTimeline := func() <-chan model.Actor {
 		seen := make(chan model.Actor, 1)
 		gate.Arm(func(query pgx.TraceQueryStartData) bool {
-			return strings.Contains(query.SQL, "where pr.repo = $1 and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)")
+			return strings.Contains(query.SQL, "pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)")
 		}, func(ctx context.Context, _ *pgx.Conn) {
 			reader, _ := model.SocketReader(ctx)
 			seen <- reader
