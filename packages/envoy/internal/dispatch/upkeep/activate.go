@@ -298,11 +298,12 @@ on conflict (kind, id) do update set
 	covers = excluded.covers, project_key = excluded.project_key,
 	attempt_count = case when q.content_hash = excluded.content_hash then q.attempt_count else excluded.attempt_count end,
 	confirmed_failures = case when q.content_hash = excluded.content_hash then q.confirmed_failures else excluded.confirmed_failures end,
-	next_attempt_at = case when q.content_hash = excluded.content_hash then q.next_attempt_at else excluded.next_attempt_at end,
+	next_attempt_at = case when q.content_hash = excluded.content_hash then greatest(q.next_attempt_at, excluded.next_attempt_at) else excluded.next_attempt_at end,
 	pending_since = case when q.content_hash = excluded.content_hash then q.pending_since else excluded.pending_since end,
 	dead = excluded.dead or (q.content_hash = excluded.content_hash and q.dead),
 	dead_model = case when excluded.dead or q.content_hash <> excluded.content_hash then excluded.dead_model else q.dead_model end
-where q.content_hash <> excluded.content_hash or (excluded.dead and (not q.dead or q.dead_model is distinct from excluded.dead_model))
+where q.content_hash <> excluded.content_hash or excluded.next_attempt_at > q.next_attempt_at
+   or (excluded.dead and (not q.dead or q.dead_model is distinct from excluded.dead_model))
    or (q.covers, q.project_key) is distinct from (excluded.covers, excluded.project_key)`
 
 func collectItems(rows pgx.Rows) ([]item, error) {

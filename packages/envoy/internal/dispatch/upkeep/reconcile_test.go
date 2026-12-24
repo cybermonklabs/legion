@@ -30,9 +30,8 @@ func TestTheReconcileHoldsARowMovedAheadOfItsCursorOnce(t *testing.T) {
 	}
 	olderGone(t, f, older)
 	var attempts int
-	var due time.Time
-	must(t, f.Pool.QueryRow(t.Context(), `select attempt_count, next_attempt_at from embeddings
-		where kind = 'issue' and id = $1`, moved.Key).Scan(&attempts, &due))
+	must(t, f.Pool.QueryRow(t.Context(), `select attempt_count from embeddings
+		where kind = 'issue' and id = $1`, moved.Key).Scan(&attempts))
 
 	w, _ := f.worker(t)
 	w.ReconcileBatchSize(2)
@@ -65,9 +64,57 @@ func TestTheReconcileHoldsARowMovedAheadOfItsCursorOnce(t *testing.T) {
 	if !same {
 		t.Fatal("the queue row of the moved issue is dead or does not hold the old shape's text and hash")
 	}
-	if queuedAttempts != attempts || !queuedDue.Equal(due) {
-		t.Fatalf("the queue row of the moved issue holds attempt_count %d and next_attempt_at %v; want %d and %v, those one reconcile copied at its first read",
-			queuedAttempts, queuedDue, attempts, due)
+	if queuedAttempts != attempts || !queuedDue.Equal(claimed.Time) {
+		t.Fatalf("the queue row of the moved issue holds attempt_count %d and next_attempt_at %v; want %d, the count one reconcile copied at its first read, and %v, the claim the release before took after that read",
+			queuedAttempts, queuedDue, attempts, claimed.Time)
+	}
+}
+
+func TestAWindowTheHeadQueuedWaitsOutTheReleaseBeforesClaim(t *testing.T) {
+	for _, row := range []struct {
+		name, queuedDue string
+	}{
+		{name: "a due queue row waits until the claim lapses", queuedDue: "now()"},
+		{name: "a queue row due after the claim keeps its own time", queuedDue: "now() + interval '1 hour'"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := openFixture(t, false)
+			f.api(t)
+			older := registerOlder(t, f)
+			owner := f.create(t, "The owner of a window the release before claims", "").PrimaryArtifactID
+			window := owner + "#b1"
+			exec(t, f.Pool, `select embedding_windows_enqueue('document_block', $1,
+				jsonb_build_array(jsonb_build_object('suffix', 'b1', 'text', 'A window the head wrote', 'covers', jsonb_build_array('b1'))))`, owner)
+			exec(t, f.Pool, `update embedding_queue set next_attempt_at = `+row.queuedDue+` where kind = 'document_block' and id = $1`, window)
+			var queuedBefore time.Time
+			must(t, f.Pool.QueryRow(t.Context(), `select next_attempt_at from embedding_queue
+				where kind = 'document_block' and id = $1`, window).Scan(&queuedBefore))
+			var claimed, settled int
+			must(t, f.Pool.QueryRow(t.Context(), releaseBeforeEmbeddingScan, 100, "test-model").Scan(&claimed, &settled))
+			var claim time.Time
+			must(t, f.Pool.QueryRow(t.Context(), `select next_attempt_at from embeddings
+				where kind = 'document_block' and id = $1 and embedded_hash is distinct from content_hash`, window).Scan(&claim))
+			if !claim.After(time.Now()) {
+				t.Fatalf("the release before's scan left the window's old shape due at %v, not claimed", claim)
+			}
+			olderGone(t, f, older)
+
+			w, _ := f.worker(t)
+			must(t, w.Activate(t.Context()))
+			var queued time.Time
+			var same bool
+			must(t, f.Pool.QueryRow(t.Context(), `select q.next_attempt_at, (q.text_snapshot, q.content_hash) = (e.text_snapshot, e.content_hash)
+				from embedding_queue q join embeddings e using (kind, id) where q.kind = 'document_block' and q.id = $1`, window).
+				Scan(&queued, &same))
+			want := claim
+			if queuedBefore.After(claim) {
+				want = queuedBefore
+			}
+			if !same || !queued.Equal(want) {
+				t.Fatalf("after the activation the window's queue row is due at %v and holds the old shape's text %t; want due at %v, the later of its own time %v and the release before's claim %v",
+					queued, same, want, queuedBefore, claim)
+			}
+		})
 	}
 }
 
