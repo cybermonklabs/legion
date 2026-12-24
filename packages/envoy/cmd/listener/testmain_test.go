@@ -18,6 +18,6 @@ func TestMain(m *testing.M) {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	os.Exit(cmdtest.Run(func() int {
-		return dispatchstoretest.Run(func() int { return testnats.Main(m) })
+		return dispatchstoretest.RunProcesses(0, 0, func(int) int { return testnats.Main(m) }, false)
 	}))
 }
