@@ -2,15 +2,17 @@ create table project_engine_delivery_admission (
     project_key text primary key references projects(key) on delete cascade
 );
 
-alter table issues add column engine_cancelled_close boolean not null default false;
+create table engine_cancelled_closes (
+    issue_key text primary key references issues(key) on delete cascade
+);
 
-update issues i set engine_cancelled_close=true
-where i.status='done' and (
-    select e.engine_payload->'payload'->>'reason'
-    from events e
-    where e.engine_issue_key=i.key and e.type='issue.status_changed'
-    order by e.event_seq desc limit 1
-)='cancelled_by_parent';
+insert into engine_cancelled_closes(issue_key)
+select i.key from (
+    select distinct on (e.engine_issue_key) e.engine_issue_key, e.engine_payload->'payload'->>'reason' as reason
+    from events e where e.engine_issue_key is not null and e.type='issue.status_changed'
+    order by e.engine_issue_key, e.event_seq desc
+) last_status join issues i on i.key=last_status.engine_issue_key
+where i.status='done' and last_status.reason='cancelled_by_parent';
 
 create table issue_eligibility (
     issue_key text primary key references issues(key) on delete cascade,
@@ -42,21 +44,27 @@ join issues i on i.key=t.to_id
 where n.kind='step' and n.attributes->>'experiment'<>'' and n.attributes->>'variant'<>''
 order by t.to_id,n.attributes->>'experiment',n.made_at,n.id;
 
+create function carries_engine_legion_label(labels text[]) returns boolean
+language sql immutable as $$
+    select exists(select from unnest(labels) l(label) where lower(l.label collate "C")='legion')
+$$;
+
 create function engine_eligibility_inputs(keys text[])
 returns table(issue_key text, eligible boolean, unmet jsonb)
 language sql stable as $$
-    select i.key, exists(select from unnest(i.labels) l(label) where lower(l.label collate "C")='legion')
+    select i.key, carries_engine_legion_label(i.labels)
            and j.unmet='[]'::jsonb, j.unmet
     from issues i
     left join project_engine_delivery_admission policy on policy.project_key=i.project_key
     cross join lateral (
         select coalesce(jsonb_agg(jsonb_build_object(
             'blocker_key', b.key,
-            'waiting_on', case when policy.project_key is not null or b.engine_cancelled_close then 'delivery' else 'close' end,
+            'waiting_on', case when policy.project_key is not null or c.issue_key is not null then 'delivery' else 'close' end,
             'pull_requests', ds.wanted
         ) order by b.key), '[]'::jsonb) as unmet
         from issue_links l
         join issues b on b.key=l.target_key
+        left join engine_cancelled_closes c on c.issue_key=b.key
         left join work_delivery_sets w on w.issue_key=b.key and w.delivers='repository' and w.invalidated_at_revision is null
         cross join lateral (
             select coalesce(jsonb_agg(jsonb_build_object('repo', p.repo, 'number', p.number)
@@ -67,7 +75,7 @@ language sql stable as $$
                 and f.number=p.number and f.task_id=p.task_id and f.outcome='merged' and f.protected_base
         ) ds
         where l.issue_key=i.key and l.kind='blocked_by'
-          and not (b.status='done' and not b.engine_cancelled_close)
+          and not (b.status='done' and c.issue_key is null)
           and not (policy.project_key is not null and ds.delivered)
     ) j
     where i.key=any(keys)
@@ -75,7 +83,7 @@ $$;
 
 insert into issue_eligibility (issue_key, eligible, eligibility_revision, unmet)
 select issue_key, eligible, 0, unmet from engine_eligibility_inputs(array(
-    select i.key from issues i where exists(select from unnest(i.labels) l(label) where lower(l.label collate "C")='legion')
+    select i.key from issues i where carries_engine_legion_label(i.labels)
 ));
 
 create function project_engine_eligibility(keys text[]) returns void language plpgsql as $$
@@ -125,11 +133,28 @@ begin
 end
 $$;
 
+create function record_engine_cancelled_close() returns trigger language plpgsql as $$
+begin
+    if new.engine_payload->'payload'->>'reason'='cancelled_by_parent' then
+        insert into engine_cancelled_closes(issue_key) values(new.engine_issue_key) on conflict do nothing;
+    elsif new.engine_payload->'payload'->>'old_status'='done' then
+        delete from engine_cancelled_closes where issue_key=new.engine_issue_key;
+    end if;
+    return null;
+end
+$$;
+
+create trigger record_engine_cancelled_close after insert on events for each row
+    when (new.engine_issue_key is not null and new.type='issue.status_changed')
+    execute function record_engine_cancelled_close();
+
 create constraint trigger engine_eligibility_new_issue after insert on issues
-    deferrable initially deferred for each row execute function engine_eligibility_source_change();
-create constraint trigger engine_eligibility_issue_changed after update of status,labels,engine_cancelled_close on issues
+    deferrable initially deferred for each row when (carries_engine_legion_label(new.labels))
+    execute function engine_eligibility_source_change();
+create constraint trigger engine_eligibility_issue_changed after update of status,labels on issues
     deferrable initially deferred for each row
-    when ((old.status,old.labels,old.engine_cancelled_close) is distinct from (new.status,new.labels,new.engine_cancelled_close))
+    when ((old.status='done') is distinct from (new.status='done')
+        or carries_engine_legion_label(old.labels) is distinct from carries_engine_legion_label(new.labels))
     execute function engine_eligibility_source_change();
 create constraint trigger engine_eligibility_link after insert or update or delete on issue_links
     deferrable initially deferred for each row execute function engine_eligibility_source_change();

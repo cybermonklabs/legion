@@ -194,6 +194,13 @@ func TestE7CancelledChildDoesNotSatisfyBlockerPolicy(t *testing.T) {
 	if got := e7Issue(t, after, dependent); got.Eligible || got.EligibilityRevision != before.EligibilityRevision {
 		t.Fatalf("cancelled child without delivery satisfied the blocker: %+v -> %+v", before, got)
 	}
+	path := "/api/v1/issues/" + child
+	for _, status := range []string{"todo", "done"} {
+		requireWorkEngineStatus(t, dispatchRequest(t, rig.handler, http.MethodPatch, path, map[string]any{"status": status}, brokerTestPerson), http.StatusOK)
+	}
+	if got := e7Issue(t, snapshot(), dependent); !got.Eligible || got.EligibilityRevision <= before.EligibilityRevision {
+		t.Fatalf("the later administrative close did not replace the cancellation: %+v -> %+v", before, got)
+	}
 }
 
 func TestE7GrantFencesEligibilityEvenWhenLatestIssueSequenceIsCurrent(t *testing.T) {

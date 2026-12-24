@@ -257,10 +257,11 @@ func TestEngineCopiesDoNotChangeTheLegacyIssueCursor(t *testing.T) {
 	replay := rig.send(t, "daemon-"+project, http.MethodGet, "/api/v2/engine/events?project="+project+"&after=0", nil)
 	requireTaken(t, "read the independent engine cursor", replay, http.StatusOK)
 	page := decodeBody[engineevent.EngineEventsPage](t, replay)
-	if len(page.Events) != 3 || page.NextAfter != 3 {
-		t.Fatalf("engine did not keep the three facts: %s", replay.Body)
+	facts := []string{"issue.status_changed", "issue.labels_changed", "issue.eligibility_changed", "issue.status_changed"}
+	if len(page.Events) != len(facts) || page.NextAfter != int64(len(facts)) {
+		t.Fatalf("engine did not keep the four facts: %s", replay.Body)
 	}
-	for i, want := range []string{"issue.status_changed", "issue.labels_changed", "issue.status_changed"} {
+	for i, want := range facts {
 		var got struct {
 			Type     string `json:"type"`
 			IssueKey string `json:"issue_key"`
@@ -271,7 +272,7 @@ func TestEngineCopiesDoNotChangeTheLegacyIssueCursor(t *testing.T) {
 			t.Fatal(err)
 		}
 		revision := next
-		if i == 2 {
+		if i == len(facts)-1 {
 			revision++
 		}
 		if got.Type != want || got.IssueKey != issue.Key || got.Revision != int64(revision) || got.EventSeq != int64(i+1) {

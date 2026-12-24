@@ -60,16 +60,18 @@ cat "$work/legion.yaml"`;
   }
 });
 
-test("the architect A2 daemon starts without the engine-events scenario's NATS seed", () => {
-  const startDaemon = scriptFunctions(join(import.meta.dir, "single-node-acceptance.sh"))(
-    "start_daemon"
-  );
-  const result = Bun.spawnSync([
-    "bash",
-    "-c",
-    `set -euo pipefail
+test.each(["architect-a2", "architect-a2-e4"])(
+  "the %s daemon starts without the engine-events scenario's NATS seed",
+  (scenario) => {
+    const startDaemon = scriptFunctions(join(import.meta.dir, "single-node-acceptance.sh"))(
+      "start_daemon"
+    );
+    const result = Bun.spawnSync([
+      "bash",
+      "-c",
+      `set -euo pipefail
 ${startDaemon}
-scenario=architect-a2 expect= engine_grants=no daemon_keeper_pid=
+scenario=$1 expect= engine_grants=no daemon_keeper_pid=
 work=/fixture omp_home=/fixture profile=fixture state=/fixture realbin=/fixture rig_path=$PATH kit=/fixture
 app_key_unsets=() session_unsets=() dispatch_broker_daemon_env=()
 keep_port() { port_daemon=50003; }
@@ -85,9 +87,12 @@ await_start() { test "$2" = 123; }
 env_of() { test "$1" = 123 && test "$2" = NATS_DAEMON_NKEY_SEED_FILE && return 1; return 2; }
 fail() { printf '%s\\n' "$*" >&2; exit 1; }
 start_daemon`,
-  ]);
-  expect(result.exitCode, result.stderr.toString()).toBe(0);
-});
+      "seed-fixture",
+      scenario,
+    ]);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  }
+);
 
 test("the A2 GitHub reader's reported port reaches Dispatch", () => {
   const evidence = mkdtempSync(join(dir, "a2-github-"));

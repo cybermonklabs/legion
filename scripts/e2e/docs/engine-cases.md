@@ -6,6 +6,8 @@ Additional arguments go to the selected case.
 Live cases use the [single-node rig](single-node-acceptance.md) and its operator session, services and test repository.
 
 Run `scripts/e2e/engine-cases.sh architect-a2-e4 --source CHECKOUT` to check keyed conversations, cancellation and late reports, an architect's wait for a person, sub-owner startup, and acknowledged handover.
+The subset case matches the original task's request, attempt and report in the source and claimant records while the source worker continues its separate task.
+The handover case restarts Dispatch on the same socket before and after transfer, then observes the original worker's completion and the retained branch.
 Use separate GitHub Apps for implementation and review so the preparation-step check can distinguish who opened and who approved its pull request.
 The case records Dispatch and daemon reads in the single-node rig's evidence directory.
 
@@ -35,7 +37,7 @@ A session fact wait names the `request_id` and `state` from Dispatch, for exampl
 
 Use `--person-answer` to have a scratch Dispatch commit a person's answer between declaring and checking the architect's wait.
 Use `--test-first` to apply a real child's status change before declaring the wait, then check readiness after declaration.
-The control must print `FAIL` because no child status changed after the wait was declared.
+The control must print `FAIL`: the wait has not seen a child status change since it was declared.
 
 Run `scripts/e2e/engine-cases.sh dispatch/evidence-wait-order-test-first` for the control. Expect the review and evidence waits to fail and the session wait to pass. Then run `scripts/e2e/engine-cases.sh dispatch/evidence-wait-order` and expect all three to pass.
 The live cases start a scratch Dispatch and NATS, not the single-node rig. Dispatch publishes a review round becoming ready, an acceptance becoming unread, and a merger taking its work. The proof applies those messages through the daemon's feed reader.

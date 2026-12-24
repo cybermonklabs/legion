@@ -42,7 +42,7 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 			switch predicate.Type {
 			case "ask.answered", "issue.status_changed":
 				if strings.TrimSpace(predicate.ID) == "" {
-					s.refuseBadBody(w, r, errors.New("ask.answered and issue.status_changed predicates require an id"))
+					s.refuseBadBody(w, r, errors.New("endsOn needs the ask ID or child issue key"))
 					return
 				}
 				continue

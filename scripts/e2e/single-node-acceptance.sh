@@ -13,7 +13,7 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|architect-a2-e3|architect-a2-e4|engine-events|merger-submits|engine-delivery --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario CASE --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
@@ -97,6 +97,7 @@ pg_url=
 daemon_pid=
 dispatch_pid=
 daemon_keeper_pid=
+dispatch_keeper_pid=
 relay_pid=
 runner_active=
 runner_active_dir=
@@ -379,6 +380,7 @@ teardown() {
   stop_pid "${e3_merge_window_pid:-}"
   stop_pid "${dispatch_github_pid:-}"
   stop_pid "$daemon_keeper_pid"
+  stop_pid "$dispatch_keeper_pid"
 
 
 
@@ -911,7 +913,7 @@ case "$scenario" in
     architect_a2_e3_start_classifier
     DISPATCH_MERGE_WINDOW_WORKER_URL="$e3_classifier_url" architect_a2_start_dispatch
     ;;
-  architect-a2-e4) architect_a2_start_dispatch ;;
+  architect-a2-e4) keep_port dispatch_keeper port_dispatch; architect_a2_start_dispatch ;;
   *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
 esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null

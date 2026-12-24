@@ -79,6 +79,7 @@ func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	started, unblock, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	pass := make(chan error, 1)
+	retries := make(engineDeliveryRetries)
 	rt.OnSpawn = func(ctx context.Context) error {
 		close(started)
 		select {
@@ -88,7 +89,6 @@ func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 			return nil
 		}
 	}
-	retries := make(engineDeliveryRetries)
 	if err := w.applyA2SessionRequest(ctx, request); err != nil {
 		t.Fatal(err)
 	}

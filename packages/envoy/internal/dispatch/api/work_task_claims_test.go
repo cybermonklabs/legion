@@ -31,12 +31,12 @@ func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
 		body["actions"] = []any{action}
 		return caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/work-record/decisions", actor, body)
 	}
-	startAction := func(taskIssue *string) map[string]any {
+	startAction := func(taskIssue string) map[string]any {
 		action := map[string]any{"kind": "session_request", "task_id": "race", "role": "implementer",
 			"brief": "Run the original work", "model": nil, "work_label": "Original work", "agent_key": nil, "inputs": []any{},
 			"checkout": engineevent.EngineCheckout{Repo: "example/project", Ref: "main"}}
-		if taskIssue != nil {
-			action["task_issue_key"] = *taskIssue
+		if taskIssue != "" {
+			action["task_issue_key"] = taskIssue
 		}
 		return action
 	}
@@ -45,7 +45,7 @@ func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
 		"tasks": []any{map[string]any{"task_id": "uses-race", "text": "Use the race task", "merges": true, "sub_owner": nil, "checkout": nil,
 			"needs": []any{map[string]any{"issue_key": source, "task_id": "race"}}, "steps": []any{}, "pull_requests": []any{}}},
 	})
-	direct := decision(source, "source-owner", 0, startAction(nil))
+	direct := decision(source, "source-owner", 0, startAction(""))
 	start := make(chan struct{})
 	claimed := make(chan *httptest.ResponseRecorder, 1)
 	started := make(chan *httptest.ResponseRecorder, 1)
@@ -54,7 +54,7 @@ func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
 	close(start)
 	requireWorkEngineStatus(t, <-claimed, http.StatusOK)
 	sourceAnswer := <-started
-	claimantAnswer := rig.serve(decision(parent, "architect", 1, startAction(&source)))
+	claimantAnswer := rig.serve(decision(parent, "architect", 1, startAction(source)))
 	switch sourceAnswer.Code {
 	case http.StatusOK:
 		requireWorkWriterRefused(t, claimantAnswer)

@@ -618,6 +618,8 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		{"missing wait ID", "", req.EndsOn},
 		{"missing predicates", req.WaitID, nil},
 		{"unsupported predicate", req.WaitID, []record.WaitPredicate{{Type: "issue.closed"}}},
+		{"missing ask ID", req.WaitID, []record.WaitPredicate{{Type: "ask.answered"}}},
+		{"missing child key", req.WaitID, []record.WaitPredicate{{Type: "issue.status_changed"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			invalid := req
@@ -650,7 +652,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	var legacy WaitResponse
 	decodeInto(t, old, &legacy)
 	if old.Code != http.StatusOK || legacy.Wait == nil || legacy.Wait.ID == "" || !legacy.Wait.WakeAt.Equal(deadline) {
-		t.Fatalf("A2 deadline-only declaration: %d: %s", old.Code, old.Body)
+		t.Fatalf("A2 deadline-only declaration: HTTP %d, wait %+v, want deadline %s", old.Code, legacy.Wait, deadline)
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		key := record.EngineWaitKey{AttemptID: attemptID, WaitID: legacy.Wait.ID}
@@ -671,7 +673,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 			t.Fatalf("deadline-only wake was not owed: %+v, %v", wakes, err)
 		}
 		if started, err := record.BeginEngineWake(ctx, tx, wakes[0]); err != nil || !started {
-			t.Fatalf("deadline-only wake did not start: %t, %v", started, err)
+			t.Fatalf("could not start the deadline-only wake: %t, %v", started, err)
 		}
 		if err := record.DeliverEngineWake(ctx, tx, wakes[0], deadline); err != nil {
 			return err
@@ -735,9 +737,9 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	if answer.Wait == nil || answer.Wait.ID != req.WaitID || answer.Wait.TakenEntry != 0 {
 		t.Fatalf("architect declaration should have no phase entry: %+v", answer.Wait)
 	}
-	typedDeadline := at.Add(24 * time.Hour)
-	if !answer.Wait.WakeAt.Equal(typedDeadline) {
-		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, typedDeadline)
+	deadline = at.Add(24 * time.Hour)
+	if !answer.Wait.WakeAt.Equal(deadline) {
+		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, deadline)
 	}
 	key := record.EngineWaitKey{AttemptID: attemptID, WaitID: req.WaitID}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -749,14 +751,14 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	older := req
 	older.WaitID, older.EndsOn = "", nil
 	older.WakeAt = at.Add(2 * time.Hour).Format(time.RFC3339)
+	answer = WaitResponse{}
 	response = h.request(http.MethodPost, "/legion/v1/claims/wait", older, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("older client declaration: %d: %s", response.Code, response.Body)
 	}
-	var olderAnswer WaitResponse
-	decodeInto(t, response, &olderAnswer)
-	if olderAnswer.Wait == nil || olderAnswer.Wait.ID != req.WaitID || !olderAnswer.Wait.WakeAt.Equal(typedDeadline) {
-		t.Fatalf("older client replaced the typed wait or changed its deadline: %+v", olderAnswer.Wait)
+	decodeInto(t, response, &answer)
+	if answer.Wait == nil || answer.Wait.ID != req.WaitID || !answer.Wait.WakeAt.Equal(deadline) {
+		t.Fatalf("older client replaced the typed wait or changed its deadline: %+v", answer.Wait)
 	}
 	response = h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
 		ClaimToken: req.ClaimToken, SessionID: req.SessionID, Secret: req.Secret, WaitID: req.WaitID,
@@ -768,11 +770,11 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		t.Fatalf("raw news ended a typed wait: %d: %s", response.Code, response.Body)
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		before := typedDeadline.Add(-time.Minute)
+		before := deadline.Add(-time.Minute)
 		if ready, err := record.ReadyEngineWaits(ctx, tx, before); err != nil || len(ready) != 0 {
 			t.Fatalf("the typed wait woke before a matching answer: %+v, %v", ready, err)
 		}
-		if ready, err := record.ReadyEngineWaits(ctx, tx, typedDeadline); err != nil || len(ready) != 1 || ready[0] != key {
+		if ready, err := record.ReadyEngineWaits(ctx, tx, deadline); err != nil || len(ready) != 1 || ready[0] != key {
 			t.Fatalf("the original deadline no longer wakes the typed wait: %+v, %v", ready, err)
 		}
 		if err := record.PutEngineWaitSignal(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION",
@@ -799,7 +801,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		!retried.Wait.WakeAt.Equal(answer.Wait.WakeAt) || !retried.Wait.DeclaredAt.Equal(answer.Wait.DeclaredAt) {
 		t.Fatalf("exact retry returned %+v; want %+v", retried.Wait, answer.Wait)
 	}
-	req.WaitingOn = "a different answer"
+	req.WaitingOn = "a different report"
 	reused := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if got := refused(t, reused, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "waitId is already taken; declare the wait with a new waitId" {
 		t.Fatalf("reused wait ID refusal: %q", got)

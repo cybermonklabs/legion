@@ -456,14 +456,14 @@ export function a2LegionParameters(host: unknown, architect: boolean) {
 export function a2LegionDescription(architect: boolean) {
   return (
     (architect ? "" : `${REPORT_WORK_DESCRIPTION} `) +
-    "Call declare_wait with waiting_on and a wake_at deadline. " +
-    "To wait for events, also supply a new waitId and a nonempty endsOn list. " +
-    "For a deadline-only wait, omit both waitId and endsOn. " +
-    "Reuse the waitId only to retry the same declaration after a lost reply. " +
+    "Call declare_wait with waiting_on, a wake_at deadline, a new waitId, and a nonempty endsOn list. " +
+    "Reuse waitId only to retry the same declaration after a lost reply. " +
     "For a person's answer use {type: 'ask.answered', id: ASK_ID}. " +
     "For a child's status use {type: 'issue.status_changed', id: CHILD_KEY}. " +
     "For review readiness use {type: 'review.ready_changed', id: REVIEW_ID}. " +
     "For evidence standing use {type: 'evidence.standing_changed', id: EVIDENCE_ID}. " +
+    "For a queue change use {type: 'merge_queue.entry_changed'} and include id only to select one entry. " +
+    "For a close-basis change use {type: 'issue.close_basis'} without an id. " +
     "For a session state use {type: 'session.fact_recorded', request_id: REQUEST_ID, state: STATE}. " +
     "Use read_build to inspect the plugin build and the contract version reported by the daemon. " +
     "Call report_defect with issue, defect (what failed) and evidence_link. " +
@@ -898,15 +898,14 @@ export async function executePhaseOp(
       return releaseRecords(runtime, args.since);
     case "declare_wait": {
       const { LEGION_ISSUE_MODE: issueMode } = runtime.env ?? process.env;
-      const typed = runtime.engineWait === true || issueMode === "a2";
-      const predicates = typed && (args.endsOn !== undefined || args.waitId !== undefined);
+      const typed = runtime.engineWait ?? issueMode === "a2";
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
-        ...(predicates ? EngineWaitArguments.parse(args) : {}),
+        ...(typed ? EngineWaitArguments.parse(args) : {}),
       });
       if (!typed) await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;

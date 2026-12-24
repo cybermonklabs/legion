@@ -52,17 +52,19 @@ func WantSessionAttempt(ctx context.Context, tx pgx.Tx, a SessionAttempt) (Sessi
 
 // ReplaceSessionAttempt preserves request identity without letting a feed replay create a retry.
 func ReplaceSessionAttempt(ctx context.Context, tx pgx.Tx, old SessionAttempt, id string, revision int64, at time.Time) error {
-	if _, changed, err := FinishSessionAttempt(ctx, tx, old.ID, old.LaunchGeneration, SessionFailed, "process_lost", at); err != nil || !changed {
+	old, changed, err := FinishSessionAttempt(ctx, tx, old.ID, old.LaunchGeneration, SessionFailed, "process_lost", at)
+	if err != nil || !changed {
 		return err
 	}
 	key := old.AgentKey
 	if key == FreshSessionKey(old.ID) {
 		key = ""
 	}
-	_, _, err := insertSessionAttempt(ctx, tx, SessionAttempt{
+	_, _, err = insertSessionAttempt(ctx, tx, SessionAttempt{
 		ID: id, Issue: old.Issue, Revision: revision, RunEpoch: old.RunEpoch, ModeEpoch: old.ModeEpoch,
 		Role: old.Role, RequestID: old.RequestID, RuntimeHandle: old.RuntimeHandle, AgentKey: key,
 		Claim: old.Claim, IntentAt: at,
+		CancelDueAt: old.CancelDueAt, CompletedAt: old.CompletedAt,
 	}, old.ID)
 	return err
 }
@@ -72,11 +74,11 @@ func FreshSessionKey(attemptID string) string { return "fresh:" + attemptID }
 func insertSessionAttempt(ctx context.Context, tx pgx.Tx, a SessionAttempt, replaces string) (SessionAttempt, bool, error) {
 	row, added, err := readSessionAttempt(tx.QueryRow(ctx, `insert into session_attempts
 		(attempt_id, issue_key, revision, run_epoch, mode_epoch, role, agent_key, request_id,
-		 runtime_handle, claim_token, session_id, state, intent_at, replaces_attempt_id)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::text, '')::uuid, $9, $10, $11, 'wanted', $12, nullif($13::text, '')::uuid)
+		 runtime_handle, claim_token, session_id, state, intent_at, replaces_attempt_id, cancel_due_at, completed_at)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::text, '')::uuid, $9, $10, $11, 'wanted', $12, nullif($13::text, '')::uuid, $14, $15)
 		on conflict do nothing returning `+sessionAttemptColumns,
 		a.ID, a.Issue, a.Revision, a.RunEpoch, a.ModeEpoch, a.Role, a.AgentKey, a.RequestID,
-		a.RuntimeHandle, a.Claim, a.SessionID, a.IntentAt, replaces))
+		a.RuntimeHandle, a.Claim, a.SessionID, a.IntentAt, replaces, a.CancelDueAt, a.CompletedAt))
 	if err != nil || added {
 		return row, added, err
 	}
@@ -131,14 +133,15 @@ func KeepEngineSessionFactRevision(ctx context.Context, tx pgx.Tx, requestID, at
 }
 
 type EngineFirstTurn struct {
-	AttemptID, SessionID, RequestID string
+	RequestAttemptID, SessionID, RequestID string
 }
 
 func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]EngineFirstTurn, error) {
-	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.session_id, a.request_id::text from session_attempts a
+	rows, err := tx.Query(ctx, `select initial.attempt_id::text, a.session_id, a.request_id::text from session_attempts a
+		join session_attempts initial on initial.request_id = a.request_id and initial.replaces_attempt_id is null
 		join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
 		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
-		where a.state = 'running' and a.request_id is not null and a.first_turn_sent_at is null
+		where a.state = 'running' and initial.first_turn_sent_at is null
 		  and a.cancel_due_at is null
 		  and a.completed_at is null
 		  and a.receipt_at is not null and a.session_id <> ''
@@ -151,8 +154,8 @@ func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]En
 }
 
 func MarkEngineFirstTurn(ctx context.Context, tx pgx.Tx, turn EngineFirstTurn, at time.Time) error {
-	_, err := tx.Exec(ctx, `update session_attempts set first_turn_sent_at = $3
-		where attempt_id = $1 and session_id = $2 and first_turn_sent_at is null`, turn.AttemptID, turn.SessionID, at)
+	_, err := tx.Exec(ctx, `update session_attempts set first_turn_sent_at = $2
+		where attempt_id = $1 and first_turn_sent_at is null`, turn.RequestAttemptID, at)
 	return err
 }
 

@@ -3044,8 +3044,7 @@ test.each([
     waitId,
     endsOn,
   };
-  const schema = tool.parameters as z.ZodType;
-  expect(schema.parse(params)).toEqual(params);
+  expect((tool.parameters as z.ZodType).safeParse(params).success).toBe(true);
   const answer = await tool.execute("", params, undefined, undefined, context());
   expect(answer.isError).not.toBe(true);
   expect(posted).toEqual([
@@ -3060,8 +3059,9 @@ test.each([
     },
   ]);
   expect(declared).toEqual([]);
-  const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
+  const { waitId: _id, endsOn: _predicates, ...clockOnly } = params;
   for (const invalid of [
+    clockOnly,
     { ...clockOnly, endsOn },
     { ...clockOnly, waitId },
     { ...params, endsOn: [] },
@@ -3070,17 +3070,6 @@ test.each([
     expect(rejected.isError).toBe(true);
   }
   expect(posted).toHaveLength(1);
-  expect(schema.parse(clockOnly)).toEqual(clockOnly);
-  const clockAnswer = await tool.execute("", clockOnly, undefined, undefined, context());
-  expect(clockAnswer.isError).not.toBe(true);
-  expect(posted).toHaveLength(2);
-  expect(posted[1]).toEqual({
-    claimToken: active.claimToken,
-    sessionId: active.sessionID,
-    secret: active.secret,
-    waitingOn: "a deadline",
-    wakeAt: golden.wait.wakeAt,
-  });
   expect(declared).toEqual([]);
 });
 
