@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, jest, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render } from "@testing-library/react";
+import { type RenderResult, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Ask, AskAnswer, AskRead } from "../../api/types";
+import type { Ask, AskAnswer, AskRead, TextRewrite } from "../../api/types";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { AskCard } from "./AskCard";
 
 export function installAskCardApiMocks() {
   let whoAmI: Mock<typeof api.whoAmI>;
@@ -65,6 +67,40 @@ export function answeredAsk(overrides: Partial<Ask> = {}): Ask {
     waiting_on: "human",
     ...overrides,
   };
+}
+
+export function openAsk(overrides: Partial<Ask> = {}): Ask {
+  return answeredAsk({
+    answer: null,
+    options: [
+      { description: "Go out today.", label: "Ship" },
+      { description: "Wait a week.", label: "Hold" },
+    ],
+    question: "Ship the release today, or hold it a week for the migration?",
+    state: "open",
+    urgency: "blocking",
+    waiting_on_person: "alice",
+    ...overrides,
+  });
+}
+
+export const rewrittenAt = "2026-10-08T00:05:00Z";
+
+export const agentWording: TextRewrite["original"] = {
+  body: "R3 flip audit: go with B per the train?",
+  options: [{ description: "Per the train.", label: "Ship" }, { label: "Hold" }],
+};
+
+export function keyedCard(ask: Ask) {
+  return (
+    <KeymapProvider>
+      <AskCard ask={ask} initialThread={thread(ask)} />
+    </KeymapProvider>
+  );
+}
+
+export function card(id = "ask-1") {
+  return within(screen.getByTestId(`ask-${id}`));
 }
 
 export function thread(

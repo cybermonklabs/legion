@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -52,7 +53,7 @@ func newTestEdgeMuxClocked(t *testing.T, ping func(context.Context) error, now f
 func newTestEdgeMuxOn(t *testing.T, ping func(context.Context) error, now func() time.Time, clk clock.Clock, pingTimeout time.Duration) *http.ServeMux {
 	t.Helper()
 	provider, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.internal.example/credentials/machine", ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
@@ -336,14 +337,14 @@ func TestTheEdgeAnswersOnlyPostOnItsLoginPaths(t *testing.T) {
 func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 	t.Parallel()
 	provider, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.internal.example/credentials/machine", ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	noDeviceGrant, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour, ProofSkew: time.Minute,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour, ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -409,6 +410,15 @@ func TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone(t *testing.T) {
 	}
 	if err := hooks.Before(context.Background(), oauth2.GrantTypeRefreshToken, map[string]any{"operator": "outside@outside.example"}); err != nil || ran != 1 {
 		t.Fatalf("a refresh of an outside person's login = %v with the broker's own Before run %d times, want it run once", err, ran)
+	}
+	broker := edgeTokenHooks((&machine.Service{}).TokenHooks(), []string{"example.com", "second.example"})
+	for _, grant := range []oauth2.GrantType{oauth2.GrantTypeRefreshToken, oauth2.GrantTypeDeviceCode} {
+		err := broker.Before(context.Background(), grant, map[string]any{oauthwire.ClaimOperator: "outside@outside.example", oauthwire.ClaimCredentialID: 42.0})
+		if !errors.Is(err, oauth.ErrLoginEnded) {
+			t.Errorf("%s of an outside person's login whose credential_id is a number = %v, want oauth.ErrLoginEnded, which the provider answers invalid_grant", grant, err)
+		}
+		refusedAs(t, fmt.Sprintf("%s of a login whose operator is a number", grant),
+			broker.Before(context.Background(), grant, map[string]any{oauthwire.ClaimOperator: 42.0, oauthwire.ClaimCredentialID: "c1"}), "invalid_grant", "EDGE_WORKSPACE_LOGIN")
 	}
 	for _, row := range []struct {
 		what    string

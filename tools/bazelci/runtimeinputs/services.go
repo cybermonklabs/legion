@@ -13,8 +13,6 @@ import (
 	"unicode/utf8"
 )
 
-// Inspect returns the object docker inspect prints for one container, decoded with
-// json.Decoder.UseNumber.
 type Inspect func(containerID string) (map[string]any, error)
 
 var resourceKeys = [...]string{
@@ -27,17 +25,6 @@ var (
 	pinnedImage     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
-// Services returns the values whose identities are LEGION_SERVICE_IMAGES and
-// LEGION_SERVICE_SETTINGS.
-//
-// services are the job's service containers by name, each an object whose "id" is the id of its
-// container, which inspect reads; extraImages and extraSettings are the inputs of services the job
-// starts itself, by name, taken as they are. A name in services that is also in either extra is
-// an error, and so is a running service whose image is not pinned by digest. A service's image
-// is its reference (canonicalReference) and its platform image. A service's settings
-// are its command, entrypoint, sorted environment, user, working directory, health check and
-// resource limits. Nothing about how a test reaches a service (its container id, hostname, ports,
-// network or address) is an input.
 func Services(services map[string]any, inspect Inspect, extraImages, extraSettings map[string]any) (map[string]any, map[string]any, error) {
 	imageInputs := make(map[string]any, len(extraImages)+len(services))
 	maps.Copy(imageInputs, extraImages)
@@ -145,9 +132,6 @@ func isFalse(value any) bool {
 	return false
 }
 
-// ParseObject decodes a JSON object given as a command-line value. Empty text and a value Python
-// reads as false (null, {}, [], "", 0 or false) are the empty object. Numbers are json.Number.
-// JSON must contain valid UTF-8 and paired UTF-16 surrogate escapes.
 func ParseObject(text string) (map[string]any, error) {
 	if text == "" {
 		return map[string]any{}, nil
@@ -166,7 +150,6 @@ func ParseObject(text string) (map[string]any, error) {
 	return object, nil
 }
 
-// DockerInspect is the Inspect that runs docker inspect --type container.
 func DockerInspect(containerID string) (map[string]any, error) {
 	out, err := output("docker", "inspect", "--type", "container", containerID)
 	if err != nil {

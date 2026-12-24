@@ -4208,6 +4208,21 @@ function openApiWrites() {
   });
 }
 
+test("both named attestation routes exclude daemon fields from judge text", () => {
+  const fields = ["step", "report", "source_head", "read_head", "verdict"];
+  for (const version of ["v1", "v2"]) {
+    const segments = pathSegments(
+      `/api/${version}/issues/LEG-1/pull-request-attestations/1/a/c/1/acme/widgets/12`
+    );
+    const route = { method: "PUT", segments, document: undefined };
+    expect(
+      fields.filter((field) => dispatchTextExclusion(route, "body", field) !== undefined)
+    ).toEqual(fields);
+    for (const field of ["body", "task_block_id", "attester_block_id"])
+      expect(dispatchTextExclusion(route, "body", field)).toBeUndefined();
+  }
+});
+
 test("controller-p0 T40: declared write query metadata supplies no judge text", () => {
   const rows: DispatchWriteLine[] = [];
   const unclassified: string[] = [];

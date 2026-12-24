@@ -1,6 +1,15 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -73,6 +82,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
+import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
@@ -128,7 +138,7 @@ export interface AskBodyProps {
   palette?: AskPalette;
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
   renderText: AskTextRenderer;
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   kindWords: boolean;
   thread?: ReactNode;
 }
@@ -276,6 +286,34 @@ export function AskBody({
     root,
   });
   const { draft, original } = rewriting;
+  const boxSlot = useContext(BlockInstructionsSlot);
+  const instructionsBox =
+    rewriting.instructions === undefined ? null : (
+      <RewriteInstructionsBox
+        onClose={rewriting.instructions.close}
+        onSend={rewriting.instructions.send}
+        onTextChange={rewriting.instructions.setText}
+        returnFocus={() => root?.querySelector<HTMLElement>("[data-ask-menu-button]")?.focus()}
+        running={rewriting.instructions.running}
+        selectAll={rewriting.instructions.selectAll}
+        text={rewriting.instructions.text}
+      />
+    );
+  const shownRewrite = rewriting.badge.rewrite;
+  const ruleLine =
+    isApproval ||
+    rewriting.running ||
+    shownRewrite?.instructions === undefined ||
+    shownRewrite.reason === undefined ||
+    (shownRewrite.state !== "failed" && shownRewrite.state !== "rewritten") ? null : (
+      <p
+        aria-hidden="true"
+        className={`min-w-0 basis-full text-xs xl:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
+        data-ask-rewrite-rule=""
+      >
+        {shownRewrite.reason}
+      </p>
+    );
   const ownWording = draft ?? original?.body;
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
@@ -708,6 +746,9 @@ export function AskBody({
         owner={askOwner}
         place="card"
       >
+        {}
+        {ruleLine}
+        {boxSlot === null ? instructionsBox : null}
         {inBlock ? (
           ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
@@ -737,6 +778,7 @@ export function AskBody({
           </div>
         )}
       </AskHeader>
+      {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
           <AskApprovalLink ask={displayedAsk} marks={marks} />

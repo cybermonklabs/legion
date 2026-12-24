@@ -30,6 +30,11 @@ func (h head) status(name, state, createdAt string) contracts.StatusObservation 
 	}
 }
 
+func withID(o contracts.StatusObservation, id string) contracts.StatusObservation {
+	o.ID = id
+	return o
+}
+
 func recordStatus(t *testing.T, s *Store, observation contracts.StatusObservation) (bool, error) {
 	t.Helper()
 	var (
@@ -122,51 +127,57 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 		t2 = "2026-11-17T05:02:00Z"
 		t3 = "2026-11-17T05:03:00Z"
 		t4 = "2026-11-17T05:04:00Z"
+		t5 = "2026-11-17T05:05:00Z"
 	)
-	kept := func(t *testing.T, what, state, createdAt string) {
+	kept := func(t *testing.T, what, state, createdAt, id string) {
 		t.Helper()
 		st := getState(t, s, h.owner, h.repo, h.number, h.sha)
 		got := st.Statuses["ci/build"]
-		if len(st.Statuses) != 1 || got.State != state || got.CreatedAt != createdAt || got.URL != "https://ci.example.com/ci/build" {
-			t.Fatalf("after %s the record keeps %+v, want ci/build in %s created at %s", what, st.Statuses, state, createdAt)
+		if len(st.Statuses) != 1 || got.State != state || got.CreatedAt != createdAt || got.ID != id || got.URL != "https://ci.example.com/ci/build" {
+			t.Fatalf("after %s the record keeps %+v, want ci/build in %s created at %s with the id %q", what, st.Statuses, state, createdAt, id)
 		}
 	}
 	for _, step := range []struct {
-		what             string
-		status           contracts.StatusObservation
-		changed          bool
-		state, createdAt string
+		what                 string
+		status               contracts.StatusObservation
+		changed              bool
+		state, createdAt, id string
 	}{
-		{"the first status", h.status("ci/build", "success", t1), true, "success", t1},
-		{"a newer status in another state", h.status("ci/build", "failure", t2), true, "failure", t2},
-		{"an older status", h.status("ci/build", "success", t0), false, "failure", t2},
-		{"the kept status read again", h.status("ci/build", "failure", t2), false, "failure", t2},
-		{"a newer status that succeeded", h.status("ci/build", "success", t3), true, "success", t3},
-		{"an older error", h.status("ci/build", "error", t1), false, "success", t3},
+		{"the first status", h.status("ci/build", "success", t1), true, "success", t1, ""},
+		{"a newer status in another state", h.status("ci/build", "failure", t2), true, "failure", t2, ""},
+		{"an older status", h.status("ci/build", "success", t0), false, "failure", t2, ""},
+		{"the kept status read again", h.status("ci/build", "failure", t2), false, "failure", t2, ""},
+		{"a newer status that succeeded", h.status("ci/build", "success", t3), true, "success", t3, ""},
+		{"an older error", h.status("ci/build", "error", t1), false, "success", t3, ""},
+		{"a newer status with an id", withID(h.status("ci/build", "failure", t4), "11"), true, "failure", t4, "11"},
+		{"a status of a lower id at the same time", withID(h.status("ci/build", "success", t4), "10"), false, "failure", t4, "11"},
+		{"a status of a higher id at the same time", withID(h.status("ci/build", "success", t4), "12"), true, "success", t4, "12"},
+		{"the kept status delivered again", withID(h.status("ci/build", "success", t4), "12"), false, "success", t4, "12"},
+		{"a status of no id at the same time", h.status("ci/build", "error", t4), true, "error", t4, ""},
 	} {
 		changed, err := recordStatus(t, s, step.status)
 		if err != nil || changed != step.changed {
 			t.Fatalf("%s: changed %v, %v; want changed %v", step.what, changed, err, step.changed)
 		}
-		kept(t, step.what, step.state, step.createdAt)
+		kept(t, step.what, step.state, step.createdAt, step.id)
 	}
 
-	if observation, ok := contracts.NormalizeStatusObservation(h.status("ci/build", "pending", t4)); ok {
+	if observation, ok := contracts.NormalizeStatusObservation(h.status("ci/build", "pending", t5)); ok {
 		t.Fatalf("a newer pending status maps to %+v, want no observation for the reconcile to record", observation)
 	}
 	before := getRecord(t, s, h.key()).revision
 	for _, state := range []string{"pending", "expected", "EXPECTED", "SUCCESS", "cancelled", ""} {
-		if changed, err := recordStatus(t, s, h.status("ci/build", state, t4)); err == nil || changed {
+		if changed, err := recordStatus(t, s, h.status("ci/build", state, t5)); err == nil || changed {
 			t.Fatalf("the store took a status in state %q: changed %v, %v; want it refused", state, changed, err)
 		}
 	}
-	if changed, err := recordStatus(t, s, h.status("", "success", t4)); err == nil || changed {
+	if changed, err := recordStatus(t, s, h.status("", "success", t5)); err == nil || changed {
 		t.Fatalf("the store took a status with no context: changed %v, %v; want it refused", changed, err)
 	}
 	if after := getRecord(t, s, h.key()).revision; after != before {
 		t.Fatalf("a refused status wrote the record (revision %d to %d)", before, after)
 	}
-	kept(t, "the refused statuses", "success", t3)
+	kept(t, "the refused statuses", "error", t4, "")
 	other := head{h.owner, h.repo, "8", h.sha}
 	if _, err := recordStatus(t, s, other.status("ci/build", "pending", t1)); err == nil {
 		t.Fatal("the store took a pending status of a head it holds no record of")

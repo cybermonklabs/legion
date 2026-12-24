@@ -26,6 +26,7 @@ go_test(
         "brokertokens_test.go",
         "export_test.go",
         "grant_policy_retry_test.go",
+        "grant_test.go",
     ],
     embed = [":brokertokens"],
     deps = [

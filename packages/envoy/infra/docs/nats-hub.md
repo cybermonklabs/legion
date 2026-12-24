@@ -1265,8 +1265,9 @@ sizing and what the consumer prepares, with an example. This section is what dif
 ### The same users
 
 Both hubs render their users through one function, `authorization` in `gcp/natshub.go`, and
-`core`'s `Render` under the same header, so the same `users`, seeded listener and `sessionUser`
-give the same authorization byte for byte (`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
+`core`'s `Render` under the same header. Without `staticPublishDeny` or a WebSocket listener,
+the same `users`, seeded listener and `sessionUser` give the same authorization byte for byte
+(`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
 A clustered listener given `natsAudience`, which `gcp:NatsHub` has no input for, renders no user:
 `auth.conf` holds no `listener "<machine id>"` user and `auth_users` no key of it, while its
 durable stays reserved ([The auth service](#the-auth-service)). Everything
@@ -1342,6 +1343,11 @@ an unnamed client that presented no user name or nkey goes through the callout a
 connection (`server/reload.go:2354-2358`). Static users, the auth service's own among them, keep
 their connections. The chart's own checksum annotation, which would restart the pods on any change
 to the ConfigMap, is off.
+
+`staticPublishDeny` adds publish-only subject denies to every resolved static user, including the
+seeded listener and the anonymous session user. It leaves subscriptions and the grants to
+clients admitted by the auth callout unchanged. With the same users and keys, changing this
+input only rewrites `auth.conf`.
 
 The session user is the exception. nats-server 2.15.1 refuses a whole reload that changes
 `no_auth_user`, logging `config reload not supported for NoAuthUser`, and keeps the users it had,

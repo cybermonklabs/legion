@@ -11,6 +11,7 @@ go_library(
         "approve.go",
         "boot.go",
         "edge_server.go",
+        "issuer_keys.go",
         "judge_dispatch_check.go",
         "logs.go",
         "main.go",
@@ -86,6 +87,7 @@ go_library(
         "@com_github_go_logr_logr//:logr",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@io_opentelemetry_go_otel//:otel",
         "@org_golang_google_grpc//grpclog",
@@ -161,11 +163,13 @@ _CIPHERD_BINARIES = [
 
 go_test(
     name = "cipherd_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "account_powers_test.go",
         "activation_test.go",
+        "airlock_cache_live_test.go",
         "airlock_cluster_ranges_test.go",
+        "airlock_mint_live_test.go",
         "airlock_reread_test.go",
         "airlock_settings_test.go",
         "answer_record_test.go",
@@ -174,6 +178,7 @@ go_test(
         "approvals_test.go",
         "approve_capability_test.go",
         "broker_moved_test.go",
+        "carried_websocket_live_test.go",
         "configuration_test.go",
         "cross_daemon_exchange_test.go",
         "decisions_multiprocess_test.go",
@@ -189,6 +194,8 @@ go_test(
         "hold_compiled_test.go",
         "introspect_binding_nats_test.go",
         "introspect_binding_test.go",
+        "introspection_live_test.go",
+        "issuer_keys_test.go",
         "judge_boot_test.go",
         "judge_dispatch_check_test.go",
         "kms_boot_test.go",
@@ -218,6 +225,7 @@ go_test(
         "pod_person_test.go",
         "policyconfig_test.go",
         "policyhead_test.go",
+        "principal_record_test.go",
         "private_secret_test.go",
         "profilescheck_kinds_test.go",
         "profilescheck_load_test.go",
@@ -237,6 +245,7 @@ go_test(
         "result_entry_start_test.go",
         "result_grant_test.go",
         "result_write_test.go",
+        "revocation_bound_live_test.go",
         "revoke_dispatch_signins_test.go",
         "second_prefix_test.go",
         "service_account_scope_test.go",
@@ -276,6 +285,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
     services = ["postgres"],  # keep
     shards = 8,  # keep
+    tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",
@@ -294,6 +304,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/judge",
+        "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/logmask",
@@ -336,6 +347,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -343,6 +355,7 @@ go_test(
         "@com_github_aws_smithy_go//logging",
         "@com_github_go_logr_stdr//:stdr",
         "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -424,6 +437,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
+    size = "medium",
     of = "cipherd_test",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,

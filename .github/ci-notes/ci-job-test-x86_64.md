@@ -63,15 +63,9 @@ No browser target reads the image.
 
 ## The intake receiver's image
 
-`//packages/envoy:intake_receiver_image_amd64`, tagged `x86_64`, and `//packages/envoy:intake_receiver_image_arm64`, untagged and so of the arm64 class ([test-arm64](ci-job-test-arm64.md)), each build `packages/envoy/docker/intake-receiver.Dockerfile`, the Dockerfile `release-envoy-listener.yaml` publishes the receiver from, on a runner of its own architecture, so no build runs under emulation.
-Their data declare each Dockerfile input, the command's non-test `go_srcs` among them, so a change to a test file of those packages reaches no image build, and `.github/scripts/check-image-trigger-paths.sh` reads them as image targets.
-Their deps hold the wrapper, `.github/scripts/test-intake-receiver-image.sh`, the checker, `.github/scripts/check-intake-receiver-image.sh`, and `//packages/envoy/cmd/listener:listener`, built through Bazel's cache for the control below and never executed: no build reads those files, so they stay out of the data.
-
-After the normal image passes the checker, the wrapper copies that listener executable into a disposable receiver container, commits it as a local image it never publishes, and requires the same checker to refuse it with exit 65.
-That refusal is the image check's negative control: a checker that stopped reading the image's file list would pass both images.
-A tool failure, a wrong entrypoint, a failed normal check or a refusal with another exit fails the target, and none counts as the control's refusal.
-The wrapper tags its image under a name of its own, and removes only its own containers, images and scratch directory, on success and on failure.
-Each target's outputs, kept in its leg's artifact, hold the normal and control checkers' logs and exits, the control's file list, both image descriptions and the listener's path and SHA-256.
+`//packages/envoy:intake_receiver_image_amd64`, tagged `x86_64`, and `//packages/envoy:intake_receiver_image_arm64`, without the `x86_64` tag and so of the arm64 class ([test-arm64](ci-job-test-arm64.md)), each load the receiver image that Bazel builds with rules_oci, `//packages/envoy:intake_receiver_image`, on a runner of its own architecture, so no image runs under emulation.
+Each runs `packages/envoy/intake_image_test.go` against it: the image prints its help without the service's settings, and beside a NATS server it starts and answers its readiness check.
+The image's inputs are in Bazel's graph, so a change to any of them reaches these tests.
 
 On a runner with Docker, `bazel test --config=ci //packages/envoy:intake_receiver_image_amd64` (or `_arm64` on arm64) runs it.
 It needs Docker, so it does not run in an issue pod.

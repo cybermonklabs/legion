@@ -442,10 +442,8 @@ var (
 	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
-	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
-	// before_merge check whose input carries an empty negative_control, or one of whitespace
-	// alone: a passing before_merge result states the negative control that would have caught its
-	// failure.
+	// NegativeControlRequired is the 400 returned by a result write or dry run only for a
+	// before_merge pass whose negative_control is absent, empty or whitespace alone.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
 	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
@@ -792,6 +790,9 @@ var (
 	// model group for them (DISPATCH_REWRITE_DEFINE_MODEL_*).
 	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
 	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	// RewriteInstructionsTooLong refuses a Rewrite whose instructions pass their bound, before a
+	// run starts.
+	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest)
 	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
 	// long selections, neither or both of an ask and a document, a document with no words, or a
 	// version with an ask that is no decision block's.

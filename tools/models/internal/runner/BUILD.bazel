@@ -124,6 +124,7 @@ go_test_part(
     data = [
         ":manifest_source_paths",
         ":nested_models_go_srcs",
+        "//packages/envoy/internal/ciphertoken:all_files",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/store:all_files",

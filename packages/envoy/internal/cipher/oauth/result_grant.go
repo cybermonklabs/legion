@@ -2,7 +2,6 @@ package oauth
 
 import (
 	"context"
-	"maps"
 	"net/url"
 	"time"
 
@@ -46,9 +45,8 @@ func placeholderDecision(form url.Values, claims exchange.Claims) error {
 	return nil
 }
 
-func resultTrade(session *oauthstore.ExchangeSession) bool {
-	word, _ := session.Extra[ClaimProjectScope].(string)
-	return word == oauthwire.ProjectScopeResults
+func resultTrade(claims oauthwire.Claims) bool {
+	return claims.ProjectScope == oauthwire.ProjectScopeResults
 }
 
 func (p *Provider) resultGrantLifetime() time.Duration {
@@ -58,18 +56,17 @@ func (p *Provider) resultGrantLifetime() time.Duration {
 	return min(resultGrantMaxLifetime, p.accessLifetime)
 }
 
-func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (string, oauthstore.MintedGrant, error) {
+func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (string, oauthstore.MintedGrant, error) {
 	held, err := placeholder.Mint(placeholder.MintedPrefix(oauthwire.AirlockResultsWord))
 	if err != nil {
 		return "", oauthstore.MintedGrant{}, err
 	}
-	name, _ := session.Extra[ClaimSession].(string)
 	expires := time.Now().Add(p.resultGrantLifetime()).UTC().Truncate(time.Microsecond)
 	session.SetExpiresAt(oauth2.AccessToken, expires)
 	grant := oauthstore.MintedGrant{
 		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
-		Subject: session.Subject, Session: name, Principal: session.Principal,
-		Scopes: []string(request.GetGrantedScopes()), Extra: maps.Clone(session.Extra),
+		Subject: session.Subject, Session: claims.Session, Principal: session.Principal,
+		Scopes: []string(request.GetGrantedScopes()), Claims: claims,
 		EntryDigest: p.airlock.EntryDigest, ExpiresAt: expires,
 	}
 	if err := p.store.CreateResultGrant(ctx, grant); err != nil {
@@ -78,11 +75,11 @@ func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requeste
 	return held, grant, nil
 }
 
-func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (map[string]any, error) {
+func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (map[string]any, error) {
 	if p.airlock == nil {
 		return nil, oauth2.ErrServerError.WithHint("This broker's proxy binds no " + oauthwire.AirlockResultsName + ", so it grants no result entry's run a placeholder.")
 	}
-	held, grant, err := p.writeResultGrant(ctx, request, session)
+	held, grant, err := p.writeResultGrant(ctx, request, session, claims)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}

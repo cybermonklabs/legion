@@ -950,7 +950,8 @@ either entry, as an entry of an unknown kind.
 ### Topology provisioning grant
 
 `natsgrant.Topology()` is the provisioning grant for the [public topology table](topology.md).
-The authoritative inventory is `envoy-infra topology list --json`. The grant publishes
+The authoritative inventory is `envoy-infra topology list --json`. The grant takes its list of
+stores from `topology.Declared()` and publishes
 `$JS.API.INFO` and, for every declared stream (including `KV_<bucket>` and `OBJ_<bucket>`),
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
 by the stream's exact name; and for each declared consumer,
@@ -965,12 +966,12 @@ What its names do not hold back: a stream create or update carries a configurati
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
 consumer create carries one too, so while a declared durable is absent a holder can create it
 as a push consumer that delivers to a subject of its choosing. This applies to the intake
-route durables as well as to the CI durables. NATS does not restrict the configuration in the
+route durables as well as to `clickhouse-ci`. NATS does not restrict the configuration in the
 request body, so only the provisioning Job's service account holds the kind and its token reaches
 no serving process. On a hub without an auth callout the same reach is a static user's
 long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
 a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-its choosing (`released`, above). The table holds every project's revisions, so the grant cannot
+its choosing (`released`, above). The table includes CI events from all projects, so the grant cannot
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.

@@ -31,7 +31,76 @@ const (
 	KeepLinks            Keep = "links"
 	KeepOptionLines      Keep = "option_lines"
 	KeepCommentFirstLine Keep = "comment_first_line"
+	// KeepRecordFacts: no fact that the record does not hold, for every kind. Preserve cannot
+	// weigh it, and the prompt holds the model to it; a reply to the reader's instructions names
+	// it where an instruction asked for such a fact and the rewrite kept to the record (keptRules).
+	KeepRecordFacts Keep = "record_facts"
 )
+
+func (k Keep) Sentence() string {
+	switch k {
+	case KeepMostWords:
+		return "A rewrite keeps a third of the words or more."
+	case KeepNoRecordTags:
+		return "A rewrite copies no markup of the record it reads."
+	case KeepNoRecordRun:
+		return "A rewrite copies no long passage of the record it reads."
+	case KeepFenceLines:
+		return "A rewrite keeps each fence line of a typed block."
+	case KeepOptionCount:
+		return "A rewrite keeps the number of options."
+	case KeepOptionOrder:
+		return "A rewrite keeps the order of the options."
+	case KeepOptionLabels:
+		return "A rewrite keeps each option's label."
+	case KeepChoice:
+		return "A rewrite keeps the single or multiple choice."
+	case KeepFirstLine:
+		return fmt.Sprintf("A rewrite keeps a first line of %d words or fewer.", firstLineWords)
+	case KeepRefLine:
+		return "A rewrite keeps each Ref: line."
+	case KeepPictureLines:
+		return "A rewrite keeps each picture."
+	case KeepLinks:
+		return "A rewrite keeps each link."
+	case KeepOptionLines:
+		return "A rewrite keeps each option line of a decision block that holds more than plain text."
+	case KeepCommentFirstLine:
+		return fmt.Sprintf("A rewrite keeps a comment's first line of %d words or fewer.", firstLineWords)
+	case KeepRecordFacts:
+		return "A rewrite adds no fact that the record does not hold."
+	}
+	return ""
+}
+
+func KeepsOf(kind Kind) []Keep {
+	keeps := []Keep{KeepMostWords, KeepNoRecordTags, KeepNoRecordRun, KeepFenceLines}
+	switch {
+	case kind.asks():
+		keeps = append(keeps, KeepOptionCount, KeepOptionOrder, KeepOptionLabels, KeepChoice, KeepFirstLine,
+			KeepRefLine, KeepPictureLines, KeepLinks)
+		if kind == KindDecisionBlock {
+			keeps = append(keeps, KeepOptionLines)
+		}
+	case kind == KindComment:
+		keeps = append(keeps, KeepCommentFirstLine)
+	}
+	return keeps
+}
+
+func keptRules(kind Kind) []Keep {
+	return append(KeepsOf(kind), KeepRecordFacts)
+}
+
+func keptOf(kind Kind, names []string) []Keep {
+	var kept []Keep
+	for _, keep := range keptRules(kind) {
+		if slices.Contains(names, string(keep)) {
+			kept = append(kept, keep)
+		}
+	}
+	return kept
+}
 
 const firstLineWords = 12
 
@@ -44,6 +113,14 @@ type NotApplied struct {
 
 func (n *NotApplied) Error() string {
 	return "the rewrite is not applied: " + n.Reason
+}
+
+func (n *NotApplied) Told() string {
+	reason := []rune(n.Reason)
+	if len(reason) > 0 {
+		reason[0] = unicode.ToUpper(reason[0])
+	}
+	return n.Rule.Sentence() + " " + string(reason) + "."
 }
 
 func Preserve(record Record, answer string, rewrite Text) *NotApplied {
@@ -386,7 +463,7 @@ func lines(text string) []string {
 
 var recordTags = []string{
 	"text", "question", "options", "title", "spec", "thread", "entry", "issue", "project", "document",
-	"decisions", "writer_texts", "reader_words", "question_to_writer", "writer_answer", "words",
+	"decisions", "writer_texts", "reader_words", "reader_instructions", "question_to_writer", "writer_answer", "words",
 }
 
 var (

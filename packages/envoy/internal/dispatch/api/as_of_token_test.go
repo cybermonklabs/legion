@@ -205,7 +205,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						own(w, r)
 					}
 				}
-				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern)+query, token, json.RawMessage(routeProbeBody(route)))
+				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern)+query, token, routeProbePayload(route))
 				request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 				response := httptest.NewRecorder()
 				rig.served.routeHandler(route).ServeHTTP(response, request)

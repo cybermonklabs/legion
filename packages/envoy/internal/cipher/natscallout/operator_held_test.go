@@ -332,7 +332,7 @@ const streamGoneWait = 2 * time.Minute
 func requireStreamGone(t *testing.T, js nats.JetStreamContext, stream string) {
 	t.Helper()
 	testwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" answered as not found", func() bool {
-		_, err := js.StreamInfo(stream, nats.MaxWait(5*time.Second))
+		_, err := js.StreamInfo(stream, nats.MaxWait(pollAsk))
 		return errors.Is(err, nats.ErrStreamNotFound)
 	})
 }

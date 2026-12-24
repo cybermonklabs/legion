@@ -2,7 +2,7 @@
 
 - `results-many-heads.sh`
 
-  the default results read, `GET /api/v1/issues/{key}/results` as the packaged `dispatch results` command makes it, compares every open pull-request head of a large issue inside the client's 60 s bound, driven through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy and fake GitHub, and a capturing proxy between the command and the server:
+  the default results read, `GET /api/v1/issues/{key}/results` as the packaged `dispatch results` command makes it, compares every open pull-request head of a large issue inside the client's 60 s bound, driven through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy and fake GitHub, the head's real Envoy listener, through which the head's CI reaches Dispatch's CI record, and a capturing proxy between the command and the server:
   the head answers what the baseline answers with no delay, in full, brief, JSON, `--at` and the v2 checks route;
   with a control delay on each commit-pulls request the baseline times out and the head answers whole;
   three released clients read the head as they read the baseline;
@@ -87,7 +87,7 @@ It records each exchange's status, its bytes and whether the answer ended, becau
 It writes every credential header as `<redacted>`.
 
 The fake GitHub (`packages/dispatch/e2e/fake-github.ts`) answers every route the results read calls, and counts each request by its route, its key, its page and its attempt, which `GET /__fixture/requests` answers beside the check-runs counts.
-A key is what the results read keys a dependency by: a repository and a commit for a commit's pull requests and a head's check runs, a repository and a number for a pull request and its commits, a repository and the two sides of a comparison, a repository for its installation and repository reads, and an installation id for its grant and token.
+A key is what the results read keys a dependency by: a repository and a commit for a commit's pull requests and, for the baseline, a head's check runs, a repository and a number for a pull request and its commits, a repository and the two sides of a comparison, a repository for its installation and repository reads, and an installation id for its grant and token.
 A request is the next attempt of the one before it at that key and page only where that one was answered 502 or 504, or its caller went away first, the answers Dispatch's GitHub reads retry;
 a fetch is the first page of a key at a first attempt, so a key fetched again later in the read is a second fetch.
 The driver sets each cell's delay (`PUT /__fixture/delays`), faults (`PUT /__fixture/faults`, a status and a count for each key) and gate (`PUT /__fixture/gate`, `POST /__fixture/gate/release`), and empties the counts before each read (`PUT /__fixture/requests`).
@@ -97,6 +97,12 @@ It also answers a seeded pull request's commits from its `messages` list, an emp
 The run keeps `verification-results.sh`'s isolation.
 It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything.
 Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server with only the settings it names, given through its environment (`start_with_settings`), with an agent token minted for the run and a throwaway RSA App key, and the proxy.
+A head cell's stack also gets the head's real Envoy listener on its NATS, started before the server through `packages/dispatch/e2e/run-github-listener.sh`, with GitHub's webhooks and the CI copies on (`ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret minted for the run.
+The head build reads a check CI proves only from Dispatch's CI record, which its CI intake fills from those copies, so before the cell's reads the driver posts each CI run of the case to that listener as GitHub delivers it, signed (`feedCIRecord`): the run's `check_run`, its suite's `workflow_run` and the suite's completed `check_suite`, with the ids, times and URL the baseline reads of the same run at the fake GitHub (`ciRunsOf`, `ciDeliveriesOf`).
+The `check_run` and the `check_suite` also carry the suite's `created_at`, the workflow run's start, as GitHub's do.
+It first waits until the intake has bound `dispatch-ci` (a row of `ci_event_positions`), then records an activation of the CI lane on 2000-01-01 in the cell's database (a `ci_lane_controls` row, generation 1, as the intake writes one but for its time), and then waits until the intake has applied each delivery (its `ci_*` claim in `applied_deliveries`, no hold of it in `ci_event_held`; a row of `ci_event_parked` fails the cell).
+The record reads no head whole before an activation, and reads a fact whose GitHub time is not more than 5 minutes after the latest activation as incomplete, so without it c-ci would read unread at every head.
+Cell 7 reads no check's answer and counts the events around its first read, so its stack is fed nothing.
 No credential is printed or written.
 
 Every cell starts cold: the cell's database is dropped and copied again from the seeded one (`CREATE DATABASE … TEMPLATE`), and a new NATS, fakes, server and proxy start for it, so no cell takes another's claims, branch answers or learned heads.
@@ -116,7 +122,7 @@ The head migrates each copy forward as it boots, as a release that rolls over th
 
 - `h-selectors` holds a pass at nine heads and none at the tenth, so it reads `no`; `h-root` holds a pass at every head and reads `yes`; `h-view-scope` holds a pass at one head beside a fail at another and reads `no`.
 
-- `c-left-behind` holds a pass at the head a push left behind (`other_commit`); `c-retracted` holds a pass at every head with the one at #402 retracted; `c-closed` holds passes at earlier heads of closed pull requests only; `c-ci` is proved by CI, from a passing check run at each head; `c-after` is an `after_merge` check and `c-default` a `default_branch` one, each with a pass at a merge commit the default branch holds; empty checks make the document's 34.
+- `c-left-behind` holds a pass at the head a push left behind (`other_commit`); `c-retracted` holds a pass at every head with the one at #402 retracted; `c-closed` holds passes at earlier heads of closed pull requests only; `c-ci` is proved by CI, from a passing check run at each open head, which the baseline lists at the fake GitHub and the head reads from Dispatch's CI record; `c-after` is an `after_merge` check and `c-default` a `default_branch` one, each with a pass at a merge commit the default branch holds; empty checks make the document's 34.
 
 - The own repository's #404 is announced by no envelope.
   Its head is the commit of recorded results, the fake's commit-pulls answer of that commit names it, its title, body and branch name no issue, and its commit message names the issue, so only the read's discovery and attribution make it one of the ten.
@@ -158,7 +164,7 @@ The driver's `cells` list is the order they run in.
 
 - 2, the head with no delay (`c2-*`) — the same reads
 
-  each equals its oracle, in its answer and its printed text, inside the client's bound, and no key is fetched twice
+  each equals its oracle, in its answer and its printed text, inside the client's bound, no key is fetched twice, and no check runs are asked of GitHub: every head read (`boundProblems`) takes CI from Dispatch's CI record alone
 
 - 3, the control delay (`c3-*`) — the baseline full and brief, then the head full, `--brief` and `--json`
 
@@ -190,7 +196,8 @@ The driver's `cells` list is the order they run in.
   (b) the same commit answers 500: the same, after one request.
   (b2) the first commit-pulls request under the own repository's installation answers 403 with GitHub's rate-limit body and headers, and the fake gate holds every later request under that installation until the server has recorded the installation's hold (`github_rate_limits`), or 45 s have passed, then releases them: no request under that installation may arrive after the release, every discovery the hold refused reads as above at the head, and the requests the gate held are kept apart, never read as duplicates.
   (c) the commit-pulls of five earlier heads of closed pull requests answer 500: the base reads `other_commit`, the head as above.
-  (d) every comparison of the own repository answers 500 once, and (e) the check runs of #401's head answer 500: base and head give the same answer; in (d) a branch check's result the failed compare decides is `unknown` and none reads `other_commit`, while a result a stored fact places (the merge commit itself) keeps its basis, and in (e) `c-ci`'s pass does not stand.
+  (d) every comparison of the own repository answers 500 once: base and head give the same answer, a branch check's result the failed compare decides is `unknown` and none reads `other_commit`, while a result a stored fact places (the merge commit itself) keeps its basis.
+  (e) the check runs of #401's head answer 500: the baseline, which lists them, reads `c-ci`'s pass not standing, while the head asks GitHub for no check runs and reads `c-ci` from Dispatch's CI record, so its answer equals the undelayed oracle's, with `c-ci`'s pass standing; the base's answer is recorded beside it.
   (f) #404's commits answer 500 every time: the base compares without that head and with no error, while the head reads every `before_merge` check's pass `unknown` for `read_failed`, and a second read on the same server and database, after the first stored the incomplete row, reads the same.
   The differences in (a) to (c) and (f) are the failed-discovery rule's, named in the cell's notes
 

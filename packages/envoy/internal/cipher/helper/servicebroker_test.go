@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -51,6 +52,7 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 			script.WriteString(`(unset OMP_SERVICE_REQUESTER OMP_SESSION_ID; exec sleep "$LIVES") & echo "service $!"` + "\n")
 		case underBroker:
 			script.WriteString(`sleep "$LIVES" & inner=$!` + "\n")
+			script.WriteString(`echo "inner $inner"` + "\n")
 			script.WriteString(`OMP_SERVICE_REQUESTER="$BOOT:$inner:$(cut -d' ' -f22 /proc/$inner/stat)" sleep "$LIVES" & echo "service $!"` + "\n")
 		case inherited:
 			script.WriteString(`sleep "$LIVES" & echo "service $!"` + "\n")
@@ -66,7 +68,8 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 `+plainEnv+` sleep "$LIVES" & echo "plain $!"
 wait`)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), launcherEnv...), "BOOT="+readBootID(), "LIVES="+childOutlives(t))
+	lives := childOutlives(t)
+	cmd.Env = append(append(os.Environ(), launcherEnv...), "BOOT="+readBootID(), "LIVES="+lives)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -77,6 +80,7 @@ wait`)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
 	tree := brokerTree{launcher: cmd.Process.Pid}
+	var inners []int
 	lines := bufio.NewScanner(stdout)
 	for (tree.broker == 0 || tree.plain == 0 || len(tree.services) < len(services)) && lines.Scan() {
 		kind, raw, _ := strings.Cut(lines.Text(), " ")
@@ -89,6 +93,8 @@ wait`)
 			tree.broker = pid
 		case "plain":
 			tree.plain = pid
+		case "inner":
+			inners = append(inners, pid)
 		default:
 			tree.services = append(tree.services, pid)
 		}
@@ -96,10 +102,33 @@ wait`)
 	if tree.broker == 0 || tree.plain == 0 || len(tree.services) != len(services) {
 		t.Fatalf("the tree started broker %d, plain %d and %d services, want %d", tree.broker, tree.plain, len(tree.services), len(services))
 	}
+	for _, pid := range slices.Concat([]int{tree.plain}, inners, tree.services) {
+		untilExecd(t, pid, lives)
+	}
 	if broker, err := procServiceBroker(tree.broker); !broker || err != nil {
 		t.Fatalf("procServiceBroker(%d) = %v, %v for the stand-in; want it taken for omp's service broker", tree.broker, broker, err)
 	}
 	return tree
+}
+
+func untilExecd(t *testing.T, pid int, lives string) {
+	t.Helper()
+	want := []string{"sleep", lives}
+	testwait.Until(t, fmt.Sprintf("pid %d's exec of sleep %s", pid, lives), func() ([]string, bool) {
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil {
+			t.Fatalf("read /proc/%d/cmdline: %v", pid, err)
+		}
+		argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+		return argv, slices.Equal(argv, want)
+	})
+	testwait.Until(t, fmt.Sprintf("pid %d's post-exec LIVES environment entry", pid), func() (string, bool) {
+		got, err := procEnvValue(pid, "LIVES")
+		if err != nil {
+			t.Fatalf("read /proc/%d/environ: %v", pid, err)
+		}
+		return got, got == lives
+	})
 }
 
 func requesterOf(t *testing.T, pid int, skew uint64) string {
