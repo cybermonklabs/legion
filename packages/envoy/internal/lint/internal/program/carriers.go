@@ -452,12 +452,13 @@ func (n *node) callOf(expression *ast.CallExpr) *call {
 
 func (b *builder) parentsOf(n *node) map[ast.Node]ast.Node {
 	if n.parents == nil {
-		n.parents = parentsIn(n.body)
+		n.parents = ParentsIn(n.body)
 	}
 	return n.parents
 }
 
-func parentsIn(root ast.Node) map[ast.Node]ast.Node {
+// ParentsIn maps each node beneath root to the node that holds it.
+func ParentsIn(root ast.Node) map[ast.Node]ast.Node {
 	parents := map[ast.Node]ast.Node{}
 	var stack []ast.Node
 	ast.Inspect(root, func(visited ast.Node) bool {

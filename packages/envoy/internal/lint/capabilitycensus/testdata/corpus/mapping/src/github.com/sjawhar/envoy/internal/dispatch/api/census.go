@@ -108,6 +108,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/mapping/querier-row", (*server).judgeQuerierRow)
 	declareCapabilityJudge("POST /api/v2/mapping/judged-querier-row", (*server).judgeJudgedQuerierRow)
 	declareCapabilityJudge("POST /api/v2/mapping/row-querier-row", (*server).judgeRowQuerierRow)
+	declareCapabilityJudge("POST /api/v2/mapping/shaped-querier-row", (*server).judgeShapedQuerierRow)
 	declareCapabilityJudge("POST /api/v2/mapping/optional-title", (*server).judgeOptionalTitle)
 	declareCapabilityJudge("POST /api/v2/mapping/title-equal", (*server).judgeTitleEqual)
 	declareCapabilityJudge("POST /api/v2/mapping/title-unless", (*server).judgeTitleUnless)

@@ -595,44 +595,8 @@ func (s *Sink) databaseError(c *ast.CallExpr, fn *types.Func) bool {
 }
 
 func (s *Sink) onDatabase(x ast.Expr, fn *types.Func) bool {
-	return databaseReceiver(fn.Signature().Recv().Type()) || databaseReceiver(s.info.TypeOf(x))
-}
-
-func databaseReceiver(t types.Type) bool {
-	return slices.Contains(DatabaseReceivers, namedName(t)) || queryerShaped(t)
-}
-
-func queryerShaped(t types.Type) bool {
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil || !report.InModule(named.Obj().Pkg().Path()) {
-		return false
-	}
-	iface, ok := named.Underlying().(*types.Interface)
-	if !ok || iface.NumMethods() != 2 {
-		return false
-	}
-	for index := range iface.NumMethods() {
-		method := iface.Method(index)
-		sig := method.Signature()
-		params, results := sig.Params(), sig.Results()
-		if !sig.Variadic() || params.Len() != 3 || types.TypeString(params.At(0).Type(), nil) != "context.Context" ||
-			!types.Identical(params.At(1).Type(), types.Typ[types.String]) || !types.Identical(params.At(2).Type(), types.NewSlice(types.NewInterfaceType(nil, nil))) {
-			return false
-		}
-		switch method.Name() {
-		case "Query":
-			if results.Len() != 2 || !pgxType(results.At(0).Type(), "Rows") || !types.Identical(results.At(1).Type(), errorType) {
-				return false
-			}
-		case "QueryRow":
-			if results.Len() != 1 || !pgxType(results.At(0).Type(), "Row") {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
+	return slices.Contains(DatabaseReceivers, namedName(fn.Signature().Recv().Type())) ||
+		slices.Contains(DatabaseReceivers, namedName(s.info.TypeOf(x)))
 }
 
 func (s *Sink) answeredBy(expression ast.Expr) *types.Func {
@@ -670,12 +634,9 @@ func (s *Sink) statementOf(expression ast.Expr) *ast.CallExpr {
 // "<path>.<name>": the server's queryers, the store's pool, and pgx's connections, pools and
 // transactions. The capability census reads their Query, QueryRow and SendBatch as reads of the
 // stored rows, and the error of a statement method of one as the database's own (ReadDatabase).
-// The summary reads so too a named interface of the module whose methods are store.Queryer's,
-// Query and QueryRow with pgx's signatures, which holds every value store.Queryer holds and no
-// other.
 var DatabaseReceivers = []string{
 	report.ModulePath + "/internal/dispatch/api.queryer", report.ModulePath + "/internal/dispatch/store.Queryer",
-	report.ModulePath + "/internal/dispatch/store.Pool",
+	report.ModulePath + "/internal/dispatch/store.Pool", report.ModulePath + "/internal/dispatch/versions.Querier",
 	pgxPath + ".Tx", pgxPath + ".Conn", pgxPath + "/pgxpool.Pool", pgxPath + "/pgxpool.Conn", pgxPath + "/pgxpool.Tx",
 }
 

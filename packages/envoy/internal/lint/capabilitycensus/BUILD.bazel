@@ -9,6 +9,7 @@ _HEAVY = [
 go_library(
     name = "capabilitycensus",
     srcs = [
+        "admission.go",
         "atcalls.go",
         "built.go",
         "capabilitycensus.go",
@@ -37,6 +38,7 @@ go_library(
         "readfirst.go",
         "rowreads.go",
         "sameread.go",
+        "scoped_context.go",
         "served.go",
         "sink.go",
         "sink_follow.go",
@@ -94,6 +96,7 @@ go_analysis_test(
         "mapping_reader_test.go",
         "mappings_test.go",
         "origins_test.go",
+        "scoped_context_test.go",
         "writes_built_test.go",
         "writes_migrations_dynamic_test.go",
         "writes_migrations_test.go",

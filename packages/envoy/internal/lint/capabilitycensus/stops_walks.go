@@ -43,8 +43,8 @@ var depsFields = map[string]string{
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":               "bd828ca544440a4f",
 	"api.Deps.ResolveWriteDestinations":      "2b1210b590c250e2",
-	"api.Deps.BeforeDeliveryCommit":          "4cc24e15670dcc54",
-	"api.DepsInput.ResultsGitHubTokenSource": "1f8395f2695befd3",
+	"api.Deps.BeforeDeliveryCommit":          "a658deea79e15478",
+	"api.DepsInput.ResultsGitHubTokenSource": "e6f586ae1de6550f",
 	"ciphertoken.Options.Address":            "4e3f4c835c789660",
 	"identity.CookieIdentity.RecordRequest":  "f5b62e0c3c1065f2",
 	"outbox.Deps.Listen":                     "7bbe302eda422f29",
@@ -209,11 +209,11 @@ var requestScoped = map[string]string{
 		"blockWriteReads, are request-scoped too",
 	"docs.settlement":      "Service.settleRoomWithin makes one for each settlement it runs (settlement.go) and drops it when that settlement ends",
 	"docs.blockWriteReads": "readAheadOfBlockWrite makes one for the block write it reads ahead of (ask_roll_window.go), whose caller drops it with that write",
-	"store.beforeRequestWriteCommitKey": "WithBeforeRequestWriteCommit chains its step onto the request's context under it (pool.go), and the census " +
-		"holds each call of it to a route's request path and the context it answers to its run (scopedSetterFaults): withControllerAdmission " +
-		"returns it as r.WithContext (controller_rule.go). What the census does not prove: a context.WithoutCancel copy keeps the step for a " +
-		"side effect the request starts, which WithoutRequestWriteCommit takes off (pool.go), and request-local holders such as store.cutRow.ctx " +
-		"and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
+	"store.beforeRequestWriteCommitKey": "WithBeforeRequestWriteCommit chains its step onto the request's context under it (pool.go), and " +
+		"withControllerAdmission returns that context as r.WithContext (controller_rule.go) to the gates that hand it to the route's handler. " +
+		"The census holds each call of it to a route's request path and follows the context it answers through package api's code on the " +
+		"walks of the routes that install it (scopedSetterFaults): each place it can leave the request there, a context.WithoutCancel copy " +
+		"and each call into another package among them, holds only under an entry of ScopedContexts",
 }
 
 var admission = Admission{

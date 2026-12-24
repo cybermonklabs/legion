@@ -6,6 +6,8 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
 func (k *keepReader) bind(stmt ast.Node, lhs, rhs []ast.Expr, value ast.Expr, results []*keptResult) {
@@ -734,17 +736,15 @@ func (k *keepReader) logged(sequence []ast.Stmt, variable *types.Var) bool {
 	return true
 }
 
+var loggedErrorValues = []string{report.ModulePath + "/internal/dispatch/docs.LoggedError"}
+
 func (k *keepReader) logValue(c *ast.CallExpr) bool {
 	outer, ok := k.parents[c].(*ast.CallExpr)
 	if !ok || !k.logCall(outer) || !slices.Contains(outer.Args, ast.Expr(c)) {
 		return false
 	}
 	fn := calledFunc(k.info, c)
-	if fn == nil || fn.Signature().Results().Len() != 1 {
-		return false
-	}
-	named, ok := types.Unalias(fn.Signature().Results().At(0).Type()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "log/slog" && (named.Obj().Name() == "Value" || named.Obj().Name() == "Attr")
+	return fn != nil && fn.Pkg() != nil && fn.Signature().Recv() == nil && slices.Contains(loggedErrorValues, fn.Pkg().Path()+"."+fn.Name())
 }
 
 func (k *keepReader) answersZero(body []ast.Stmt) bool {
@@ -769,14 +769,18 @@ func (k *keepReader) zeroValue(expression ast.Expr) bool {
 		return true
 	}
 	value := k.info.Types[expression].Value
-	switch {
-	case value == nil:
-		return false
-	case value.Kind() == constant.String:
-		return constant.StringVal(value) == ""
-	case value.Kind() == constant.Bool:
+	return value != nil && ZeroConstant(value)
+}
+
+// ZeroConstant reports whether value is the zero value of its kind: false, the empty string, or a
+// number equal to zero.
+func ZeroConstant(value constant.Value) bool {
+	switch value.Kind() {
+	case constant.Bool:
 		return !constant.BoolVal(value)
-	case value.Kind() == constant.Int, value.Kind() == constant.Float, value.Kind() == constant.Complex:
+	case constant.String:
+		return constant.StringVal(value) == ""
+	case constant.Int, constant.Float, constant.Complex:
 		return constant.Sign(value) == 0
 	}
 	return false

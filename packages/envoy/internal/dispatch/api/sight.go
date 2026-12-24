@@ -418,7 +418,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 	}
 	if _, addressed := sightStatements[route.ProjectOf]; !addressed {
 		return func(w http.ResponseWriter, r *http.Request) {
-<<<<<<< 2d7c93ed8d2e4d01ef411170c42fc480bc54944a
 			s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 		}
 	}
@@ -432,6 +431,17 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
+		if route.PrivacyStoresReach {
+			storeName, err := s.privacyStoreOf(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			if storeName != "" {
+				next(w, r)
+				return
+			}
+		}
 		if !resolved || sightServesUnread(route, viewer, route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")),
 			route.AccessAccountsReach && s.isAccessAccount(r)) {
 			next(w, r)
@@ -444,42 +454,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		case refusal != nil:
 			s.writeHandlerError(w, r, refusal)
 		default:
-=======
-			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
-				next(w, r)
-				return
-			}
-			r, viewer, resolved, err := s.requestViewerOf(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			if route.PrivacyStoresReach {
-				storeName, err := s.privacyStoreOf(r)
-				if err != nil {
-					s.writeAuthenticationError(w, r, err)
-					return
-				}
-				if storeName != "" {
-					next(w, r)
-					return
-				}
-			}
-			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
-				route.AccessAccountsReach && s.isAccessAccount(r) {
-				next(w, r)
-				return
-			}
-			found, sees, err := read(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if !found || !sees {
-				writeError(w, r, notFound, noun+" not found")
-				return
-			}
->>>>>>> e36c277a255e2c2fb0c60a9d8b67c30dd76f796e
 			next(w, r)
 		}
 	}
@@ -507,18 +481,7 @@ func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathVa
 }
 
 func (s *server) holdOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		r, viewer, resolved, err := s.requestViewerOf(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		if err := fullMemberRefusal(message, viewer); resolved && err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		next(w, r)
-	}
+	return s.holdForFullMembers(message, s.requestViewerOf, s.writeAuthenticationError, next)
 }
 
 func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {

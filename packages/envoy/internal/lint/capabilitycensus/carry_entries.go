@@ -419,28 +419,33 @@ func (r *run) holdFaults(code *builtCode) []finding {
 	return faults
 }
 
+func (r *run) pinFault(code *builtCode, check, entry, function string, named []*node, pin string) (finding, bool) {
+	var now []string
+	for _, n := range named {
+		if hash := r.entryCode(code, n); hash != "" && !slices.Contains(now, hash) {
+			now = append(now, hash)
+		}
+	}
+	if pin != "" && slices.Contains(now, pin) {
+		return finding{}, false
+	}
+	pinned := "pins no code of " + function
+	if pin != "" {
+		pinned = "pins the code of " + function + " as " + pin
+	}
+	return r.c.findingAt(named[0], check, "the entry of Census."+entry+" "+pinned+", and that code now hashes to "+orNone(now)+": read the entry's "+
+		"reason again against that code, and pin its hash there (capabilitycensus.Stops) where the reason holds for it, or take the entry out"), true
+}
+
 func (r *run) pinFaults(code *builtCode) []finding {
 	var faults []finding
 	fault := func(table, entry, function string, named []*node, pin string) {
 		if len(named) == 0 {
 			return
 		}
-		var now []string
-		for _, n := range named {
-			if hash := r.entryCode(code, n); hash != "" && !slices.Contains(now, hash) {
-				now = append(now, hash)
-			}
+		if found, stale := r.pinFault(code, checkCarry, table+" "+entry, function, named, pin); stale {
+			faults = append(faults, found)
 		}
-		if pin != "" && slices.Contains(now, pin) {
-			return
-		}
-		pinned := "pins no code of " + function
-		if pin != "" {
-			pinned = "pins the code of " + function + " as " + pin
-		}
-		faults = append(faults, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("the entry of Census.%s %s %s, and that code now hashes to %s: "+
-			"read the entry's reason again against that code, and pin its hash there (capabilitycensus.Stops) where the reason holds for it, or take the "+
-			"entry out", table, entry, pinned, orNone(now))))
 	}
 	site := func(table string, key SiteKey, pin string) {
 		fault(table, fmt.Sprintf("at its site %q #%d", key.Form, key.Ordinal), key.Function, r.c.named[key.Function], pin)
