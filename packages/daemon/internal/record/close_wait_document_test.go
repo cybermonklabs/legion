@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 )
 
-// A check's block id is any text Dispatch takes but a control character, a backtick among them, so
-// close-wait.md renders each id as one code span whose fence is longer than every run of backticks
-// inside it, padded with a space where the id starts or ends with one. Fenced by a single
-// backtick, an id holding one ended its span early and the rest of it read as markdown. The
-// control is a plain id, which keeps its single-backtick span.
 func TestCloseWaitDocumentKeepsEachCheckIdInOneCodeSpan(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
@@ -37,12 +32,6 @@ func TestCloseWaitDocumentKeepsEachCheckIdInOneCodeSpan(t *testing.T) {
 	}
 }
 
-// Every word close-wait.md takes from Dispatch renders as text, never as markdown: a check's `when`,
-// its answer and its reason each in a code span, and the reason a read does not count, which keeps
-// Dispatch's own words and a list of them, as an indented code block (writeAgentText, the
-// document's rule for text of more than one line it does not write itself). Written raw, a reason
-// or a cause holding a link, emphasis or a backtick rendered as markup in the issue's own document.
-// The control is the daemon's own words around them, which stay plain.
 func TestCloseWaitDocumentRendersDispatchsWordsAsText(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)

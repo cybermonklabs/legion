@@ -17,10 +17,11 @@ body: |-
   base is not sent back for a failure of its own work: it stands as merged and holds neither a
   task that needs it, the merge's gate, nor a stopped merge's move into verifying. The task that
   merges, merged so, goes on from its gate to its merge. A test or review failure of such a task
-  returns nothing of it, and a failure that names only such tasks is refused
-  `409 FAILED_INPUTS_ON_MAIN` (contract entry 20261217042417, failed-inputs-on-main), a task's own
-  tester or reviewer failing it included; a pull request review that requests changes of only such
-  tasks is not applied, and its reviewer is told the failure is main's. A task that implements is
+  returns nothing of it: Legion records a defect for each named task whose work is on main, and a
+  failure that names only such tasks lets the step go on as after a pass (contract entry
+  failed-inputs-on-main-stand), a task's own tester or reviewer failing it included; a pull
+  request review that requests changes of only such tasks is not applied, and its reviewer is told
+  the failure is main's. A task that implements is
   failed by a review of its own pull request alone: a request for changes on a pull request the
   issue links is of other work, and sends it back to work that pull request, unless its own pull
   request merged into the issue's base, which no step changes except to close it. A task with no

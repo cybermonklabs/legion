@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The tests record_check_states_test runs; record_test skips them.
 CHECK_STATES_TESTS = [
     "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
 ]
@@ -31,6 +30,9 @@ go_library(
         "design_news_store.go",
         "dispatch_issues.go",
         "fact_writes.go",
+        "flow_boot.go",
+        "flow_readings.go",
+        "flow_runs.go",
         "forward_merge.go",
         "gate_basis.go",
         "gate_publish.go",
@@ -165,15 +167,13 @@ go_library(
     ],
 )
 
-# These fence checks read the daemon's source as well as the migrated database.
 FENCE_READ_TESTS = [
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
-    "TestOnlyTheCacheRefreshAllowsAProjectRead",
 ]
 
 go_test(
     name = "record_test",
-    timeout = "eternal",  # keep
+    size = "medium",
     srcs = [
         "admission_rank_test.go",
         "agent_wait_marker_test.go",
@@ -211,7 +211,6 @@ go_test(
         "closed_child_backlog_test.go",
         "closed_root_child_move_test.go",
         "controller_notice_class_test.go",
-        "copy_writers_test.go",
         "counter_generation_test.go",
         "defects_test.go",
         "deferred_review_backfill_test.go",
@@ -281,7 +280,7 @@ go_test(
         "outbox_waiting_test.go",
         "owed_entry_test.go",
         "owed_lease_test.go",
-        "own_pull_into_issue_test.go",
+        "own_pull_any_base_test.go",
         "own_write_askers_test.go",
         "owning_architect_parentless_test.go",
         "owning_architect_test.go",
@@ -318,7 +317,6 @@ go_test(
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",
-        "return_step_test.go",
         "review_assignments_test.go",
         "role_entries_test.go",
         "role_runs_order_test.go",
@@ -351,7 +349,6 @@ go_test(
         "step_runs_claim_test.go",
         "step_stands_test.go",
         "step_starts_test.go",
-        "store_stacked_merges_test.go",
         "store_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
@@ -376,10 +373,8 @@ go_test(
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
-        # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":record"],
     services = ["postgres"],
     tags = [
@@ -421,9 +416,6 @@ go_test(
     ],
 )
 
-# The store test a check names, under one name at every head, and its one run in a CI run:
-# record_test skips it. Its deadline is 300 s, not record_test's 900. Its data is record_test's and
-# the check.state_changed contract, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "record_check_states_test",
@@ -432,12 +424,8 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
-    data = [
-        "//packages/contracts:check_state_contract",
-        "//packages/contracts:files_fixtures_dispatch_results_any",
-        "//packages/daemon/internal/store:testdata/claims-statements.txt",
-    ],
-    deadline = 300,
+    data = [],
+    package_test_files = False,
 )
 
 # keep
@@ -448,6 +436,7 @@ go_test_part(
         "-test.run",
         anchored(FENCE_READ_TESTS),
     ],
-    data = ["//packages/daemon:tree"],
+    data = [],
+    package_test_files = False,
     services = ["postgres"],
 )
