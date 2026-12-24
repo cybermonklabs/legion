@@ -424,6 +424,73 @@ test("a moved receipt's old obligation cancellation does not refresh the issue o
   });
 });
 
+test("a session fact refreshes only its issue's work record, keeps the log and asks for no Reload", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+  const log = { pages: [[issueUpdated(7)]], pageParams: [undefined] };
+  const watched = [
+    ["issue", "CORE-2", "work-record"],
+    ["issue", "CORE-2"],
+    ["issue-summary", "CORE-2"],
+    ["issue", "CORE-1", "work-record"],
+  ] as const;
+  for (const key of watched) queryClient.setQueryData(key, { loaded: true });
+  queryClient.setQueryData(["events", "CORE-2"], log);
+  const isStale = (key: readonly unknown[]) =>
+    queryClient.getQueryCache().find({ queryKey: key, exact: true })?.isStale();
+  const wholeCache = countWholeCacheRefreshes(queryClient);
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <CompatibilityProbe />
+    </QueryClientProvider>
+  );
+  try {
+    const { socket, sub } = openFeed();
+    const type = "session.fact_recorded";
+    const fact = {
+      ...quietEvent(10),
+      type,
+      issue_key: "CORE-2",
+      project: "CORE",
+      actor: { kind: "session", id: "legion-daemon:CORE" },
+      payload: {
+        event_id: "dispatch-10",
+        event_seq: 10,
+        type,
+        issue_key: "CORE-2",
+        project: "CORE",
+        revision: 10,
+        run_epoch: 1,
+        mode: "a2",
+        mode_epoch: 1,
+        committed_at: "2026-09-09T00:00:00Z",
+        payload: {
+          session_attempt: "6a3c2f8e-1d4b-4c55-9a7e-2b1f0d9c8e71",
+          request_id: "0b9e4d2a-7c61-4f3e-8d25-5a6b7c8d9e0f",
+          role: "implementer",
+          state: "failed",
+          cause: "process_lost",
+        },
+      },
+    };
+    receive(socket, eventFrame(sub, fact));
+    await advance(200);
+    expect(wholeCache.count()).toBe(0);
+    expect(watched.map((key) => [key.join("/"), isStale(key)])).toEqual([
+      ["issue/CORE-2/work-record", true],
+      ["issue/CORE-2", false],
+      ["issue-summary/CORE-2", false],
+      ["issue/CORE-1/work-record", false],
+    ]);
+    expect(queryClient.getQueryData<typeof log>(["events", "CORE-2"])).toBe(log);
+    expect(within(view.container).queryByRole("button", { name: "Reload" })).toBeNull();
+  } finally {
+    view.unmount();
+    wholeCache.restore();
+    realClock();
+  }
+});
+
 test("an unknown type a complete replay delivers refreshes only the reads its ids name", async () => {
   const event = { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} };
   expect(await deliverToFeed(event, { completeReplay: true })).toEqual({

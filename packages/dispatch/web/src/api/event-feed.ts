@@ -195,7 +195,6 @@ export function useEventFeed({
           queueRefresh(unknownEventTargets(raw));
           return;
         }
-        if (isQuietWorkFact(type)) return;
         const event = raw as DispatchEvent;
         if (event.type === "github_repository.invalidated") {
           invalidateGitHubSnippets(
@@ -210,6 +209,10 @@ export function useEventFeed({
           console.error("event feed: an event this page cannot read", raw, error);
           requireEventReload();
           queueRefresh(unknownEventTargets(raw));
+          return;
+        }
+        if (isQuietWorkFact(type)) {
+          queueRefresh(targets);
           return;
         }
         try {

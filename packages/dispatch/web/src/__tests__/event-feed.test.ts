@@ -2390,25 +2390,29 @@ const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
-const QUIET_ISSUE_EVENTS: Partial<Record<EventType, true>> = {
-  "issue.close_basis": true,
-  "pull_request.finalized": true,
-  "request.answered": true,
-  "session.fact_recorded": true,
-  "work.obligation_cancelled": true,
-  "work.obligation_decided": true,
-  "work.obligation_opened": true,
-  "work.report_recorded": true,
-  "work.session_requested": true,
-  "work.task_terminal": true,
+const QUIET_ISSUE_EVENTS: Partial<Record<EventType, "its work record" | "nothing">> = {
+  "issue.close_basis": "nothing",
+  "pull_request.finalized": "its work record",
+  "request.answered": "its work record",
+  "session.fact_recorded": "its work record",
+  "work.obligation_cancelled": "its work record",
+  "work.obligation_decided": "its work record",
+  "work.obligation_opened": "its work record",
+  "work.report_recorded": "its work record",
+  "work.session_requested": "its work record",
+  "work.task_terminal": "its work record",
 };
 
-test.each(Object.keys(QUIET_ISSUE_EVENTS) as EventType[])(
-  "an issue-level %s requests neither refresh nor reload",
-  (type) => {
+test.each(Object.entries(QUIET_ISSUE_EVENTS) as [EventType, "its work record" | "nothing"][])(
+  "an issue-level %s refreshes %s and requests no reload",
+  (type, reads) => {
     const incoming = eventsByType[type];
     expect(incoming.issue_key).not.toBeNull();
-    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    expect(eventRefreshTargets(incoming, "alice")).toEqual(
+      reads === "nothing"
+        ? []
+        : [{ queryKey: ["issue", incoming.issue_key, "work-record"], exact: true }]
+    );
     expect(reloadsOnLive(incoming)).toEqual([]);
   }
 );
@@ -2418,7 +2422,7 @@ test.each(
     ([type, incoming]) =>
       incoming.issue_key !== null &&
       type !== "subscription.remove_requested" &&
-      QUIET_ISSUE_EVENTS[incoming.type] !== true
+      QUIET_ISSUE_EVENTS[incoming.type] === undefined
   )
 )(
   "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",

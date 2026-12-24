@@ -1845,11 +1845,8 @@ export function isQuietWorkFact(type: string): boolean {
   }
 }
 
-export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
-  if (isQuietWorkFact(event.type)) return [];
-  const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
-  targets.push(...pageReadRefreshTargets(event, signedInLogin));
-  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+function workRecordTargets(event: DispatchEvent): RefreshTarget[] {
+  const targets: RefreshTarget[] = [];
   if (
     event.issue_key !== null &&
     (event.type.startsWith("work.") ||
@@ -1874,6 +1871,15 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
       exact: true,
     });
   }
+  return targets;
+}
+
+export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
+  if (isQuietWorkFact(event.type)) return workRecordTargets(event);
+  const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+  targets.push(...pageReadRefreshTargets(event, signedInLogin));
+  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  targets.push(...workRecordTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));
