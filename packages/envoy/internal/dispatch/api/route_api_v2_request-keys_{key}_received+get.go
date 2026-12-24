@@ -8,9 +8,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Auth: authAny,
-		Sight: sightOwn,
-		Read:  readNoHistory,
+		Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Auth: authAny, Sight: sightOwn,
+		Read: readNoHistory,
 		Description: "How much of the body of the caller's own keyed request under {key} (its Idempotency-Key) " +
 			"this Dispatch process has read so far: {received, length}, length the request's Content-Length " +
 			"(-1 for none), of the newest active body under the key, since each attempt of a write sends its body again " +

@@ -27,6 +27,7 @@ go_library(
         "batch.go",
         "batch_read.go",
         "delivered_graph.go",
+        "doc.go",
         "held_copies.go",
         "intents.go",
         "intents_adoption.go",
