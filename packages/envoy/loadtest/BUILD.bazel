@@ -223,6 +223,7 @@ go_test(
     name = "loadtest_test",
     size = "small",
     srcs = [
+        "cloudsqlcpu_test.go",
         "durable_probe_test.go",
         "events_test.go",
         "guard_test.go",
