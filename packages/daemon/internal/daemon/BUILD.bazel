@@ -19,6 +19,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agenthistory",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -387,12 +388,13 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:go_tree",
     ],
-    env = {},
+    env = _DAEMON_TEST_ENV,
     services = [],
     shared = True,
     tags = ["x86_64"],
     tools = [
         "go",
+        "jj",
         "source_tree_git",
     ],
 )
@@ -438,4 +440,13 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
+)
+
+# keep
+exports_files(
+    [
+        "issue_reconcile.go",
+        "outbox.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )
