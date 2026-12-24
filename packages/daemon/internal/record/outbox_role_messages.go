@@ -114,7 +114,7 @@ func (p HookPrompt) Undelivered(why string) string {
 }
 
 func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
-	opening := fmt.Sprintf("Legion hook prompts to the %s of %s were not delivered. This message names every prompt to the %s that ended undelivered in the hour after the first of them did.",
+	opening := fmt.Sprintf("Legion hook prompts to the %s of %s were not delivered. This comment names every prompt to the %s that ended undelivered in the hour after the first of them did.",
 		p.Role, issue, p.Role)
 	closing := fmt.Sprintf("No session of the %s received these words, and the daemon will not send them again.", p.Role)
 	body := opening + "\n\n" + strings.Join(p.Paragraphs, "\n\n") + "\n\n" + closing

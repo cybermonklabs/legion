@@ -31,9 +31,7 @@ const FailedTargetsLimit = 32 << 20
 
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
-	client *githubapp.Client
-	// writer is the App whose token makes the bot's pushes and check runs, so GitHub names it as
-	// their actor (WithWriterApp); nil is the client's own App.
+	client   *githubapp.Client
 	writer   *writerApp
 	clock    clock.Clock
 	attempts *completedAttempts
@@ -69,8 +67,6 @@ func (r Reads) WithWriterApp(id int64, slug string) Reads {
 	return r
 }
 
-// writerSlug is the slug of the App the bot's writes are made as: the one WithWriterApp named,
-// else the client's own, which an App without a slug does not identify.
 func (r Reads) writerSlug(ctx context.Context) (string, error) {
 	if r.writer != nil {
 		return r.writer.slug, nil
@@ -79,8 +75,6 @@ func (r Reads) writerSlug(ctx context.Context) (string, error) {
 	return slug, err
 }
 
-// listAttemptJobs is shared by both evidence views. Only staging asks whether
-// a cancelled job stopped at its own timeout; queue attribution is unchanged.
 func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int64, attempt int) ([]delivery.FetchedJob, error) {
 	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, repo, run, attempt)
 	if err != nil || !r.staging {
@@ -123,8 +117,6 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 	return jobs, nil
 }
 
-// jobTimeoutMessage requires GitHub's complete timeout message and an elapsed
-// job duration that reached its stated limit, not a warning that quotes a phrase.
 func jobTimeoutMessage(message string, elapsed time.Duration) bool {
 	if elapsed < time.Minute {
 		return false
@@ -245,8 +237,6 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 				cancelled++
 				continue
 			case cievidence.ClassFail:
-				// Staging keeps setup-only failures and non-failure fail-class
-				// conclusions as their own evidence, not aggregate failures.
 				if job.Name == verdictName && ranToAFailure(job) &&
 					(!staging || (failedExactly(job.Conclusion) && !failedInSetup(job, oneJob))) {
 					continue
@@ -292,18 +282,6 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 	return failures, nil
 }
 
-// failedInSetup is whether job failed in setup: GitHub completed it with the conclusion failure,
-// every step it lists completed with a pass, no result or the conclusion failure, and the first
-// failed step, in listing order, belongs to the workflow layout's setup inventory.
-//   - When the setup step failed before any of the job's work ran, the steps after it ran only
-//     because their `if:` runs after a failure, as a leg's verdict and its events check do on a
-//     leg that ran no test, so their failures are not read: running again after a setup that
-//     passes runs them again.
-//   - When work ran first, as a Bazel leg's test step does, which records the tests' status and
-//     passes, the setup step after it (an evidence upload, a Post step, Complete job) is the
-//     failure only if no step after it failed: a failed Judge this leg is the leg's own result.
-//
-// A cancelled, timed-out or unfinished step refuses.
 func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) {
 		return false
@@ -338,12 +316,6 @@ func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 	return first != "" && isSetup(first) && !(workRan && laterFailed)
 }
 
-// explains is whether job's failed-target file explains its failure: GitHub completed the job
-// with the conclusion failure, every step it lists completed, none was cancelled or left
-// unfinished, and exactly one failed, the step that runs the job's configuration groups, with
-// the conclusion failure. A job GitHub lists no step of, or a step with no conclusion, is not
-// explained, and neither is one whose own conclusion or a failed step's is another of the fail
-// class (failedExactly).
 func explains(job delivery.FetchedJob) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) || len(job.Steps) == 0 {
 		return false
@@ -367,20 +339,10 @@ func explains(job delivery.FetchedJob) bool {
 	return groupsFailed
 }
 
-// failedExactly is whether GitHub gave the conclusion failure, the one word of the fail class
-// that a failed-target file can explain. A conclusion of the fail class that is not failure, one
-// GitHub does not document or a timed_out step among them, is ambiguous evidence of what failed:
-// a timed-out groups step can leave a partial file. Such a job stays unexplained, so its cause
-// stays unknown.
 func failedExactly(conclusion *string) bool {
 	return conclusion != nil && cievidence.Conclusion(*conclusion) == cievidence.ConclusionFailure
 }
 
-// ranToAFailure is whether GitHub completed job and lists its steps, each completed with a
-// conclusion that is neither cancelled nor unfinished, and one or more of them failed: the job
-// ran its work and that work failed, as ci-ok's check of every job fails when another job did.
-// A job that never ran its steps (action_required, startup_failure and stale list none) or was
-// stopped inside one did not.
 func ranToAFailure(job delivery.FetchedJob) bool {
 	if job.Status != "completed" || len(job.Steps) == 0 {
 		return false
@@ -456,7 +418,6 @@ func (r Reads) Changes(ctx context.Context, repo string, number int, head string
 	return change, nil
 }
 
-// botRepo names repo's owner and name, and marks ctx with the bot's GitHub caller.
 func botRepo(ctx context.Context, repo string) (context.Context, string, string, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
@@ -465,7 +426,7 @@ func botRepo(ctx context.Context, repo string) (context.Context, string, string,
 	return githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name, nil
 }
 
-// Commit reads the root tree, the parents and the committer date of the commit sha.
+// Commit reads the root tree, the parents, the committer date and the message of the commit sha.
 func (r Reads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -476,7 +437,7 @@ func (r Reads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, e
 		return mergebot.Commit{}, err
 	}
 	commit, err := r.client.GitCommit(ctx, token, owner, name, sha)
-	return mergebot.Commit{Tree: commit.Tree, Parents: commit.Parents, CommittedAt: commit.CommittedAt}, err
+	return mergebot.Commit{Tree: commit.Tree, Parents: commit.Parents, CommittedAt: commit.CommittedAt, Message: commit.Message}, err
 }
 
 // BranchHead reads the commit branch of repo points at now.
@@ -492,9 +453,6 @@ func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, err
 	return r.client.Branch(ctx, token, owner, name, branch)
 }
 
-// checkApp is the App that posts the bot's merge-bot check (WithWriterApp, else the reads' own
-// App): GitHub takes the check from that App alone. Reads of an App whose id is unknown cannot tell
-// its runs from another's, so they answer an error.
 func (r Reads) checkApp() (int64, error) {
 	app := r.client.AppID()
 	if r.writer != nil {
@@ -553,7 +511,6 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	}
 	var out []mergebot.StagingRun
 	for _, run := range runs {
-		// REST names an App's account by its slug with GitHub's "[bot]" suffix.
 		if run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
 			continue
 		}

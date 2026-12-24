@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -22,7 +21,6 @@ type runAt struct {
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
-	unrested      []string
 	handOffs      []handOff
 	after         []afterStart
 	settled       bool
@@ -106,7 +104,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				own = append(own, key)
 			}
 		}
-		if len(own) == 0 && len(runs.unrested) == 0 && !runs.closedUnread(lingered) {
+		if len(own) == 0 && !runs.closedUnread(lingered) {
 			return e.giveStarts(ctx, tx, runs, "")
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
@@ -117,7 +115,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, key); err != nil {
 				return err
 			}
-			if err := pastTheSinksHold(e.coreEvents.Settle(ctx, tx, key, "settle:"+key)); err != nil {
+			if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
 				return err
 			}
 			if err := e.changeAfterRunEnds(ctx, tx, runs, key); err != nil {
@@ -128,7 +126,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		for _, key := range own {
-			if err := pastTheSinksHold(e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key)); err != nil {
+			if err := e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key); err != nil {
 				return err
 			}
 		}
@@ -146,26 +144,6 @@ func (runs *factRuns) closedUnread(lingered map[string]bool) bool {
 
 func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, own []string, settled, lingered map[string]bool) error {
 	isOwn := func(key string) bool { return settled[key] || slices.Contains(own, key) }
-	unrested := runs.unrested
-	runs.unrested = nil
-	trees, err := e.treesOf(ctx, tx, slices.Concat(own, unrested))
-	if err != nil {
-		return err
-	}
-	for _, tree := range trees {
-		members, err := e.store.TreeIssues(ctx, tx, tree)
-		if err != nil {
-			return err
-		}
-		for _, member := range members {
-			if isOwn(member.Key) {
-				continue
-			}
-			if _, err := e.StartHeldRetro(ctx, tx, member); err != nil {
-				return err
-			}
-		}
-	}
 	var lingering, gone []string
 	for _, key := range own {
 		issue, err := e.store.Issue(ctx, tx, key)
@@ -199,20 +177,6 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		}
 	}
 	return e.settleRuns(ctx, tx, runs, beside)
-}
-
-func (e *Engine) treesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	var trees []string
-	for _, key := range keys {
-		issue, err := e.store.Issue(ctx, tx, key)
-		if err != nil {
-			return nil, err
-		}
-		if issue != nil && !slices.Contains(trees, issue.Tree) {
-			trees = append(trees, issue.Tree)
-		}
-	}
-	return trees, nil
 }
 
 func (runs *factRuns) handedOffIssues() []string {
@@ -257,10 +221,6 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 		answer, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, h), tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack,
 			h.begun.StartReason, h.begun)
 		args := []any{"issue", h.issue, "tree", h.tree, "task", h.task, "place", placeWords(h.place), "role", h.role, "agent", h.agents.name()}
-		if errors.Is(err, corerun.ErrSubjectHeld) {
-			e.logOnCommit(ctx, sinksDeferredStartLine, args...)
-			continue
-		}
 		if err != nil {
 			return err
 		}
@@ -363,22 +323,9 @@ func (e *Engine) closeLinger(ctx context.Context, tree string) error {
 	return nil
 }
 
-func (e *Engine) restEnded(ctx context.Context, ancestor string) {
-	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && !slices.Contains(runs.unrested, ancestor) {
-		runs.unrested = append(runs.unrested, ancestor)
-	}
-}
-
 func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace, entry int64, role string) error {
 	key := fmt.Sprintf("settle_start:%s:%s:%s/%d", issue, task, place.Kind, place.Position)
-	return pastTheSinksHold(e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role))
-}
-
-func pastTheSinksHold(err error) error {
-	if errors.Is(err, corerun.ErrSubjectHeld) {
-		return nil
-	}
-	return err
+	return e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
 }
 
 func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys []string) error {

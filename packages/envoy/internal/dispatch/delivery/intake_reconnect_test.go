@@ -546,7 +546,7 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
 		fetches.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return fetches, fake.newTestClient()
 }

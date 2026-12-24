@@ -213,11 +213,11 @@ func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (d *servedDocuments) record(r *http.Request) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.first == nil {
 		d.first = r.Context()
 	}
 	d.count++
+	d.mu.Unlock()
 }
 
 func (d *servedDocuments) served(t *testing.T) context.Context {

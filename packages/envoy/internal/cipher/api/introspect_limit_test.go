@@ -19,8 +19,6 @@ import (
 const isolationRecord = "0000000000000000000000000000000000000000000000000000000000000000"
 const isolationID = "00000000-0000-4000-8000-000000000000"
 
-// bucketIsolationRow is an HTTP exercise, not a count of routes. The registry supplies the
-// identities it must cover. The same rows run with each bucket drained in turn.
 type bucketIsolationRow struct {
 	method, pattern, query, body, contentType string
 	introspection, page                       bool

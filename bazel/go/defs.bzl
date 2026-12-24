@@ -5,12 +5,6 @@ a filegroup of every file of the package (`glob(["**"])`, which stops at a subpa
 of the repository is in exactly one package's `all_files`). A test that reads a whole tree holds
 the tree's aggregate, `tree`, which holds the `all_files` of every package under its directory.
 
-Each also declares its package's `context_files`, once: every file of the package but its Go test
-files and its testdata (CONTEXT_EXCLUDED), which the root .dockerignore drops from the context of
-an image build that copies packages/daemon or packages/envoy. An image target holds the
-`context_tree` of such a directory, which holds the `context_files` of every package under it, so a
-change to a test file or to testdata alone reaches no image target.
-
 Each also declares its package's `go_files`, once: every non-test Go file of the package, whatever
 its build constraint, by a glob, since a go_library's srcs leave out each file whose constraint
 Gazelle reads as false. A step that reads every non-test Go file of a module holds the `go_tree` of
@@ -181,8 +175,6 @@ def _services_of(test):
         services.append(names[key])
     return services
 
-CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
-
 def all_files(include_sleep_rule = True):
     """Declare a package's local filegroups and source checks."""
     if not native.existing_rule("all_files"):
@@ -220,12 +212,6 @@ def all_files(include_sleep_rule = True):
                 allow_empty = True,
             ),
             visibility = ["//:__pkg__"],
-        )
-    if not native.existing_rule("context_files"):
-        native.filegroup(
-            name = "context_files",
-            srcs = native.glob(["**"], exclude = CONTEXT_EXCLUDED),
-            visibility = ["//visibility:public"],
         )
     if not native.existing_rule("go_sleep_test"):
         go_sleep_test()

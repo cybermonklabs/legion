@@ -23,6 +23,8 @@ const (
 	takePause             = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
 	takeMigrate           = `select pg_advisory_xact_lock(1208001)`
 	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
+	takeEngine            = `select pg_advisory_xact_lock(` + engineNamespace + `, hashtext($1::text))`
+	takeEngineKeys        = `select pg_advisory_xact_lock(` + engineNamespace + `, h) from (select distinct hashtext(k) h from unnest($1::text[]) k) s order by h`
 	takeEvidenceTable     = `select pg_advisory_xact_lock(hashtext('public.legion_session_evidence'))`
 	takeEachLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
 	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
@@ -66,6 +68,8 @@ func takeSQL(key Key) (string, error) {
 		return takeMigrate, nil
 	case KeyLeader:
 		return takeLeader, nil
+	case KeyEngine:
+		return takeEngine, nil
 	case KeyEvidenceTable:
 		return takeEvidenceTable, nil
 	default:

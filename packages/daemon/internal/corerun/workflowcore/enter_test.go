@@ -15,7 +15,7 @@ import (
 
 func plannedRig(t *testing.T) (*rig, workflow.Handoff) {
 	t.Helper()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, HandoffCommit: "c1",
 		Summary: "planned", HandoffRecord: "rec-plan", HandoffVersion: 1, HandoffReport: planBody, HandoffSession: "ses-planner"})
@@ -47,7 +47,7 @@ func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 
 func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	report := testerFail(t, r)
 	r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: claim.Token(report.Claim), StepPlace: 3, HandoffCommit: "c3", Verdict: workflow.VerdictFail,
 		Summary: "two tests fail", HandoffRecord: "rec-test", HandoffVersion: 1, HandoffReport: `{"head":"c3"}`, HandoffSession: "ses-tester"})
@@ -69,7 +69,7 @@ func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
 
 func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	approved := &record.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Body: "ship it"}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
@@ -83,7 +83,7 @@ func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 
 func TestARunOffItsTasksLineKeepsItsRecordedPhase(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update step_starts set place = 9 where issue = $1 and role = 'tester'`, issueKey)

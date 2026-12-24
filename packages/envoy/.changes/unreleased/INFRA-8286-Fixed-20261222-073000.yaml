@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A listener's start that moves the role lanes off a stream an older listener created with them
+  now lists the stream's consumers with page requests of its own,
+  `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS` with an offset, and a page the server refuses with a
+  code, the grant refuses or nothing answers fails the start with that page's error. nats.go's
+  listing ended its list at such a page with nothing to say so, and the migration then went on with
+  an empty or partial list: the filters of the consumers on earlier pages were rewritten, and those
+  past the failed page kept their legacy filter. `ListenerPermissions`,
+  and so `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and `DispatchPermissions`
+  hold that read; `HostPermissions`, `SessionPermissions` and `EdgePermissions` do not. Under a
+  grant without it, such a start is refused at its first page.
+time: 2026-12-22T07:30:00Z
+custom:
+    Issue: INFRA-8286

@@ -70,7 +70,6 @@ for (const width of [390]) {
         await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
       }
       const focused = await page.evaluateHandle(() => document.activeElement);
-      // The visible Answer must retain a box for the original pointer position.
       const before = await answer.boundingBox();
       if (before === null) throw new Error("Answer has no box before the reply");
       const posts: { selected?: string[] }[] = [];
@@ -89,7 +88,6 @@ for (const width of [390]) {
         await frameAndTask(page);
         await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
       }
-      // The reply is drawn, so Answer's box now is the one the reader's press meets.
       const after = await answer.boundingBox();
       expect
         .soft(await focused.evaluate((element) => element === document.activeElement))

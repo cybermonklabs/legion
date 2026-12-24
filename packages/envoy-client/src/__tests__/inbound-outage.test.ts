@@ -10,7 +10,7 @@ import {
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
 import { registerWithRelay } from "../relay-registration";
-import { EnvoyApiError } from "../transport";
+import { EnvoyApiError, EnvoyUnreachedError } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
 
 describe("one registration", () => {
@@ -65,6 +65,7 @@ describe("one registration", () => {
       },
       withoutRelay: (relayMissing?: string) =>
         registerWithRelay({
+          counts: () => true,
           relay: undefined,
           relayMissing,
           ownAgentSubject: AGENT,
@@ -79,6 +80,7 @@ describe("one registration", () => {
         }),
       withRelay: (answer: Promise<string>) =>
         registerWithRelay({
+          counts: () => true,
           relay: fakeRelay(),
           ownAgentSubject: AGENT,
           followed: () => [TEAM],
@@ -149,6 +151,7 @@ describe("one registration", () => {
     const told: string[] = [];
     await expect(
       registerWithRelay({
+        counts: () => true,
         relay: undefined,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -490,8 +493,9 @@ describe("one registration", () => {
       at: (ms: number) => {
         clock = ms;
       },
-      register: (answer: () => Promise<string>) =>
+      register: (answer: () => Promise<string>, counts?: () => boolean) =>
         registerWithRelay({
+          counts: counts ?? (() => true),
           relay: fakeRelay(),
           ownAgentSubject: AGENT,
           followed: () => [TEAM],
@@ -586,6 +590,52 @@ describe("one registration", () => {
           "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
       }),
     ]);
+  });
+
+  test("unreached registrations are reported once until acceptance restores inbound", async () => {
+    const UNREACHED =
+      "POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND";
+    const report = reportWording();
+
+    await report.register(() => Promise.reject(new EnvoyUnreachedError(UNREACHED)));
+    report.at(1_000);
+    await report.register(() => Promise.reject(new EnvoyUnreachedError(UNREACHED)));
+    report.at(37_000);
+    await report.register(() => Promise.resolve("registered"));
+
+    expect(report.kinds).toEqual(["unreached", "unreached"]);
+    expect(report.notices.map(noticeName)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+    ]);
+  });
+
+  test("a registration whose outcome no longer counts, being of a session the host has left or older than one sent since, tells the host's report nothing", async () => {
+    const report = reportWording();
+
+    await report.register(
+      () => Promise.reject(noGrant()),
+      () => false
+    );
+    report.at(15_000);
+    await report.register(
+      () => Promise.resolve("registered"),
+      () => false
+    );
+    expect([report.kinds, report.notices]).toEqual([[], []]);
+
+    report.at(30_000);
+    await report.register(
+      () => Promise.reject(noGrant()),
+      () => true
+    );
+    report.at(45_000);
+    await report.register(
+      () => Promise.resolve("registered"),
+      () => false
+    );
+    expect(report.kinds).toEqual(["refused"]);
+    expect(report.notices.map(noticeName)).toEqual(["Envoy inbound unavailable"]);
   });
 
   test("a 503 no_grant or a lost relay subject after a told 503 repositories_unknown is told once more, as a session that receives nothing, and the restore after it says the session receives again", () => {

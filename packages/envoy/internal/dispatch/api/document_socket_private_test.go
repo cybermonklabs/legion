@@ -194,6 +194,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	}
 }
 
+// socket's project read (documentSocketStillReadsRoom) holds it to that.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
 	const check = 5 * time.Second

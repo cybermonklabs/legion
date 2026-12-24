@@ -1,4 +1,4 @@
-import { newFormKey } from "../src/pending-edits";
+import { newFormKey } from "../src/pending-rows";
 
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
@@ -46,6 +46,19 @@ function v36DocumentRange(artifactId: string): IDBKeyRange {
 
 export async function putOldFormRow(row: OldFormRow): Promise<void> {
   await inTransaction("readwrite", (store) => store.add(row));
+}
+
+export async function putNewFormRow(row: {
+  artifactId: string;
+  at: number;
+  clientId: number;
+  seq: number;
+  update: Uint8Array;
+}): Promise<void> {
+  const [storedId, clientId, seq] = newFormKey(row.artifactId, row.clientId, row.seq);
+  await inTransaction("readwrite", (store) =>
+    store.add({ artifactId: storedId, at: row.at, clientId, seq, update: row.update })
+  );
 }
 
 export async function deleteAsV36(artifactId: string): Promise<void> {

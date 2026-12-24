@@ -453,9 +453,13 @@ BASE_STATE = "CI_IMAGES_BASE_STATE"
 MODULE = Path("MODULE.bazel")
 IMAGE_TAGS_FILE = Path("bazel/images/tags.bzl")
 LOADERS = "//bazel/images"
+DISPATCH_SCRIPT_TEST = Path("packages/envoy/infra/aws/dispatch_scripts_live_test.go")
 # Rule 12: the loaders whose test holds the loaded tag to a string constant of its source, each
 # with that file and constant. A loader IMAGE_TAGS does not tag holds nothing.
 LOADED_CONSTANTS = {
+    "ci_dispatch_aws_cli": (DISPATCH_SCRIPT_TEST, "AWSCLIImage"),
+    "ci_dispatch_pgvector": (DISPATCH_SCRIPT_TEST, "PgvectorImage"),
+    "ci_dispatch_postgres_client": (DISPATCH_SCRIPT_TEST, "PostgresClientImage"),
     "ci_pgvector_textsearch": (Path("packages/envoy/internal/testpg/testpg.go"), "Image"),
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
     "ci_ubuntu_24_04": (Path("packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge_image"),
@@ -501,6 +505,7 @@ REACH = (
     # The merge window worker's image, which //packages/envoy:merge_window_image builds in a
     # test-x86_64 leg of ci.yaml and release-envoy-listener.yaml releases.
     "packages/envoy/docker/merge-window.Dockerfile",
+    str(DISPATCH_SCRIPT_TEST),
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     # The front-door Tailscale image, which .github/workflows/frontdoor-tailscale-image.yaml builds.
     "packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile",

@@ -85,9 +85,6 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		if err != nil {
 			return err
 		}
-		if result.Held != "" {
-			return fmt.Errorf("%w: %s", ErrPointHeld, result.Held)
-		}
 		delivered = !result.Repeat
 		return nil
 	})
@@ -141,12 +138,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	event, source := r.core.At(e, at)
 	ctx = r.core.OpenFact(ctx)
 	was, err := r.load(ctx, tx, subject, e, h)
-	if holding := (*HeldSubject)(nil); errors.As(err, &holding) {
-		if err := r.core.SettleFact(ctx, tx); err != nil {
-			return Result[F]{}, fmt.Errorf("settle the apply of a held subject: %w", err)
-		}
-		return Result[F]{At: at, Held: holding.Words}, nil
-	}
 	if err != nil {
 		return Result[F]{}, err
 	}

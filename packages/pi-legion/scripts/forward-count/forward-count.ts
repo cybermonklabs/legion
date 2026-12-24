@@ -1342,9 +1342,9 @@ async function lineOf(input: {
     try {
       reason = await reasonOf(dispatch, row.issue, record, at);
       if (reason === null)
-        process.stderr.write(`${row.issue}: no message of the move stands near ${at}\n`);
+        process.stderr.write(`${row.issue}: no post of the move stands near ${at}\n`);
     } catch (error) {
-      process.stderr.write(`${row.issue}: the messages did not answer: ${messageOf(error)}\n`);
+      process.stderr.write(`${row.issue}: the posts did not answer: ${messageOf(error)}\n`);
     }
   }
   const reasonRead = reason !== null;
@@ -1591,17 +1591,21 @@ export async function reasonOf(
   record: { role: string },
   at: string
 ): Promise<string | null> {
-  const messages = await dispatch.get<MessageRead[]>(`/api/v1/issues/${issue}/messages`);
+  const route = `/api/v1/issues/${issue}`;
+  const posts = [
+    ...(await dispatch.get<Comment[]>(`${route}/comments`)),
+    ...(await dispatch.get<MessageRead[]>(`${route}/messages`)).map(({ message }) => message),
+  ];
   const moment = timeOf(at);
   const form =
     /^Legion moved this issue from (\S+) back to (\S+) at the ([a-z]+)'s request(?::\s*|,\s*)?([\s\S]*)$/;
   let found: { at: number; reason: string } | null = null;
-  for (const read of messages) {
-    const body = read.message.body ?? "";
+  for (const post of posts) {
+    const body = post.body ?? "";
     const match = form.exec(body.trim());
     if (match === null) continue;
     if (match[3] !== record.role) continue;
-    const when = timeOf(read.message.created_at);
+    const when = timeOf(post.created_at);
     if (when === null || moment === null) continue;
     if (when < moment - 120_000 || when > moment + 900_000) continue;
     const reason = (match[4] ?? "").split("\n\n<!--")[0]?.trim() ?? "";

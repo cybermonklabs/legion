@@ -133,7 +133,7 @@
     }
   },
   "scripts": {
-    "typecheck": "bunx tsc --noEmit",
+    "typecheck": "bun x --no-install tsgo --noEmit",
     "lint": "bunx biome check src/"
   },
   "devDependencies": {

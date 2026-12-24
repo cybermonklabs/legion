@@ -20,6 +20,7 @@ var tool_dispatch_artifact = dispatchToolEntry{
 			{Name: "precondition", Kind: ToolFieldObject, Description: "The token of the version this upload replaces, which an upload over a document, a file or a picture the owner already holds names; a first upload under a name replaces nothing and names none.", Fields: []ToolField{
 				{Name: "document", Kind: ToolFieldString, Required: true, Description: "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture.", Min: new(float64(1))},
 			}},
+			{Name: "delete_count", Kind: ToolFieldNumber, Description: "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on.", Min: new(float64(0))},
 			{Name: "summary", Kind: ToolFieldString, Description: "Optional version summary."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"name\":\"design.md\",\"content\":\"# Design\\n\"}"),

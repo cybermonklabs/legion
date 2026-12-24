@@ -58,15 +58,6 @@ func TestARevokeAnsweredWithBrokenHTTPPrintsNoID(t *testing.T) {
 	wantNamedNotPrinted(t, "the revoke's error", err.Error(), []string{address, "/v1/enrollments/", "the request failed"}, typed)
 }
 
-// TestNoLineMadeFromARevokesFailurePrintsItsID: a revoke that failed names its route with the id
-// left out (cipheraddr.Address.Named), and every line made from that failure keeps the id out:
-// Error and Cause again beside the helper's own address, another clean one and one that carries
-// a credential, Class, BrokerAnswer, Words, a wrap with %w, and the helper's relays of it, the
-// unenroll-session-key answer (UNENROLL_FAILED, or UNENROLL_OUTCOME_UNKNOWN through
-// mayHaveReachedCause). Error over the failure prints the failure as it is or its route line,
-// never the URL beneath; Class prints the failure's class alone. It holds for a broker that
-// refuses the connection and for one that answers a status line HTTP cannot read. Control: every
-// line names the route and the class.
 func TestNoLineMadeFromARevokesFailurePrintsItsID(t *testing.T) {
 	t.Parallel()
 	const typed = "hunter2pw-typed-walk-3c9"

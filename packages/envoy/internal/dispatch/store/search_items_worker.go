@@ -75,8 +75,8 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return 0, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return 0, err
 	}
 	rows, err := tx.Query(ctx, drainSearchItemsQueueQuery, SearchItemsQueueBatch)
 	if err != nil {

@@ -93,13 +93,18 @@ func BenchmarkKeystrokeOnTheFixtureBesideReads(b *testing.B) {
 	}
 }
 
-func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) {
+func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) time.Duration {
 	b.Helper()
 	slices.Sort(latencies)
 	for _, percentile := range []int{50, 90, 99, 100} {
-		at := min(len(latencies)*percentile/100, len(latencies)-1)
-		b.ReportMetric(float64(latencies[at])/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
+		b.ReportMetric(float64(percentileOf(latencies, percentile))/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
 	}
+	return percentileOf(latencies, 50)
+}
+
+// percentileOf is the percentile'th percentile of sorted, which holds at least one value.
+func percentileOf(sorted []time.Duration, percentile int) time.Duration {
+	return sorted[min(len(sorted)*percentile/100, len(sorted)-1)]
 }
 
 type keystrokeFixtureRoom struct {

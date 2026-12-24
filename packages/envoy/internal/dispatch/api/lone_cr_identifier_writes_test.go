@@ -163,16 +163,13 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
-// Uploads, session groups and broadcast recovery points keep their trims, and a broadcast refuses a
-// session id outside a session route's grammar; deploys and markers keep their stored bytes.
-// Delivery settings retain each field's existing trim or lack of one.
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
 	live := true
 	sends := []map[string]any{}
 	listener := sessionListener(t, &live, &sends)
 	testcleanup.Add(t, listener.Close)
-	options := architectureAppOptions(t, &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}})
+	options := architectureAppOptions(t, deliverySettingsGitHub())
 	options.envoyURL, options.files, options.relay = listener.URL, filestest.NewMemory(), true
 	handler, database, _ := newTestServer(t, options)
 	projects := 0
@@ -327,7 +324,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				})
 			}
-			texts := map[string]string{"deploy_workflow_path": "deploy.yaml", "pr_checks_workflow_path": "checks.yaml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
+			texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
 			lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
 			for _, values := range []map[string]string{texts, lists} {
 				for field, value := range values {
@@ -346,6 +343,10 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 								body[field] = sent
 							}
 							response := dispatchRequest(t, handler, http.MethodPut, prefix+"/settings/delivery", body, "alice")
+							if strings.HasSuffix(field, "_workflow_path") && sent != value {
+								wantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
+								continue
+							}
 							wantStatus(t, "delivery settings", response, http.StatusOK)
 							want := sent
 							if field == "production_job_names" || strings.HasSuffix(field, "_name") {

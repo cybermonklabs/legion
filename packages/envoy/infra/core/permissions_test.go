@@ -131,6 +131,8 @@ var sessionConsumerPublish = []string{
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
 
+const namesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
+
 var selectionBucketPublish = []string{
 	"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 	"$KV.envoy_session_consumers.>",
@@ -145,7 +147,7 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish, consumerRepairsPublish),
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}

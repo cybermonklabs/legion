@@ -674,7 +674,7 @@ func wireStepStands(h *harness) {
 				stands = false
 				return nil
 			}
-			stands, err = records.StepStands(ctx, tx, c.Issue, generation, c.Token, d.Phase)
+			stands, err = records.StepStands(ctx, tx, c.Issue, generation, c.Token, d.Phase, "")
 			return err
 		})
 		return stands, err

@@ -516,10 +516,6 @@ func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	}
 }
 
-// TestCreateAccessTokenSessionRefusesUnsupportedActorClaim verifies that an ExchangeSession whose
-// SetClaimActor received an act map with an extra member (such as a nested act map copied from a
-// subject token by rfc8693's buildActClaim) fails issuance with ErrUnsupportedActorClaim and
-// stores no access-token row.
 func TestCreateAccessTokenSessionRefusesUnsupportedActorClaim(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)

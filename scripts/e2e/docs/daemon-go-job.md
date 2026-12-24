@@ -23,20 +23,22 @@ A mismatched setting or a role that is not a superuser stops the Job before it r
 It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
-The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
-The client selects the database or login that each step needs.
-A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` in the tested tree sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-If all packages in a named step declare the same login and pg_stat test names, the client splits a step that needs both servers into two steps.
-`config.json` marks the second step with `"database": "pg_stat"`.
+The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
+The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
+It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
+A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+For a step with several packages, the client runs `go test -list` with the Job's race setting to find which test binaries contain each requested name. It refuses a name absent from all the packages. Only the packages that contain a test receive that name.
+If the test binary cannot build or list its tests, the client prints Go's diagnostics and names the failed package before removing its temporary checkout. The commit and input patch still contain the files named in those diagnostics.
+The client groups packages only when they have the same server and test list. It runs ordinary steps first and marks pg_stat steps with `"database": "pg_stat"` in `config.json`.
+The client refuses a package it cannot resolve or for which Bazel returns no test rules. One exception is a Go package added by `--patch` that has neither `BUILD` nor `BUILD.bazel` in its directory: it runs on the ordinary server and the Job records this in the step's error log.
+The client also refuses a pg_stat rule without a readable test list, or a `select()` in an attribute that sets routing or the pg_stat server's options. The Go Job has no Bazel build configuration with which to choose a branch of a `select()`.
+For a pg_stat test rule, it also refuses repeated Go run filters and Go skip filters; either can make the test binary select a different set of tests.
 For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
-Both forms read the service declarations from the tested tree, including `--patch`.
-The client refuses a step when such a target names no list it can read.
-If the tested package's Bazel target declares `services = ["postgres_bun"]`, both named and whole-package steps use a separate login for that package's tests on the primary server.
+If Bazel's evaluated test rules declare the `//bazel/postgres:server_bun` service, named and whole-package steps use a separate login for that package's tests on the primary server.
 That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
-In a named step with several packages, the Job selects the login and server for each package separately.
-Packages without a `postgres_bun` target keep the default login, and each package's `postgres_pg_stat` tests still use port 5433.
-When packages declare different database requirements, `config.json` keeps one step and lists each package's invocations in `runs`.
-The Job combines these invocations under that step number: a test is missing only if no listed package ran it.
+Tests on the `pg_stat` server still use port 5433.
+When packages declare different database requirements, `config.json` keeps one step and lists the invocations in `runs`.
+The Job combines these invocations under that step number.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
@@ -66,7 +68,7 @@ It refuses a copy there that records another SHA-256 than the row's digest, and 
 The runner reuses an executable on `PATH` only if both its version and SHA-256 match the pin; otherwise it checks and installs the staged copy before the tests.
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
-The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
+The client needs Bazel or Bazelisk, git, jq, gcc, ldd, sha256sum, Python 3, kubectl, and gcloud.
 The optional `namespace` defaults to `builds`.
 The kubeconfig names the MultiKueue manager.
 `bucket` holds what runs share: the snapshots, the Go module archives, the jj and nats-server copies and the prepush strace recorder.

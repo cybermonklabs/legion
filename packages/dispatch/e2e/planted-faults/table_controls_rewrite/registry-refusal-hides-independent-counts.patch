@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/web/src/features/project/IssuesTable.tsx b/packages/dispatch/web/src/features/project/IssuesTable.tsx
 --- a/packages/dispatch/web/src/features/project/IssuesTable.tsx
 +++ b/packages/dispatch/web/src/features/project/IssuesTable.tsx
-@@ -622,7 +622,10 @@
-   // (`known`), since only it decides which claims have lapsed (`claimIsTakeable`).
+@@ -620,7 +620,10 @@
+   // not decide draws: every other column, and Claimed by's Nobody.
    const registryPending = wantsFree && !registry.known && !registry.isError;
    const filterCounted = (column: string, value: string) =>
 -    counted && !registryPending && (column !== "claim" || value === NOBODY_FACET || registry.known);

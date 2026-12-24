@@ -170,11 +170,13 @@
     "/*/waiting_on_person"
   ],
   "GET /api/v1/issues": [
+    "/*/claim_liveness",
     "/*/components/ids",
     "/*/components/unknown",
     "/*/route_holder",
     "/*/route_status",
     "/*/route_status_reason",
+    "/issues/*/claim_liveness",
     "/issues/*/components/ids",
     "/issues/*/components/unknown",
     "/issues/*/route_holder",

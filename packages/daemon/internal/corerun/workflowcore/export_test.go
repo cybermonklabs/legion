@@ -50,6 +50,12 @@ type ComposedCore = composedCore
 
 func Composed(c Core) ComposedCore { return composedCore{Core: c, step: stepWorkflow} }
 
+// LostWorkerKey and ParseLostWorkerKey are the writer and the one reader of a worker-loss mark.
+var (
+	LostWorkerKey      = lostWorkerKey
+	ParseLostWorkerKey = parseLostWorkerKey
+)
+
 var SettleSubject = settleSubject
 
 func (c Core) PullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
@@ -66,6 +72,6 @@ func (c Core) StartReportOf(ctx context.Context, tx pgx.Tx, subject string, f wo
 	if err != nil {
 		return record.PhaseRow{}, "", err
 	}
-	s, err := c.owedStart(ctx, tx, subject, f, on, owedIdentity{}, false, false)
+	s, err := c.owedStart(ctx, tx, subject, f, on, owedIdentity{}, false)
 	return s.handoff, s.from, err
 }

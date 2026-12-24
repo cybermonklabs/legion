@@ -663,11 +663,6 @@ func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
 					if err := records.PutReturnCounts(ctx, tx, attester.issue, 1, id, record.ReturnCounts{Pass: 1}); err != nil {
 						return err
 					}
-					if id == "a" {
-						if err := records.HoldTask(ctx, tx, task, ""); err != nil {
-							return err
-						}
-					}
 				}
 				return nil
 			}); err != nil {
