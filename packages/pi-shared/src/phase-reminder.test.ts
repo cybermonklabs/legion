@@ -2479,3 +2479,13 @@ test("the carried delivery is kept through a retried run's start, taken once, an
   kept.reminder.turnStarted();
   expect(kept.reminder.turnCarried()).toBe("outbox:44");
 });
+
+test("a task card the turn reads names its key as carried by that turn, taken once, and a session change forgets it", () => {
+  const { reminder } = rig({});
+  reminder.cardTaken("outbox:42.event-1");
+  expect(reminder.turnCarried()).toBe("outbox:42.event-1");
+  expect(reminder.turnCarried()).toBeUndefined();
+  reminder.cardTaken("outbox:43");
+  reminder.sessionChanged();
+  expect(reminder.turnCarried()).toBeUndefined();
+});

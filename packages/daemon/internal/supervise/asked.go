@@ -125,15 +125,19 @@ func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {
 		return askBackNone
 	}
 	if p := m.claim.Pending; p != nil {
-		if p.ID == r.Carried && p.ID == m.askConfirmed && !p.ConfirmedAt.IsZero() {
+		if carriesTask(*p, r.Carried) && !p.ConfirmedAt.IsZero() && (p.ID == m.askConfirmed || p.ID == m.turnsDelivery) {
 			return askBackPending
 		}
 		return askBackNone
 	}
-	if m.askRetired != nil && m.askRetired.ID == r.Carried {
+	if m.askRetired != nil && carriesTask(*m.askRetired, r.Carried) {
 		return askBackRetired
 	}
 	return askBackNone
+}
+
+func carriesTask(d Delivery, carried string) bool {
+	return carried == d.ID || carried == taskKey(d) || (d.EarlierPublishKey != "" && carried == d.EarlierPublishKey)
 }
 
 type askBack int

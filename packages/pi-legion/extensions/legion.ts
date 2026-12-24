@@ -740,6 +740,15 @@ export default function legionExtension(pi: PiApi): void {
           ? details.dedupe_key
           : undefined;
       await phaseReminder.news(key);
+      if (
+        key !== undefined &&
+        typeof details === "object" &&
+        details !== null &&
+        "source" in details &&
+        details.source === "legion-task"
+      ) {
+        phaseReminder.cardTaken(key);
+      }
     } else if (isInbound(message)) phaseReminder.apply({ kind: "inbound" });
     else {
       const own = reminderCardText(message);

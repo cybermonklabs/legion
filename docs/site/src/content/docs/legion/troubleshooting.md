@@ -838,12 +838,12 @@ next model of its fallback chain that is not cooling
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
 too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
 any other and the `provider-errors` notice at six (below) is what tells a person. A run that Oh My
-Pi ended before its first request records no provider error: at the session's cost cap
-(`session.maxCost`, `cost_cap`), or because no model the session may use can serve it (`no_route`:
-each model of the chain is above the effort cap or held back by spent usage or a usage reserve).
-pi-legion reports such a run as refused with no status and no code, so it counts in the claim's run
-of provider-error turns and a clean report does not end that run before the notice at six. The
-task such a turn took is not sent again: its turn ends the task as any other end does. A newer
+Pi ended before its first request, at the session's cost cap (`session.maxCost`, `cost_cap`) or
+because no model the session may use can serve it (`no_route`: each model of the chain is above the
+effort cap or held back by spent usage or a usage reserve), is a recorded harness error. pi-legion
+reports such a run as refused with no status and no code, naming the task card that run read, so it
+counts in the claim's run of provider-error turns, a clean report does not end that run before the
+notice at six, and the task that run took is kept and sent again on the same ladder. A newer
 task for that claim replaces the one the error took back and is sent at once, so it does not wait
 out a ladder that reaches ten minutes a step; while that claim's session is being compacted it
 waits for the compaction's end instead, as everything the claim is owed does. An update round
@@ -2056,7 +2056,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `error=`, is a publish the listener refused: no live session holds the role (`no live session
   holds the role`), it stored the task for another session (`the listener stored the task for
   session "<holder>", not the claim's session "<session>"`), as in the seconds between a fresh
-  launch's ready and its plugin's claim of the role, or it refused the message itself. Such a send
+  launch's ready and its plugin's claim of the role, the role's holder is unresponsive, or it
+  refused the message itself. A ready the plugin sends once it holds the role while that publish
+  was in flight makes the daemon publish the task again as soon as the refusal comes back. Such a send
   is charged nothing. The task keeps its id. The daemon does not repeat a refused publish on a
   timer, even one that follows a publish whose outcome was unknown: the next probe of the claim
   (`probe_interval_seconds`) publishes the task again, or the plugin's ask for its task between

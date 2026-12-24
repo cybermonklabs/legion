@@ -1142,7 +1142,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	p.SendFailures++
 	p.LastSendFailureAt = m.deps.Clock.Now()
 	var other errOtherHolder
-	holderRefused := errors.Is(r.Err, notify.ErrNoHolder) || errors.As(r.Err, &other)
+	holderRefused := errors.Is(r.Err, notify.ErrNoHolder) || errors.Is(r.Err, notify.ErrHolderUnresponsive) || errors.As(r.Err, &other)
 	workerEventUnavailable := errors.Is(r.Err, runtime.ErrWorkerEventUnavailable)
 	var refusedByHolder notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -1197,6 +1197,11 @@ func (m *Machine) beginTurn(ctx context.Context, dateStart func(delivery string)
 		if err := m.durableWrite(ctx, StateWorking, m.confirmAsked); err != nil {
 			return err
 		}
+	} else if p != nil && m.ackedPromptStands(p) {
+		dateStart(p.ID)
+		if err := m.durableWrite(ctx, StateWorking, m.confirmAckedPrompt); err != nil {
+			return err
+		}
 	} else {
 		dateStart("")
 		if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil {
@@ -1204,6 +1209,13 @@ func (m *Machine) beginTurn(ctx context.Context, dateStart func(delivery string)
 		}
 	}
 	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
+}
+
+func (m *Machine) confirmAckedPrompt(ctx context.Context) error {
+	p := m.claim.Pending
+	m.log.Info("supervise: the agent began a turn holding the prompt an earlier release acknowledged; that turn takes the task, and no Envoy message of it goes",
+		"delivery", p.ID, "generation", m.claim.Generation)
+	return m.confirmCarrying(ctx, p.Carried)
 }
 
 func toolStepped(m *Machine, ctx context.Context, ev Event) error {
@@ -1341,9 +1353,21 @@ func blindTurnEnded(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(StreamTurnEnd).Continues {
 		return nil
 	}
+	stopReason := m.runStopReason
 	m.runStopReason = ""
 	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
+	if p != nil && m.ackedPromptStands(p) {
+		m.log.Info("supervise: a turn this daemon never saw begin has ended while the agent held the prompt an earlier release acknowledged; that turn took the task",
+			"delivery", p.ID, "generation", m.claim.Generation)
+		if err := m.confirmCarrying(ctx, p.Carried); err != nil {
+			return err
+		}
+		if err := m.endTaskTurn(ctx, classifyTaskTurnEnd(stopReason)); err != nil {
+			return err
+		}
+		return m.settle(ctx)
+	}
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
 	}
@@ -1504,6 +1528,9 @@ func finishReady(m *Machine, ctx context.Context) error {
 }
 
 func reready(m *Machine, ctx context.Context, _ Event) error {
+	if m.send != nil {
+		m.helloDuringSend = true
+	}
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}

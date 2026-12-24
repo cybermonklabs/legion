@@ -78,6 +78,7 @@ export interface PhaseReminder {
   readonly waitDeclared: (id: string) => void;
   readonly inputStarted: (text: string) => Promise<void>;
   readonly turnCarried: () => string | undefined;
+  readonly cardTaken: (key: string) => void;
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
   readonly continuationDropped: () => boolean;
   readonly settleClosed: (turn: TurnEnd) => Promise<boolean>;
@@ -749,6 +750,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       const taken = turnCarries;
       turnCarries = undefined;
       return taken;
+    },
+    cardTaken: (key) => {
+      turnCarries = key;
     },
     settle: async (turn) => {
       const reminder = await settleTurn(turn);

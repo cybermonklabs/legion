@@ -62,7 +62,7 @@ export function createClaimSession(
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
     recordBootstrappedSession(sessionFile);
     const retryState = { conditioned: false, legacy: false };
-    await bootLegionClaim({
+    const booted = await bootLegionClaim({
       daemon,
       registration: {
         bootToken,
@@ -102,6 +102,9 @@ export function createClaimSession(
           1
         );
       },
+    });
+    void booted.claimed.catch((error: unknown) => {
+      console.error(`[legion] the role claim that follows the boot ended in an error: ${String(error)}`);
     });
   };
 

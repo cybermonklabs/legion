@@ -1,13 +1,17 @@
 package daemon
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -39,18 +43,18 @@ func TestAnOldStyleSendOutstandingAtTheUpgradeIsDeliveredOnce(t *testing.T) {
 	for _, tc := range []oldStyleSend{
 		{name: "a first send no acknowledgement reached", state: supervise.StateIdle},
 		{name: "a send again after a cleared mark, no acknowledgement reached", state: supervise.StateIdle, prompted: true, shimKnown: true},
-		{name: "an acknowledged send the prompt marked, no turn yet", state: supervise.StateIdle,
+		{name: "an acknowledged send the prompt marked whose turn never starts is answered to the plugin's ask", state: supervise.StateIdle,
 			delivered: true, markedBy: id, prompted: true, shimKnown: true},
-		{name: "an acknowledged send its request marked, no turn yet", state: supervise.StateIdle,
+		{name: "an acknowledged send its request marked whose turn never starts is answered to the plugin's ask", state: supervise.StateIdle,
 			delivered: true, markedBy: id + ".R4Q2TBFZ6XKJ3NWM", prompted: true, shimKnown: true},
-		{name: "an acknowledged send whose turn starts after the upgrade, before any card is taken", state: supervise.StateIdle,
+		{name: "an acknowledged send whose turn starts after the upgrade", state: supervise.StateIdle,
 			delivered: true, markedBy: id, prompted: true, shimKnown: true, oldTurn: true},
-		{name: "an acknowledged send whose turn runs across the upgrade and ends before any card is taken", state: supervise.StateIdle,
+		{name: "an acknowledged send whose turn runs across the upgrade with its start unrecorded", state: supervise.StateIdle,
 			delivered: true, markedBy: id, prompted: true, shimKnown: true, turnAcross: true},
 		{name: "a turn the send started before the upgrade", state: supervise.StateWorking,
 			delivered: true, markedBy: id, confirmed: true, prompted: true, shimKnown: true},
 		{name: "control: a publication the store forgot goes again, and the count sees it", state: supervise.StateIdle,
-			delivered: true, markedBy: id, prompted: true, shimKnown: true, forget: true},
+			prompted: true, shimKnown: true, forget: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -64,6 +68,9 @@ func upgradeOldStyleSend(t *testing.T, id string, tc oldStyleSend) {
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	c := r.running(issue, claim.RoleImplementer, tc.state)
+	secret := "capability-" + string(c.Token)
+	capability := sha256.Sum256([]byte(secret))
+	c.CapabilityHash = capability[:]
 	r.seed(r.root(issue, phase.Implementing), c)
 	task := "Implement " + issue + ": the task the release before sent as a prompt."
 	seedOldStyleSend(t, r, c, id, task, tc)
@@ -85,6 +92,10 @@ func upgradeOldStyleSend(t *testing.T, id string, tc oldStyleSend) {
 		wantOldSendPublishes(t, r, c.Token, id, 0, "a restart after the task settled")
 		return
 	}
+	if tc.markedBy != "" {
+		workAcknowledgedOldPrompt(t, r, c, sh, id, task, secret, tc)
+		return
+	}
 
 	published := sh.task(r.envoy.queueOf(c.Token))
 	if published.DeliveryID != id || published.DedupeKey != id || published.Holder != c.Session || !strings.Contains(published.Message, task) {
@@ -94,29 +105,6 @@ func upgradeOldStyleSend(t *testing.T, id string, tc oldStyleSend) {
 		p := r.claim(c.Token).Pending
 		return p != nil && p.ID == id && p.EventID == published.EventID && p.ConfirmedAt.IsZero()
 	})
-	if tc.oldTurn {
-		sh.send(shimwire.AgentStart{})
-		r.awaitState(c.Token, supervise.StateWorking, "the turn the old prompt started")
-		sh.send(workedAnswer())
-		sh.send(shimwire.AgentEnd{})
-		r.awaitState(c.Token, supervise.StateIdle, "the turn the old prompt started has ended")
-		if p := r.claim(c.Token).Pending; p == nil || p.ID != id || !p.ConfirmedAt.IsZero() || p.EventID != published.EventID {
-			t.Fatalf("after the turn the old prompt started the claim holds %+v, want %s unconfirmed under event %s", p, id, published.EventID)
-		}
-		r.streamHandled(c.Token)
-		wantOldSendPublishes(t, r, c.Token, id, 1, "the turn the old prompt started, which took no card")
-	}
-	if tc.turnAcross {
-		sh.send(workedAnswer())
-		sh.send(shimwire.AgentEnd{})
-		r.streamHandled(c.Token)
-		if held := r.claim(c.Token); held.State != supervise.StateIdle || held.Pending == nil || held.Pending.ID != id ||
-			!held.Pending.ConfirmedAt.IsZero() || held.Pending.EventID != published.EventID {
-			t.Fatalf("after the end of the turn the old prompt began before the upgrade the claim is %s holding %+v, want idle holding %s unconfirmed under event %s",
-				held.State, held.Pending, id, published.EventID)
-		}
-		wantOldSendPublishes(t, r, c.Token, id, 1, "the end of the turn the old prompt began before the upgrade, which took no card")
-	}
 	want := 1
 	if tc.forget {
 		tag, err := r.pool.Exec(r.ctx, `update pending_task_deliveries set event_id = '', published_generation = 0
@@ -185,9 +173,84 @@ func assertEnvoyDeliveryMigrated(t *testing.T, r *pauseDaemonRig) {
 	if n := r.count(`select count(*) from schema_version where version = any($1)`, versions); n != len(versions) {
 		t.Fatalf("the boot recorded %d of the migrations %v, want all of them", n, versions)
 	}
-	if n := r.count(`select count(*) from information_schema.columns where table_schema = current_schema()
-		and table_name = 'pending_task_deliveries' and column_name in ('marked_by', 'shim_record')`); n != 0 {
-		t.Fatalf("pending_task_deliveries keeps %d of marked_by and shim_record after the boot, want neither", n)
+}
+
+func workAcknowledgedOldPrompt(t *testing.T, r *pauseDaemonRig, c supervise.Claim, sh *shim, id, task, secret string, tc oldStyleSend) {
+	t.Helper()
+	r.streamHandled(c.Token)
+	switch {
+	case tc.oldTurn:
+		sh.send(shimwire.AgentStart{})
+		r.awaitState(c.Token, supervise.StateWorking, "the turn the old prompt started")
+		sh.send(workedAnswer())
+		sh.send(shimwire.AgentEnd{})
+		r.awaitState(c.Token, supervise.StateIdle, "the turn the old prompt started has ended")
+	case tc.turnAcross:
+		sh.send(workedAnswer())
+		sh.send(shimwire.AgentEnd{})
+	default:
+		asked := askClaimTask(t, r, c, secret, "")
+		if asked.DeliveryID != id || !strings.Contains(asked.Task, task) {
+			t.Fatalf("the plugin's ask, with no turn of the old prompt begun, was answered %+v, want %s carrying %q", asked, id, task)
+		}
+		askClaimTask(t, r, c, secret, id)
+		sh.send(shimwire.AgentStart{})
+		r.awaitState(c.Token, supervise.StateWorking, "the turn the answered ask started")
+		sh.send(workedAnswer())
+		sh.send(shimwire.AgentEnd{})
+		r.awaitState(c.Token, supervise.StateIdle, "the turn the answered ask started has ended")
+	}
+	r.streamHandled(c.Token)
+	cards := takePublishedCards(t, r, sh, c.Token, id)
+	if turns := 1 + cards; turns != 1 {
+		t.Fatalf("the agent worked %s in %d turns, the turn of the old prompt or of the ask and %d turns that took its Envoy cards, want one", id, turns, cards)
+	}
+	awaitOldSendSettled(t, r, c.Token, id, "the one turn that worked it")
+	wantOldSendPublishes(t, r, c.Token, id, 0, "the one turn that worked it")
+	r.restart()
+	r.dialShim(pauseRigBootToken(c.Token))
+	r.streamHandled(c.Token)
+	wantOldSendPublishes(t, r, c.Token, id, 0, "a restart after the task settled")
+}
+
+func askClaimTask(t *testing.T, r *pauseDaemonRig, c supervise.Claim, secret, carried string) api.ClaimTaskResponse {
+	t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/task",
+		api.ClaimTaskRequest{ClaimToken: c.Token, SessionID: c.Session, Secret: secret, Carried: carried}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the plugin's ask for the task of %s = %d; body %s", c.Token, status, body)
+	}
+	var answer api.ClaimTaskResponse
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode the answer %s to the plugin's ask: %v", body, err)
+	}
+	return answer
+}
+
+func takePublishedCards(t *testing.T, r *pauseDaemonRig, sh *shim, token claim.Token, id string) int {
+	t.Helper()
+	queue := r.envoy.queueOf(token)
+	taken := 0
+	for {
+		select {
+		case card, held := <-queue:
+			if !held {
+				t.Fatal("another session took the role while the agent took its cards")
+			}
+			if card.DeliveryID != id {
+				continue
+			}
+			sh.send(envoyCard(card.EventID))
+			sh.send(shimwire.AgentStart{})
+			r.awaitState(token, supervise.StateWorking, "the agent took the card of "+id)
+			sh.send(workedAnswer())
+			sh.send(shimwire.AgentEnd{})
+			r.awaitState(token, supervise.StateIdle, "the turn that took the card of "+id+" has ended")
+			r.streamHandled(token)
+			taken++
+		default:
+			return taken
+		}
 	}
 }
 

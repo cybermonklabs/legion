@@ -66,7 +66,8 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
-	c.wake_place, c.answered_model, c.start_obligation, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, '')`
+	c.wake_place, c.answered_model, c.start_obligation, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''),
+	coalesce(case when d.marked_by <> '' and d.shim_record->>'delivery' = d.delivery_id then (d.shim_record->>'generation')::bigint end, 0)`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -1154,7 +1155,9 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
 		plugin_contract_floor = excluded.plugin_contract_floor, owner_step = excluded.owner_step,
-		prompt_reason = excluded.prompt_reason`,
+		prompt_reason = excluded.prompt_reason,
+		marked_by = case when $51::bigint = 0 then '' else pending_task_deliveries.marked_by end,
+		shim_record = case when $51::bigint = 0 then null else pending_task_deliveries.shim_record end`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.EventID, d.Replaces, d.PublishKey, int64(d.PublishedGeneration), d.PublishedHash, d.EarlierEventID,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
@@ -1162,7 +1165,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
 		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, designNews(d.EarlierCarried), d.Reason, d.EarlierPublishKey,
-		floor, ownerStep,
+		floor, ownerStep, int64(d.AckedPromptGeneration),
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1285,7 +1288,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		workingIncarnation                                   string
 		deliveryID, task                                     *string
 		eventID, replaces, publishKey                        *string
-		publishedGeneration                                  *int64
+		publishedGeneration, ackedPromptGeneration           *int64
 		publishedHash, earlierEventID, earlierPublishKey     *string
 		deliveryPhase                                        *string
 		deliveryGeneration                                   *int64
@@ -1388,7 +1391,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &pluginContractFloor,
-		&ownerStep, &promptReason)
+		&ownerStep, &promptReason, &ackedPromptGeneration)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1543,6 +1546,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			Replaces:                *replaces,
 			PublishKey:              *publishKey,
 			PublishedGeneration:     uint64(*publishedGeneration),
+			AckedPromptGeneration:   uint64(*ackedPromptGeneration),
 			PublishedHash:           *publishedHash,
 			EarlierEventID:          *earlierEventID,
 			EarlierPublishKey:       *earlierPublishKey,

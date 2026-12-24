@@ -20,17 +20,23 @@
 -- earlier_carried_news is the news that earlier card showed, which may differ from what the
 -- replacement shows.
 --
--- marked_by and shim_record go: they recorded the prompt frame of a task on the worker stream (the
--- request whose acknowledgement set the read mark, and what the shim's record of the id carried),
--- and no task is sent as a prompt any more. Adding a column with a constant default and dropping
--- one write the catalog alone, so ACCESS EXCLUSIVE on pending_task_deliveries lasts for that write.
+-- marked_by and shim_record stay. The release before set marked_by when the worker acknowledged a
+-- task's prompt on the worker stream, and shim_record names the launch whose shim took that prompt.
+-- An unconfirmed row with both is a prompt that launch's agent holds and has not begun a turn of
+-- (supervise's Delivery.AckedPromptGeneration): no Envoy message goes for it, the next turn of
+-- that launch takes the task, a turn whose start this daemon never saw included, and the plugin's
+-- ask for its task is answered it. This release writes neither but to clear both once the task is
+-- confirmed. Adding a column with a constant default writes the catalog alone, so ACCESS
+-- EXCLUSIVE on pending_task_deliveries lasts for that write.
 --
 -- The way back is the one transaction that closes this header, its last paragraph
--- (migrations.WayBack). It restores the columns the release before this one reads and writes, as
--- 0018 and 20261215202014 made them, with no value kept: a row of that release reads an empty mark
--- request and no shim record, which it reads as a mark no acknowledgement of its own set, and
--- builds a send of the task again. It deletes the row schema_version records for this migration,
--- so the roll forward applies it again, and it runs twice with no error.
+-- (migrations.WayBack). It drops the columns this migration added, which no release before this
+-- one reads or writes. marked_by and shim_record stand as this release left them: a prompt the
+-- release before acknowledged and no turn of this release took is still that release's
+-- acknowledged prompt, and a task this release published or confirmed reads with no mark, which
+-- that release reads as a mark no acknowledgement of its own set, and builds a send of the task
+-- again. It deletes the row schema_version records for this migration, so the roll forward applies
+-- it again, and it runs twice with no error.
 --
 -- begin;
 -- alter table pending_task_deliveries
@@ -39,10 +45,8 @@
 --   drop column if exists publish_key,
 --   drop column if exists published_generation,
 --   drop column if exists published_hash,
---   drop column if exists earlier_event_id,
 --   drop column if exists earlier_carried_news,
---   add column if not exists marked_by text not null default '',
---   add column if not exists shim_record jsonb;
+--   drop column if exists earlier_event_id;
 -- delete from schema_version where version = 20261221162418;
 -- commit;
 alter table pending_task_deliveries
@@ -52,6 +56,4 @@ alter table pending_task_deliveries
 	add column published_generation bigint not null default 0,
 	add column published_hash text not null default '',
 	add column earlier_event_id text not null default '',
-	add column earlier_carried_news jsonb,
-	drop column marked_by,
-	drop column shim_record;
+	add column earlier_carried_news jsonb;

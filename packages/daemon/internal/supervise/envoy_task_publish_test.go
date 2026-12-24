@@ -2,10 +2,12 @@ package supervise
 
 import (
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTaskPublishKeepsTheWorkerContextWithoutAnRPCDeadline(t *testing.T) {
@@ -110,5 +112,85 @@ func TestLaterCardsDoNotLoseTheTasksCardBeforeTheRetryIsAnswered(t *testing.T) {
 	h.advance(time.Second)
 	if p := h.pending(); p.ConfirmedAt.IsZero() || p.EventID != event {
 		t.Fatalf("pending %+v once the retry was answered, want row-1 confirmed by its card %q", p, event)
+	}
+}
+
+func TestAReadyDuringTheFirstPublishDeliversTheTaskWhenThatPublishIsRefused(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	var calls atomic.Int32
+	h.tasks.answerWith(func(taskPublish) (string, error) {
+		if calls.Add(1) == 1 {
+			return "", notify.ErrNoHolder
+		}
+		return session, nil
+	})
+	gate := h.tasks.holdPublishes()
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "row-1", Generation: 7}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first publish", gate.entered)
+	if err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); err != nil {
+		t.Fatalf("the ready after the role claim: %v", err)
+	}
+	gate.release <- struct{}{}
+	waitFor(t, "the publish the ready during the refused one owes", gate.entered)
+	gate.release <- struct{}{}
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	if sent := h.tasks.all(); len(sent) != 2 || sent[1].EventID == "" {
+		t.Fatalf("publishes %+v, want the task delivered once the first publish was refused, with no probe", sent)
+	}
+}
+
+func TestAnUnresponsiveHolderRefusalArmsNoRetryAndLeavesTheTaskForTheAsk(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	h.tasks.answerWith(func(taskPublish) (string, error) {
+		return "", fmt.Errorf("the listener refused the publish: %w", notify.ErrHolderUnresponsive)
+	})
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "row-1", Generation: 7})
+	h.tasks.answerWith(nil)
+	h.wantPrompts(1)
+	if h.armed(TimerPublishRetry) {
+		t.Fatal("the publish retry is armed after an unresponsive holder refused the publish, want no timer")
+	}
+	p := h.pending()
+	if asked, err := h.m.AskTask(h.ctx, h.claim(), p.Generation, p.Phase, nil); err != nil || asked.DeliveryID != "row-1" {
+		t.Fatalf("the plugin's ask after the unresponsive-holder refusal = %+v, %v; want row-1", asked, err)
+	}
+}
+
+func TestATaskTurnTheHarnessEndedBeforeItsFirstRequestOffersTheTaskAgain(t *testing.T) {
+	t.Parallel()
+	for _, reportFirst := range []bool{true, false} {
+		name := map[bool]string{true: "the report before the turn's end", false: "the report after the turn's end"}[reportFirst]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.silentTurns = true
+			h.reach(StateReady)
+			publishedTask(h, "row-1")
+			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
+			stopped := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 1, Refused: true,
+				Message: "Oh My Pi ended this run with no reply and sent no provider request for it", Unprompted: true, Carried: "row-1"}
+			if reportFirst {
+				h.must(stopped)
+				h.must(StreamTurnEnd{Claim: h.token})
+			} else {
+				h.must(StreamTurnEnd{Claim: h.token})
+				h.must(stopped)
+			}
+			p := h.claim().Pending
+			if p == nil || p.ID != "row-1" || !p.ConfirmedAt.IsZero() || !h.armed(TimerPromptRetry) {
+				t.Fatalf("after %s the claim holds %+v, retry armed %t; want row-1 kept untaken on the provider-error ladder", name, p, h.armed(TimerPromptRetry))
+			}
+			if err := h.fireNow(TimerPromptRetry); err != nil {
+				t.Fatal(err)
+			}
+			h.m.Wait()
+			h.wantPrompts(2)
+		})
 	}
 }

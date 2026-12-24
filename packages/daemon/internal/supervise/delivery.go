@@ -83,8 +83,7 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // in a turn.
 // QueuedAt is when the task was handed to the claim; DeliveredAt is the latest publication of it
 // that the listener stored for the claim's session (taskPublished), and with it the daemon's answer
-// to whether the agent may have read this task; ConfirmedAt is the agent's take of it, the card's
-// message_end on the worker stream naming the publication's event id (EventID, cardTaken). A
+// to whether the agent may have read this task; ConfirmedAt is the agent's take of it. A
 // publication is not a delivery — the session may never take the card — so only ConfirmedAt says
 // the task arrived. A confirmed delivery stays until the end of the turn that took it (turnEnded).
 // DeliveredAt is what a worker's read of its task is judged by wherever the claim has a run behind
@@ -123,6 +122,7 @@ type Delivery struct {
 	EarlierPublishKey       string
 	EarlierCarried          []byte
 	PublishedGeneration     uint64
+	AckedPromptGeneration   uint64
 	Replaces                string
 	ConfirmedAt             time.Time
 	Interrupted             bool
@@ -496,7 +496,10 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.gatePluginTask(*p) {
 		return nil
 	}
-	if asking && (m.recoverable != p.ID || m.asked.carried || m.publishOutcomeUnknown(*p)) {
+	if asking && ((m.recoverable != p.ID && !m.ackedPromptStands(p)) || m.asked.carried || m.publishOutcomeUnknown(*p)) {
+		return nil
+	}
+	if !asking && m.ackedPromptStands(p) {
 		return nil
 	}
 	if m.staleRefusesClaim() {
@@ -1025,7 +1028,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
-	if p.ID == m.askConfirmed {
+	if p.ID == m.askConfirmed || p.Ran {
 		kept := *p
 		m.askRetired, m.askConfirmed = &kept, ""
 	}
@@ -1217,7 +1220,7 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	p := m.claim.Pending
-	p.ConfirmedAt = m.deps.Clock.Now()
+	p.ConfirmedAt, p.AckedPromptGeneration = m.deps.Clock.Now(), 0
 	m.recoverable, m.asked = "", askedTask{}
 	m.unknownPublishKey = ""
 	p.credit(news)
@@ -1241,6 +1244,10 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		m.deps.TaskConfirmed(m.current())
 	}
 	return nil
+}
+
+func (m *Machine) ackedPromptStands(p *Delivery) bool {
+	return p.AckedPromptGeneration != 0 && p.AckedPromptGeneration == m.claim.Generation && p.ConfirmedAt.IsZero()
 }
 
 func (m *Machine) settle(ctx context.Context) error {
