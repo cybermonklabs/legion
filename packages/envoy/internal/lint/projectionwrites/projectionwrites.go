@@ -135,6 +135,7 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"loadtest/copy_multiply.go", "main.*copyTableMeta.replicaInsertSQL"}, Verb: "insert into", Table: "quoteIdent(meta.Name)"},
 	{Function: Function{"loadtest/copy_multiply.go", "main.shiftTableTimes"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_multiply.go", "main.*copyMultiplier.writeDeferred"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_multiply.go", "main.restoreOwedQueues"}, Verb: "insert into", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_private_ids.go", "main.*copyPrivateIDs.rewriteRows"}, Verb: "update", Table: "quoteIdent(t.name)"},
 	{Function: Function{"loadtest/copy_private_ids.go", "main.dropOldKeyRows"}, Verb: "delete from", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_private_text.go", "main.scrubPrivateValueTuples"}, Verb: "update", Table: "quoteIdent(table)"},

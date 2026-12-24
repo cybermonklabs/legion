@@ -227,9 +227,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"RunIdentityChecks":              versionTableException,
 	},
 	"loadtest/copy_multiply.go": {
-		"replicaInsertSQL": copyScratchException,
-		"shiftTableTimes":  copyScratchException,
-		"writeDeferred":    copyScratchException,
+		"replicaInsertSQL":  copyScratchException,
+		"restoreOwedQueues": copyScratchException,
+		"shiftTableTimes":   copyScratchException,
+		"writeDeferred":     copyScratchException,
 	},
 	"loadtest/copy_private_ids.go": {
 		"dropOldKeyRows": copyScratchException,
