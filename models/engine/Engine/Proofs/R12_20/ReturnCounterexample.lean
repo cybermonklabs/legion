@@ -154,13 +154,19 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
   · intro n id
     by_cases early : n < 27
     · rw [earlyInput early, (old n early).2.2.2.1]; exact ready n id
-    · exact ⟨fun h => by rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h,
-        fun e => (early (witnessReady n id e)).elim⟩
+    · constructor
+      · intro h
+        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+      · intro e
+        exact (early (witnessReady n id e)).elim
   · intro n receipt
     by_cases early : n < 27
     · rw [earlyInput early, (old n early).2.2.2.1]; exact stop n receipt
-    · exact ⟨fun h => by rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h,
-        fun e => (early (witnessStop n receipt e)).elim⟩
+    · constructor
+      · intro h
+        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+      · intro e
+        exact (early (witnessStop n receipt e)).elim
   · intro n id picked
     by_cases early : n < 27
     · have oldLabel : Seen (parentRun merge false) n (.connected id) := by simpa only [Seen, ← (old n early).2.2.2.1] using picked
@@ -199,13 +205,16 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
   · intro n ep
     by_cases early : n < 27
     · rw [earlyInput early, (old n early).2.2.2.1]; exact ended n ep
-    · refine ⟨fun h => by rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h, ?_⟩
-      intro picked
-      rcases later n (by omega) with ⟨_, label, _, within⟩ | ⟨_, label, _, _⟩
-      · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
-        rw [label] at picked; return_cases k <;> simp at picked
-        all_goals omega
-      · rw [label] at picked; cases picked
+    · refine ⟨?_, ?_⟩
+      · intro h
+        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+      · intro picked
+        rcases later n (by omega) with ⟨_, label, _, within⟩ | ⟨_, label, _, _⟩
+        · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
+          rw [label] at picked
+          return_cases k <;> simp at picked
+          all_goals omega
+        · rw [label] at picked; cases picked
   · intro n id picked
     by_cases early : n < 27
     · rw [earlyInput early]; exact wire n id (by rw [← (old n early).2.2.2.1]; exact picked)
@@ -249,7 +258,9 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
     · rw [earlyInput early]; exact controller n e ((old n early).2.2.1.symm.trans owns)
         (by rw [← (old n early).2.2.2.1]; exact event)
     · rcases later n (by omega) with ⟨o, _, _, within⟩ | ⟨o, _, _, _⟩
-      · rw [o, returnSegment] at owns; split at owns <;> cases owns
+      · rw [o] at owns
+        change (if n-27 = 0 then Part.agent else Part.dispatch) = .controller at owns
+        split at owns <;> cases owns
       · cases o.symm.trans owns
   · intro n e owns event command
     by_cases early : n < 27
@@ -302,15 +313,17 @@ theorem originalParentRemedyCounterexample (merge : OpaqueMerge.State) :
       (fleet (r.state m)).engine.cancelledChoices duty = some .childMoved ∧
       duty.current (world (r.state m)) ∧ ¬ ParentCancellation.childMoved.matches duty (world (r.state m)) := by
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-    rw [(whole merge).joinStateAtTail (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2]
+    have same : r.state (33+k) = (returnedTail merge).state k :=
+      (whole merge).joinStateAtTail (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2 k
+    rw [same]
     exact (cancelledParentChoiceBecomesCurrentAgain merge).2
   intro clause
-  obtain ⟨m, later, effect | ⟨why, cancelled, matches⟩⟩ := clause.2.2 33 duty .takeWork
+  obtain ⟨m, later, effect | ⟨why, cancelled, reason⟩⟩ := clause.2.2 33 duty .takeWork
     (states 33 (Nat.le_refl _)).1 (states 33 (Nat.le_refl _)).2.2.2.1
   · rw [(states (m+1) (by omega)).2.1] at effect; cases effect
   · rw [(states (m+1) (by omega)).2.2.1] at cancelled
     obtain rfl : ParentCancellation.childMoved = why := Option.some.inj cancelled
-    exact (states m later).2.2.2.2 matches
+    exact (states m later).2.2.2.2 reason
 
 #print axioms originalParentRemedyCounterexample
 
