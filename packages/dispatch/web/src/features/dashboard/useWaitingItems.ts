@@ -2,7 +2,13 @@ import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import {
+  issueCoverageQuery,
+  issueOpenAsksQuery,
+  issueQuery,
+  myRepliesKey,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -193,12 +199,6 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   );
 }
 
-export const openAsksQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key, "open"],
-    queryFn: () => api.listIssueAsks(key, "open"),
-  });
-
 const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
@@ -230,7 +230,7 @@ export function useWaitingItems(issueKey: string): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
+  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const changeDocuments = useMemo(() => [...changeDocumentIds(decisions)], [decisions]);
   const changes = useQueries({
@@ -262,7 +262,7 @@ export type WaitingRequest = Extract<WaitingItem, { kind: "approval" }>;
 
 export function useWaitingRequests(issueKey: string): readonly WaitingRequest[] {
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
+  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   return useMemo(
     () =>
       waitingItems({

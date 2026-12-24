@@ -49,7 +49,9 @@ For the restarted current build, it checks ownership after the first decision an
 When both binaries come from this tree, the test uses the short-hold setting in both processes. It still waits a full configured lease lifetime. The pinned previous-release comparison uses the production hold length.
 A forbidden bind or changed consumer binding ends the wait for the original ownership assertion to reject.
 After each hand-over, the test drains the durable through its consumer and stream acknowledgement floors.
-It requires no eligible partial pull-request rows after the previous build boots and after either drain: the fake lists no App installations and leaves its deploy pull requests unlabelled, so reconcile's counted producer has no partial row to fetch, without disabling reconcile.
+It requires no eligible partial pull-request rows before publication, after the first drain, and before counting the final handlings.
+The fake lists no App installations and labels its deploy pull requests `task`.
+The intake reads their first commits but excludes them from the delivery timeline, so reconcile has no partial row to fetch.
 The handling snapshot follows the restarted previous build's terminal decision and the second drain.
 These boundaries cover the observed attempts and published messages, not every future poll of a process left running.
 A previous build before holds (before `legion-envoy-v30.21.0`) polls the delivery durables' settings while it stands by, logging each pass under the durable's consumer lease; the test compares the bus settings after two such polls of each durable.
