@@ -49,6 +49,7 @@ const tables = [
   "ci_receipt_debts",
   "ci_loss_recovery",
   "ci_loss_interior_scan",
+  "ci_head_evidence",
   "pull_request_event_window_checks",
   "check_states_owed",
   "task_progress_owed",
@@ -609,7 +610,7 @@ ${rewrites
         -- own finally.
         ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
-        -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
+        -- packages/dispatch/e2e/tools/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of
         -- the words is a change of that script. (This comment does not spell the line the script
         -- matches, so a copy of the block the server writes cannot match it either.)

@@ -40,7 +40,6 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         ENVOY_GITHUB_WEBHOOK_SECRET: webhookSecret,
         ENVOY_REVIEWER_APP_ID: "1",
         ENVOY_GITHUB_CI_COPIES: "on",
-        ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL: "true",
       },
     });
   });

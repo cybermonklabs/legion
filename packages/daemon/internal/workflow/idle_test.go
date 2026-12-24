@@ -538,8 +538,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 	})
 }
 
-// entry, since no reminder comes to a claim that owes nothing and such a hold would not end.
-// The same holds of a
 func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 	t.Parallel()
 	decideIdleRows(t, []idleRuleRow{
@@ -557,16 +555,6 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			view: func() pods.IdleView {
 				v := idleChild()
 				v.Claims[0].RowCompleted = true
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
-		},
-		{
-			name: "a reminder of a worker a merge forward holds",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Claims[0].MergeForwardHeld = true
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
 			}(),

@@ -986,7 +986,13 @@ fatal-error handlers do), or a SIGKILL. A watch in the group (`spawnWatched` in
 `src/process-group.ts`) reads a pipe the process holds and kills the group once the kernel has
 closed it. The command's stdout goes to a file whose name is removed before the command starts,
 so no exit leaves the value on disk under a name. It runs only when its section's resolver is
-about to use the value (the section on, no variable overriding the field). Its value
+about to use the value (the section on, no variable overriding the field). A Dispatch read given
+`commands: "kept"` (`fileValue`, `fileBearer`, `dispatchSettings`, `sessionDispatchSettings`)
+never runs it: only an outcome a run already kept in the process answers, and with none Dispatch
+is off with an error saying the command has not run. `commands` may instead be a function, for a
+caller whose deadline the reads before the command spend too (the Codex hook): a read that would
+start the command asks it just before the start, once the command's output file is made, and an
+answer of `kept` reads as above. Its value
 is kept for the process, shared across module instances (one map on `globalThis` under
 `Symbol.for("legion.envoy-config.commands.v1")`, since Oh My Pi loads each extension instance, a
 `task` subagent's included, as a fresh module, and pi-envoy and pi-legion, released separately,

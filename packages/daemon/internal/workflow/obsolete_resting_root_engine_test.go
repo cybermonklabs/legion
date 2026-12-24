@@ -45,19 +45,6 @@ func TestRootSignOffStillRefusesAPendingReview(t *testing.T) {
 	assertBasisSignOffRefused(t, pool, engine, "SIGNOFF_OUTSIDE_ACCEPTING", "reviewing", phase.Reviewing)
 }
 
-// A root of another tree whose design-gate step rests on this issue's approval, registered through
-// the register_gate event and still in the workflow, is no input of this issue's own work. The
-// reviewer's approval of a task whose last step is the review enters its retro, and the attestation
-// settle the owner's sign-off runs enters the retro of a task whose last step is the acceptance:
-// each owes the retro exactly one start, and the other root stays at work on its own tree. The
-// removed cross-root hold skipped the first entry and refused the second. On the line where the
-// retro runs beside the merge, the approval enters the merge at its place and owes the merger's
-// start and the retro beside it. The removal moves no other boundary: a review that requests
-// changes returns the work to the implementer and enters no retro, on either line; a retro that
-// completed stays completed, with no second run and no new start, when the task enters its merge
-// and when the other root later leaves the workflow; and a real open Dispatch child of the issue
-// still holds what it held, the retro's start, the sign-off and the close, naming that child and
-// never the other root. TestReviewAndAttestationBoundariesWithNoOtherRoot is each case's control.
 func TestReviewAndAttestationDoNotHoldRetroOrMerge(t *testing.T) {
 	t.Parallel()
 	t.Run("review_enters_retro", func(t *testing.T) {
@@ -73,14 +60,11 @@ func TestReviewAndAttestationDoNotHoldRetroOrMerge(t *testing.T) {
 	runBoundaryCases(t, true)
 }
 
-// The control of the review case: the same review approval with no root on the issue's approval.
 func TestReviewEntersRetroWithNoOtherRootOnItsApproval(t *testing.T) {
 	t.Parallel()
 	reviewEntersRetro(t, false)
 }
 
-// The control of each boundary case of TestReviewAndAttestationDoNotHoldRetroOrMerge: the same
-// steps and the same assertions with no root on the issue's approval.
 func TestReviewAndAttestationBoundariesWithNoOtherRoot(t *testing.T) {
 	t.Parallel()
 	runBoundaryCases(t, false)

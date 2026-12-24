@@ -852,7 +852,7 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's view's
 });
 
 test.each([false, true])(
-  "the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list (phone: %s)",
+  "the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list (phone: %j)",
   async (phone) => {
     const user = userEvent.setup();
     const restoreViewport = phone ? phoneViewport() : movableReadingPaneWidth(1024).restore;

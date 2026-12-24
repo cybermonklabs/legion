@@ -37,12 +37,12 @@ go_library(
 go_test(
     name = "admit_test",
     size = "medium",
-    timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
         anchored(OPERATION_RACE_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test.tsv",
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
@@ -63,7 +63,6 @@ go_test(
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
@@ -96,6 +95,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/clock/clocktest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

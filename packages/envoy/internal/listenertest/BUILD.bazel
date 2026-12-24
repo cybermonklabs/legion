@@ -8,6 +8,7 @@ go_library(
         "listenertest.go",
         "standin.go",
     ],
+    data = ["//:bazel_pins"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/listenertest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -28,6 +29,7 @@ go_library(
 
 go_test(
     name = "listenertest_test",
+    size = "small",
     srcs = [
         "buckets_test.go",
         "control_test.go",

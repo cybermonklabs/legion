@@ -9,13 +9,6 @@ import (
 	"time"
 )
 
-// A convert's replace deletes the key's fixed old name and never retires it, so a failed delete
-// keeps the replace open, naming that fixed name: the call that published the candidate serves it,
-// and the next call's Step 0 deletes the fixed name before anything else, sending no create, and
-// then closes the replace. The row plants a convert's open replace of s-ses-1 whose candidate the
-// server holds, and a delete of s-ses-1 that fails once. The control is fd6c87d3d5's publish,
-// which closed the replace before the delete, so the failed delete left the fixed name held with
-// no operation naming it.
 func TestAFailedDeleteOfAFixedOldNameKeepsTheReplaceOpenForStep0(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const key, fixed, candidate = "ses-1", "s-ses-1", "session~C"
@@ -62,13 +55,6 @@ func TestAFailedDeleteOfAFixedOldNameKeepsTheReplaceOpenForStep0(t *testing.T) {
 	})
 }
 
-// Step 0 meets a published replace of the fixed name (its candidate already the current) first,
-// and deletes the fixed name before anything else, whatever the server holds of the current: here
-// the current is gone from the server and the replace is settled by Resolve, a call that creates
-// nothing. Step 0 deletes s-ses-1 and closes the replace, with session~C still the current and
-// never retired. The control is Step 0 without that first branch, which took the replace for one
-// whose candidate the server does not hold and abandoned it: it retired the current, so the record
-// listed session~C both current and retired.
 func TestStep0DeletesAPublishedReplacesFixedNameFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const key, fixed, current = "ses-1", "s-ses-1", "session~C"

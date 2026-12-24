@@ -33,7 +33,16 @@ const (
 	purgeDispatchToken   = "dispatch-platform-token"
 	purgeUnlistedToken   = "unlisted-platform-token"
 	purgeUnknownToken    = "a-token-no-issuer-signed"
-	purgeCheckRun        = "notifications.github.o.r.ci.check_run.completed"
+	purgeCopySubject     = "envoy.ci.copies.o.r.check_run.completed"
+	purgeNotification    = "notifications.github.o.r.pr.updated"
+	purgeCopyStream      = "ENVOY_CI_COPIES"
+	purgeCopySubjects    = "envoy.ci.copies.>"
+	purgeCopyDurable     = "dispatch-ci"
+	purgeCopyInfo        = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
+	purgeCopyConsumer    = "$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci"
+	purgeCopyGet         = "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"
+	purgeCopyRequest     = "$JS.API.STREAM.PURGE.ENVOY_CI_COPIES"
+	purgeNotificationAPI = "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"
 	purgeConnectionName  = "envoy-dispatch-ci-purge"
 )
 
@@ -70,11 +79,13 @@ func startPurgeHub(t *testing.T, options ...testnatscallout.Option) purgeHub {
 	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "dispatch-ci", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "notifications.github.*.*.ci.check_run.>"}); err != nil {
+	if _, err := js.Publish(purgeNotification, []byte("unrelated notification")); err != nil {
 		t.Fatal(err)
 	}
+	addPurgeCopyStream(t, js, false)
+	addPurgeCopyConsumer(t, js)
 	for range 3 {
-		if _, err := js.Publish(purgeCheckRun, []byte("event")); err != nil {
+		if _, err := js.Publish(purgeCopySubject, []byte("event")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -128,7 +139,7 @@ const purgeSentinel = `{"subjects_filter":"ci-purge-test.sentinel"}`
 
 func (h purgeHub) commandAuditsBefore(t *testing.T) []apiAudit {
 	t.Helper()
-	if _, err := h.admin.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, []byte(purgeSentinel)); err != nil {
+	if _, err := h.admin.RequestWithContext(testnats.Context(t), purgeCopyInfo, []byte(purgeSentinel)); err != nil {
 		t.Fatal(err)
 	}
 	var audits []apiAudit
@@ -162,7 +173,7 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 		{name: "the operator under a writer hold", token: purgeOperatorToken, wantSuccess: true,
 			want: outcome{code: 0, messages: 1, firstSeq: 3}},
 		{name: "the operator outside a writer hold", token: purgeOperatorToken, released: true,
-			want: outcome{code: 1, stderr: `Permissions Violation for Publish to "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"`, messages: 3, firstSeq: 1}},
+			want: outcome{code: 1, stderr: `Permissions Violation for Publish to "` + purgeCopyGet + `"`, messages: 3, firstSeq: 1}},
 		{name: "the operator whose gap commit Postgres refuses", token: purgeOperatorToken, refuseGaps: true,
 			want: outcome{code: 1, stderr: "ci-purge: commit gaps:", messages: 3, firstSeq: 1}},
 		{name: "Dispatch's user", token: purgeDispatchToken,
@@ -179,7 +190,7 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 				options = append(options, testnatscallout.Held())
 			}
 			h := startPurgeHub(t, options...)
-			info, err := h.js.StreamInfo(bus.Stream)
+			info, err := h.js.StreamInfo(purgeCopyStream)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,22 +243,22 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 				t.Fatalf("gap rows (epoch, first, last) %v, want %v", gaps, wantGaps)
 			}
 
-			after, err := h.js.StreamInfo(bus.Stream)
+			after, err := h.js.StreamInfo(purgeCopyStream)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if after.State.Msgs != row.want.messages || after.State.FirstSeq != row.want.firstSeq {
 				t.Fatalf("the stream holds %d messages from sequence %d, want %d from %d", after.State.Msgs, after.State.FirstSeq, row.want.messages, row.want.firstSeq)
 			}
+			h.requireNotification(t)
 
 			if row.wantSuccess {
-				purge := "$JS.API.STREAM.PURGE." + bus.Stream
-				audits := h.commandAudits(t, "$JS.API.STREAM.INFO."+bus.Stream, "$JS.API.CONSUMER.INFO."+bus.Stream+".dispatch-ci", purge)
+				audits := h.commandAudits(t, purgeCopyInfo, purgeCopyConsumer, purgeCopyRequest)
 				for _, audit := range audits {
 					if audit.Client.User != purgeOperatorUser {
 						t.Errorf("the command's %s was sent as %q, want the operator, %q", audit.Subject, audit.Client.User, purgeOperatorUser)
 					}
-					if audit.Subject == purge {
+					if audit.Subject == purgeCopyRequest {
 						var answer struct {
 							Success bool   `json:"success"`
 							Purged  uint64 `json:"purged"`
@@ -260,7 +271,7 @@ func TestCIPurgeRunsAsTheOperatorThroughTheAuthService(t *testing.T) {
 				return
 			}
 			for _, audit := range h.commandAuditsBefore(t) {
-				if audit.Subject == "$JS.API.STREAM.PURGE."+bus.Stream {
+				if audit.Subject == purgeCopyRequest || audit.Subject == purgeNotificationAPI {
 					t.Errorf("the refused command sent the purge as %q: %s", audit.Client.User, audit.Response)
 				}
 			}
@@ -277,14 +288,19 @@ func TestDispatchsUserIsRefusedTheStreamPurgeAndTheCIDurablesDelete(t *testing.T
 	h := startPurgeHub(t)
 	conn, violations := connectService(t, h, "Dispatch", purgeDispatchToken)
 	answersStreamInfo(t, conn, "Dispatch")
-	for _, subject := range []string{"$JS.API.STREAM.PURGE." + bus.Stream, "$JS.API.CONSUMER.DELETE." + bus.Stream + ".dispatch-ci"} {
+	for _, subject := range []string{
+		purgeCopyRequest,
+		purgeNotificationAPI,
+		"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
+	} {
 		refusal := refusedRequest(t, conn, violations, subject)
 		if !strings.Contains(refusal.Error(), `Permissions Violation for Publish to "`+subject+`"`) {
 			t.Fatalf("the refusal of %s is %v, which names another subject", subject, refusal)
 		}
 	}
 	h.requireWhole(t)
-	if _, err := h.js.ConsumerInfo(bus.Stream, "dispatch-ci"); err != nil {
+	if _, err := h.js.ConsumerInfo(purgeCopyStream, purgeCopyDurable); err != nil {
 		t.Fatalf("dispatch-ci after Dispatch's refused delete: %v", err)
 	}
 }
@@ -293,12 +309,22 @@ func TestTheOperatorOutsideAWriterHoldIsRefusedTheStreamPurge(t *testing.T) {
 	h := startPurgeHub(t)
 	conn, violations := connectService(t, h, "the operator", purgeOperatorToken, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 	answersStreamInfo(t, conn, "the operator")
-	purge := "$JS.API.STREAM.PURGE." + bus.Stream
-	refusal := refusedRequest(t, conn, violations, purge)
-	if !strings.Contains(refusal.Error(), `Permissions Violation for Publish to "`+purge+`"`) {
-		t.Fatalf("the refusal of %s is %v, which names another subject", purge, refusal)
+	refusal := refusedRequest(t, conn, violations, purgeCopyRequest)
+	if !strings.Contains(refusal.Error(), `Permissions Violation for Publish to "`+purgeCopyRequest+`"`) {
+		t.Fatalf("the refusal of %s is %v, which names another subject", purgeCopyRequest, refusal)
 	}
 	h.requireWhole(t)
+}
+
+func TestTheOperatorUnderAWriterHoldCannotPurgeNotifications(t *testing.T) {
+	h := startPurgeHub(t, testnatscallout.Held())
+	conn, violations := connectService(t, h, "the operator", purgeOperatorToken, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+	answersStreamInfo(t, conn, "the operator")
+	refusal := refusedRequest(t, conn, violations, purgeNotificationAPI)
+	if !strings.Contains(refusal.Error(), `Permissions Violation for Publish to "`+purgeNotificationAPI+`"`) {
+		t.Fatalf("the refusal of %s is %v, which names another subject", purgeNotificationAPI, refusal)
+	}
+	h.requireNotification(t)
 }
 
 func connectService(t *testing.T, h purgeHub, who, token string, options ...nats.Option) (*nats.Conn, <-chan error) {
@@ -321,7 +347,7 @@ func connectService(t *testing.T, h purgeHub, who, token string, options ...nats
 
 func answersStreamInfo(t *testing.T, conn *nats.Conn, who string) {
 	t.Helper()
-	info, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	info, err := conn.RequestWithContext(testnats.Context(t), purgeCopyInfo, nil)
 	if err != nil {
 		t.Fatalf("%s's stream info: %v", who, err)
 	}
@@ -330,19 +356,27 @@ func answersStreamInfo(t *testing.T, conn *nats.Conn, who string) {
 			Name string `json:"name"`
 		} `json:"config"`
 	}
-	if err := json.Unmarshal(info.Data, &answered); err != nil || answered.Config.Name != bus.Stream {
-		t.Fatalf("%s's stream info answered %s (%v), want %s's info", who, info.Data, err, bus.Stream)
+	if err := json.Unmarshal(info.Data, &answered); err != nil || answered.Config.Name != purgeCopyStream {
+		t.Fatalf("%s's stream info answered %s (%v), want %s's info", who, info.Data, err, purgeCopyStream)
 	}
 }
 
 func (h purgeHub) requireWhole(t *testing.T) {
 	t.Helper()
-	after, err := h.js.StreamInfo(bus.Stream)
+	after, err := h.js.StreamInfo(purgeCopyStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if after.State.Msgs != 3 || after.State.FirstSeq != 1 {
 		t.Fatalf("the stream holds %d messages from sequence %d after a refused purge, want 3 from 1", after.State.Msgs, after.State.FirstSeq)
+	}
+}
+
+func (h purgeHub) requireNotification(t *testing.T) {
+	t.Helper()
+	message, err := h.js.GetMsg(bus.Stream, 1)
+	if err != nil || message.Subject != purgeNotification || string(message.Data) != "unrelated notification" {
+		t.Fatalf("notification sequence 1 must survive: %v, err=%v", message, err)
 	}
 }
 

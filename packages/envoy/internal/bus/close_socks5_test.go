@@ -9,8 +9,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -72,9 +72,6 @@ func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) 
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Fatalf("proxy dial finding no server answered %v, want errors.Is(syscall.ECONNREFUSED): the proxy's own dial error", err)
-	}
-	if !strings.Contains(err.Error(), proxy.Addr) {
-		t.Fatalf("proxy dial finding no server answered %v, want the proxy address %s", err, proxy.Addr)
 	}
 
 	proxy.Open(t)

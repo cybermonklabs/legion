@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1221,13 +1221,6 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}
 }
 
-// The read of a document's token answers the whole-document token, the version and the document's
-// count of deletes, and a document the issue does not hold is ErrDocumentNotFound around
-// Dispatch's own refusal. An upload over a read names its token as the precondition and its count
-// of deletes as delete_count, so Dispatch judges the content at the read it was made from; one with
-// no token names neither, and one over a read of a Dispatch that answers no count names none. A
-// token the document moved past is refused 409 PRECONDITION_FAILED: the answer is a StaleDocument
-// carrying the token that stands, which PermanentRefusal still reads as Dispatch's coded refusal.
 func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *testing.T) {
 	const standing = "sha256:b"
 	var preconditions, deleteCounts []string

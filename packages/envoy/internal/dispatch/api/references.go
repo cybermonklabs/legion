@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -952,6 +953,18 @@ func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, 
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
 	}
+	if given, present := values["dependency_kind"]; present {
+		if len(given) != 1 {
+			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
+				"dependency_kind is given %d times; it takes one value", len(given))
+		}
+		kind := given[0]
+		if !slices.Contains(dependencyKinds, kind) {
+			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
+				"dependency_kind takes %s; %q is none of them", strings.Join(dependencyKinds, ", "), kind)
+		}
+		query.DependencyKind = kind
+	}
 	if since := strings.TrimSpace(values.Get("since")); since != "" {
 		value, err := strconv.ParseInt(since, 10, 64)
 		if err != nil || value < 0 {
@@ -961,6 +974,8 @@ func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, 
 	}
 	return query, ref, unknownKinds, nil
 }
+
+var dependencyKinds = []string{string(notes.Build), string(notes.Runtime)}
 
 func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Query, text.Ref, []string, error) {
 	to, from = strings.TrimSpace(to), strings.TrimSpace(from)

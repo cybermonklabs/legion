@@ -21,7 +21,7 @@ import (
 	"github.com/google/pprof/profile"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 const clkTck = 100.0
@@ -463,7 +463,7 @@ type heapRead struct {
 
 func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
 	clk := clock.Real()
-	for next := clk.Now(); sleepUntilOn(ctx, clk, next); {
+	for next := clk.Now(); sleepUntil(ctx, next); {
 		var h heapRead
 		h.bytes, h.objects, h.err = heapLive(ctx, s.pprof)
 		h.at = clk.Now()

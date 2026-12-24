@@ -38,7 +38,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 	if keep {
 		act = "release"
 	}
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return false, fmt.Errorf("%s issue %s: %w", act, issue, err)
 	}
