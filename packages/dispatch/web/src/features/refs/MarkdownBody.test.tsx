@@ -1771,7 +1771,7 @@ test("a body outside an Inbox scope settles with its raw text in its timed root,
       markdown: PENDING_WORDS,
       preserve: true,
       settled: (body) => body.hasAttribute("data-markdown-pending"),
-      want: `${TIMED_ROOT} data-markdown-pending="true">${PENDING_WORDS}</div>`,
+      want: `${TIMED_ROOT} data-markdown-pending="true" data-markdown-source="true">${PENDING_WORDS}</div>`,
     },
     {
       markdown: PENDING_WORDS,
