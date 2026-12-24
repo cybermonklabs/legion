@@ -19,9 +19,6 @@ root=$(cd "$(dirname "$0")/../../../.." && pwd)
 # shellcheck source-path=SCRIPTDIR/../.. source=lib/subreaper.sh
 . "$root/scripts/e2e/lib/subreaper.sh"
 
-# A control mutates one rule of Dispatch in a scratch copy of this checkout's packages/envoy, runs
-# the case again with its scratch Dispatch built from that copy, and requires the case to fail at
-# the control's own assertion. A setup or build failure is no evidence for it.
 if [[ -n $control ]]; then
   case "$1/$control" in
     workflow-handover/discard-work-record) assertion='handover discarded the original work record' ;;
@@ -37,12 +34,11 @@ if [[ -n $control ]]; then
       exit 2
       ;;
   esac
-  for tool in tar patch; do
+  for tool in git go jq patch; do
     command -v "$tool" >/dev/null || { printf 'engine-contract: %s is required for a control\n' "$tool" >&2; exit 2; }
   done
-  # A prebuilt Dispatch would run instead of the mutated copy's (testbuild.PrebuiltEnv).
   if [[ -n ${LEGION_E2E_PREBUILT_ENVOY:-} ]]; then
-    printf 'engine-contract: a control builds Dispatch from its mutated copy; unset LEGION_E2E_PREBUILT_ENVOY\n' >&2
+    printf 'engine-contract: a control builds its own Dispatch; unset LEGION_E2E_PREBUILT_ENVOY\n' >&2
     exit 2
   fi
   evidence=${ENGINE_CONTRACT_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/engine-contract-$control-evidence.XXXXXXXX")}
@@ -51,13 +47,36 @@ if [[ -n $control ]]; then
   trap 'rm -rf -- "$scratch"' EXIT
   patch_file=$root/scripts/e2e/controls/engine-contract/$control.patch
   cp "$patch_file" "$evidence/control.patch"
-  tar -C "$root" --exclude=node_modules -cf - packages/envoy | tar -C "$scratch" -xf -
+  git -C "$root" diff --quiet HEAD -- packages/envoy || {
+    printf 'engine-contract: commit the Dispatch sources before running a control\n' >&2
+    exit 2
+  }
+  patches=$(git -C "$root" apply --numstat "$patch_file")
+  paths=()
+  while IFS=$'\t' read -r _ _ path; do
+    [[ $path == packages/envoy/*.go ]] || {
+      printf 'engine-contract: expected a Go source patch, got %s\n' "$path" >&2
+      exit 2
+    }
+    mkdir -p "$scratch/$(dirname "$path")"
+    git -C "$root" show "HEAD:$path" >"$scratch/$path"
+    paths+=("$path")
+  done <<<"$patches"
   if ! patch --batch --forward --fuzz=0 -p1 -d "$scratch" <"$patch_file" >"$evidence/control-patch.log" 2>&1; then
     printf 'engine-contract: control %s does not apply to this checkout; see %s\n' "$control" "$evidence/control-patch.log" >&2
     exit 2
   fi
+  printf '%s\n' "${paths[@]}" |
+    jq -Rn --arg root "$root/" --arg scratch "$scratch/" '
+      {Replace: (reduce inputs as $file ({}; .[$root + $file] = $scratch + $file))}' >"$scratch/overlay.json"
+  mkdir "$scratch/bin"
+  if ! go -C "$root/packages/envoy" build -tags testhooks -overlay "$scratch/overlay.json" \
+    -o "$scratch/bin/dispatch" ./cmd/dispatch >"$evidence/control-build.log" 2>&1; then
+    printf 'engine-contract: the mutated Dispatch did not build; see %s\n' "$evidence/control-build.log" >&2
+    exit 2
+  fi
   status=0
-  ENGINE_CONTRACT_DISPATCH_ROOT=$scratch ENGINE_CONTRACT_EVIDENCE_DIR=$evidence/run \
+  LEGION_E2E_PREBUILT_ENVOY=$scratch/bin ENGINE_CONTRACT_EVIDENCE_DIR=$evidence/run \
     bash "$0" "$1" >"$evidence/control.log" 2>&1 || status=$?
   if [[ $status == 0 ]]; then
     printf 'FAIL control %s: case %s passed with the mutation; see %s\n' "$control" "$1" "$evidence/control.log" >&2
@@ -74,9 +93,7 @@ if [[ -n $control ]]; then
   exit 0
 fi
 
-# The scratch Dispatch is built from LEGION_E2E_REPO_ROOT's packages/envoy: this checkout, or the
-# mutated copy a control names in ENGINE_CONTRACT_DISPATCH_ROOT.
-export LEGION_E2E_REPO_ROOT="${ENGINE_CONTRACT_DISPATCH_ROOT:-$root}"
+export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR/../.. source=lib/live-rig.sh
 . "$root/scripts/e2e/lib/live-rig.sh"
 
