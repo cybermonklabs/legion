@@ -332,10 +332,7 @@ func (r *closeCheckReads) defaultBranch(ctx context.Context, repo string) (strin
 			return branch, nil
 		}
 	}
-	var branch string
-	err := r.q.QueryRow(ctx, `select coalesce(
-		(select default_branch from merge_window_repositories where lower(repo)=lower($1) order by repo limit 1),
-		(select min(base_ref) from repository_protected_bases where repo=lower($1) and source='github_default' having count(*)=1), '')`, repo).Scan(&branch)
+	branch, err := delivery.StoredDefaultBranch(ctx, r.q, repo)
 	if seen := r.defaults[repo].branch; seen != "" && seen != branch {
 		return "", err
 	}

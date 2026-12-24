@@ -141,6 +141,51 @@ func TestCloseCommitOnBranchesReadsStoredFactsInTransaction(t *testing.T) {
 	assertPlacement("uncommitted facts outside the transaction", model.CommitUnknown)
 }
 
+func TestCloseDefaultBranchReadsStoredFactsInTransaction(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	const repo = "Acme/Shared"
+	reads := closeCheckReads{q: tx}
+	assertDefault := func(stage, want string) {
+		t.Helper()
+		if got, err := reads.defaultBranch(ctx, repo); err != nil || got != want {
+			t.Errorf("%s: default branch = %q, %v; want %q", stage, got, err, want)
+		}
+	}
+	if _, err := tx.Exec(ctx, `insert into repository_protected_bases (repo,base_ref,source)
+		values ('acme/shared','release','explicit')`); err != nil {
+		t.Fatal(err)
+	}
+	assertDefault("explicit protection alone", "")
+	if _, err := tx.Exec(ctx, `insert into repository_protected_bases (repo,base_ref,source)
+		values ('acme/shared','trunk','github_default')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into merge_window_repositories (repo,default_branch,base_sha,required_checks,read_at)
+		values ('ACME/SHARED','','head','{}',now())`); err != nil {
+		t.Fatal(err)
+	}
+	assertDefault("empty window falls back to GitHub", "trunk")
+	if _, err := tx.Exec(ctx, `insert into merge_window_repositories (repo,default_branch,base_sha,required_checks,read_at)
+		values ('Acme/Shared','old','head','{}',now()-interval '2 minutes'),
+		       ('acme/shared','main','head','{}',now()-interval '1 minute')`); err != nil {
+		t.Fatal(err)
+	}
+	assertDefault("newest nonempty window", "main")
+	reads.defaults = map[string]defaultBranchAnswer{repo: {branch: "trunk"}}
+	assertDefault("branch changed since prefetch", "")
+	reads.reader = &comparisonReader{defaults: reads.defaults}
+	assertDefault("comparison uses its prefetched branch", "trunk")
+	reads = closeCheckReads{q: pool}
+	assertDefault("uncommitted facts outside the transaction", "")
+}
+
 func TestCloseCheckReadsReturnTransactionErrors(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -162,5 +207,8 @@ func TestCloseCheckReadsReturnTransactionErrors(t *testing.T) {
 	}
 	if got, err := reads.holds(ctx, repo, sha, merge); got != delivery.HoldUnknown || !errors.Is(err, pgx.ErrTxClosed) {
 		t.Errorf("hold read on a closed transaction = %v, %v; want unknown and ErrTxClosed", got, err)
+	}
+	if got, err := reads.defaultBranch(ctx, repo); got != "" || !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("default branch read on a closed transaction = %q, %v; want empty and ErrTxClosed", got, err)
 	}
 }

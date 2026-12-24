@@ -315,10 +315,19 @@ func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *git
 	return &now, nil
 }
 
+const mergeWindowDefaultBranch = `(select default_branch from merge_window_repositories
+	where lower(repo)=lower($1) and default_branch <> '' order by read_at desc limit 1)`
+
+func StoredDefaultBranch(ctx context.Context, q store.Queryer, repo string) (string, error) {
+	var branch string
+	err := q.QueryRow(ctx, `select coalesce(`+mergeWindowDefaultBranch+`,
+		(select base_ref from repository_protected_bases where repo=lower($1) and source='github_default'), '')`, repo).Scan(&branch)
+	return branch, err
+}
+
 func protectedDefaultBranch(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo string) (branch string, readErr error, retry bool) {
 	var configured bool
-	err := pool.QueryRow(ctx, `select coalesce((select default_branch from merge_window_repositories
-		where lower(repo)=$1 and default_branch <> '' order by read_at desc limit 1),''),
+	err := pool.QueryRow(ctx, `select coalesce(`+mergeWindowDefaultBranch+`,''),
 		exists (select from (`+configuredRepositories+`) c where c.repo=$1)`, repo).Scan(&branch, &configured)
 	if err != nil || branch != "" || !configured {
 		return branch, err, err != nil
