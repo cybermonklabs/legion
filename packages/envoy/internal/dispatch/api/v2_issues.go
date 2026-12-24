@@ -208,14 +208,15 @@ type projectIssuesV2Query struct {
 }
 
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,pull_request_heads"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,pull_request,pull_request_heads"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type issueReadV2 struct {
 	model.Issue
-	Blocks               *[]string                `json:"blocks,omitempty"`
-	CommentCount         *int                     `json:"comment_count,omitempty"`
+	Blocks       *[]string `json:"blocks,omitempty"`
+	CommentCount *int      `json:"comment_count,omitempty"`
+	*issueReadSelectedPullRequest
 	PullRequestHeads     *[]issuePullRequestHead  `json:"pull_request_heads,omitempty"`
 	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
 	Progress             *model.IssueProgress     `json:"progress,omitempty"`
@@ -229,6 +230,10 @@ type issueReadV2 struct {
 	StartHoldReason      string                   `json:"start_hold_reason,omitempty"`
 	BlockerEvidence      *issueBlockerEvidence    `json:"blocker_evidence,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
+}
+
+type issueReadSelectedPullRequest struct {
+	PullRequest *issuePullRequest `json:"pull_request"`
 }
 
 type issuePullRequestHead struct {
@@ -608,7 +613,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
 		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
-		referencedByCount: wants("referenced_by_count"), pullRequestHeads: wants("pull_request_heads"),
+		referencedByCount: wants("referenced_by_count"), pullRequest: wants("pull_request"),
+		pullRequestHeads: wants("pull_request_heads"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -630,6 +636,9 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if wants("comment_count") {
 		answer.CommentCount = &parts.commentCount
+	}
+	if wants("pull_request") {
+		answer.issueReadSelectedPullRequest = &issueReadSelectedPullRequest{PullRequest: parts.pullRequest}
 	}
 	if wants("pull_request_heads") {
 		answer.PullRequestHeads = &parts.pullRequestHeads

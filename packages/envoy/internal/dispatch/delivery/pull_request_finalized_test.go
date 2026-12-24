@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 623)
+	seedFinalizedDefault(t, ctx, pool)
 	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key=$1`, issue); err != nil {
 		t.Fatal(err)
 	}
@@ -427,10 +429,19 @@ func TestAnUnattributedMergeKeepsItsProtectionUntilTheFirstBinding(t *testing.T)
 	}
 }
 
+func seedFinalizedDefault(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `insert into repository_protected_bases(repo,base_ref,source)
+		values ('acme/widgets','main','github_default')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFinalizedReceiptMovesItsOpenObligation(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	a, b := seedHeadIssue(t, ctx, pool, 631), seedHeadIssue(t, ctx, pool, 632)
+	seedFinalizedDefault(t, ctx, pool)
 	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key in ($1,$2)`, a, b); err != nil {
 		t.Fatal(err)
 	}
@@ -492,6 +503,7 @@ func TestDroppingABindingMovesTheReceiptObligationToItsCarrier(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	owner, carrier := seedHeadIssue(t, ctx, pool, 633), seedHeadIssue(t, ctx, pool, 634)
+	seedFinalizedDefault(t, ctx, pool)
 	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key in ($1,$2)`, owner, carrier); err != nil {
 		t.Fatal(err)
 	}

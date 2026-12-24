@@ -272,11 +272,11 @@ func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 				movedLine(middle, "in_progress", "done", optionIncludeChildren), movedLine(iced, "icebox", "done", optionIncludeChildren)))
 	})
 
-	t.Run("backlog moves the issues in work under the issue and keeps the rest", func(t *testing.T) {
+	t.Run("backlog stops the whole tree but does not reopen a closed child", func(t *testing.T) {
 		root := rig.file(t, "Root put back on the backlog", "in_progress", "")
 		child := rig.file(t, "Child in work", "in_progress", root)
 		grandchild := rig.file(t, "Grandchild in todo", "todo", child)
-		iced := rig.file(t, "Child kept on ice", "icebox", root)
+		iced := rig.file(t, "Child on ice", "icebox", root)
 		done := rig.file(t, "Child kept done", "done", root)
 		seq := map[string]int{}
 		for _, key := range []string{root, child, grandchild} {
@@ -292,7 +292,7 @@ func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 		rig.requireIssue(t, root, "backlog", "")
 		rig.requireIssue(t, child, "backlog", root)
 		rig.requireIssue(t, grandchild, "backlog", child)
-		rig.requireIssue(t, iced, "icebox", root)
+		rig.requireIssue(t, iced, "backlog", root)
 		rig.requireIssue(t, done, "done", root)
 		moved := func(key, from string) string {
 			return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `%s` to `backlog` with %s, because alice's status change of %s passed `include_children`.", from, root, root))
@@ -1091,13 +1091,10 @@ func TestADryRunWritesNothing(t *testing.T) {
 			t.Fatalf("%s with the rule off: status=%d body=%s, want 200", real, taken.Code, taken.Body.String())
 		}
 		off.requireIssue(t, named, "done", "")
-		off.requireIssue(t, child, "todo", named)
+		off.requireIssue(t, child, "backlog", named)
 	})
 }
 
-// TestTheOptionsRideARouteOfTheirOwn: the PATCH takes none of the options. Its include_children is
-// a member it does not declare, so the close moves no child: with the rule off it closes the
-// parent alone, and with the rule on it is refused for the open child.
 func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{false, true} {
@@ -1112,13 +1109,14 @@ func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 					{child, "Child the option would move", "todo", "child", child + " (todo) is a child of " + parent + " and is not done"},
 				})
 				rig.requireIssue(t, parent, "in_progress", "")
+				rig.requireIssue(t, child, "todo", parent)
 			} else {
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s with the rule off: status=%d body=%s, want 200", write, response.Code, response.Body.String())
 				}
 				rig.requireIssue(t, parent, "done", "")
+				rig.requireIssue(t, child, "backlog", parent)
 			}
-			rig.requireIssue(t, child, "todo", parent)
 		})
 	}
 }

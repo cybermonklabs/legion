@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/engineevent"
@@ -61,8 +62,8 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 				write(http.StatusOK)
 				var event engineevent.IssueLabelsChangedEngine
 				var raw json.RawMessage
-				if err := database.Pool.QueryRow(ctx, `select engine_payload from events where issue_key=$1
-					and type='issue.labels_changed' order by seq desc limit 1`, root).Scan(&raw); err != nil {
+				if err := database.Pool.QueryRow(ctx, `select engine_payload from events where engine_issue_key=$1
+					and type='issue.labels_changed' order by event_seq desc limit 1`, root).Scan(&raw); err != nil {
 					t.Fatal(err)
 				}
 				if err := json.Unmarshal(raw, &event); err != nil || !event.Payload.Legion {
@@ -107,7 +108,7 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 				assertState(key, "backlog", 2)
 				var raw json.RawMessage
 				if err := database.Pool.QueryRow(ctx, `select engine_payload from events
-					where issue_key = $1 and type = 'issue.status_changed' order by seq desc limit 1`, key).Scan(&raw); err != nil {
+					where engine_issue_key = $1 and type = 'issue.status_changed' order by event_seq desc limit 1`, key).Scan(&raw); err != nil {
 					t.Fatal(err)
 				}
 				var event engineevent.IssueStatusChangedEngine
@@ -116,6 +117,73 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIssueUpdatedIdentifiesTheRootStopOfEachDescendant(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	root := createTestIssue(t, handler, "RUN", "Working root")
+	child := createChildIssue(t, handler, "RUN", root, "Working child").Key
+	grandchild := createChildIssue(t, handler, "RUN", child, "Working grandchild").Key
+	for _, key := range []string{root, child, grandchild} {
+		setIssueStatus(t, handler, key, "in_progress")
+	}
+
+	stop := func(key string) {
+		t.Helper()
+		reply := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "backlog"}, "alice")
+		requireWorkEngineStatus(t, reply, http.StatusOK)
+	}
+	backlogEvent := func(key string, after int) map[string]any {
+		t.Helper()
+		path := "/api/v1/issues/" + key + "/events?after=" + strconv.Itoa(after)
+		reply := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		requireWorkEngineStatus(t, reply, http.StatusOK)
+		var found map[string]any
+		for _, event := range decodeBody[[]struct {
+			Type    string         `json:"type"`
+			Payload map[string]any `json:"payload"`
+		}](t, reply) {
+			if event.Type != "issue.updated" || event.Payload["status"] != "backlog" {
+				continue
+			}
+			if found != nil {
+				t.Fatalf("%s has more than one backlog issue.updated event after %d", key, after)
+			}
+			found = event.Payload
+		}
+		if found == nil {
+			t.Fatalf("%s has no backlog issue.updated event after %d: %s", key, after, reply.Body)
+		}
+		return found
+	}
+
+	directAfter := issueLastSeq(t, db, grandchild)
+	stop(grandchild)
+	direct := backlogEvent(grandchild, directAfter)
+	for _, key := range []string{"stopped_by_issue", "stopped_by_issue_run_epoch"} {
+		if value, present := direct[key]; present {
+			t.Errorf("a person's direct stop included %s = %v", key, value)
+		}
+	}
+
+	rootAfter, childAfter, grandchildAfter := issueLastSeq(t, db, root), issueLastSeq(t, db, child), issueLastSeq(t, db, grandchild)
+	stop(root)
+	rootEvent := backlogEvent(root, rootAfter)
+	rootEpoch, ok := rootEvent["run_epoch"].(float64)
+	if !ok || rootEpoch != 2 {
+		t.Fatalf("root stop run epoch = %v, want 2", rootEvent["run_epoch"])
+	}
+	for key, after := range map[string]int{child: childAfter, grandchild: grandchildAfter} {
+		descendant := backlogEvent(key, after)
+		if descendant["stopped_by_issue"] != root || descendant["stopped_by_issue_run_epoch"] != rootEpoch {
+			t.Errorf("%s stopped by %v at root epoch %v, want %s at %v",
+				key, descendant["stopped_by_issue"], descendant["stopped_by_issue_run_epoch"], root, rootEpoch)
+		}
+		if key == grandchild && descendant["run_epoch"] != float64(3) {
+			t.Errorf("grandchild's own run epoch = %v, want 3 to distinguish it from the root's epoch", descendant["run_epoch"])
+		}
 	}
 }
 

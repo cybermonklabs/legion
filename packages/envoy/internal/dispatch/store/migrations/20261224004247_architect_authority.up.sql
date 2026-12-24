@@ -1,12 +1,14 @@
--- Save the architect attempt and its authority epoch apart from the run epoch.
+-- The grant carries its run so a stop can retire it without changing authority history.
 -- End architect sessions before removing this fence on a rollback.
 --
 -- begin;
--- alter table issues drop column if exists architect_session_attempt,
---     drop column if exists architect_authority_epoch;
+-- drop table if exists issue_architect_authority;
 -- delete from schema_migrations where version = 20261224004247;
 -- commit;
 
-alter table issues
-    add column architect_authority_epoch bigint,
-    add column architect_session_attempt uuid;
+create table issue_architect_authority (
+    issue_key text primary key references issues(key) on delete cascade,
+    run_epoch bigint not null,
+    authority_epoch bigint not null,
+    session_attempt uuid not null
+);

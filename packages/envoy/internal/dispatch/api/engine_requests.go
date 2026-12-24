@@ -35,7 +35,8 @@ type engineIssue struct {
 	AuthorityEpoch                int64
 }
 
-const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq, coalesce(architect_authority_epoch, 0)`
+const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq,
+	coalesce((select a.authority_epoch from issue_architect_authority a where a.issue_key = issues.key), 0)`
 
 func scanEngineIssue(row pgx.Row) (engineIssue, error) {
 	var issue engineIssue

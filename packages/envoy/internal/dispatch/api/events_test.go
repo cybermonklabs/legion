@@ -163,6 +163,8 @@ type issueEventFields struct {
 	Key               string                   `json:"key"`
 	Title             string                   `json:"title"`
 	Status            string                   `json:"status"`
+	RunEpoch          int64                    `json:"run_epoch"`
+	PreviousRunEpoch  int64                    `json:"previous_run_epoch"`
 	Changed           []string                 `json:"changed"`
 	Ancestors         []string                 `json:"ancestors"`
 	ThreadLogins      []string                 `json:"thread_logins"`
@@ -207,8 +209,11 @@ func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 		t.Fatalf("a root's issue.created ancestors = %#v, want []", rootCreated.Ancestors)
 	}
 	created := newestEventPayload[issueEventFields](t, database, "issue.created", grandchild.Key)
-	if want := []string{"title", "status", "rank", "assignee", "parent"}; !slices.Equal(created.Changed, want) {
+	if want := []string{"title", "status", "run_epoch", "rank", "assignee", "parent"}; !slices.Equal(created.Changed, want) {
 		t.Fatalf("issue.created changed = %#v, want every field the new issue holds, %#v", created.Changed, want)
+	}
+	if created.RunEpoch != 1 {
+		t.Fatalf("issue.created run epoch = %d, want 1", created.RunEpoch)
 	}
 	if want := []string{child.Key, root.Key}; !slices.Equal(created.Ancestors, want) {
 		t.Fatalf("a grandchild's issue.created ancestors = %#v, want %#v", created.Ancestors, want)
@@ -244,14 +249,20 @@ func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 	createThreadComment(t, handler, grandchild.Key, map[string]any{"body": "Unrelated."}, "bob")
 	patch(map[string]any{"status": "done"})
 	closed := newestEventPayload[issueEventFields](t, database, "issue.closed", grandchild.Key)
-	if !slices.Equal(closed.Changed, []string{"status", "closed_at"}) || closed.ThreadLogins == nil || len(closed.ThreadLogins) != 0 {
-		t.Fatalf("issue.closed = %#v, want changed [status closed_at] and thread_logins []", closed)
+	if !slices.Equal(closed.Changed, []string{"status", "run_epoch", "closed_at"}) || closed.ThreadLogins == nil || len(closed.ThreadLogins) != 0 {
+		t.Fatalf("issue.closed = %#v, want changed [status run_epoch closed_at] and thread_logins []", closed)
+	}
+	if closed.PreviousRunEpoch != 1 || closed.RunEpoch != 2 {
+		t.Fatalf("issue.closed moved epoch %d to %d, want 1 to 2", closed.PreviousRunEpoch, closed.RunEpoch)
 	}
 	requireThreadLogins(t, database, "ask.resolved", ask.ID, "alice")
 	patch(map[string]any{"status": "backlog"})
 	reopened := newestEventPayload[issueEventFields](t, database, "issue.updated", grandchild.Key)
-	if !slices.Equal(reopened.Changed, []string{"status", "closed_at"}) || reopened.Status != "backlog" {
-		t.Fatalf("a reopen's issue.updated = %#v, want changed [status closed_at] and the new status", reopened)
+	if !slices.Equal(reopened.Changed, []string{"status", "run_epoch", "closed_at"}) || reopened.Status != "backlog" {
+		t.Fatalf("a reopen's issue.updated = %#v, want changed [status run_epoch closed_at] and the new status", reopened)
+	}
+	if reopened.PreviousRunEpoch != 2 || reopened.RunEpoch != 3 {
+		t.Fatalf("reopen to backlog moved epoch %d to %d, want 2 to 3", reopened.PreviousRunEpoch, reopened.RunEpoch)
 	}
 	if !slices.Equal(reopened.ThreadLogins, []string{"alice"}) || slices.Contains(reopened.ThreadLogins, "bob") {
 		t.Fatalf("a reopen's thread_logins = %#v, want alice, who wrote in a thread, and not bob", reopened.ThreadLogins)

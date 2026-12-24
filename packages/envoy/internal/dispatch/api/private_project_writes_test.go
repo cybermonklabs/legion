@@ -425,6 +425,7 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		scoped, named       family
 		dryRun              int
 		own, private, moved [2]string
+		stops               bool
 	}{
 		{
 			name: "include_children into work over a private child", body: map[string]any{"status": "todo", "include_children": true},
@@ -435,11 +436,12 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			name: "unlink_children over a private child", body: map[string]any{"status": "backlog", "unlink_children": true},
 			scoped: below("Put back over a private child"), named: below("Put back by the naming token"),
 			dryRun: http.StatusOK,
+			stops:  true,
 		},
 	}
 	rig.makePrivate(t)
 	cases[0].own, cases[0].private, cases[0].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[0].scoped.own}, [2]string{"todo", cases[0].named.own}
-	cases[1].own, cases[1].private, cases[1].moved = [2]string{"backlog", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{model.IssueStatusTriage, ""}
+	cases[1].own, cases[1].private, cases[1].moved = [2]string{"backlog", ""}, [2]string{"backlog", cases[1].scoped.own}, [2]string{model.IssueStatusTriage, ""}
 	checker := ruleRig{database: rig.database}
 
 	for _, test := range cases {
@@ -495,7 +497,19 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			leftOut(t, "the status change", moved)
 			checker.requireIssue(t, scoped.own, test.own[0], test.own[1])
 			checker.requireIssue(t, scoped.private, test.private[0], test.private[1])
-			if test.own[1] != scoped.private {
+			if test.stops {
+				var run int64
+				var stop bool
+				err := rig.database.Pool.QueryRow(t.Context(), `select run_epoch, exists (
+					select 1 from events where engine_issue_key=issues.key and type='issue.status_changed'
+					and engine_payload->'payload'->>'reason'='stop_by_parent'
+					and engine_payload->'payload'->>'previous_run_epoch'='1'
+					and engine_payload->>'run_epoch'='2'
+				) from issues where key=$1`, scoped.private).Scan(&run, &stop)
+				if err != nil || run != 2 || !stop {
+					t.Fatalf("the private child stayed linked but was not stopped at epoch 2: epoch=%d, fact=%v (%v)", run, stop, err)
+				}
+			} else if test.own[1] != scoped.private {
 				if after := rig.written(t, scoped.private); privateRow(after) != privateRow(privateBefore) {
 					t.Errorf("the status change changed %s to %s, want the private issue as it was", privateBefore, after)
 				}

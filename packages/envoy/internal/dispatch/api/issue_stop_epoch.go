@@ -18,7 +18,7 @@ func isWorkStopStatus(status string) bool {
 	}
 }
 
-const workStopEpochSQL = "run_epoch = run_epoch + 1, architect_session_attempt = null"
+const workStopEpochSQL = "run_epoch = run_epoch + 1"
 
 func openDescendantProjects(ctx context.Context, tx pgx.Tx, descendants []refs.IssueDescendant) ([]string, error) {
 	if len(descendants) == 0 {
@@ -35,7 +35,7 @@ func openDescendantProjects(ctx context.Context, tx pgx.Tx, descendants []refs.I
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer issueWriter, controller bool, root string, descendants []refs.IssueDescendant) ([]*model.Event, error) {
+func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer issueWriter, controller bool, root string, rootRunEpoch int64, descendants []refs.IssueDescendant) ([]*model.Event, error) {
 	var appended []*model.Event
 	for _, child := range descendants {
 		key := child.Key
@@ -57,6 +57,8 @@ func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, ledger *doc
 		if err != nil {
 			return nil, err
 		}
+		payload.StoppedByIssue = root
+		payload.StoppedByIssueRunEpoch = rootRunEpoch
 		updated, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", writer.actor, payload))
 		if err != nil {
 			return nil, err

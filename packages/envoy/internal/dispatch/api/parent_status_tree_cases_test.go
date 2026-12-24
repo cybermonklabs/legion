@@ -159,7 +159,7 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 			writes: []ruleWrite{status("ACME-8", "done")}, code: http.StatusConflict, refus: "PARENT_STATUS_CONFLICT",
 			holders: []ruleHolder{{"ACME-10", "Issue ACME-10", "todo", "descendant", "ACME-10 (todo) is below ACME-8 and is not done"}}},
 		{name: "close 20 is taken: 20 is unlisted, over its open child 21",
-			writes: []ruleWrite{status("OTHR-20", "done")}, after: map[string]string{"OTHR-20": "done"}},
+			writes: []ruleWrite{status("OTHR-20", "done")}, after: map[string]string{"OTHR-20": "done", "OTHR-21": "backlog"}},
 		{name: "create under 12 is refused",
 			writes: []ruleWrite{create(ruleProject, "ACME-12")}, code: http.StatusConflict, refus: "PARENT_STATUS_CONFLICT",
 			holders: []ruleHolder{{"ACME-12", "Issue ACME-12", "done", "parent", "ACME-12 (done) is the parent of the new issue and is done"}}},
@@ -179,12 +179,12 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 			writes: []ruleWrite{move("ACME-2", "ACME-99")}, code: http.StatusBadRequest, refus: "PARENT_INPUT"},
 		{name: "move 2 under 3 is taken",
 			writes: []ruleWrite{move("ACME-2", "ACME-3")}, parents: map[string]string{"ACME-2": "ACME-3"}},
-		{name: "hold 1 is taken, and 2 keeps todo",
-			writes: []ruleWrite{status("ACME-1", "backlog")}, after: map[string]string{"ACME-1": "backlog"}},
+		{name: "hold 1 stops open child 2",
+			writes: []ruleWrite{status("ACME-1", "backlog")}, after: map[string]string{"ACME-1": "backlog", "ACME-2": "backlog"}},
 		{name: "4 to testing under the held 3 is taken",
 			writes: []ruleWrite{status("ACME-4", "testing")}, after: map[string]string{"ACME-4": "testing"}},
-		{name: "hold 1 then return it to in_progress leaves good",
-			writes: []ruleWrite{status("ACME-1", "backlog"), status("ACME-1", "in_progress")}},
+		{name: "returning parent 1 does not resume child 2",
+			writes: []ruleWrite{status("ACME-1", "backlog"), status("ACME-1", "in_progress")}, after: map[string]string{"ACME-2": "backlog"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

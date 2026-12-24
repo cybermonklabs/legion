@@ -28,8 +28,9 @@ func readEngineSnapshotWork(ctx context.Context, tx pgx.Tx, result *engineevent.
 	if err != nil {
 		return err
 	}
-	rows, err = tx.Query(ctx, `select key, architect_authority_epoch, architect_session_attempt::text from issues
-		where project_key = $1 and architect_session_attempt is not null order by key`, result.Project)
+	rows, err = tx.Query(ctx, `select i.key, a.authority_epoch, a.session_attempt::text
+		from issues i join issue_architect_authority a on a.issue_key = i.key and a.run_epoch = i.run_epoch
+		where i.project_key = $1 order by i.key`, result.Project)
 	if err != nil {
 		return err
 	}

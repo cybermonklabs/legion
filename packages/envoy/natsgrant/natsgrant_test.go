@@ -124,8 +124,11 @@ func TestTheDaemonCannotConsumeFullIssueEvents(t *testing.T) {
 	_, err = js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}}, natsgo.Context(ctx))
 	require.NoError(t, err)
 	const engine = "notifications.dispatch.engine.INFRA.INFRA-1.issue.status_changed"
+	const filter = "notifications.dispatch.engine.INFRA.>"
 	const full = "notifications.dispatch.issue.INFRA.INFRA-1.issue.updated"
 	ack, err := js.Publish(full, []byte("full issue"), natsgo.Context(ctx))
+	require.NoError(t, err)
+	_, err = js.Publish(engine, []byte("typed engine event"), natsgo.Context(ctx))
 	require.NoError(t, err)
 	conn, refusals := streamNamesConnection(t, hub.URL(), seed, "engine daemon")
 	create := func(filter string) []byte {
@@ -137,8 +140,19 @@ func TestTheDaemonCannotConsumeFullIssueEvents(t *testing.T) {
 	}
 	prefix := "$JS.API.CONSUMER.CREATE." + bus.Stream + ".legion-go-INFRA-engine."
 	var made dispatchCIConsumerAnswer
-	decodeDispatchCI(t, dispatchCIRequest(t, conn, refusals, prefix+engine, create(engine)), &made)
+	decodeDispatchCI(t, dispatchCIRequest(t, conn, refusals, prefix+filter, create(filter)), &made)
 	require.Nil(t, made.Error)
+	read, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	sub, err := read.PullSubscribe(filter, "legion-go-INFRA-engine",
+		natsgo.Bind(bus.Stream, "legion-go-INFRA-engine"), natsgo.Context(ctx))
+	require.NoError(t, err)
+	messages, err := sub.Fetch(1, natsgo.Context(ctx))
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	require.Equal(t, engine, messages[0].Subject)
+	require.Equal(t, "typed engine event", string(messages[0].Data))
+	require.NoError(t, messages[0].AckSync(natsgo.Context(ctx)))
 	for _, row := range []struct {
 		subject string
 		payload []byte
