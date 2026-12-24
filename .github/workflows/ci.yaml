@@ -17,7 +17,7 @@ permissions:
 # GitHub drops a waiting run that a newer push replaces (main-cache measures from the newest main
 # commit whose run passed, so the dropped range is still tested).
 concurrency:
-  group: ${{ github.event_name != 'pull_request' && 'ci-main' || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ github.event_name != 'pull_request' && 'legion-main-cache' || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -231,6 +231,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$BEP_DIR"
           .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
@@ -239,7 +240,8 @@ jobs:
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
-            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            --jobs=64)
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
