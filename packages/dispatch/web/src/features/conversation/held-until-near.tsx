@@ -1,10 +1,4 @@
-import {
-  type ReactNode,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
