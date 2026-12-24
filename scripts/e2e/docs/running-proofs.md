@@ -17,6 +17,8 @@ See [which tests a CI job ran](../../../docs/testing/which-tests-a-ci-job-ran.md
 ## Proof scripts
 
 Run a proof from the repository root with the prerequisites in its guide.
+Some proofs are also Bazel tests, which run the script whole on inputs their targets declare: [`lib/proofs.bzl`](lib/proofs.md#libproofsbzl) lists them.
+For example, `bazel test //scripts:pane_environment_tmux_test` runs `pane-environment-tmux.sh`.
 Use a Linux VM for a proof that requires native `ptrace`, seccomp user notification or a privileged Docker daemon.
 Do not use a Legion issue pod for those proofs.
 
