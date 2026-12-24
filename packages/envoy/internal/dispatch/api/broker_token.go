@@ -256,7 +256,11 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = serviceLoginPrefix + caller.Service
 	}
-	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
+	session := caller.Session
+	if caller.Delegated {
+		session = caller.ActingSession
+	}
+	accesslog.NoteBrokerToken(r.Context(), writer, session)
 	return actor, false, nil
 }
 

@@ -8,9 +8,10 @@
 // a pooled connection and to reads of the listener's session list, and how many requests it sent
 // to GitHub (Timing). The Host is how an operator sees which of the server's addresses each caller
 // still uses before one is retired. [Refused] writes the same fields for a request whose forwarded
-// address the router rejects before routing. Each line's db_ms is charged to the request's caller
-// on the server's ledger ([Shares]), which counts it by caller kind on /metrics and logs, once a
-// minute, each caller that held more than a tenth of the database time the process charged.
+// address the router rejects before routing. Each request's database time is charged to its
+// caller on the server's ledger ([Shares]), which counts it by caller kind on /metrics and logs,
+// once a minute, each caller that held more than a tenth of the database time the process
+// charged.
 //
 // The line is an INFO write to the process logger, with no access-log setting. In the server the
 // write goes synchronously to stderr, so a blocked log pipe stalls the request. Match Message
@@ -135,6 +136,8 @@ const fieldBytes = 256
 const StatusClientClosed = 499
 
 type callerKey struct{}
+
+type startCallerKey struct{}
 
 type recorder struct {
 	http.ResponseWriter
@@ -469,16 +472,16 @@ func RecordRequestStart(next http.Handler) http.Handler {
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http. The time the line records is read on the real clock, and the line goes
 // to the default logger as it is when the line is written (HandlerOn). The line's address is the
-// caller's as Dispatch keys it (auth.ForwardedAddress). The line's db_ms is charged to the
-// request's caller on shares (Shares), nil charging nothing.
+// caller's as Dispatch keys it (auth.ForwardedAddress). Each request's database time is charged
+// to its caller on shares (Shares), nil charging nothing.
 func Handler(route string, next http.Handler, shares *Shares) http.Handler {
 	return HandlerOn(route, next, nil, nil, shares)
 }
 
 // HandlerOn is Handler timing each request on clk, nil being clock.Real(), and writing its line,
 // and the one debug line of a request its client closed (ClosedByClient), to logger, nil being
-// the default logger as it is when each line is written, charging the line's db_ms on shares. A
-// server that times work of its own inside the request on a clock a test drives (api's
+// the default logger as it is when each line is written, charging each request's database time on
+// shares. A server that times work of its own inside the request on a clock a test drives (api's
 // Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times the
 // request's line on that clock too, so the line and that work read one clock; a server that
 // writes its own lines to a logger of its own (api's Deps.Logger) writes its requests' lines
@@ -502,21 +505,25 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 }
 
 // Refused answers r with refuse, written before any route of the server read r, and logs the
-// request as Handler logs a route's, so the line holds the same fields and its db_ms is charged on
-// shares as a route's is: the middleware around the router refuses there a request from a trusted
-// proxy whose X-Forwarded-For that proxy could not have written, and no route's Handler ever sees
-// it. Its route is RefusedRoute, and its address is the connection's own: the header that would
-// name another is the one refused.
+// request as Handler logs a route's, so the line holds the same fields and each request's database
+// time is charged on shares as a route's is: the middleware around the router refuses there a
+// request from a trusted proxy whose X-Forwarded-For that proxy could not have written, and no
+// route's Handler ever sees it. Its route is RefusedRoute, and its address is the connection's
+// own: the header that would name another is the one refused.
 func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
 }
 
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
+	caller, resolved := r.Context().Value(startCallerKey{}).(callerFacts)
+	if !resolved {
+		caller = callerFacts{kind: KindAnonymous}
+	}
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
-		caller:         callerFacts{kind: KindAnonymous},
+		caller:         caller,
 		request:        r.Context(),
 		browserTiming:  wantsBrowserTiming(r, route),
 		logger:         logger,
@@ -605,7 +612,9 @@ func NoteToken(ctx context.Context, kind, id, tokenID string) {
 }
 
 // NoteBrokerToken is Note for a secrets-broker access token naming writer (person, service or
-// results run) and proving session (ciphertoken.Caller.Session). When session is non-empty, the
+// results run) and session, the session its requests are charged to: the session the token
+// proves (ciphertoken.Caller.Session), or for a delegated token the session that acts for that
+// one (ciphertoken.Caller.ActingSession, api.brokerTokenActor). When session is non-empty, the
 // access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
 // Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
 // Note replaces the caller (as bearerSessionActor does on writes), so search_records keeps holding
@@ -619,6 +628,15 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 	rec.mu.Lock()
 	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, brokerSession: session}
 	rec.mu.Unlock()
+}
+
+// WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
+// as an agent's read of a route for its run's person (api's AgentListener.serveRead): that
+// request's line names kind and id, and its database time is charged to them, as after Note,
+// where a request no client sent would name no one and be charged to an empty address. A Note on
+// the request replaces that caller, as the last resolution wins on any request.
+func WithCaller(ctx context.Context, kind, id string) context.Context {
+	return context.WithValue(ctx, startCallerKey{}, callerFacts{kind: kind, id: id})
 }
 
 // Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
@@ -1223,7 +1241,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
-	database := time.Duration(rec.timing.database.Load()).Milliseconds()
+	database := time.Duration(rec.timing.database.Load())
 	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
@@ -1238,7 +1256,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldStatus, status,
 		fieldElapsedMS, elapsed.Milliseconds(),
 		fieldBytesWritten, rec.written,
-		fieldDatabaseMS, database,
+		fieldDatabaseMS, database.Milliseconds(),
 		fieldDatabaseCalls, rec.timing.statements.Load(),
 		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),

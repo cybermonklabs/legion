@@ -2601,7 +2601,9 @@ func actScopes(credential *model.Credential) []string {
 // rather than silently recording the write as a session the caller merely asked for. The refusal
 // names no session ID: it points the caller at whoami, which names the session the credential
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
-// service-account token — keeps the rule above exactly.
+// service-account token — keeps the rule above exactly. A delegated token's line names, and its
+// time is charged to, the session that acts for its subject (brokerTokenActor), while the actor it
+// resolves stays that subject.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
@@ -2649,7 +2651,11 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 				Scopes:        actScopes(authenticated.Credential),
 			}
 		}
-		accesslog.Note(r.Context(), accesslog.KindSession, actor.ID)
+		noted := actor.ID
+		if credential := authenticated.Credential; credential != nil && credential.Delegated {
+			noted = credential.ActingSession
+		}
+		accesslog.Note(r.Context(), accesslog.KindSession, noted)
 		return actor, nil
 	}
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {

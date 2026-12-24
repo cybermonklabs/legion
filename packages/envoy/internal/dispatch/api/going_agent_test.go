@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -282,6 +284,35 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	want := "[" + read + "](dispatch://" + read + ") was returned; " + unread + " was not; UTF-8 is not an issue."
 	if err := db.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = 'reply'`, id).Scan(&text); err != nil || text != want {
 		t.Fatalf("stored reply = %q, %v; want %q", text, err, want)
+	}
+}
+
+// TestAnAgentReadIsChargedToTheRunsPerson: an agent's read of a route is a request the server makes
+// for the run's person, whom the call already resolved, so its time is charged to that person and
+// none of it to the empty address of a request no client sent.
+func TestAnAgentReadIsChargedToTheRunsPerson(t *testing.T) {
+	t.Parallel()
+	shares := accesslog.NewShares(metrics.New(), nil)
+	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{shares: shares})
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	ctx := t.Context()
+	id := startCommandBarRun(t, mux, "alice")
+	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "s6-charge"})
+	if err != nil || claim.Run == nil || claim.Run.ID != id {
+		t.Fatalf("claim = %+v, %v; want %s", claim.Run, err, id)
+	}
+	charged := observeCharges(shares)
+	answer, err := client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"})
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("dispatch_whoami = %d %s, %v; want 200", answer.Status, answer.Body, err)
+	}
+	if got := charged.all(); len(got) != 1 || got[0].Kind != "person" || got[0].Key != "alice" {
+		t.Fatalf("the agent's read charged %+v, want one charge to person alice and none to address \"\"", got)
 	}
 }
 
