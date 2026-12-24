@@ -424,16 +424,16 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if err != nil {
 		return Standing{}, err
 	}
-	snapshot, hasOwn := pull.snapshot(), pull.row != nil
+	snapshot := pull.snapshot()
 	if given != nil {
-		snapshot, hasOwn = *given, given.Known && given.Number > 0
+		snapshot = *given
 	}
 	told, err := planToldOf(issue, s.plan, w.Task, place, snapshot)
 	if err != nil {
 		return Standing{}, err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
-	told.hasOwnPull = hasOwn
+	told.hasOwnPull = hasOwnPullAt(snapshot, pull.row)
 	pr := pull.row
 	if pull.first {
 		pr = nil
@@ -509,6 +509,10 @@ func (pull taskPull) snapshot() record.PullRequestSnapshot {
 		saved.Repo, saved.Number = pull.row.Repo, pull.row.Number
 	}
 	return saved
+}
+
+func hasOwnPullAt(given record.PullRequestSnapshot, current *record.PullRequest) bool {
+	return given.Number > 0 || !given.Known && current != nil
 }
 
 func (e *Engine) savedPull(ctx context.Context, tx pgx.Tx, s TaskScope, saved record.PullRequestSnapshot) (taskPull, error) {

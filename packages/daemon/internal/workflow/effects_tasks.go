@@ -58,7 +58,7 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 		return "", err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
-	told.hasOwnPull = givenPull.Number > 0 || !givenPull.Known && own != nil
+	told.hasOwnPull = hasOwnPullAt(givenPull, own)
 	if !told.prepares() {
 		merging, _ := stored.MergingTask()
 		w.Merges = taskID == merging

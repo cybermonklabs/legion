@@ -36,19 +36,26 @@ func TestAResumedStepUsesThePullRequestItsStartSawForPreparation(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		startHadPull bool
+		unknown      bool
 	}{
 		{name: "a pull request bound after start"},
 		{name: "the pull request left the record after start", startHadPull: true},
+		{name: "legacy critic with its own pull request", unknown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := textEngine()
-			root := stepRootIssue(t, pool, joinTextKey, phase.Reviewing, 1)
+			role := claim.RoleReviewer
+			steps := []string{"planner", "reviewer"}
+			if tc.unknown {
+				role, steps = "critic", []string{"planner", "critic", "implementer"}
+			}
+			root := stepRootIssue(t, pool, joinTextKey, plan.RunsAs(string(role)), 1)
 			branch := claim.TaskBranch(root.Key, "b")
 			seedKeyed(t, pool, root.Key, root.Generation,
 				keyedTask{id: "a", steps: []string{"implementer"}, state: record.TaskPassed, place: stepPlace(1)},
-				keyedTask{id: "b", steps: []string{"planner", "reviewer"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+				keyedTask{id: "b", steps: steps, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
 			seedTaskBranch(t, pool, root.Key, "b", branch)
 			pull := record.PullRequest{Issue: root.Key, Generation: int64(root.Generation), Task: "b", Repo: root.GitHubRepo, Number: 72,
 				Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen, Failing: []string{}}
@@ -61,17 +68,22 @@ func TestAResumedStepUsesThePullRequestItsStartSawForPreparation(t *testing.T) {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().SetJoinedHeads(t.Context(), tx, root.Key, root.Generation, "b", "", map[string]string{"a": "input-head"})
 			})
-			given := record.PullRequestSnapshot{Known: true}
-			if tc.startHadPull {
+			given := record.PullRequestSnapshot{Known: !tc.unknown}
+			if tc.startHadPull || tc.unknown {
 				bind()
+			}
+			if tc.startHadPull {
 				given.Repo, given.Number = pull.Repo, pull.Number
 			}
 			ref := stepPlace(2).StepPlace("b")
-			seedRunAt(t, pool, root.Key, root.Generation, ref, claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer)),
+			run := seedRunAt(t, pool, root.Key, root.Generation, ref, claim.Token(treeRoleToken(t, root.Key, role)),
 				record.RunEntry{Entry: 1, GivenPull: given}, stepClock, true)
+			if run.Entry.GivenPull != given {
+				t.Fatalf("the open run has pull request selection %+v, want %+v", run.Entry.GivenPull, given)
+			}
 			if tc.startHadPull {
 				execSQL(t, pool, `delete from pull_requests where repo = $1 and number = $2`, pull.Repo, pull.Number)
-			} else {
+			} else if !tc.unknown {
 				bind()
 			}
 			onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -80,15 +92,15 @@ func TestAResumedStepUsesThePullRequestItsStartSawForPreparation(t *testing.T) {
 					return err
 				}
 				if (current == nil) != tc.startHadPull {
-					t.Fatalf("reviewer's current pull request = %+v; want it to differ from the recorded start", current)
+					t.Fatalf("the live pull request is %+v, with recorded start selection %+v", current, given)
 				}
-				brief, err := engine.ResumeTask(ctx, tx, s.of(claim.RoleReviewer))
+				brief, err := engine.ResumeTask(ctx, tx, s.of(role))
 				if err != nil {
 					return err
 				}
-				if tc.startHadPull {
-					holds(t, "reviewer", brief, "Open this task's working copy")
-					lacks(t, "reviewer", brief, "`legion working-copy --branch", "`gh pr create", "Merge each listed commit")
+				if tc.startHadPull || tc.unknown {
+					taskAfterCopyOffer(t, string(role), brief, "Working copy: branch "+branch+", directory /work/LEGION-208.b.\n", "Open this task's working copy")
+					lacks(t, string(role), brief, readInputsOpening, "`legion working-copy --branch", "`gh pr create", "Merge each listed commit")
 				} else {
 					holds(t, "reviewer", brief, "`legion working-copy --branch "+branch+" --from input-head`")
 					holds(t, "reviewer", brief, "Merge each listed commit")
