@@ -70,13 +70,11 @@ export class TrialPromptLineage {
     this.#listen();
   }
 
-  /** The issue a claimed top-level session works, for its subagents to find (`issueOf`). */
   registerIssue(rootSessionID: string, issueKey: string): void {
     this.#issues.set(rootSessionID, issueKey);
     this.#listen();
   }
 
-  /** An issue's assignee as Dispatch last gave it, for a subagent in a worker thread whose own read fails. */
   registerAssignee(issueKey: string, assignee: string | undefined): void {
     this.#assignees.set(issueKey, assignee ?? null);
     this.#listen();
@@ -124,7 +122,6 @@ export class TrialPromptLineage {
     }
   }
 
-  /** The issue of the top-level session `sessionID` is or descends from, across worker threads. */
   async issueOf(sessionID: string, timeoutMs = 1_000): Promise<string | undefined> {
     if (isMainThread) return this.#issueOf(sessionID);
     if (!sessionID) return undefined;
@@ -132,10 +129,6 @@ export class TrialPromptLineage {
     return typeof answer?.issue === "string" ? answer.issue : undefined;
   }
 
-  /**
-   * The assignee the host thread last read for `issueKey`: `null` when Dispatch gave none, undefined when no
-   * thread holds a read.
-   */
   async assigneeOf(issueKey: string, timeoutMs = 1_000): Promise<string | null | undefined> {
     if (isMainThread) return this.#assignees.get(issueKey);
     const answer = recordOf(await this.#ask({ issueKey, want: "assignee" }, timeoutMs));
@@ -256,7 +249,6 @@ export class TrialPromptLineage {
   }
 }
 
-/** The session id of the top-level session a subagent descends from, by the agent registry's parent links. */
 export function rootSessionOf(
   sessionID: string,
   roster: readonly TrialRosterEntry[]
@@ -326,7 +318,6 @@ export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown)
   return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
 }
 
-/** The data of the session's latest vendor base trial record, by the same one-pass journal walk. */
 export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
   return trialJournal(entries).findLast(
     (row) => recordOf(recordOf(row.data)?.live)?.transform === "vendor-base"

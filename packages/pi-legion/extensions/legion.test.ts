@@ -9537,7 +9537,6 @@ describe("the vendor base trial", () => {
         'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
         'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
     );
-    // vendor-base-hook-4 draws the vendor arm for REPO-43 (assignArm, 1:1 weights).
     await writeFile(
       path.join(dir, "trial.json"),
       JSON.stringify({

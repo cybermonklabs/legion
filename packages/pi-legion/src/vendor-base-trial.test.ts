@@ -73,8 +73,7 @@ describe("assignArm", () => {
     expect(vendorShare).toBeLessThan(580);
   });
 
-  // The daemon's mode: hash test values (packages/daemon/internal/experiment/hash_test.go).
-  test("draws the arms the daemon's GrowthBook v2 bucketing draws", () => {
+  test("draws the arms the daemon's GrowthBook v2 bucketing draws for its hash_test.go values", () => {
     const declare = (arms: readonly { name: string; weight: number }[]) =>
       parseTrialConfig(
         JSON.stringify({ ...declared, experiment: "live-v1", arms, vendorArm: arms[0]?.name }),
@@ -145,7 +144,7 @@ describe("createVendorBaseTrial", () => {
     });
   });
 
-  test("a failed assignee refresh keeps the last assignee read, so the arm does not move", async () => {
+  test("a failed assignee refresh keeps the last assignee read and waits the full interval before reading again", async () => {
     const issueKey = keyIn("vendor");
     let now = Date.parse("2026-01-15T00:00:00Z");
     let reads = 0;
@@ -166,7 +165,6 @@ describe("createVendorBaseTrial", () => {
     now += 11 * 60_000;
     expect(await run()).toBe("applied");
     expect(reads).toBe(2);
-    // The failed refresh saved its time: the next read waits the full interval.
     now += 60_000;
     expect(await run()).toBe("applied");
     expect(reads).toBe(2);
