@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -159,7 +160,7 @@ func assertVisibleAskCounts(t *testing.T, rig *brokerTokenRig, priority, issue, 
 			t.Fatalf("%s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
 		got := make(map[string]int)
-		for _, row := range decodeBody[[]model.IssueSummary](t, response) {
+		for _, row := range decodeBody[[]displaymodel.IssueSummary](t, response) {
 			got[row.Key] = row.OpenAsks
 		}
 		if control, found := got[controlIssue]; got[issue] != 1 || !found || control != controlCount {

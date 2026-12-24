@@ -315,7 +315,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	if err != nil {
 		return err
 	}
-	if held.ProjectReleased() || !holdsRole(held) {
+	if notice.Kind != record.ParentEscalationNotice && (held.ProjectReleased() || !holdsRole(held)) {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
@@ -514,6 +514,12 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			}
 			notice, ok := payload.(record.Notice)
 			if !ok || notice.PacedAt.After(now) {
+				continue
+			}
+			if notice.Kind == record.ParentEscalationNotice {
+				if slices.Contains(architects, notice.Claim) {
+					released = append(released, row)
+				}
 				continue
 			}
 			issue, route, err := r.readNoticeRoute(ctx, tx, row.Issue, routes)
