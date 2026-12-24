@@ -12,7 +12,7 @@ type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["
 type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
 
 export const ROUTE_LOADERS = {
-  inbox: () => import("./inbox-page").then((module) => module.InboxPage),
+  inbox: () => import("./features/inbox/inbox-surface").then((module) => module.InboxPage),
   "unsent-edits": () =>
     import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
   agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),

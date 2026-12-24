@@ -29,7 +29,7 @@ test("over an issue page the drawer opens from the header, keeps its page, and E
   ).toBeVisible();
   const trigger = peekTrigger(page);
   const loaded = page.waitForResponse((response) =>
-    /\/assets\/InboxDrawer-[\w-]+\.js$/.test(new URL(response.url()).pathname)
+    /\/assets\/inbox-surface-[\w-]+\.js$/.test(new URL(response.url()).pathname)
   );
   await trigger.hover();
   expect((await loaded).ok()).toBe(true);
