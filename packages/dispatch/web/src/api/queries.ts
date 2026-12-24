@@ -23,6 +23,7 @@ import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import type {
+  AuthenticatedUser,
   DeliveryLiveView,
   DeliveryLiveWindow,
   DeliveryTimelineWithMeasures,
@@ -35,10 +36,17 @@ import type {
   ReferenceTarget,
 } from "./types";
 
+export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
+
+function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): SignedInUser {
+  return user;
+}
+
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
+    select: signedInUser,
   });
 
 export const inboxQuery = () =>

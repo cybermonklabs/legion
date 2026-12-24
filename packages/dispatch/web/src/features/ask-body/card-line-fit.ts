@@ -55,6 +55,12 @@ function requestRefitFrame(): void {
   });
 }
 
+function refitNow(refit: () => void): void {
+  refitBudget();
+  pendingRefits.delete(refit);
+  flushSync(refit);
+}
+
 function refitInBudget(refit: () => void): void {
   if (pendingRefits.size === 0 && performance.now() < refitBudget()) {
     flushSync(refit);
@@ -62,6 +68,11 @@ function refitInBudget(refit: () => void): void {
   }
   pendingRefits.add(refit);
   requestRefitFrame();
+}
+
+function onScreen(element: Element): boolean {
+  const box = element.getBoundingClientRect();
+  return box.bottom > 0 && box.top < window.innerHeight;
 }
 
 function px(length: string): number {
@@ -196,7 +207,7 @@ export function useCardLineFit({
       chosen.current = next;
       setChoice(next);
     };
-    const refit = () => refitInBudget(choose);
+    const refit = () => (onScreen(end) ? refitNow(choose) : refitInBudget(choose));
     const sizes = new ResizeObserver(refit);
     let watched: readonly Element[] = [];
     const watchSizes = () => {
@@ -221,8 +232,7 @@ export function useCardLineFit({
           return element?.closest("[data-copy-ref]") != null;
         })
       ) {
-        pendingRefits.delete(choose);
-        flushSync(choose);
+        refitNow(choose);
       } else {
         refit();
       }

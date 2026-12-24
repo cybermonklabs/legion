@@ -28,14 +28,13 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery, type SignedInUser } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type {
   Artifact,
   Ask,
   AskWithTrees,
-  AuthenticatedUser,
   RequirementCoverage,
   Version,
 } from "../../api/types";
@@ -226,7 +225,7 @@ export interface ProofDocumentProps {
   };
   surface?: "page" | "pane";
   undo?: EditorOptions["undo"];
-  user: AuthenticatedUser;
+  user: SignedInUser;
   version?: number;
 }
 
