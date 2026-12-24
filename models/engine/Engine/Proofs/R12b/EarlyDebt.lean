@@ -1093,4 +1093,351 @@ private theorem wakeTailDaemonTimed {merge faulty n event t}
 
 #print axioms wakeTailDaemonTimed
 
+private theorem wakeTailTimedOffer {merge faulty n event t e}
+    (move : RuleRunner.Step (rules faulty) (settledWakePoint merge faulty n) .daemon event t)
+    (label : timedEvent event = some e) (chosen : wakeDaemonTimed e) : wakeTailPulse faulty event := by
+  cases move <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at label <;>
+    try contradiction
+  case fleet =>
+    cases label
+    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+      | exact wakeTailDaemonTimed (by assumption) chosen
+      | (cases faulty <;> contradiction)
+  case admission =>
+    cases label
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | exact wakeTailDaemonTimed (by assumption) chosen | (cases faulty <;> contradiction)
+  case parent =>
+    cases label
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
+      | exact wakeTailDaemonTimed (by assumption) chosen | (cases faulty <;> contradiction)
+  case gap =>
+    obtain ⟨_, tracked⟩ : ∃ cursor, (settledWakePoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
+    cases faulty <;> cases tracked
+  case dropChildFailureDuty => cases faulty <;> cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+  case gapDropChildFailureDuty =>
+    obtain ⟨_, tracked⟩ : ∃ cursor, (settledWakePoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
+    cases faulty <;> cases tracked
+  case acceptReady => cases label; exact chosen.elim
+  case recoverReady => cases label; exact chosen.elim
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> cases label
+    exact chosen.elim
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at label
+    all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at label)
+    all_goals cases label
+    all_goals first | exact chosen.elim |
+      exact False.elim (chosen.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h))
+
+private theorem wakeTailNoRetirement {merge faulty n id attempt issue}
+    (found : (world (settledWakePoint merge faulty n)).daemon.attempts id = some attempt)
+    (row : (world (settledWakePoint merge faulty n)).dispatch.issues attempt.key.issue = some issue)
+    (stale : attempt.key.epoch < issue.row.basis.epoch ∨
+      (settledWakePoint merge faulty n).staleNativeIncumbent id attempt) : False := by
+  have attemptShape := wakeTailOnlyAttempt (merge := merge) (faulty := faulty) (n := n) found
+  rcases attemptShape with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  all_goals have issueShape : parent = issue := by cases faulty <;> exact Option.some.inj row
+  all_goals subst issue
+  all_goals rcases stale with older | native
+  all_goals try exact Nat.lt_irrefl 0 older
+  · obtain ⟨_, _, _, ticket, epoch, _, _, _, stamp, below⟩ := native
+    have exactEpoch : epoch = 0 := by
+      cases faulty <;> exact congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj stamp).symm
+    subst epoch
+    cases faulty <;> exact Nat.lt_irrefl 0 below
+  · exact (by cases native.2.1)
+
+private theorem wakeTailDaemon {merge faulty n e t}
+    (move : RuleRunner.Step (rules faulty) (settledWakePoint merge faulty n) .daemon e t)
+    (selected : daemonSelected e) : wakeTailPulse faulty e := by
+  rcases selected with ⟨event, label, handler⟩ | ⟨k, id, label⟩ | ⟨id, duty, label⟩ | localEvent
+  · exact wakeTailTimedOffer move label (by cases event <;> first | exact handler | exact Or.inl handler | trivial)
+  · exact wakeTailTimedOffer move label trivial
+  · exact wakeTailTimedOffer move label (Or.inr ⟨id, duty, rfl⟩)
+  cases e <;> try (change False at localEvent; contradiction)
+  case gap event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases move
+    all_goals obtain ⟨_, tracked⟩ : ∃ cursor, (settledWakePoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
+    all_goals cases faulty <;> cases tracked
+  case request event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases move
+    all_goals obtain ⟨_, mounted⟩ : ∃ cursor, (settledWakePoint merge faulty n).request = some cursor := ⟨_, by assumption⟩
+    all_goals cases faulty <;> cases mounted
+  case queueExpired =>
+    cases move
+    exact (wakeTailNoPending (merge := merge) (faulty := faulty) (n := n) (by assumption)).elim
+  case workerClock event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases move
+    all_goals cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    all_goals obtain ⟨id, key, running⟩ : ∃ id key,
+      (world (settledWakePoint merge faulty n)).daemon.attempts id = some ⟨key, .worker, .running⟩ :=
+      ⟨_, _, by assumption⟩
+    all_goals exact (secondWaitNoWorker merge faulty id key running).elim
+  case replaceSilent =>
+    cases move
+    expose_names
+    exact (settledWakeNoOpenDuty merge faulty n _ (.work _) ⟨_, duty, rfl, openDuty⟩).elim
+  case drain event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
+    obtain ⟨_, active⟩ := settledWakeLedgerActive merge faulty n _
+    cases active.symm.trans phase
+  case retireOlder =>
+    cases move
+    exact (wakeTailNoRetirement (by assumption) (by assumption) (by assumption)).elim
+  case recoverReady =>
+    cases move
+    obtain ⟨id, frame, found⟩ : ∃ id frame, (settledWakePoint merge faulty n).native.savedReady id = some frame :=
+      ⟨_, _, by assumption⟩
+    cases faulty <;> cases found
+  case retireReady =>
+    cases move
+    obtain ⟨id, frame, found⟩ : ∃ id frame, (settledWakePoint merge faulty n).native.savedReady id = some frame :=
+      ⟨_, _, by assumption⟩
+    cases faulty <;> cases found
+  case applyCarriedWorkerNudge =>
+    cases move
+    obtain ⟨attempt, owed, stamp, enabled⟩ : ∃ attempt owed stamp,
+      (settledWakePoint merge faulty n).carriedWorkerNudgeEnabled attempt owed stamp := ⟨_, _, _, by assumption⟩
+    obtain ⟨_, tracked, _⟩ := enabled
+    cases faulty <;> cases tracked
+
+#print axioms wakeTailDaemon
+
+private theorem wakeTailNoIdle (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (key : EscalationKey) :
+    ¬ NativeChoice.idleScope (settledWakePoint merge faulty n).fleet key := by
+  intro idle
+  cases faulty
+  · have same := wakeTailSlotKey (merge := merge) (faulty := false) (n := n) idle.2.1
+    subst key
+    exact idle.2.2.1 7 secondAsk rfl rfl rfl
+  · exact wakeIdleBlocked merge (n - 1) key idle
+
+private theorem wakeTailGrantAnswered {merge faulty n id res}
+    (found : (fleet (settledWakePoint merge faulty n)).grants id = some res) :
+    (fleet (settledWakePoint merge faulty n)).grantReplies id ≠ none := by
+  by_cases same : id = 3
+  · subst id; cases faulty <;> intro missing <;> cases missing
+  · cases faulty <;> change put (fun _ => (none : Option Admission.Reservation)) 3
+      (some ⟨3, debtKey, ⟨1, 0⟩, .needsGrant⟩) id = some res at found
+    all_goals simp [put, same] at found
+
+private theorem wakeTailWorkAnswered {merge faulty n id request}
+    (found : (fleet (settledWakePoint merge faulty n)).workRequests id = some request) :
+    (fleet (settledWakePoint merge faulty n)).workReplies id ≠ none := by
+  by_cases same : id = 5
+  · subst id; cases faulty <;> intro missing <;> cases missing
+  · cases faulty <;> change put (fun _ => (none : Option DispatchDuty)) 5 (some entry) id = some request at found
+    all_goals simp [put, same] at found
+
+private def wakeDispatchTimed : TimedFleet.Event → Prop
+  | .base action => DispatchHandler (.base action) ∨ ∃ id, action = .engine (.engine (.commitAsk id))
+  | event => DispatchHandler event
+
+private theorem wakeTailDispatchTimed {merge faulty n e t}
+    (edge : TimedFleet.Step (settledWakePoint merge faulty n).fleet .dispatch e t)
+    (selected : wakeDispatchTimed e) : False := by
+  cases edge
+  rename_i action
+  rcases selected with handler | ⟨id, rfl⟩
+  · cases action <;> try cases handler
+    case admission event =>
+      cases event <;> try cases handler
+      cases ‹Fleet.Step _ _ _ _›
+      cases ‹Admission.Step _ _ _ _›
+      exact wakeTailGrantAnswered (merge := merge) (faulty := faulty) (n := n) (by assumption) (by assumption)
+    case work event =>
+      cases event <;> try cases handler
+      cases ‹Fleet.Step _ _ _ _›
+      cases ‹WorkStep _ _ _ _› <;> exact wakeTailWorkAnswered (merge := merge) (faulty := faulty) (n := n)
+        (by assumption) (by assumption)
+    case terminal event =>
+      cases event <;> try cases handler
+      cases ‹Fleet.Step _ _ _ _›
+      cases ‹TerminalStep _ _ _ _› <;> expose_names <;> cases faulty <;> cases sent
+    case engine event =>
+      cases event <;> try cases handler
+      all_goals cases ‹Fleet.Step _ _ _ _›
+      all_goals cases ‹V7.Step _ _ _ _›
+      all_goals expose_names
+      all_goals first
+        | (cases faulty <;> cases sent)
+        | (cases faulty <;> cases refused)
+        | (cases faulty <;> cases decided)
+        | (obtain ⟨key, present⟩ : ∃ key, ((fleet (settledWakePoint merge faulty n)).engine.owed key).isSome = true :=
+             ⟨_, by assumption⟩
+           cases faulty <;> cases present)
+  · cases ‹Fleet.Step _ _ _ _›
+    cases ‹V7.Step _ _ _ _›
+    cases ‹Move _ _ _ _›
+    expose_names
+    by_cases firstAsk : id = 2
+    · subst id; cases faulty <;> cases fresh
+    by_cases nextAsk : id = 7
+    · subst id; cases faulty <;> cases fresh
+    cases faulty <;> change put (put (fun _ => (none : Option PersonAsk)) 2 (some _))
+      7 (some secondAsk) id = some ask at authored
+    all_goals simp [put, firstAsk, nextAsk] at authored
+
+private theorem wakeTailDispatchTimedOffer {merge faulty n e t event}
+    (edge : RuleRunner.Step (rules faulty) (settledWakePoint merge faulty n) .dispatch e t)
+    (label : timedEvent e = some event) (selected : wakeDispatchTimed event) : False := by
+  cases edge <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at label <;>
+    try contradiction
+  case fleet =>
+    cases label
+    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+      | exact wakeTailDispatchTimed (by assumption) selected
+      | (cases faulty <;> contradiction)
+  case admission =>
+    cases label
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | exact wakeTailDispatchTimed (by assumption) selected
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim (fun h => h)
+          (by rintro ⟨_, h⟩; cases h))
+      | (cases faulty <;> contradiction)
+  case parent =>
+    cases label
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
+      | exact wakeTailDispatchTimed (by assumption) selected
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim (fun h => h)
+          (by rintro ⟨_, h⟩; cases h))
+      | (cases faulty <;> contradiction)
+  case gap =>
+    obtain ⟨_, tracked⟩ : ∃ cursor, (settledWakePoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
+    cases faulty <;> cases tracked
+  case eligibility =>
+    cases label
+    exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at label
+    all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at label)
+    all_goals cases label
+    all_goals first | exact selected | exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
+
+#print axioms wakeTailDispatchTimedOffer
+
+private theorem settledWakeLedgerRunning (merge : OpaqueMerge.State) (faulty : Bool) (n i : Nat) :
+    let s := settledWakePoint merge faulty n
+    (s.native.drain.ledger s.fleet i).process = .running := by
+  let s := settledWakePoint merge faulty n
+  change (s.native.drain.ledger s.fleet i).process = .running
+  have noControl : s.native.drain.control i = none := by cases faulty <;> rfl
+  unfold NativeDrain.State.ledger
+  rw [noControl]
+  cases (NativeDrain.world s.fleet).dispatch.issues i <;> rfl
+
+private theorem wakeTailDispatch {merge faulty n e t}
+    (edge : RuleRunner.Step (rules faulty) (settledWakePoint merge faulty n) .dispatch e t)
+    (selected : dispatchSelected e) : False := by
+  rcases selected with ⟨event, label, handler⟩ | ⟨id, label⟩ | localEvent
+  · exact wakeTailDispatchTimedOffer edge label (by cases event <;> first | exact handler | exact Or.inl handler)
+  · exact wakeTailDispatchTimedOffer edge label (Or.inr ⟨id, rfl⟩)
+  cases e <;> try (change False at localEvent; contradiction)
+  case request event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases edge
+    obtain ⟨_, mounted⟩ : ∃ cursor, (settledWakePoint merge faulty n).request = some cursor := ⟨_, by assumption⟩
+    cases faulty <;> cases mounted
+  case duties event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    case session =>
+      cases edge
+      cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      obtain ⟨attempt, failure, found⟩ : ∃ attempt failure,
+        (settledWakePoint merge faulty n).native.duties.failures attempt = some failure := ⟨_, _, by assumption⟩
+      cases faulty <;> cases found
+    case finalized =>
+      cases edge
+      · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+        cases ‹NativeFinalization.Step _ _ _ _ _ _›
+        obtain ⟨_, found⟩ : ∃ outcome, (settledWakePoint merge faulty n).native.finalization.outcomes _ = some outcome :=
+          ⟨_, by assumption⟩
+        cases faulty <;> cases found
+      · expose_names
+        cases faulty <;> simp [rules, dropsWakeRules, RuleRunner.Rules.creditsWrongDelivery] at fault
+  case finalization event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases edge
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    obtain ⟨_, found⟩ : ∃ outcome, (settledWakePoint merge faulty n).native.finalization.recorded _ = some outcome :=
+      ⟨_, by assumption⟩
+    cases faulty <;> cases found
+  case workerDueSource event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases edge
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    obtain ⟨attempt, since, due, found⟩ : ∃ attempt since due,
+      (settledWakePoint merge faulty n).native.workers.due (attempt, since) = some due := ⟨_, _, _, by assumption⟩
+    cases faulty <;> cases found
+  case openChoice => cases edge; exact wakeTailNoIdle merge faulty n _ (by assumption)
+  case drain event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases edge
+    all_goals cases ‹NativeDrain.Step _ _ _ _ _ _›
+    all_goals expose_names
+    case boot =>
+      have impossible := (settledWakeLedgerRunning merge faulty n _).symm.trans down
+      cases impossible
+    all_goals first
+      | (obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
+         obtain ⟨_, active⟩ := settledWakeLedgerActive merge faulty n _
+         cases active.symm.trans phase)
+      | (obtain ⟨_, active⟩ := settledWakeLedgerActive merge faulty n _
+         cases active.symm.trans (by assumption))
+
+private theorem wakeTailQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
+    QuietAtExcept (rules faulty) (settledWakePoint merge faulty n) wakeReceivedMail (wakeTailPulse faulty) where
+  daemon _ _ edge selected := wakeTailDaemon edge selected
+  dispatch _ _ edge selected := (wakeTailDispatch edge selected).elim
+  transport _ _ _ edge := settledWakeSenderQuiet merge faulty n edge
+  duty d attempt _ _ _ := settledWakeDutyQuiet merge faulty n d attempt
+  scopedOffers e _ _ := settledWakeScopedQuiet merge faulty n e
+
+private theorem answeredTailTemporal (merge : OpaqueMerge.State) : Temporal (answeredWaitTail merge) := by
+  apply temporalFromPulseTail (finish := 0) (pulse := wakeTailPulse false)
+  · intro n _
+    exact wakeTailQuiet merge false n
+  · intro e selected; cases selected.1
+  · intro n deadline; exact ⟨deadline + n, by omega, by change deadline ≤ deadline + n; omega⟩
+  · intro n episode active; cases active
+  · rfl
+
+private theorem retainedTailTemporal (merge : OpaqueMerge.State) : Temporal (retainedWaitTail merge) := by
+  apply temporalFromPulseTail (finish := 0) (pulse := wakeTailPulse true)
+  · intro n _
+    exact wakeTailQuiet merge true (1 + n / 2)
+  · intro e selected
+    rw [selected.2]
+    exact pulseTailScheduled _ _ 1 _ _ _
+  · intro n deadline
+    refine ⟨2 * (deadline + n), by omega, ?_⟩
+    change deadline ≤ 1 + 2 * (deadline + n) / 2
+    omega
+  · intro n episode active; cases active
+  · rfl
+
+private theorem wakeMatchedNoRelease (merge : OpaqueMerge.State) (faulty : Bool) :
+    (wakeMatchedPrefix merge faulty).ReleaseCarry := by
+  intro n before episode active _
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+    | _ | _ | _ | _ | _ | _ | _ | later <;> first | omega | (cases faulty <;> cases active)
+
+theorem wakePairTemporal (merge : OpaqueMerge.State) :
+    Temporal (wakeOriginalRun merge) ∧ Temporal (wakeMutantRun merge) :=
+  ⟨(wakeMatchedPrefix merge false).temporalJoin (answeredWaitTail merge) rfl
+      (wakeMatchedPrefixEnds merge false).1.symm (wakeMatchedPrefixEnds merge false).2.symm
+      (wakeMatchedNoRelease merge false) (answeredTailTemporal merge),
+    (wakeMatchedPrefix merge true).temporalJoin (retainedWaitTail merge) rfl
+      (wakeMatchedPrefixEnds merge true).1.symm (wakeMatchedPrefixEnds merge true).2.symm
+      (wakeMatchedNoRelease merge true) (retainedTailTemporal merge)⟩
+
+#print axioms wakePairTemporal
+
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace

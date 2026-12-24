@@ -234,4 +234,10 @@ theorem wakeComparisonOfTemporal (original : CertifiedOriginal Temporal replay)
 
 #print axioms wakeComparisonOfTemporal
 
+theorem earlyAnswerOfReplay (original : CertifiedOriginal Temporal replay) : r12_18_earlyAnswer dropsWakeRules := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  exact wakeComparisonOfTemporal original merge (wakePairTemporal merge).1 (wakePairTemporal merge).2
+
+#print axioms earlyAnswerOfReplay
+
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace
