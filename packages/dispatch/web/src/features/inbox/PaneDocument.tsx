@@ -3,8 +3,8 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, AuthenticatedUser } from "../../api/types";
+import { issueQuery, type SignedInUser, whoAmIQuery } from "../../api/queries";
+import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
@@ -165,7 +165,7 @@ interface DocumentAtBlock {
   readonly sectionBlockId: string | undefined;
   readonly showsDocument: boolean;
   readonly skipToBlock: () => void;
-  readonly user: AuthenticatedUser | undefined;
+  readonly user: SignedInUser | undefined;
 }
 
 function useDocumentAtBlock({
@@ -304,7 +304,7 @@ function PaneDocument({
   artifact: Artifact;
   document: DocumentAtBlock;
   onAskAnswered?: AskAnswered;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   return (
     <ProofDocument
