@@ -68,6 +68,20 @@ def test_rule(
     )
 
 
+def commit_base(root, files):
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    subprocess.run(["git", "init", "-q", root], check=True)
+    subprocess.run(["git", "-C", root, "add", *files], check=True)
+    subprocess.run(
+        ["git", "-C", root, "-c", "user.name=Fixture", "-c",
+         "user.email=fixture@example.invalid", "commit", "-qm", "base"],
+        check=True,
+    )
+    return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+
+
 class CaseGraphTests(unittest.TestCase):
     def test_only_consumed_base_allowances_can_move(self):
         before = rows(row())
@@ -222,7 +236,7 @@ class CaseGraphTests(unittest.TestCase):
                 mock.patch.object(
                     stale,
                     "go_census_request",
-                    lambda graph, root, label: {"Label": label},
+                    lambda graph, root, label: {"Label": label, "Files": ["a/a_test.go"]},
                 ),
                 mock.patch.object(stale.subprocess, "check_output", census),
             ):
@@ -245,20 +259,9 @@ class CaseGraphTests(unittest.TestCase):
         retained = rows(*(row(case=json.dumps([case])) for case in [*removed, "TestKept", "TestReused"]))
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            package = root / "a"
-            package.mkdir()
-            source = package / "a_test.go"
-            source.write_text("package a\n" + "".join(
+            base = commit_base(root, {"a/a_test.go": "package a\n" + "".join(
                 f"func {name}(t *testing.T) {{}}\n" for name in [*removed, "TestKept"]
-            ))
-            subprocess.run(["git", "init", "-q", root], check=True)
-            subprocess.run(["git", "-C", root, "add", "a/a_test.go"], check=True)
-            subprocess.run(
-                ["git", "-C", root, "-c", "user.name=Fixture", "-c",
-                 "user.email=fixture@example.invalid", "commit", "-qm", "base"],
-                check=True,
-            )
-            base = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+            )})
             for names, reuse, expected_warnings in (
                 (["TestKept"], False, 18),
                 (["TestKept", "TestReused"], True, 18),
@@ -270,7 +273,7 @@ class CaseGraphTests(unittest.TestCase):
                 }
                 with (
                     self.subTest(names=names),
-                    mock.patch.object(stale, "go_census_request", return_value={"Label": A}),
+                    mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
                     mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps(names) + "\n") * 2),
                 ):
                     problems, warnings = [], []
@@ -283,6 +286,30 @@ class CaseGraphTests(unittest.TestCase):
                     self.assertEqual(len(problems), int(reuse), problems)
                     if problems:
                         self.assertIn("TestReused", problems[0])
+
+    def test_a_capped_case_in_another_packages_test_file_is_found_at_the_base(self):
+        retained = rows(row(case='["TestKept"]', limit=300))
+        for name, base_names, want in (
+            ("the case is at the base", ["TestKept"], 0),
+            ("the case is not at the base", ["TestOther"], 1),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, {"b/b_test.go": "package b\n" + "".join(
+                    f"func {test}(t *testing.T) {{}}\n" for test in base_names
+                )})
+                problems, warnings = [], []
+                with (
+                    mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["b/b_test.go"]}),
+                    mock.patch.object(stale.subprocess, "check_output", return_value='["TestKept"]\n' * 2),
+                ):
+                    stale.check_go(
+                        RuleGraph([test_rule(A)]), root, retained,
+                        {"b/b_test.go": "M"}, {A}, {}, problems, warnings,
+                        base=base, before=retained,
+                    )
+                self.assertEqual(warnings, [])
+                self.assertEqual(len(problems), want, problems)
 
     def test_bun_row_for_deleted_target_warns_but_cannot_grant_a_new_target_a_cap(self):
         case = '["a/test.test.ts","example"]'
