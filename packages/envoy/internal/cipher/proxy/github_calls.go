@@ -4,10 +4,10 @@
 // (githubOwnerLookup), counted by the installation whose token the call carries, the configured
 // profile it is handled for (for a lookup, that of the call it was sent for), and whether it is a
 // repeat. A repeat is a GITHUB_READ REST GET that GitHub answered 304, or one of the exact URL that
-// a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from this pod in the
-// same UTC hour: only such a GET records the identity a repeat is read against. A lookup for a
-// GITHUB_READ call is such a GET, of /repositories/{id}. The proxy is the one producer of this
-// series: no log line is counted into it.
+// GitHub already answered a GITHUB_READ REST GET of the same grant for on this pod in the same UTC
+// hour, the hour each answer arrived in: only such a GET records the identity a repeat is read
+// against. A lookup for a GITHUB_READ call is such a GET, of /repositories/{id}. The proxy is the
+// one producer of this series: no log line is counted into it.
 package proxy
 
 import (
@@ -29,7 +29,7 @@ const gitHubReadProfile = "GITHUB_READ"
 // takes.
 func NewGitHubCalls(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_airlock_github_calls_total",
-		"Calls that the airlock's proxy on this pod sent to the GitHub API host and that GitHub answered, a 304 among them: each call it forwarded, and each repository owner lookup it sent to forward one. installation is the GitHub App installation whose token the call carried, as the value generation the proxy selected names it, and empty for a credential of no installation. profile is the configured profile or secret name the call was handled for, and for an owner lookup that of the call it was sent for. repeat is true for a GITHUB_READ REST GET, an owner lookup for a GITHUB_READ call among them, that GitHub answered 304 or of a URL that a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from this pod in the same UTC hour, and false for every other call.")
+		"Calls that the airlock's proxy on this pod sent to the GitHub API host and that GitHub answered, a 304 among them: each call it forwarded, and each repository owner lookup it sent to forward one. installation is the GitHub App installation whose token the call carried, as the value generation the proxy selected names it, and empty for a credential of no installation. profile is the configured profile or secret name the call was handled for, and for an owner lookup that of the call it was sent for. repeat is true for a GITHUB_READ REST GET, an owner lookup for a GITHUB_READ call among them, that GitHub answered 304 or of a URL that GitHub already answered a GITHUB_READ REST GET of the same grant for on this pod in the same UTC hour, the hour each answer arrived in, and false for every other call.")
 }
 
 // githubCall is what one call counts under. Each field comes from the grant and the value

@@ -3,10 +3,10 @@
 // API host, and each owner lookup it sends there to forward one, counts once GitHub answers it, by
 // the installation whose token it carries, the configured name it is handled for and whether it is
 // a repeat. A repeat is a GITHUB_READ REST GET that GitHub answered 304, or one of the exact URL
-// that a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from the same
-// pod in the same UTC hour. The rows drive the rig's real proxy and read the counter from a
-// registry of their own. The grant source is the rig's fake (fakeGrants), but for the rows of the
-// broker's own release (newProfileRig). The cache rows of the same grants are in
+// that GitHub already answered a GITHUB_READ REST GET of the same grant for on the same pod in the
+// same UTC hour, the hour each answer arrived in. The rows drive the rig's real proxy and read the
+// counter from a registry of their own. The grant source is the rig's fake (fakeGrants), but for
+// the rows of the broker's own release (newProfileRig). The cache rows of the same grants are in
 // github_conditional_test.go.
 package proxy
 
