@@ -1502,7 +1502,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
     }
-    targets.push({ queryKey: ["asks", key] });
+    targets.push(
+      { queryKey: ["asks", key] },
+      { queryKey: ["comments", key, "conversation-unread"] }
+    );
     targets.push({ queryKey: ["decisions", key] });
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
@@ -1519,6 +1522,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "block.repaired" || event.type === "block.invalid") {
     targets.push(
       { queryKey: ["asks", key] },
+      { queryKey: ["comments", key, "conversation-unread"] },
       { queryKey: projectsKey },
       ...INBOX_AND_ASK_COUNTS,
       pinnedRow(key)
