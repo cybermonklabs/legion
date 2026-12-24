@@ -11,8 +11,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
+  Bazel-diff selects the affected targets; it can miss package-level defaults such as `package(features = ...)`, which the full suite checks after merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
-  Until their inputs are declared, small tests that run outside the sandbox are included for any changed path.
+  Tests that run outside the sandbox must also declare every input they read.
   The `main-cache` job does the same for a push to `main`, comparing the old and new tips.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
   The build service runs the full suite. Releases do not wait for these GitHub checks.
