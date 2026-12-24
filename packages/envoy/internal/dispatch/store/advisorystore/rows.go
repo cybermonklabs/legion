@@ -309,10 +309,10 @@ var (
 	OwnerIssue    = ownerRow("issue", "An issue's state, its event order and the reads that decide its writes.")
 	OwnerArtifact = ownerRow("artifact", "An artifact's state, its event order and the reads that decide its writes.")
 	OwnerProject  = ownerRow("project", "A project's state, its event order and the reads that decide its writes.")
-	// No statement of this tree reaches OwnerLockGate: owner_lock and the protocol-0 refusals take
-	// no gate (migration 20261221082654_owner_lock_gate_retired), and the row stands only while
-	// owner_lock_fleet, which tries it, does. Its two keys are OwnerLockGateNamespace, "OWNG" in
-	// ASCII, and OwnerLockGateKey.
+	// No statement of this build's server reaches OwnerLockGate: owner_lock and the protocol-0
+	// refusals take no gate (migration 20261221082654_owner_lock_gate_retired), and the row stands
+	// only while owner_lock_fleet, which tries it, does. Its two keys are OwnerLockGateNamespace,
+	// "OWNG" in ASCII, and OwnerLockGateKey.
 	OwnerLockGate = Row{
 		Name: "owner-lock-gate", Key: pair(literal(int64(OwnerLockGateNamespace)), literal(int64(OwnerLockGateKey))),
 		Modes: Tried, Scopes: Transaction, Extent: Deployment,

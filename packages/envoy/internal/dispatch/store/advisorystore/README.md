@@ -155,7 +155,7 @@ The test changes a fact that the entry reads twice while the write waits for its
 
 - An ask, a comment, an upload, a version or a review decides the owner's state under the owner's lock, through `lockOwnerForWrite` (`requireOpenOwnerStatus` or `lockCommentOwner`), which refuses a deleted project document 410 `ARTIFACT_DELETED`, and a closed issue where the write says so (`closedWrite`).
   A claim, a PATCH, a check result and a document rebuild read the owner's row for themselves under its lock, and refuse on their own.
-  A comment on a document reads whether the document is deleted on the pool, and is refused under the lock when a delete commits while it waits.
+  A comment or an ask on a project document reads whether the document is deleted on the pool (`documentOwnerForHandler`), and is refused under the lock when a delete commits while it waits.
   A suggestion comment that mentions someone reads whether its issue is open on the pool (`refuseOwnerBeforeResolving`), and an upload to an issue reads that on the pool before it reads the body (`refuseUploadToAClosedIssue`).
   Each of the two is refused under the issue's owner lock when the issue closes while it waits.
   A plain comment is taken on a closed issue.
@@ -189,7 +189,7 @@ No server write changes an ask's kind; of the server and its migrations, only mi
 These writes read an access fact before their locks and stand on that read, each for the reason it gives:
 
 - The answer to an external ref that Dispatch already imported (`respondWithExistingExternalIssue` in `createIssueFrom`) writes no issue of the project, and takes only that issue's owner lock, which no change of visibility takes.
-  So it stands on its admission read.
+  So it stands on the create's read on the pool of whether its caller may see the project (`projectVisibility` and the viewer's sight, in `createIssueFrom`).
 
 - A subscriber removal, `DELETE` of an issue's or a document's subscriber in either API version (`unsubscribeIssueSession`, `unsubscribeArtifactSession`, `unsubscribeIssueSessionV2`, `unsubscribeArtifactSessionV2`), decides before any lock whether its caller may see the object's project.
   It decides that at admission, by the route's sight check (`sightPath`) or, for a credential scoped to projects, by `withinProjectScope`; a removal of an issue's subscriber by a caller without the person scope decides it again on the request's viewer, which admission resolved (`requireSeenIssue`).
@@ -248,7 +248,7 @@ S comes from the write clock that `TraceConn` installs with the tracer (`TracePo
 The opening query's `pgx.QueryRewriter` arms the clock for this part after any deallocation round trip, without changing its SQL or server arguments, even on a connection without the tracer.
 For frontend writes, S is the first flush after the latest frontend response read, above TLS.
 A cold batch's preparation round trip ends in a response read before that flush, so preparation stays out of the hold.
-So do the round trips in which the save of a take that waits deallocates the wait's statements that a change of their result type left stale (`RefreshLiftedPrepares`) and has its cold ones prepared under its lift, which pgx runs after the part's clock is armed (`lockwait.go`).
+So do the round trips in which the save of a take that waits has the wait's statements prepared under its lift, which pgx runs after the part's clock is armed (`lockwait.go`).
 `QueryExecModeExec` sends the batch through `pgconn.ExecBatch`, which bypasses the frontend writer: S is its first transport write that can carry T0, and stays fixed until the part ends.
 Later writes and TLS records cannot overwrite the selected start; a large write's later records can block on the network while the server already runs the part.
 A part with no clock, or no eligible write for its own capture, logs an error, also where no timer is installed, and times nothing: its takes observe no wait and no hold, while the connection still keeps their holds for the skip rule and the lock-order recorder.
