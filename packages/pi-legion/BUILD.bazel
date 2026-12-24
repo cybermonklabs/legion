@@ -75,6 +75,8 @@ _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
+_JUDGE_POLICY_TESTS = ["scripts/skill-scenarios/rig-judge-policy.test.ts"]
+
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
 _REPLAY_TESTS = [
@@ -84,7 +86,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _JUDGE_POLICY_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -356,6 +358,27 @@ bun_test(
     tags = [
         "block-network",
         "requires-userns",
+        "x86_64",
+    ],
+    tools = _PLUGIN_TOOLS + [
+        "git",
+        "jq",
+    ],
+)
+
+bun_test(
+    name = "bun_test_judge_policy",
+    size = "small",
+    srcs = _JUDGE_POLICY_TESTS,
+    before = _LANES_BEFORE + "\n",
+    bun_args = _JUDGE_POLICY_TESTS,
+    data = _RIG_DATA,
+    deadline = 60,
+    git_index = "objects",
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "block-network",
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS + [
