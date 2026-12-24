@@ -304,11 +304,12 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 			incomplete := &ResponseReadError{Status: status, causes: [2]error{err}}
 			if call.authenticated {
 				if limited := rateLimitAt(status, response.Header, data, c.limitNow()); limited != nil {
-					// The cut may have taken the body's wording, but not the headers: a refusal with no
-					// requests remaining on the window its headers name is GitHub's primary refusal on
-					// that window, held there alone, as a whole answer would be. Without that, the
-					// refusal holds the installation, since the cut could have taken a secondary
-					// limit's words.
+					// The cut may have taken the body's wording, but not the headers. A refusal with no
+					// requests remaining on the window its headers name is held on that window alone,
+					// as a primary refusal. A whole answer whose wording named a secondary limit would
+					// hold the installation's REST calls and queries instead, so a secondary limit whose
+					// words the cut took leaves the other windows and GraphQL sendable until a whole
+					// refusal says so. Every other cut-short refusal holds the installation.
 					if !exhaustedWindow(response.Header) {
 						limited.resource, limited.reset = "", time.Time{}
 					}
