@@ -245,8 +245,9 @@ func newMergingChildRig(t *testing.T) *scratchCloseRig {
 			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing); err != nil {
 			return err
 		}
-		return r.seedMerge(ctx, tx, record.Issue{Key: r.key, Repo: closeTestRepo, Project: "LEGION", Title: r.key,
-			Parent: record.ParentOf(closingChildRoot), Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "V"})
+		return r.seedMerge(ctx, tx, record.Issue{Key: r.key, Repo: closeTestRepo, DefaultBranch: "main", GitHubRepo: closeTestRepo,
+			Tree: closingChildRoot, Project: "LEGION", Title: r.key, Parent: record.ParentOf(closingChildRoot), Generation: 1,
+			Status: "retro", DispatchStatus: "retro", Rank: "V"})
 	}); err != nil {
 		t.Fatalf("seed the merging child: %v", err)
 	}
