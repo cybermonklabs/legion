@@ -308,8 +308,9 @@ export function EffectEditor({
       <fieldset className="min-w-0">
         <legend className={legend}>Windows and cutoff (UTC)</legend>
         <p className="mb-3 text-sm text-text-muted">
-          Each window includes the start and excludes the end. Set the cutoff at or after the change
-          and both windows, and not in the future.
+          Each window includes the start and excludes the end. Set the cutoff after the change, at
+          least a few minutes after the comparison ends, and not in the future. The store must show
+          runs received after each window to count the window as complete.
         </p>
         <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
           {field("baseline.from")}

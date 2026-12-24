@@ -25,10 +25,11 @@ The measured workflow path, trigger and optional head branch select attempts for
 Windows include the start and exclude the end, and group attempts by start time.
 Each attempt counts once, so a re-run is its own attempt.
 Failed attempts are counted apart: they are neither measured nor missing.
-A larger share of failed attempts in the comparison than in the baseline makes the result not verifiable, because the two windows then measure different populations.
+A larger share of failed attempts in the comparison than in the baseline makes the result not verifiable: the change may have turned slow runs into failures, and the remaining successful runs would then look faster.
+A smaller failure share after the change does not block a verdict, because fewer failures is part of delivering the work.
 Pending, cancelled, skipped and stale attempts count as missing, not as zero-duration results.
 The store can count captured attempts but not certify the complete GitHub inventory.
-A window counts as captured only when the store holds GitHub run receipts in the hour before it starts and in the hour after it ends, both by the cutoff; otherwise its population is unknown.
+A window counts as captured only when the store holds GitHub run receipts in the hour before it starts and in the hour after it ends, both by the cutoff; otherwise its population is unknown. So set the cutoff at least a few minutes after the comparison ends.
 The response shows what the store captured, the first and last captured attempt and the latest receipt it used.
 The route refuses a cutoff later than the current time.
 
@@ -41,7 +42,8 @@ It does not substitute workflow duration for CI wait.
 Use `program:` followed by the exact program name to verify a deployment that Dispatch recorded.
 Select a full branch ref such as `refs/heads/main` and a destination workflow: a push workflow that starts on the expected revision.
 The destination workflow can differ from the measured one, for example a push workflow beside a measured `pull_request` workflow; without it the measured workflow is used.
-For a merge with its pull request number, the merge record's revision is the one checked at the destination, so a different entered revision reads not met.
+For a merge with its pull request number, and a destination that is the merge's base branch, the merge record's revision is the one checked at the destination, so a different entered revision reads not met.
+Otherwise the destination read looks for the entered revision, and finding none reads not verifiable.
 A change time that is not that pull request's recorded merge time makes the result not verifiable.
 For a GitHub environment, enter the environment name.
 A successful workflow run is not a deployment receipt.
