@@ -26,7 +26,7 @@ func TestAReapingControllerShimsAdoptedOrphansAreNotSpared(t *testing.T) {
 		guardProcess{pid: ctlAdoptedSecretsRenew, ppid: ctlShim, exe: controllerSecrets, args: []string{"agent-secrets", shimwire.AgentSecretsRenew}},
 	)
 	m, _ := controllerManager()
-	classes := newControllerClassifier(m, &pidGuard{pids: map[int]bool{ctlHeld: true}}, guardSelf).classify(scanTable(t, pod))
+	classes := newControllerClassifier(m, &pidGuard{pids: map[int]bool{ctlHeld: true}}).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid             int
 		spared, session bool

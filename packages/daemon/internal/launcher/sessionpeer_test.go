@@ -111,7 +111,7 @@ func newPeerRig(t *testing.T) *peerRig {
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
-		guardProcess{pid: peerInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: peerInit, ppid: os.Getpid(), exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
 		guardProcess{pid: peerShim, ppid: peerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: peerAgent, ppid: peerShim, exe: agent, args: []string{agent, "--mode", "rpc"}, ns: testerNamespace},
 		guardProcess{pid: peerRenewer, ppid: peerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
@@ -125,7 +125,7 @@ func newPeerRig(t *testing.T) *peerRig {
 	usePeerProc(t, pod.proc)
 	return &peerRig{
 		pod:     pod,
-		manager: &manager{role: "tester", cfg: Config{selfPID: guardSelf}, child: &child{generation: 4, pid: peerInit}},
+		manager: &manager{role: "tester", child: &child{generation: 4, pid: peerInit}},
 		start:   shimwire.LauncherStart{ID: "start-4", Generation: 4, Argv: []string{exe, shimArgument}, AgentExecutable: link},
 		agent:   agent,
 	}
@@ -166,7 +166,7 @@ func TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone(t *testing.T) {
 			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
 				t.Fatalf("the agent, pid %d, was refused after pid %d: %v", peerAgent, tc.pid, err)
 			}
-			if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
+			if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
 				t.Fatalf("the launcher was refused: %v", err)
 			}
 			if err := check.admit(sessionproxy.Peer{PID: tc.pid}); err == nil {
@@ -267,7 +267,7 @@ func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *test
 			t.Errorf("pid %d was answered %v; want %q", pid, err, want)
 		}
 	}
-	if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
+	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
 		t.Errorf("the launcher was refused: %v", err)
 	}
 }
@@ -305,7 +305,7 @@ func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent
 			if check.found {
 				t.Fatalf("the check pinned pid %d on a refusal", check.pid)
 			}
-			if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
+			if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
 				t.Fatalf("the launcher was refused: %v", err)
 			}
 		})

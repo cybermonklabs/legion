@@ -151,7 +151,7 @@ func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) 
 	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil || err.Error() != want {
 		t.Fatalf("a microVM pod's check answered the dumpable agent %v; want %q", err, want)
 	}
-	if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
+	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
 		t.Fatalf("the launcher was refused: %v", err)
 	}
 	notOwn := "/"
