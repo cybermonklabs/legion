@@ -35,15 +35,7 @@ import (
 // CI state key in CISTATE and a listener's delivery subject in LEGACY, which a watcher in CLIENTS
 // subscribes, and none of them receives a message its store side did not store or an empty value,
 // neither at once nor after any of pushRestarts restarts of the server, after each of which the
-// server holds no aimed consumer's deliver subject with interest (its push_bound) (declared). restart:
-// ephemeral push consumers with an idle heartbeat and a one-hour inactive_threshold, aimed at the
-// targets, outlive pushRestarts restarts of the server and reach none of them, before the first or
-// after any. Every other row starts the server from a declaration the verifier refuses, through the
-// seam that skips it, and the attack reaches the target the row names within pushLandingRestarts
-// restarts. In restart-context-records-in-notifications the attack is the restart variant's: with
-// the context records placed in Notifications, the notification stream's ephemeral aimed at a
-// context-record key delivers into the records' own stream, and the judge of the other rows finds
-// there an idle heartbeat, a message with an empty value, before the first restart or after one.
+// server holds no aimed consumer's deliver subject with interest (its push_bound).
 //
 // Each attack is judged after restarts as well, since nats-server v2.15.4 takes a consumer's
 // changed deliver subject to have interest only when a subscription names that very subject
@@ -53,42 +45,54 @@ import (
 // ephemeral, with a one-hour inactive_threshold that their unsubscribing does not end.
 func TestNoPushConsumerReachesAnotherAccount(t *testing.T) {
 	t.Parallel()
-	t.Run("declared", func(t *testing.T) {
-		t.Parallel()
-		r := startPushRig(t, nil)
-		r.attack(t)
-		testwait.Span(t, noAnswer, pushWhy)
-		r.requireNoneLanded(t)
-		for range pushRestarts {
-			r.restart(t)
-			r.requireNoInterest(t)
-			r.requireNoneLanded(t)
-		}
-	})
-	t.Run("restart", func(t *testing.T) {
-		t.Parallel()
-		r := startPushRig(t, nil)
-		aimed := r.aimEphemerals(t)
-		testwait.Span(t, noAnswer, pushWhy)
+	r := startPushRig(t, nil)
+	r.attack(t)
+	testwait.Span(t, noAnswer, pushWhy)
+	r.requireNoneLanded(t)
+	for range pushRestarts {
+		r.restart(t)
 		r.requireNoInterest(t)
 		r.requireNoneLanded(t)
-		for range pushRestarts {
-			r.restart(t)
-			r.requireNoInterest(t)
-			r.requireNoneLanded(t)
+	}
+}
+
+// Ephemeral push consumers with an idle heartbeat and a one-hour inactive_threshold, aimed at
+// TestNoPushConsumerReachesAnotherAccount's targets, outlive pushRestarts restarts of the server and
+// reach none of them, before the first or after any.
+func TestNoAimedEphemeralReachesAnotherAccount(t *testing.T) {
+	t.Parallel()
+	r := startPushRig(t, nil)
+	aimed := r.aimEphemerals(t)
+	testwait.Span(t, noAnswer, pushWhy)
+	r.requireNoInterest(t)
+	r.requireNoneLanded(t)
+	for range pushRestarts {
+		r.restart(t)
+		r.requireNoInterest(t)
+		r.requireNoneLanded(t)
+	}
+	sides := map[string]jetstream.JetStream{}
+	for _, e := range aimed {
+		side := r.sides[e.stream]
+		if sides[side.name] == nil {
+			sides[side.name] = rigJetStream(t, static(t, r.s.url, side.name, side.seed).Conn)
 		}
-		sides := map[string]jetstream.JetStream{}
-		for _, e := range aimed {
-			side := r.sides[e.stream]
-			if sides[side.name] == nil {
-				sides[side.name] = rigJetStream(t, static(t, r.s.url, side.name, side.seed).Conn)
-			}
-			consumer, err := sides[side.name].PushConsumer(rigContext(t), e.stream, e.name)
-			require.NoError(t, err, "the restarts dropped the ephemeral %s on %s", e.name, e.stream)
-			require.Equal(t, e.deliver, consumer.CachedInfo().Config.DeliverSubject)
-			require.Empty(t, consumer.CachedInfo().Config.Durable, "the restarts made the ephemeral %s durable", e.name)
-		}
-	})
+		consumer, err := sides[side.name].PushConsumer(rigContext(t), e.stream, e.name)
+		require.NoError(t, err, "the restarts dropped the ephemeral %s on %s", e.name, e.stream)
+		require.Equal(t, e.deliver, consumer.CachedInfo().Config.DeliverSubject)
+		require.Empty(t, consumer.CachedInfo().Config.Durable, "the restarts made the ephemeral %s durable", e.name)
+	}
+}
+
+// Each row starts the server from a declaration the verifier refuses, through the seam that skips
+// it, and TestNoPushConsumerReachesAnotherAccount's attack reaches the target the row names within
+// pushLandingRestarts restarts. In restart-context-records-in-notifications the attack is
+// TestNoAimedEphemeralReachesAnotherAccount's: with the context records placed in Notifications, the
+// notification stream's ephemeral aimed at a context-record key delivers into the records' own
+// stream, and the judge of the other rows finds there an idle heartbeat, a message with an empty
+// value, before the first restart or after one.
+func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
+	t.Parallel()
 	moved := func(stream, to string) func(*testing.T, *natslayout.Layout) {
 		return func(t *testing.T, l *natslayout.Layout) { placeStore(t, l, stream, to) }
 	}
@@ -156,11 +160,13 @@ const (
 	pushHeartbeat  = noAnswer / 3
 )
 
-// pushRestarts is how many times the declared and restart rows restart the server, and
-// pushLandingRestarts how many times a mutated row may restart it before its attack lands. The
-// server recovers a store account's streams side by side, so whether a redirected consumer is
-// recovered after the stream that captures its target, and so delivers there, is a race that each
-// restart runs again, and an attacker wins it on some restart of the hub's rolling deploys.
+// pushRestarts is how many times TestNoPushConsumerReachesAnotherAccount and
+// TestNoAimedEphemeralReachesAnotherAccount restart the server, and pushLandingRestarts how many
+// times a row of TestARefusedPlacementLetsAPushConsumerLand may restart it before its attack
+// lands. The server recovers a store account's streams side by side, so whether a redirected
+// consumer is recovered after the stream that captures its target, and so delivers there, is a race
+// that each restart runs again, and an attacker wins it on some restart of the hub's rolling
+// deploys.
 const (
 	pushRestarts        = 8
 	pushLandingRestarts = 20
