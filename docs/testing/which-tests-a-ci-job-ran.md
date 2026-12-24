@@ -12,6 +12,7 @@ For a local run, Bazel writes these files under the directory reported by `bazel
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
 Declared test data affect Bazel's cache key.
+For affected-target selection, changes to `.github/ci-tools.yaml` follow the declared dependencies in the Bazel graph.
 When a test needs only a few rows of `.github/ci-tools.yaml`, it can declare a `ci_tools_excerpt` (`bazel/ci_tools_excerpt.bzl`) instead of the whole file.
 Changing an unrelated row can still make bazel-diff select the test, but Bazel can reuse its result if the excerpt and other inputs are unchanged.
 The fixed system path and `LEGION_PLATFORM` identify permitted host programs for cacheable host tests.

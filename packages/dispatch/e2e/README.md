@@ -70,6 +70,9 @@ Before starting Dispatch with a caller-supplied bus, provision its notification 
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
 
+The Pi Legion scenario rig runs the prebuilt Dispatch server and the fake broker to drive the HTTP API, not a browser.
+Its declared inputs are `//packages/dispatch:pi_legion_rig_inputs`, including the API path helper but not the dashboard source tree.
+
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
 loopback database: `e2e/reset.ts` empties it before every row by default (the paragraph of the
