@@ -44,7 +44,7 @@ func (s *ignoredContextStep) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Resul
 	atEntry := s.logs.String()
 	if hadDeadline && !time.Now().Before(deadline) {
 		s.mu.Unlock()
-		return Result{}, ctx.Err()
+		return Result{}, context.DeadlineExceeded
 	}
 	s.sleeping = true
 	s.deadline, s.hadDeadline = deadline, hadDeadline

@@ -37,6 +37,7 @@ var subjectProjectCensus = map[string][]string{
 	contracts.GithubRateTopicPrefix + ">":                  {contracts.GithubRateTopicPrefix + ">"},
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},
+	DirectSendReceiptPrefix + ">":                          {DirectSendReceiptPrefix + ">"},
 }
 
 func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
