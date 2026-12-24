@@ -41,7 +41,8 @@ does not change, so the rule by itself rolls no pod. Dispatch's front door keeps
 replica count gives it. With `false`, each
 Deployment uses its default strategy, and the provider waits for it: the hub's listener rolls
 with `maxSurge: 1` and `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one
-replica and rolls with those bounds above one. Each of those rolling strategies writes its bounds
+replica and rolls with those bounds above one, or with a `roles` entry's own `maxSurge` where it
+sets one. Each of those rolling strategies writes its bounds
 itself, so the component's field manager owns `rollingUpdate`, and server-side apply removes it
 when `true` stops rendering it. Set `replaceUnderHold` back to `false` once the hold is released:
 under Recreate every later release stops every pod before its replacement serves.
