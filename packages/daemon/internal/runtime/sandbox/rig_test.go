@@ -1228,6 +1228,8 @@ func (g *rig) control(changed <-chan struct{}) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-changed:
+			settled = false
 		case <-tick.C:
 		}
 		pass := g.started.Add(1)
