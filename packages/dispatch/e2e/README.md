@@ -2,19 +2,6 @@
 
 In this file, "this package" is `packages/dispatch`, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 
-## Checking planted faults
-
-Run `bazel test --config=ci //packages/dispatch:e2e_planted_faults_apply` from
-the repository root. Every patch under `e2e/planted-faults/` gets its own test
-and cache result. The test applies the patch without fuzz, type-checks the app
-with `tsc -p`, and reverses the patch. It starts from the compiler's incremental
-record of the already-checked clean app, not another fault's tree.
-
-To check one patch, use its path under `e2e/planted-faults/` with the extension
-removed and `/` replaced by `_`. For example, `task_form/text-paste-pastes-nothing.patch`
-has the target `//packages/dispatch:e2e_planted_fault_task_form_text-paste-pastes-nothing`.
-This check does not run the browser row that the patch is meant to fail.
-
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
@@ -340,7 +327,7 @@ It attaches both by path, so a passing row keeps them as a failing one does; the
 The rows use their own timeout and `SLOW(>=2s)` comments because their real fault intervals and observation windows are the behavior under test.
 
 `e2e/model-aid-latency.e2e.ts` measures how soon Rewrite and Define show a person their words, from the key that pressed to the first frame that shows them, on fresh asks whose record is about 13,000 tokens.
-It runs three cases without retries: Rewrite with a live asking session, Rewrite with an unresponsive asking session, and Define.
+It runs four cases without retries: Rewrite with a live asking session, Rewrite with an unresponsive asking session, Rewrite with instructions, and Define. The case with instructions measures from the Enter press that submits them.
 With the stand-in model, each call and each first visible answer must arrive within 1,000 ms of the press and reply respectively.
 With a caller-supplied model, both aids' first-word p90 is at most 5 s, and whole-answer p90 is at most 20 s.
 Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that showed words, and fails on any failed press; a press that shows nothing within its 90 s limit is recorded as timed out, the row goes on to its other presses, and the press counts as failed.
@@ -349,6 +336,19 @@ Run it against an already built dashboard from `packages/dispatch`:
 ```bash
 bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 e2e/model-aid-latency.e2e.ts
 ```
+
+Rewrite with instructions laid beside its approved preview (check c-card of
+dispatch://INFRA-8756) is `e2e/rewrite-instructions-pictures.e2e.ts`, which runs
+in the `visual` Playwright project and only where `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`
+names the agreed preview's single file, the file `rewrite-instructions-demo.html`
+of INFRA-8756; a file built again from the prototype branch holds other bytes.
+It walks the same screens in the preview and in the build at 1280 px and
+390 px, each window tall enough for the whole card, the preview's PANE-5 ask
+seeded into the stack, and compares each card picture twice: as the preview
+draws it, and with the preview's line "Enter sends · Esc closes" taken out of
+its layout, the one line the build leaves out. A matching picture may differ by
+0.01% of its pixels; three runs measured 0. Both pictures come from the same
+browser, so no font setup is needed.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
@@ -1210,6 +1210,7 @@ The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run f
 The launcher accepts a commit that contains `.github/scripts/dispatch-browser-runtime-inputs.sh`, and the Job runs that script.
 Without the script, the commit must define `func browser()` in `tools/bazelci/cmd/runtime-inputs/main.go`, which provides lane-free `runtime-inputs browser` (on main, `688f1614` or later).
 The Job runs the launcher's copy in that case; the launcher refuses any other commit before it starts a Job.
+The Job keeps its `--cache` archive in the build I/O bucket of the cluster that runs it (`BUILD_IO_BUCKET`, which that cluster sets in the pod), so each later run there reads the cache in its own region. When that bucket has no copy yet, the Job reads the launcher's bucket once; a `--cache-read-only` run then puts what it read into its own cluster's bucket, only if no copy is there yet. `bash e2e/tools/job/pod.test.sh` checks these reads with a stand-in for the storage API.
 `bun e2e/tools/lane-cost.ts --population <json> --records <dir>` counts fresh browser rows from the run's target outputs and Bazel `TestResult` events. A merged `--report` without records is diagnostic only; it cannot satisfy either row-seconds budget. See [What a spec costs the browser lane](../../../docs/testing/what-a-spec-costs-the-browser-lane.md).
 With `--requests`, the tool joins each fresh row to its worker's request log. The legacy seed figures use navigation start, not first page load. They are diagnostic and do not satisfy the first-hook-to-first-load seed check; a browser archive without a page-load receipt leaves that interval unknown.
 Those figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).

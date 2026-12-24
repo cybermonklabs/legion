@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
+	"golang.org/x/oauth2/google"
 )
 
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
@@ -169,6 +171,15 @@ func (startup *startupState) configureRuntime() {
 	if answerer != nil {
 		built.Answerer = answerer
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
+	}
+	if boot.PodView.Enabled() {
+		client, err := google.DefaultClient(ctx, podview.Scope)
+		if err != nil {
+			slog.Error("dispatch: find the Google credential the pod view reads with", "error", err)
+			os.Exit(1)
+		}
+		boot.PodView.PersonDomain = boot.SignInDomain
+		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
 	}
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {

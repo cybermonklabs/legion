@@ -4,13 +4,11 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 func (state *startupState) startLateBackgroundLoops() {
@@ -62,7 +60,6 @@ func (state *startupState) startEventStoreMigrations() {
 	if !state.boot.ClickHouse.Enabled() {
 		return
 	}
-	database := state.database
 	slog.Info("dispatch: starting the event store migrations")
-	go telemetry.Run(state.ctx, state.boot.ClickHouse, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), telemetry.RetryInterval)
+	go runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore)
 }
