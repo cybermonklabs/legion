@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -29,25 +30,25 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 	}{
 		{name: "the echo of the daemon's testing arrives after its move to merging", recorded: "retro", run: func(r *ownerMoveRig) {
 			echo := r.dispatch.append(daemon, "testing").seq
-			r.movesToMerging()
+			r.movesToMerging(42)
 			r.dispatch.append(daemon, "retro")
 			r.catchUpThrough(echo)
 		}},
 		{name: "the echo of the daemon's retro arrives after its move to verifying", recorded: "retro", run: func(r *ownerMoveRig) {
 			r.dispatch.append(daemon, "testing")
 			r.catchUp()
-			r.movesToMerging()
+			r.movesToMerging(42)
 			r.dispatch.append(daemon, "retro")
 		}, verifying: func(r *ownerMoveRig) { r.catchUp() }},
 		{name: "control: the echo of the daemon's testing arrives before its move to merging", recorded: "retro", run: func(r *ownerMoveRig) {
 			r.dispatch.append(daemon, "testing")
 			r.catchUp()
-			r.movesToMerging()
+			r.movesToMerging(42)
 			r.dispatch.append(daemon, "retro")
 		}},
 		{name: "control: a person's testing after the daemon's retro is the record's status", recorded: "testing", run: func(r *ownerMoveRig) {
 			r.dispatch.append(daemon, "testing")
-			r.movesToMerging()
+			r.movesToMerging(42)
 			r.dispatch.append(daemon, "retro")
 			r.dispatch.append(person, "testing")
 			r.catchUp()
@@ -88,10 +89,10 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	r.movesToTesting()
 	r.dispatch.append(daemon, "testing")
 	r.catchUp()
-	r.movesToMerging()
+	r.movesToMerging(42)
 	r.dispatch.append(daemon, "retro")
 	r.catchUp()
-	r.merges()
+	r.merges(42)
 	r.writesStatuses()
 	echo := r.dispatch.last()
 	if echo.status != "testing" || echo.seq <= r.applied {
@@ -118,6 +119,20 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	r.writesStatuses()
 	if shown := r.dispatch.last().status; shown != want {
 		t.Fatalf("Dispatch shows the child at %s after its change moved into %s, want %s; its log is %+v", shown, promoted.Phase, want, r.dispatch.log)
+	}
+	r.catchUp()
+	r.movesToMerging(43)
+	r.dispatch.append(daemon, "retro")
+	r.catchUp()
+	r.merges(43)
+	r.writesStatuses()
+	if shown := r.dispatch.last().status; shown != "testing" {
+		t.Fatalf("Dispatch shows the child at %s after the pull request of its next change merged, want testing; its log is %+v", shown, r.dispatch.log)
+	}
+	r.readsChecks(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild}})
+	r.writesStatuses()
+	if shown := r.dispatch.last().status; shown != record.DoneStatus {
+		t.Fatalf("Dispatch shows the child at %s after the daemon closed its next change, want done; its log is %+v", shown, r.dispatch.log)
 	}
 }
 
@@ -153,7 +168,7 @@ func (r *ownerMoveRig) movesToTesting() {
 	}
 }
 
-func (r *ownerMoveRig) movesToMerging() {
+func (r *ownerMoveRig) movesToMerging(pullRequest int) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		child, err := r.records.Issue(ctx, tx, ownerMoveChild)
@@ -165,7 +180,7 @@ func (r *ownerMoveRig) movesToMerging() {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: ownerMoveChild,
-			Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(ownerMoveChild), HeadSHA: "head"})
+			Repo: "acme/widgets", Number: pullRequest, Branch: claim.IssueBranch(ownerMoveChild), HeadSHA: "head"})
 	}); err != nil {
 		r.t.Fatalf("move the child to merging: %v", err)
 	}
@@ -173,7 +188,7 @@ func (r *ownerMoveRig) movesToMerging() {
 
 func (r *ownerMoveRig) mergesAndCloses(verifying func(r *ownerMoveRig)) {
 	r.t.Helper()
-	r.merges()
+	r.merges(42)
 	if verifying != nil {
 		verifying(r)
 	}
@@ -182,11 +197,11 @@ func (r *ownerMoveRig) mergesAndCloses(verifying func(r *ownerMoveRig)) {
 	r.catchUp()
 }
 
-func (r *ownerMoveRig) merges() {
+func (r *ownerMoveRig) merges(pullRequest int) {
 	r.t.Helper()
 	ctx := context.Background()
-	if _, err := intake.ApplyFact(ctx, r.pool, "github", "merged",
-		intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge"}, r.engine, r.admission); err != nil {
+	if _, err := intake.ApplyFact(ctx, r.pool, "github", fmt.Sprintf("merged-%d", pullRequest),
+		intake.PullRequestMerged{Repo: "acme/widgets", Number: pullRequest, MergeSHA: fmt.Sprintf("merge-%d", pullRequest)}, r.engine, r.admission); err != nil {
 		r.t.Fatalf("apply the merge: %v", err)
 	}
 	if child := storedIssueOf(r.t, ctx, r.pool, r.records, ownerMoveChild); child.Phase != phase.Verifying {
@@ -197,18 +212,13 @@ func (r *ownerMoveRig) merges() {
 func (r *ownerMoveRig) readsChecks(answer record.CheckReadAnswer) {
 	r.t.Helper()
 	ctx := context.Background()
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", "read", intake.CloseChecksRead{Issue: ownerMoveChild, Generation: 1, ReadAt: time.Now().Add(time.Second),
-		Answer: &answer}, r.engine, r.admission); err != nil {
+	child := storedIssueOf(r.t, ctx, r.pool, r.records, ownerMoveChild)
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("read-%d-%d", child.Generation, child.NextChange),
+		intake.CloseChecksRead{Issue: ownerMoveChild, Generation: child.Generation, ReadAt: time.Now().Add(time.Second),
+			Answer: &answer}, r.engine, r.admission); err != nil {
 		r.t.Fatalf("apply the read of the checks: %v", err)
 	}
 	if _, err := r.pool.Exec(ctx, "delete from outbox where issue = $1 and kind in ('close_read', 'close_wait_publish')", ownerMoveChild); err != nil {
 		r.t.Fatalf("finish the close's other rows: %v", err)
-	}
-}
-
-func (r *ownerMoveRig) writesStatuses() {
-	r.t.Helper()
-	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
-		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
 	}
 }
