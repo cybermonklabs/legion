@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export TZ=UTC
 
 pgbin=${1%/*}
 dispatch=$(realpath "$2")
