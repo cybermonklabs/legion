@@ -103,7 +103,6 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, sentKey string, published error,
 ) error {
-
 	notice, key := payload.Published(row.ID)
 	if first := row.FirstPublish; first != nil {
 		var sent record.Notice
@@ -126,7 +125,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return r.noReaderNoticeDelivered(ctx, row, payload, reholdMark(key, payload.Resends))
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:
-
 		notice = notice.WithPacingOf(payload)
 		reported := reportedNotice{issue: row.Issue, notice: notice, key: sentKey, architect: architect, claims: row.ID}
 		if err := r.reholdNotice(ctx, reported, notDelivered.Reason, notDelivered.Holder); err != nil {

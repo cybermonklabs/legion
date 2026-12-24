@@ -258,7 +258,7 @@ The daemon is one pipeline, and each stage has one home:
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal of the Envoy listener, and once after a take by another session; every other retry keeps the key.
   The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
-  A refusal is a 400, 403, 404, 409 or 413 of the listener's publish route, whatever its body says: a proxy in front of the listener can answer the same, and since it forwarded nothing, a new key costs nothing there.
+  A refusal is a 400, 403, 404, 409 or 413 of the listener's publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same, and since it forwarded nothing, a new key costs nothing there.
   A 5xx or a 504 can follow a message the listener stored, and a 401 or a 421 is no answer of the role service, so each keeps the key.
   A held role message for a launch's session goes out only while the listener's holder read names no other session, so a take needs a holder change between that read and the publish.
   The outbox's one publish path makes every attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no executor makes a key of its own.

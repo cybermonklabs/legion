@@ -178,6 +178,7 @@ func (s *Store) NoteForwardRefusal(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
 func (s *Store) AnswerToolCalls(ctx context.Context, question string) ([]AnswerToolCall, error) {
 	var calls []AnswerToolCall
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

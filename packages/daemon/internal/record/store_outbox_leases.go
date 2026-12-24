@@ -219,6 +219,7 @@ func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, l
 	}
 	return nil
 }
+
 func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
 	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {

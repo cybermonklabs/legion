@@ -213,6 +213,7 @@ func (r *outbox) launchHolds(ctx context.Context, m heldMessage, launch supervis
 	}
 	return nil
 }
+
 func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {
 	if r.supervisor == nil {
 		return nil
