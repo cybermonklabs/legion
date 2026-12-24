@@ -1549,6 +1549,386 @@ private theorem initialQueueExpiry (merge : OpaqueMerge.State) :
   · exact ⟨finalRow, rfl, rfl, Or.inl rfl⟩
   · exact Nat.le_refl _
 
+private def retryTicket (s : RuleRunner.State) : StartClock :=
+  ⟨root, .architect, s.fleet.now + s.fleet.startLimit⟩
+
+private def retryDueState (s : RuleRunner.State) := clockSample s 1
+
+private def expiryDueState (s : RuleRunner.State) (id : Nat) :=
+  clockSample (retryState (retryDueState s) id) s.fleet.startLimit
+
+private def nextRetry (s : RuleRunner.State) (id : Nat) :=
+  expiryState (expiryDueState s id) id (retryTicket (retryDueState s))
+
+private def retryCycle (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => clearedAnswered merge
+  | n+1 => nextRetry (retryCycle merge n) (n+4)
+
+
+private theorem expiryAtChosenCut (s : RuleRunner.State) (id : Nat) :
+    (retryTicket (retryDueState s)).dueAt ≤ (expiryDueState s id).fleet.now :=
+  Nat.le_refl _
+
+private theorem retryCycleKeepsDispatch (merge : OpaqueMerge.State) (n : Nat) :
+    (world (retryCycle merge n)).dispatch = (world (clearedAnswered merge)).dispatch := by
+  induction n with
+  | zero => rfl
+  | succ n prior =>
+    change (world (retryCycle merge n)).dispatch = _
+    exact prior
+
+private theorem retryCycleKeepsWaits (merge : OpaqueMerge.State) (n : Nat) :
+    (world (retryCycle merge n)).daemon.personWaits = (world (clearedAnswered merge)).daemon.personWaits := by
+  induction n with
+  | zero => rfl
+  | succ n prior =>
+    change (world (retryCycle merge n)).daemon.personWaits = _
+    exact prior
+
+private theorem retryCycleOnlyEnded (merge : OpaqueMerge.State) (n id : Nat) (attempt : Attempt)
+    (stored : (world (retryCycle merge n)).daemon.attempts id = some attempt) :
+    attempt = {readerAttempt with phase := .ended} := by
+  induction n with
+  | zero => exact (onlyEndedAttempt merge 0 id stored).2
+  | succ n prior =>
+    change put (put (world (retryCycle merge n)).daemon.attempts (n+4)
+      (some ⟨root, .architect, .pending⟩)) (n+4) (some {readerAttempt with phase := .ended}) id =
+      some attempt at stored
+    by_cases same : id = n+4
+    · simp [put, same] at stored
+      exact stored.symm
+    · apply prior
+      simpa [put, same] using stored
+
+private theorem retryCycleFresh (merge : OpaqueMerge.State) (n id : Nat) (unused : n+4 ≤ id) :
+    (world (retryCycle merge n)).daemon.attempts id = none ∧
+    (retryCycle merge n).fleet.starts id = none ∧ (retryCycle merge n).fleet.results id = none := by
+  induction n with
+  | zero =>
+    have different : id ≠ 3 := by omega
+    constructor
+    · change put (put (put (fun _ => none) 3 (some (⟨root, .architect, .pending⟩ : Attempt)))
+        3 (some readerAttempt)) 3 (some {readerAttempt with phase := .ended}) id = none
+      simp [put, different]
+    · constructor <;> simp [retryCycle, clearedAnswered, clearWait, updateWorld, installedNative, installMode,
+        departedInDrain, executableCut, reversing, fenceState, installedLegacy, checkedLate,
+        carriedOldWork, ordinaryDone, ordinaryAddresses, completeAddress, firstFenceState, lateReverseTapeState,
+        TimedFleet.State.afterBase, put, different]
+  | succ n prior =>
+    obtain ⟨noAttempt, noStart, noResult⟩ := prior (by omega)
+    have different : id ≠ n+4 := by omega
+    change put (put _ (n+4) _) (n+4) _ id = none ∧ put _ (n+4) _ id = none ∧ put _ (n+4) _ id = none
+    simp [put, different, noAttempt, noStart, noResult]
+
+private abbrev retrySetup (s : RuleRunner.State) (merge : OpaqueMerge.State) : Prop :=
+  let seed := clearedAnswered merge
+  s.native.limits = some {} ∧ s.native.pendingInput = none ∧ s.gap = none ∧ s.modeIssue = none ∧
+  s.native.pendingRelease = none ∧ (fleet s).release = .ready 0 ∧
+  s.fleet.startLimit = 1 ∧ s.fleet.backoffCap = 1 ∧ s.fleet.sent = seed.fleet.sent ∧
+  s.native.releasePending = seed.native.releasePending ∧ s.native.releaseDebt = seed.native.releaseDebt ∧
+  (world s).daemon.slots = (world seed).daemon.slots ∧ (fleet s).occupied = (fleet seed).occupied ∧
+  (fleet s).grantReplies = (fleet seed).grantReplies ∧
+  s.native.drain.control = seed.native.drain.control
+
+private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
+    retrySetup (retryCycle merge n) merge := by
+  induction n with
+  | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | succ n prior =>
+    obtain ⟨limits, input, gap, mode, release, openGate, start, backoff, sends, pending, debt,
+      slots, held, grant, control⟩ := prior
+    refine ⟨limits, input, gap, mode, ?_, openGate, start, backoff, sends, ?_, debt, slots, held, grant, ?_⟩
+    · change (retryState (retryDueState (retryCycle merge n)) (n+4)).native.pendingRelease = none
+      change ((retryCycle merge n).native.pendingRelease.bind _ : Option _) = none
+      rw [release]
+      rfl
+    · change (if (retryCycle merge n).native.limits.isSome then _ else _) = _
+      rw [limits]
+      simpa using pending
+    · change (if (retryCycle merge n).native.limits.isSome then _ else _).control = _
+      rw [limits]
+      exact control
+
+private theorem retryCycleFreshEffect (merge : OpaqueMerge.State) (n id : Nat) (unused : n+4 ≤ id) :
+    ((retryCycle merge n).native.drain.rows 0).effects (.start, id) = none := by
+  induction n with
+  | zero =>
+    have different : id ≠ 3 := by omega
+    change ((clearedAnswered merge).native.drain.rows 0).effects (.start, id) = none
+    have known := checkedLateOrdinaryCoverage merge
+    simp [clearedAnswered, clearWait, updateWorld, installedNative, installMode, departedInDrain,
+      executableCut, reversing, fenceState, installedLegacy, checkedLate, carriedOldWork, ordinaryDone,
+      ordinaryAddresses, completeAddress, firstFenceState, lateReverseTapeState,
+      NativeDrain.State.afterFleet, NativeDrain.captureQueue, put, different, Ne.symm different]
+  | succ n prior =>
+    have different : n+4 ≠ id := by omega
+    have old := prior (by omega)
+    change ((retryState (retryDueState (retryCycle merge n)) (n+4)).native.drain.rows 0).effects (.start, id) = none
+    have empty : NativeDrain.captureQueue (retryCycle merge n).native.drain (retryDueState (retryCycle merge n)).fleet
+        (retryFleet (retryDueState (retryCycle merge n)).fleet (n+4)) (.start root (n+4)) 0 (.start, id) = none := by
+      change (if decide (n+4 = id ∧ root.issue = 0 ∧ _) && _ then _ else _) = none
+      simp [different]
+    change ((if (retryCycle merge n).native.limits.isSome then _ else _).rows 0).effects (.start, id) = none
+    rw [(retryCycleSetup merge n).1]
+    exact show (NativeDrain.captureQueue ..).orElse (fun _ => _) = none by rw [empty]; exact old
+
+private theorem retryDueAtChosenCut (merge : OpaqueMerge.State) (n : Nat) :
+    ((fleet (retryDueState (retryCycle merge n))).engine.retries root |>.getD {}).nextAt ≤
+      (retryDueState (retryCycle merge n)).fleet.now := by
+  cases n with
+  | zero => exact Nat.zero_le _
+  | succ n =>
+    obtain ⟨_, _, _, _, _, _, _, cap, _, _, _, _, _, _, _⟩ := retryCycleSetup merge n
+    change ((put _ root (some (Retry.failed _ _ (retryCycle merge n).fleet.backoffCap)) root).getD {}).nextAt ≤
+      (expiryDueState (retryCycle merge n) (n+4)).fleet.now + 1
+    rw [cap]
+    simp [put, Retry.failed, Nat.min_eq_left (Nat.succ_le_succ (Nat.zero_le _))]
+
+private theorem retryCycleServesStart (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step Original (retryDueState (retryCycle merge n)) .daemon (.fleet (.start root (n+4)))
+      (retryState (retryDueState (retryCycle merge n)) (n+4)) := by
+  let s := retryDueState (retryCycle merge n)
+  obtain ⟨limits, input, gap, mode, _, gate, _, _, _, _, _, slots, held, grant, control⟩ := retryCycleSetup merge n
+  have found : (world s).dispatch.issues 0 = some finalRow := by
+    change (world (retryCycle merge n)).dispatch.issues 0 = _
+    rw [retryCycleKeepsDispatch]
+    exact rfl
+  have vacant : ¬ LiveOrReplacing (world s) root := by
+    rintro ⟨id, attempt, stored, _, _, running | pending⟩
+    have phase := congrArg Attempt.phase (retryCycleOnlyEnded merge n id attempt stored)
+    first | cases phase.symm.trans running | cases phase.symm.trans pending
+  have noWait : ¬ (world s).openPersonWait root := by
+    rintro ⟨_, _, registered, _⟩
+    change (world (retryCycle merge n)).daemon.personWaits 0 = _ at registered
+    rw [retryCycleKeepsWaits] at registered
+    cases registered
+  have noClaim : (world s).workerIdUnclaimed (n+4) := by
+    intro issue request work found
+    change (world (retryCycle merge n)).dispatch.work issue request = some work at found
+    rw [retryCycleKeepsDispatch] at found
+    cases found
+  have nativeControl : (s.native.drain.ledger s.fleet 0).toControl =
+      {phase := .active .a2, epoch := 2} := by
+    change (s.native.drain.control 0).getD _ = _
+    have same : s.native.drain.control = (clearedAnswered merge).native.drain.control := control
+    rw [same]
+    rfl
+  obtain ⟨noAttempt, noTicket, noResult⟩ := retryCycleFresh merge n (n+4) (Nat.le_refl _)
+  have occupies : heldSlot ∈ (fleet s).occupied := by
+    change heldSlot ∈ (fleet (retryCycle merge n)).occupied
+    rw [held]
+    exact List.mem_cons_self ..
+  have committed : (fleet s).grantReplies 3 = some (.committed ⟨0, 2⟩) := by
+    change (fleet (retryCycle merge n)).grantReplies 3 = _
+    rw [grant]
+    rfl
+  have slot : 0 ∈ (world s).daemon.slots := by
+    change 0 ∈ (world (retryCycle merge n)).daemon.slots
+    rw [slots]
+    exact List.mem_cons_self ..
+  exact canRetry s (n+4) finalRow limits input gap mode found rfl (Or.inl rfl) slot
+    ⟨heldSlot, occupies, rfl, Or.inr ⟨⟨0, 2⟩, committed⟩⟩ ⟨0, gate⟩ (retryDueAtChosenCut merge n)
+    vacant noWait noAttempt noClaim noTicket noResult
+    ⟨finalRow, found, rfl, rfl, congrArg NativeDrain.Control.phase nativeControl,
+      congrArg NativeDrain.Control.epoch nativeControl⟩
+    (retryCycleFreshEffect merge n (n+4) (Nat.le_refl _))
+    ⟨by intro h; have := (congrArg NativeDrain.Control.process nativeControl).symm.trans h; cases this,
+      congrArg NativeDrain.Control.phase nativeControl, congrArg NativeDrain.Control.epoch nativeControl, rfl, rfl⟩
+
+private theorem retryCycleServesExpiry (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step Original (expiryDueState (retryCycle merge n) (n+4)) .daemon (.queueExpired (n+4))
+      (retryCycle merge (n+1)) := by
+  let s := retryCycle merge n
+  let ready := retryDueState s
+  let id := n+4
+  let before := expiryDueState s id
+  obtain ⟨limits, input, _, _, _, gate, _, _, sends, pending, debt, _, _, _, _⟩ := retryCycleSetup merge n
+  have issue : (world before).dispatch.issues 0 = some finalRow := by
+    change (world s).dispatch.issues 0 = _
+    rw [retryCycleKeepsDispatch]
+    rfl
+  obtain ⟨_, _, result⟩ := retryCycleFresh merge n id (Nat.le_refl _)
+  apply canExpire before id (retryTicket ready) (limits := {})
+  · exact limits
+  · exact input
+  · exact ⟨0, gate⟩
+  · refine ⟨?_, result, ?_⟩ <;> simp [before, expiryDueState, retryState, retryFleet,
+      NativeTiming.mapDaemon, retryTicket, clockSample, put]
+  · change s.fleet.sent id = none
+    rw [sends]
+    change put (fun _ => none) 3 (some ()) id = none
+    simp [put, show id ≠ 3 by dsimp [id]; omega]
+  · constructor
+    · change (retryState ready id).native.releasePending id = none
+      have same := pending
+      change s.native.releasePending = _ at same
+      simp [retryState, RuleRunner.NativeState.captureFleet, limits, same]
+    · change ¬ s.native.releaseDebt.issued id
+      rw [debt]
+      intro issued
+      cases issued
+  · exact ⟨finalRow, issue, rfl, Or.inl rfl⟩
+  · exact expiryAtChosenCut s id
+
+
+private theorem retryCycleNoWorker (merge : OpaqueMerge.State) (n id : Nat) (key : EscalationKey) :
+    (world (retryCycle merge n)).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
+  intro found
+  cases congrArg Attempt.role (retryCycleOnlyEnded merge n id _ found)
+
+private theorem pendingRetryNoWorker (merge : OpaqueMerge.State) (n id : Nat) (key : EscalationKey) :
+    (world (retryState (retryDueState (retryCycle merge n)) (n+4))).daemon.attempts id ≠
+      some ⟨key, .worker, .running⟩ := by
+  intro found
+  change put (world (retryCycle merge n)).daemon.attempts (n+4) (some ⟨root, .architect, .pending⟩) id = _ at found
+  by_cases same : id = n+4
+  · subst id
+    simp [put] at found
+  · exact retryCycleNoWorker merge n id key (by simpa [put, same] using found)
+
+private theorem clockSampleZero (s : RuleRunner.State) : clockSample s 0 = s := by
+  cases s
+  rfl
+
+private theorem retryCycleTick (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step Original (retryCycle merge n) .daemon (.fleet .tick)
+      (retryDueState (retryCycle merge n)) := by
+  obtain ⟨limits, quiet, gap, mode, release, _⟩ := retryCycleSetup merge n
+  simpa only [clockSampleZero] using
+    clockStep (retryCycle merge n) 0 limits quiet release gap mode (retryCycleNoWorker merge n)
+
+private theorem pendingRetryTick (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step Original (retryState (retryDueState (retryCycle merge n)) (n+4))
+      .daemon (.fleet .tick) (expiryDueState (retryCycle merge n) (n+4)) := by
+  let s := retryCycle merge n
+  let pending := retryState (retryDueState s) (n+4)
+  obtain ⟨limits, quiet, gap, mode, release, _, startLimit, _⟩ := retryCycleSetup merge n
+  have noRelease : pending.native.pendingRelease = none := by
+    change s.native.pendingRelease.bind _ = none
+    rw [release]
+    rfl
+  have timing : expiryDueState s (n+4) = clockSample pending 1 := by
+    unfold expiryDueState
+    rw [show s.fleet.startLimit = 1 from startLimit]
+  rw [timing]
+  simpa only [clockSampleZero] using
+    clockStep pending 0 limits quiet noRelease gap mode (pendingRetryNoWorker merge n)
+
+private def retrySample (merge : OpaqueMerge.State) (k : Nat) : RuleRunner.State :=
+  let stage := retryCycle merge (k/4)
+  match k%4 with
+  | 0 => stage
+  | 1 => retryDueState stage
+  | 2 => retryState (retryDueState stage) (k/4+4)
+  | _ => expiryDueState stage (k/4+4)
+
+private def retryLabel (k : Nat) : RuleRunner.Event :=
+  match k%4 with
+  | 0 | 2 => .fleet .tick
+  | 1 => .fleet (.start root (k/4+4))
+  | _ => .queueExpired (k/4+4)
+
+private theorem retryTailStep (merge : OpaqueMerge.State) (k : Nat) :
+    RuleRunner.Step Original (retrySample merge k) .daemon (retryLabel k) (retrySample merge (k+1)) := by
+  have stages : k%4 = 0 ∨ k%4 = 1 ∨ k%4 = 2 ∨ k%4 = 3 := by omega
+  rcases stages with s | s | s | s
+  · have next : (k+1)%4 = 1 := by omega
+    have same : (k+1)/4 = k/4 := by omega
+    simpa [retrySample, retryLabel, s, next, same] using retryCycleTick merge (k/4)
+  · have next : (k+1)%4 = 2 := by omega
+    have same : (k+1)/4 = k/4 := by omega
+    simpa [retrySample, retryLabel, s, next, same] using retryCycleServesStart merge (k/4)
+  · have next : (k+1)%4 = 3 := by omega
+    have same : (k+1)/4 = k/4 := by omega
+    simpa [retrySample, retryLabel, s, next, same] using pendingRetryTick merge (k/4)
+  · have next : (k+1)%4 = 0 := by omega
+    have same : (k+1)/4 = k/4+1 := by omega
+    simpa [retrySample, retryLabel, s, next, same] using retryCycleServesExpiry merge (k/4)
+
+private theorem retrySampleNoReader (merge : OpaqueMerge.State) (k id : Nat) (key : EscalationKey) :
+    ¬ (world (retrySample merge k)).currentArchitect key id := by
+  have base (found : (world (retryCycle merge (k/4))).daemon.attempts id = some ⟨key, .architect, .running⟩) : False := by
+    cases congrArg Attempt.phase (retryCycleOnlyEnded merge (k/4) id _ found)
+  have pending (found : put (world (retryCycle merge (k/4))).daemon.attempts (k/4+4)
+      (some ⟨root, .architect, .pending⟩) id = some ⟨key, .architect, .running⟩) : False := by
+    by_cases same : id = k/4+4
+    · subst id
+      simp [put] at found
+    · exact base (by simpa [put, same] using found)
+  intro reader
+  have actual := reader.2
+  have stages : k%4 = 0 ∨ k%4 = 1 ∨ k%4 = 2 ∨ k%4 = 3 := by omega
+  rcases stages with s | s | s | s <;> simp only [retrySample, s] at actual
+  · exact base actual
+  · exact base actual
+  · exact pending actual
+  · exact pending actual
+
+private def retryTail (merge : OpaqueMerge.State) : Runner Original where
+  state := retrySample merge
+  owner _ := .daemon
+  event := retryLabel
+  sender _ := received
+  senderEvent _ := none
+  valid n := by
+    have urgent : RuleRunner.NativeUrgency.permits Original (retrySample merge n) (retryLabel n) := by
+      have stages : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+      rcases stages with s | s | s | s <;>
+        exact Or.inr (Or.inl ((retryCycleSetup merge (n/4)).2.1))
+    simpa only [Nat.not_lt_zero, ite_false] using
+      (show ComposedStep Original (retrySample merge n) received .daemon (retryLabel n) none
+        (retrySample merge (n+1)) received from ⟨retryTailStep merge n, rfl, urgent⟩)
+
+private def noWaitTapeState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 31 then tapeState merge n else clearedAnswered merge
+
+private def noWaitTapeLabel (n : Nat) : RuleRunner.Event :=
+  if n = 31 then .sender (.offer grantRef) else tapeEvent n
+
+private def noWaitTapeOwner (n : Nat) : Part :=
+  if n = 31 then .dispatch else tapeOwner (if 32 ≤ n then n+1 else n)
+
+private def noWaitTapeEvent (n : Nat) : RuleRunner.Event :=
+  if 31 ≤ n then tapeEvent (n+1) else tapeEvent n
+
+private def noWaitTapeSender (n : Nat) : RuleRunner.SenderState :=
+  tapeSender (if 32 ≤ n then n+1 else n)
+
+private def noWaitTapeSenderEvent (n : Nat) : Option RuleRunner.SenderAction :=
+  tapeSenderEvent (if 31 ≤ n then n+1 else n)
+
+private theorem noWaitPrefixEdge (merge : OpaqueMerge.State) (n : Nat) (inside : n < 34) :
+    ComposedStep Original (noWaitTapeState merge n) (noWaitTapeSender n) (noWaitTapeOwner n)
+      (noWaitTapeEvent n) (noWaitTapeSenderEvent n) (noWaitTapeState merge (n+1))
+      (noWaitTapeSender (n+1)) := by
+  by_cases early : n < 31
+  · simp only [noWaitTapeState, noWaitTapeSender, noWaitTapeOwner, noWaitTapeEvent, noWaitTapeSenderEvent,
+      show n ≤ 31 by omega, show n+1 ≤ 31 by omega, show n ≠ 31 by omega,
+      show ¬ 32 ≤ n by omega, show ¬ 32 ≤ n+1 by omega, show ¬ 31 ≤ n by omega,
+      ite_true, ite_false]
+    exact tapeEdge merge n (by omega)
+  have exactCut : n = 31 ∨ n = 32 ∨ n = 33 := by omega
+  rcases exactCut with rfl | rfl | rfl
+  · refine ⟨rfl, ⟨rfl, .offer {} grantRef grantIsNotWork ?_ ?_ rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+    · intro h; cases h
+    · intro h; cases h
+  · exact ⟨rfl, ⟨rfl, .arrive offered grantRef grantIsNotWork rfl rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+  · refine ⟨rfl, ⟨rfl, .receive arrived grantRef (.grant (.committed ⟨0, 2⟩))
+      grantIsNotWork ?_ rfl rfl rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+    intro h
+    cases h
+
+private def noWaitPrefix (merge : OpaqueMerge.State) : Prefix Original 34 where
+  state := noWaitTapeState merge
+  sender := noWaitTapeSender
+  owner := noWaitTapeOwner
+  event := noWaitTapeEvent
+  senderEvent := noWaitTapeSenderEvent
+  valid := noWaitPrefixEdge merge
+
+private def noWaitRun (merge : OpaqueMerge.State) : Runner Original :=
+  (noWaitPrefix merge).join (retryTail merge) rfl rfl rfl
+
 end
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
