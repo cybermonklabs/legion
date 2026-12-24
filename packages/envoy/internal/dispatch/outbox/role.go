@@ -116,7 +116,6 @@ var errControllerVacant = errors.New("no live session holds the controller role"
 func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
 	if eventType == model.ControllerFeedEventType && forward.keptFor != "" {
-		// The ordinary keep expires on the listener. Leave the feed in Dispatch until it can send.
 		forward.keptFor = ""
 		forward.heldState = heldControllerVacant
 		forward.err = errControllerVacant

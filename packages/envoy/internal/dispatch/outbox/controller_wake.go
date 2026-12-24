@@ -68,10 +68,6 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 	}
 }
 
-// A claim only changes when a verified feed can try to send. The publisher reads the role again
-// before forwarding: a claim that ended during this wake supplies no destination.
-// A new holder can take a feed even if its prior destination failed; the wake keeps that
-// attempt's failure and count intact.
 func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) {
 	if len(projects) == 0 {
 		return

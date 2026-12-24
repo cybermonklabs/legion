@@ -349,9 +349,6 @@ func TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy(t *testing.T) {
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 
-	// Advance the listener's expiry clock an hour at a time. If this build stores
-	// a keep, report that copy's expiry as the listener does, using its real stream
-	// identity. If it leaves delivery in Dispatch, make its next retry due.
 	now := event.CreatedAt
 	for hour := 1; hour <= 4; hour++ {
 		now = now.Add(time.Hour)
@@ -395,7 +392,6 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	outbox.scan(ctx, unfenced{})
 	taken := requireOneFeedForward(t, rig, first, event)
 
-	// Only the first event had an unread takeover copy. The second has no expiry evidence.
 	ordinary := appendFeedCopy(t, rig, actor)
 	outbox.scan(ctx, unfenced{})
 	if publishedAt(t, rig.database, ordinary.ID) == nil {
@@ -479,7 +475,6 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 	appendEvents(t, rig.database, rig.broker, writes...)
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})
-	// Keep the first window in the future while a full input budget of later feeds is due.
 	if _, err := rig.database.Pool.Exec(t.Context(), `update events
 		set next_attempt_at = now() + interval '1 hour'
 		where project_key = 'TT' and type = 'controller.feed' and published_at is null`); err != nil {
@@ -577,8 +572,6 @@ func TestADueRetryDoesNotWalkTheOtherDeliveryLane(t *testing.T) {
 			ctx := t.Context()
 			database := storetest.Open(t)
 			seedProject(t, database)
-			// Place the single sparse event last in retry order, but give it the first id
-			// so it is selected by the send budget once the retry query finds it.
 			if _, err := database.Pool.Exec(ctx, `
 				insert into events (project_key, seq, type, actor, payload, notify, next_attempt_at)
 				select 'TT', n, case when n = 1 then $1 else $2 end,

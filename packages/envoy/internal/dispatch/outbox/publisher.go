@@ -916,8 +916,6 @@ func (d Deps) backOff(result outcome, item pendingEvent, what string, cause erro
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
-// resolution held pending. Vacant controller feeds retain their rows without counting an attempt.
-// Other holds log the holder state below ERROR and use the ordinary back-off schedule.
 // An event with one hold and one real failure is a failure and goes through backOff.
 func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
 	if len(holds) == 1 && holds[0].heldState == heldControllerVacant {

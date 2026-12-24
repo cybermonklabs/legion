@@ -37,8 +37,6 @@ const eventFrom = `
 	left join artifacts ar on ar.id = e.artifact_id`
 const eventSelect = eventColumns + eventFrom
 
-// The global readers have no destination project context. Keep these synthetic delivery rows
-// off them without hiding their source writes or moving the log's safe horizon.
 const globalEventVisible = `e.type <> '` + model.ControllerFeedEventType + `'
 	and (e.type <> '` + model.RoleUndeliveredEventType + `' or e.payload->>'event_type' is distinct from '` + model.ControllerFeedEventType + `')`
 const globalEventCondition = ` and (` + globalEventVisible + `)`
