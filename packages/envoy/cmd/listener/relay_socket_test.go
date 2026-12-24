@@ -842,10 +842,13 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 	t.Cleanup(func() {
 		close(sending)
 		_ = conn.Close()
+		socketCleanupReleased("stalledsender")
+		socketCleanupJoin("stalledsender")
 		joinWorker(t, "the stalled client's sender to stop", senderDone)
 	})
 	go func() {
 		defer close(senderDone)
+		defer socketCleanupWorker("stalledsender")()
 		ticker := time.NewTicker(200 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -859,6 +862,7 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 			}
 		}
 	}()
+	socketCleanupSentinel(t, "stalledsender")
 	held.hold(t)
 	flood(t, rig.owner.url, session, 1)
 	held.waitHeld(t, "the socket's data write to wait at the gate")

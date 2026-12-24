@@ -998,6 +998,7 @@ go_test(
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
+        "zz_socket_cleanup_control_test.go",
     ],
     args = [
         "-test.skip",
