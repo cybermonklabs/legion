@@ -109,14 +109,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
+		actor := movedBy(fact)
 		if fact.Status == record.DoneStatus {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+				if err := e.closedBeforeChecks(ctx, tx, issue, actor, fact.DispatchUser()); err != nil {
 					return intake.Result{}, err
 				}
 			case issue.Phase == phase.Done:
-				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
+				if err := e.doneOnClosed(ctx, tx, *issue, actor, fact.DispatchUser()); err != nil {
 					return intake.Result{}, err
 				}
 			}
@@ -124,7 +125,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, nil
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, actor)
 	}
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {

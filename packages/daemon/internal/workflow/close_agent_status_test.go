@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -82,6 +83,41 @@ func TestDispatchStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 			notClosedByItself(t, rig, waitChild)
 			if got := statusWrites(t, rig.pool, waitChild); len(got) != 0 {
 				t.Fatalf("%s's queued status writes after the late passing read = %+v, want none", waitChild, got)
+			}
+		})
+	}
+}
+
+func TestDispatchCloseReceiptForAVerifyingChild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, session, person, want string
+		requester                   claim.Role
+	}{
+		{name: "controller", session: "session-controller", requester: claim.RoleController,
+			want: waitChild + " was closed by the controller through session session-controller"},
+		{name: "person", person: "a-person", want: "A person closed " + waitChild},
+		{name: "unknown", want: waitChild + " was closed by an actor Dispatch did not name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Implementing, "in_progress")
+			rig.seedChild(waitChild, phase.Merging, "retro")
+			rig.mergeChild()
+			rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
+			rig.stands(waitChild, phase.Verifying, "testing")
+
+			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: record.DoneStatus, Title: waitChild,
+				Parent: waitRoot, ResolvedRepo: waitRepo, Rank: "V", ActorSession: tc.session, PersonActor: tc.person, Requester: tc.requester, StatusChanged: true})
+			rig.stands(waitChild, phase.Done, record.DoneStatus)
+			notClosedByItself(t, rig, waitChild)
+			if got := statusWrites(t, rig.pool, waitChild); len(got) != 0 {
+				t.Fatalf("%s's queued status writes after Dispatch closed it = %+v, want none", waitChild, got)
+			}
+			want := tc.want + " before the checks of its goal closed it."
+			if bodies := messageBodies(t, rig.pool); len(bodies) != 1 || !strings.HasPrefix(bodies[0], want) {
+				t.Fatalf("close receipts = %q, want one starting with %q", bodies, want)
 			}
 		})
 	}

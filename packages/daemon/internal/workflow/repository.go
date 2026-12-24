@@ -80,11 +80,10 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 		return false, nil
 	}
 	note := "Legion did not admit this issue: " + refused.Refusal + ". Set its repository (" + setRepositoryHint + "), or the default repository of project " +
-		e.cfg.Project + ", in Dispatch. Leave the issue in todo; Legion checks the repository again on the next issue update."
+		e.cfg.Project + ", in Dispatch, and move it to todo again."
 	if refused.LeftOut {
 		note = "Legion did not admit this issue: " + refused.Refusal + ". GitHub answers for " + resolved +
-			" neither as installed nor as present: install the App on it, or correct the repository (" + setRepositoryHint + "). " +
-			"Leave the issue in todo; Legion checks the repository again on the next issue update."
+			" neither as installed nor as present: install the App on it, or correct the repository (" + setRepositoryHint + "), and move the issue to todo again."
 	}
 	return e.noteOnce(ctx, tx, key, resolved, note)
 }

@@ -464,7 +464,7 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       `request_backward_move's to is one of ${LEGION_PHASE_BACKWARD_TARGETS.join(", ")}`,
     ],
     [
-      { op: "replace_pod" },
+      { op: "set_status" },
       "op is one of read_record, read_release_records, handoff_complete, request_backward_move",
     ],
     [{}, "op is one of read_record, read_release_records, handoff_complete, request_backward_move"],

@@ -1453,7 +1453,7 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 	return w.prepareIssue(ctx, issue, false)
 }
 
-func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, refresh bool) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
 	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
 	var recorded *record.Issue
 	var pending *intake.OwnWritePending
@@ -1478,17 +1478,17 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 			return issue, err
 		}
 	}
-	return w.prepareIssueOn(ctx, issue, recorded, refresh)
+	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
 
-func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, refresh bool) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
-		return w.withAncestry(ctx, prepared, recorded, refresh)
+		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
@@ -1500,10 +1500,10 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if err != nil {
 			return prepared, err
 		}
-		return w.withAncestry(ctx, prepared, nil, refresh)
+		return w.withAncestry(ctx, prepared, nil, observe)
 	}
-	if refresh {
-		delivered := issue.Seq
+	delivered := issue.Seq
+	if observe {
 		now, err := w.dispatch.IssueRow(ctx, issue.Key)
 		if err != nil {
 			return issue, fmt.Errorf("read %s from Dispatch before applying its admission event %d: %w", issue.Key, delivered, err)
@@ -1524,7 +1524,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	if err != nil {
 		return prepared, err
 	}
-	return w.withAncestry(ctx, prepared, nil, refresh)
+	return w.withAncestry(ctx, prepared, nil, observe)
 }
 
 func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, error) {

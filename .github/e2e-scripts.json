@@ -331,7 +331,7 @@
       "omp": false,
       "evidence_variable": "PARENT_WAITS_EVIDENCE_DIR",
       "timeout_minutes": 25,
-      "why_hosted": "Run on Linux with go, awk, python3 and loopback PostgreSQL (LEGION_TEST_PG_DSN). One driver runs nineteen tests, each on its own native NATS server: parent waits, checks close, late events, restarts, and fresh and stale Dispatch status readings, including a fresh unmarked todo after an earlier marked write. The script starts no container.",
+      "why_hosted": "A Linux runner with go, awk, python3 and a loopback PostgreSQL server runs this proof. LEGION_TEST_PG_DSN names that server, and CI's PostgreSQL service is one. The script builds one driver binary and gives each of its nineteen tests a fresh native nats-server, including history-only person round trips, non-status edits across caught-up restarts, boot/retry listings held across a real checks close with a genuine person-move counterpart, a retry after the boot that runs after a real checks close, and real mirror-only todo readings after a native next-change start, marked request, resolving read and checks close. The todo cases also cover the native identity sweep followed by a comment-only reading, genuine unmarked and same-endpoint person reopens, and a fresh unmarked todo after an earlier marked write. It builds the nats-server packages/envoy pins when LEGION_E2E_NATS_BIN names none. It starts no container and reaches no outside service.",
       "jj": true
     },
     {

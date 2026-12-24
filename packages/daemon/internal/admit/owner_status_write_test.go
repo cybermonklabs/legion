@@ -152,12 +152,12 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	return rig
 }
 
-func (r *ownerRig) dispatchStatus(key, status, session string) intake.DispatchIssue {
+func (r *ownerRig) write(key, status, session string) intake.DispatchIssue {
 	r.t.Helper()
-	return r.dispatchStatusAt(key, status, session, issue(r.t, r.pool, key).LastDispatchSeq+1)
+	return r.writeAt(key, status, session, issue(r.t, r.pool, key).LastDispatchSeq+1)
 }
 
-func (r *ownerRig) dispatchStatusAt(key, status, session string, seq int64) intake.DispatchIssue {
+func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.DispatchIssue {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
 	kind := "issue.updated"
@@ -333,7 +333,7 @@ func (r *ownerRig) assertLeft(key, status string) {
 func TestADispatchCloseOfAChildClosesItsClaimsAndNotifiesItsParent(t *testing.T) {
 	t.Parallel()
 	rig := seedOwnerTree(t, nil)
-	rig.dispatchStatus(ownerChild, record.DoneStatus, childImplementer)
+	rig.write(ownerChild, record.DoneStatus, childImplementer)
 	rig.assertLeft(ownerChild, record.DoneStatus)
 	if owner := rig.noticeOwner(ownerChild, "child-closed"); owner != ownerRoot {
 		t.Fatalf("the child-closed of %s goes to the architect of %s, want the architect above it, of %s", ownerChild, owner, ownerRoot)
@@ -345,7 +345,7 @@ func TestADispatchBacklogIceboxOrTriageSuspendsAChildsClaims(t *testing.T) {
 	for _, status := range []string{"backlog", "icebox", "triage"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
-			rig.dispatchStatus(ownerChild, status, childArchitect)
+			rig.write(ownerChild, status, childArchitect)
 			rig.assertLeft(ownerChild, status)
 		})
 	}
@@ -354,7 +354,7 @@ func TestADispatchBacklogIceboxOrTriageSuspendsAChildsClaims(t *testing.T) {
 func TestADispatchCloseOfAGrandchildNotifiesItsNearestArchitect(t *testing.T) {
 	t.Parallel()
 	rig := seedOwnerTree(t, nil)
-	rig.dispatchStatus(ownerGrandchild, record.DoneStatus, rootArchitect)
+	rig.write(ownerGrandchild, record.DoneStatus, rootArchitect)
 	rig.assertLeft(ownerGrandchild, record.DoneStatus)
 	if owner := rig.noticeOwner(ownerGrandchild, "child-closed"); owner != ownerChild {
 		t.Fatalf("the child-closed of %s goes to the architect of %s, want %s", ownerGrandchild, owner, ownerChild)
@@ -372,10 +372,10 @@ func TestAnOlderDispatchTodoAfterAChildParksChangesNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
-			move := rig.dispatchStatus(ownerChild, "backlog", rootArchitect)
+			move := rig.write(ownerChild, "backlog", rootArchitect)
 			rig.assertLeft(ownerChild, "backlog")
 			before, rows := withoutMovement(issue(t, rig.pool, ownerChild)), effects(t, rig.pool)
-			rig.dispatchStatusAt(ownerChild, "todo", "", move.Seq-tc.behind)
+			rig.writeAt(ownerChild, "todo", "", move.Seq-tc.behind)
 			if got := withoutMovement(issue(t, rig.pool, ownerChild)); !reflect.DeepEqual(got, before) {
 				t.Fatalf("%s after the late todo = %#v, want the record the move left, %#v", ownerChild, got, before)
 			}
@@ -389,10 +389,10 @@ func TestAnOlderDispatchTodoAfterAChildParksChangesNothing(t *testing.T) {
 func TestADispatchCloseAfterABacklogRetiresSuspendedClaims(t *testing.T) {
 	t.Parallel()
 	rig := seedOwnerTree(t, func(issues map[string]*record.Issue) { delete(issues, ownerGrandchild) })
-	rig.dispatchStatus(ownerChild, "backlog", rootArchitect)
+	rig.write(ownerChild, "backlog", rootArchitect)
 	rig.assertLeft(ownerChild, "backlog")
 	first := effects(t, rig.pool)
-	rig.dispatchStatus(ownerChild, record.DoneStatus, rootArchitect)
+	rig.write(ownerChild, record.DoneStatus, rootArchitect)
 	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
 		t.Fatalf("%s after the backlog and the done = phase %s, status %s, want phase done at done", ownerChild, got.Phase, got.Status)
 	}
@@ -432,7 +432,7 @@ func TestADispatchDepartureEndsTheWaitOfAMergedAncestor(t *testing.T) {
 			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
 				t.Fatalf("%s after its merge = phase %s, want verifying while %s runs under it", ownerChild, got.Phase, ownerGrandchild)
 			}
-			rig.dispatchStatus(ownerGrandchild, status, rootArchitect)
+			rig.write(ownerGrandchild, status, rootArchitect)
 			rig.assertLeft(ownerGrandchild, status)
 			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
 				t.Fatalf("%s after the last issue under it left = phase %s, want verifying until the read after the leave", ownerChild, got.Phase)
@@ -476,7 +476,7 @@ func TestADispatchCloseOfAVerifyingChildDoesNotRecordACheckPass(t *testing.T) {
 		t.Fatalf("%s after its merge = phase %s; want verifying", ownerChild, got.Phase)
 	}
 
-	rig.dispatchStatus(ownerChild, record.DoneStatus, childArchitect)
+	rig.write(ownerChild, record.DoneStatus, childArchitect)
 
 	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
 		t.Fatalf("%s after Dispatch closed it = phase %s, status %s; want done", ownerChild, got.Phase, got.Status)
@@ -501,7 +501,7 @@ func TestAnIssueUnderAChildRunsOnAfterDispatchClosesTheChild(t *testing.T) {
 	for _, key := range under {
 		before[key] = withoutMovement(issue(t, rig.pool, key))
 	}
-	rig.dispatchStatus(ownerChild, record.DoneStatus, rootArchitect)
+	rig.write(ownerChild, record.DoneStatus, rootArchitect)
 	rig.assertLeft(ownerChild, record.DoneStatus)
 	rows := effects(t, rig.pool)
 	want := ownerChild + " is done. Under it, not done: " + ownerGrandchild + " (in_progress), " + atBacklog + " (backlog)"
@@ -543,7 +543,7 @@ func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testin
 			seedWaiting(t, rig.pool, dependent, "Z")
 			seedMirror(t, rig.pool, dependent, "todo", ownerChild)
 			seedMirror(t, rig.pool, ownerChild, "in_progress")
-			rig.dispatchStatus(ownerChild, tc.status, rootArchitect)
+			rig.write(ownerChild, tc.status, rootArchitect)
 			rig.assertLeft(ownerChild, tc.status)
 			slotted := slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == dependent })
 			waiting := slices.Contains(waitingLine(t, rig.pool, testProject, nil), dependent)
@@ -587,7 +587,7 @@ func TestADispatchMoveOfAChildInALingeringTree(t *testing.T) {
 					root := issues[ownerRoot]
 					root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
 				})
-				rig.dispatchStatus(ownerChild, status, session)
+				rig.write(ownerChild, status, session)
 				return rig.outcome()
 			}
 			person := move("")
@@ -610,14 +610,14 @@ func TestADispatchBacklogOfAMergedClosedChildKeepsItsCheckRunning(t *testing.T) 
 	})
 	rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 	rig.merge(ownerChild, 42)
-	rig.dispatchStatus(ownerChild, record.DoneStatus, "")
+	rig.write(ownerChild, record.DoneStatus, "")
 	before := rig.check(ownerChild)
 	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || before == nil || !before.Open() {
 		t.Fatalf("%s after Dispatch closed it = phase %s, status %s, check %+v; want done with its check open", ownerChild, got.Phase, got.Status, before)
 	}
 	count := len(effects(t, rig.pool))
 
-	rig.dispatchStatus(ownerChild, "backlog", childArchitect)
+	rig.write(ownerChild, "backlog", childArchitect)
 
 	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("%s after the Dispatch backlog = phase %s, status %s; want phase done at backlog", ownerChild, got.Phase, got.Status)

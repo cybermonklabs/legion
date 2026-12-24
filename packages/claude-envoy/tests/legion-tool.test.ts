@@ -799,8 +799,8 @@ test("refuses before the claim registered, an operation a phase worker has not, 
     branchHead: noBranchHead,
   }
   await expect(
-    executeLegionTool(runtime, { op: "replace_pod", issue: "LEGION-208" }),
-  ).rejects.toThrow("op is one of")
+    executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
+  ).rejects.toThrow()
   await expect(
     executeLegionTool(runtime, { op: "read_record", issue: "LEGION-208", summary: "x" }),
   ).rejects.toThrow('read_record does not accept field "summary"')

@@ -1218,6 +1218,9 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	if observation.Status == "todo" && handed && stored.Readmittable() {
 		return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
 	}
+	if entered, err := a.admitReparentedMember(ctx, tx, stored, observation); err != nil || entered {
+		return err
+	}
 	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed)
 	if err != nil {
 		return err

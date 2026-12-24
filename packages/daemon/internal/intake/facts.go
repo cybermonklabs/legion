@@ -169,9 +169,6 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 	return links, true
 }
 
-// OwnStatusWrite is the daemon's event for the status it restores after a failed acceptance.
-// Apply it before the Dispatch echo arrives. The echo then meets the same sequence fence.
-// Requester is the architect for a sign-off rollback and empty for a close rollback.
 func OwnStatusWrite(written dispatch.Issue, requester claim.Role) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"

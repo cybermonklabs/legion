@@ -214,16 +214,79 @@ func TestPlanRegistrationDoesNotTakeAQueuedRootDispatchShowsDone(t *testing.T) {
 	}
 }
 
-func TestPlanRegistrationDoesNotWaitForAdoptionOfARecordedMember(t *testing.T) {
+const previousAdoptionTree, reparentedMember = "LEGION-700", "LEGION-701"
+
+func (a *adoptionHarness) recordReparentedMember(rootStatus string) {
+	a.t.Helper()
+	a.recordIssue(record.Issue{Key: previousAdoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: previousAdoptionTree,
+		Project: testDispatchProject, Title: previousAdoptionTree, Phase: phase.Done, Generation: 3, Status: rootStatus, DispatchStatus: rootStatus})
+	a.recordIssue(record.Issue{Key: reparentedMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: previousAdoptionTree, Parent: record.ParentOf(previousAdoptionTree),
+		Project: testDispatchProject, Title: reparentedMember, Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+	a.shows(reparentedMember, "in_progress", adoptionTree, 2, false)
+	a.statuses.documents = map[string]string{childDoc: reparentedMember}
+	a.statuses.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 2}}
+	a.statuses.plans = map[string]dispatch.DocumentVersion{}
+	a.statuses.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"))
+	task := taskBlock("a", "planner implementer reviewer")
+	task.Text = "Plan the change as a child of the new parent."
+	a.statuses.givePlan(childDoc, 2, task)
+}
+
+func TestAReparentedMembersFirstStepRunsTheCurrentDispatchParentsPlan(t *testing.T) {
+	const descendant = "LEGION-702"
+	for _, status := range []string{"backlog", "done"} {
+		t.Run(status, func(t *testing.T) {
+			a := newAdoptionHarness(t, 2)
+			a.recordReparentedMember(status)
+			a.recordIssue(record.Issue{Key: descendant, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: previousAdoptionTree,
+				Project: testDispatchProject, Title: descendant, Parent: record.ParentOf(reparentedMember), Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog"})
+
+			if answer := registerPlan(a.harness, a.architect.grant(t), reparentedMember, childDoc, 2); answer.Code != http.StatusOK {
+				t.Fatalf("register_plan from the current Dispatch parent before todo = %d %s, want 200", answer.Code, answer.Body)
+			}
+			if waiting := a.planAt(reparentedMember, 0); waiting == nil || waiting.Version.ArtifactID != childDoc || waiting.Version.Version != 2 || waiting.Version.GivenBy != a.architect.token {
+				t.Fatalf("pending plan = %+v, want version 2 of %s from the current Dispatch parent", waiting, childDoc)
+			}
+			if before := recordedChild(t, a.harness, reparentedMember); before == nil || before.Tree != previousAdoptionTree || before.Phase != phase.Admitted || before.Generation != 2 {
+				t.Fatalf("record before todo = %#v, want the old tree and generation unchanged", before)
+			}
+
+			a.applyTodo(reparentedMember)
+			current := recordedChild(t, a.harness, reparentedMember)
+			if current == nil || current.Parent == nil || *current.Parent != adoptionTree || current.Generation <= 2 {
+				t.Fatalf("record after Dispatch todo = %#v, want a fresh run under %s", current, adoptionTree)
+			}
+			a.assertJoinedAndPlanning(reparentedMember, current.Generation)
+			running := a.planAt(reparentedMember, current.Generation)
+			if running == nil || running.Version.ArtifactID != childDoc || running.Version.Version != 2 || running.Version.GivenBy != a.architect.token {
+				t.Fatalf("the first step's plan = %+v, want version 2 of %s from the current Dispatch parent", running, childDoc)
+			}
+			if task, ok := running.TaskOf("a"); !ok || task.BlockText != "Plan the change as a child of the new parent." ||
+				task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+				t.Fatalf("task a after todo = %+v, want version 2's task running at its first step", task)
+			}
+			if child := recordedChild(t, a.harness, descendant); child == nil || child.Tree != previousAdoptionTree || child.Generation != 1 {
+				t.Fatalf("descendant after todo = %#v, want it left in the old tree and generation", child)
+			}
+		})
+	}
+}
+
+func TestAnUnrelatedArchitectCannotRegisterAPlanForAReparentedMember(t *testing.T) {
+	const unrelated = "LEGION-720"
 	a := newAdoptionHarness(t, 2)
-	const other, key = "LEGION-700", "LEGION-701"
-	a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other,
-		Project: testDispatchProject, Title: other, Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog"})
-	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Parent: record.ParentOf(other),
-		Project: testDispatchProject, Title: key, Phase: phase.Done, Generation: 2, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: 1})
-	a.shows(key, "todo", adoptionTree, 2, false)
-	refused(t, registerPlan(a.harness, a.architect.grant(t), key, childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-	if waiting := a.planAt(key, 0); waiting != nil {
-		t.Fatalf("a plan for the other tree's member was stored: %+v", waiting.Version)
+	a.recordReparentedMember("backlog")
+	a.recordIssue(record.Issue{Key: unrelated, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: unrelated,
+		Project: testDispatchProject, Title: unrelated, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
+	a.openTree(t, testDispatchProject, unrelated)
+	architect := newLiveClaim(t, a.harness, unrelated, claim.RoleArchitect)
+
+	refused(t, registerPlan(a.harness, architect.grant(t), reparentedMember, childDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	var plans int
+	if err := a.store.Pool().QueryRow(t.Context(), `select count(*) from issue_plans where issue = $1`, reparentedMember).Scan(&plans); err != nil {
+		t.Fatalf("count the member's plans: %v", err)
+	}
+	if plans != 0 {
+		t.Fatalf("the unrelated architect's refusal left %d plans for the member, want none", plans)
 	}
 }

@@ -20,9 +20,7 @@ import (
 
 const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Dispatch did not settle the write of its status back, which may have landed; the act's set-back stands for the outbox"
 
-// An unsettled rollback can have landed. A broken fence or a failed read after posting the
-// fence must not be reported as Dispatch refusing a write the daemon never sent.
-func TestAcceptanceAnswersClaimOnlyWhatTheDaemonKnowsAboutStatusWrites(t *testing.T) {
+func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t *testing.T) {
 	t.Parallel()
 	failedAfterCommit := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the server failed after its commit"}
 	starting := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}

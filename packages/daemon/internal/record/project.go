@@ -973,6 +973,28 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 	return treeLive(root, lifecycle, gate), nil
 }
 
+func ReparentedMemberSource(ctx context.Context, store Store, tx pgx.Tx, member Issue, now time.Time) (bool, error) {
+	if claim.IsTreeRoot(member.Key, member.Tree) || OnNextChange(member) {
+		return false, nil
+	}
+	root, err := store.Issue(ctx, tx, member.Tree)
+	if err != nil || root == nil || root.Project != member.Project || !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false, err
+	}
+	return ParkedPastLinger(*root, now) || root.Status == DoneStatus && member.Phase == phase.Admitted && !Lingering(*root, now), nil
+}
+
+func ReparentedMemberRunsFirstStep(ctx context.Context, store Store, tx pgx.Tx, member Issue, now time.Time) (bool, error) {
+	eligible, err := ReparentedMemberSource(ctx, store, tx, member, now)
+	if err != nil || !eligible {
+		return false, err
+	}
+	if member.Status == "todo" {
+		return true, nil
+	}
+	return RequestRunsToday(ctx, store, tx, member)
+}
+
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
 }

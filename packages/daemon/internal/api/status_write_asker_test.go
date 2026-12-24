@@ -30,7 +30,7 @@ import (
 
 func askerRowsOf(t *testing.T, h *harness, issue, selected string) []string {
 	t.Helper()
-	rows, err := h.store.Pool().Query(t.Context(), `select `+selected+` from own_write_askers where issue = $1 order by reading_seq`, issue)
+	rows, err := h.store.Pool().Query(context.Background(), `select `+selected+` from own_write_askers where issue = $1 order by reading_seq`, issue)
 	if err != nil {
 		t.Fatalf("read the askers of %s: %v", issue, err)
 	}
@@ -41,17 +41,35 @@ func askerRowsOf(t *testing.T, h *harness, issue, selected string) []string {
 	return held
 }
 
+func askerRowsWhole(t *testing.T, h *harness, issue string) []string {
+	t.Helper()
+	return askerRowsOf(t, h, issue, `row(reading_seq, status, requester, person, operation)::text`)
+}
+
 func standingAsker(t *testing.T, h *harness, asker record.OwnWriteAsker) {
 	t.Helper()
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, recorded, err := record.NewStore().RecordOwnWriteAsker(ctx, tx, asker)
 		if err == nil && !recorded {
 			err = fmt.Errorf("an asker of %s already stands at sequence %d", asker.Issue, asker.ReadingSeq)
 		}
 		return err
 	}); err != nil {
-		t.Fatalf("record the asker of another write: %v", err)
+		t.Fatalf("record the asker of another route's write: %v", err)
 	}
+}
+
+func applyEcho(t *testing.T, h *harness, id string, echo intake.DispatchIssue) intake.DispatchIssue {
+	t.Helper()
+	seen := &factRecorder{}
+	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", id, echo, seen); err != nil {
+		t.Fatalf("apply the echo %s of %s: %v", id, echo.Key, err)
+	}
+	facts := seen.recorded()
+	if len(facts) != 1 {
+		t.Fatalf("the handlers saw %d facts for the echo %s, want one", len(facts), id)
+	}
+	return facts[0].(intake.DispatchIssue)
 }
 
 func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
@@ -61,7 +79,7 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 	var during []string
 	var sent string
 	statuses.beforeAcceptance = func(write dispatch.AcceptanceWrite, _ int) (dispatch.Issue, bool, error) {
-		during, sent = askerRowsOf(t, h, "LEGION-208", `row(reading_seq, status, requester, person, operation)::text`), write.Key
+		during, sent = askerRowsWhole(t, h, "LEGION-208"), write.Key
 		return dispatch.Issue{}, false, nil
 	}
 	if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil); answer.Code != http.StatusOK {
@@ -70,13 +88,9 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 	if want := []string{fmt.Sprintf(`(7,retro,"","",%s)`, sent)}; !slices.Equal(during, want) {
 		t.Fatalf("the rows of LEGION-208 while the acceptance went = %q, want its own under its key, %q", during, want)
 	}
-	seen := &factRecorder{}
-	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", "acceptance-echo",
-		intake.DispatchIssue{Key: "LEGION-208", Seq: 8, Type: "issue.updated", Status: "retro", DaemonActor: true}, seen); err != nil {
-		t.Fatalf("apply the acceptance's Dispatch event: %v", err)
-	}
-	if facts := seen.recorded(); len(facts) != 1 || facts[0].(intake.DispatchIssue).Requester != "" {
-		t.Fatalf("the acceptance's Dispatch event reached the handlers as %+v, want one event with no asker", facts)
+	if echo := applyEcho(t, h, "acceptance-echo",
+		intake.DispatchIssue{Key: "LEGION-208", Seq: 8, Type: "issue.updated", Status: "retro", DaemonActor: true}); echo.Requester != "" {
+		t.Fatalf("the acceptance's event reached the handlers as %+v, want it with no asker", echo)
 	}
 	if left := askerRowsOf(t, h, "LEGION-208", `row(reading_seq)::text`); len(left) != 0 {
 		t.Fatalf("the rows of LEGION-208 after its event = %q, want none", left)

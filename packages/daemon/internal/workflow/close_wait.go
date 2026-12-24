@@ -1399,7 +1399,7 @@ func waitedFor(issue record.Issue) []string {
 	return items
 }
 
-func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
+func (e *Engine) closedBeforeChecks(ctx context.Context, tx pgx.Tx, issue *record.Issue, actor, person string) error {
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
 	if err != nil {
@@ -1416,7 +1416,7 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue.Key)
+	body := dispatchCloseReceipt(issue.Key, actor, person, "before the checks of its goal closed it.")
 	if len(items) > 0 {
 		body += " Its close waited for:" + bulleted(items)
 	}
@@ -1433,23 +1433,31 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 		return err
 	}
 	issue.NextChange = 0
-	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
-		"person", person, "ended", ended, "requests_left_open", ids)
+	e.logOnCommit(ctx, "workflow: an accepted Dispatch move closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
+		"actor", actor, "person", person, "ended", ended, "requests_left_open", ids)
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
-func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, person string) error {
+func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, actor, person string) error {
 	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, e.now())
 	if err != nil || len(ended) == 0 && len(left) == 0 {
 		return err
 	}
 	lines, ids := leftOpen(left)
-	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key, "person", person,
-		"ended", ended, "requests_left_open", ids)
+	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key,
+		"actor", actor, "person", person, "ended", ended, "requests_left_open", ids)
 	if len(left) == 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf("A person closed %s while a request for new work on it was open.", issue.Key) + lines})
+	body := dispatchCloseReceipt(issue.Key, actor, person, "while a request for new work on it was open.")
+	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: body + lines})
+}
+
+func dispatchCloseReceipt(key, actor, person, detail string) string {
+	if person != "" {
+		return "A person closed " + key + " " + detail
+	}
+	return key + " was closed by " + actor + " " + detail
 }
 
 func leftOpen(left []record.Defect) (string, []int64) {

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -82,4 +83,69 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 		}
 		take = a.readPass
 	}
+}
+
+func (a *Admission) admitReparentedMember(ctx context.Context, tx pgx.Tx, member record.Issue, todo intake.DispatchIssue) (bool, error) {
+	if todo.Status != "todo" || todo.DaemonActor || todo.ResolvedOnly || todo.OutdatedBy != 0 ||
+		claim.IsTreeRoot(member.Key, member.Tree) || todo.Parent == member.Key || !claim.KeyOfProject(claim.ProjectOfKey(member.Key), todo.Parent) {
+		return false, nil
+	}
+	parent, err := a.store.Issue(ctx, tx, todo.Parent)
+	if err != nil || parent == nil || parent.Project != member.Project || parent.Tree == member.Tree || parent.Tree == member.Key {
+		return false, err
+	}
+	pending, err := a.store.Plan(ctx, tx, member.Key, 0)
+	if err != nil || pending == nil || pending.Version.Source != record.PlanSourceOwner {
+		return false, err
+	}
+	runs, err := record.ReparentedMemberRunsFirstStep(ctx, a.store, tx, member, a.now())
+	if err != nil || !runs {
+		return false, err
+	}
+	root := parent
+	if parent.Key != parent.Tree {
+		root, err = a.store.Issue(ctx, tx, parent.Tree)
+		if err != nil || root == nil || root.Project != member.Project || !claim.IsTreeRoot(root.Key, root.Tree) {
+			return false, err
+		}
+	}
+	live, err := record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps())
+	if err != nil || !live {
+		return false, err
+	}
+	// The Dispatch parent chain decides where a pending plan can run.
+	future := member
+	future.Tree = root.Tree
+	owns, err := record.ArchitectOfTree(ctx, a.store, tx, pending.Version.GivenBy, future)
+	if err != nil || !owns {
+		return false, err
+	}
+	if parent.Key != root.Key {
+		reaches, err := a.dispatchChainReaches(ctx, tx, member, todo.Parent, root.Key)
+		if err != nil || !reaches {
+			return false, err
+		}
+	}
+	return true, a.engine.EnterReparentedMember(ctx, tx, member, *root, todo)
+}
+
+func (a *Admission) dispatchChainReaches(ctx context.Context, tx pgx.Tx, member record.Issue, parent, root string) (bool, error) {
+	project := claim.ProjectOfKey(member.Key)
+	seen := map[string]bool{member.Key: true}
+	for !seen[parent] && claim.KeyOfProject(project, parent) {
+		if parent == root {
+			return true, nil
+		}
+		seen[parent] = true
+		rows, err := a.store.DispatchIssuesOf(ctx, tx, []string{parent})
+		if err != nil {
+			return false, err
+		}
+		i := slices.IndexFunc(rows, func(row record.DispatchIssueRow) bool { return row.Key == parent && row.Project == member.Project })
+		if i < 0 {
+			return false, nil
+		}
+		parent = rows[i].Parent
+	}
+	return false, nil
 }
