@@ -499,6 +499,26 @@ COMMIT;
 SQL
 }
 
+fill_visibility_states() {
+  local present rows
+  present=$(psql_copy -c "SELECT to_regclass('public.project_visibility_states') IS NOT NULL")
+  if [[ $present == f ]]; then
+    json '{kind:"visibility_states_filled",rows:0,table:"absent"}'
+    return
+  fi
+  rows=$(psql_copy <<'SQL'
+WITH filled AS (
+  INSERT INTO public.project_visibility_states (project_key, visibility_revision)
+  SELECT key, next_visibility_revision(0, 0) FROM public.projects
+  ON CONFLICT DO NOTHING
+  RETURNING project_key
+)
+SELECT count(*) FROM filled;
+SQL
+  )
+  json --argjson rows "$rows" '{kind:"visibility_states_filled",$rows}'
+}
+
 reset_backfill() {
   psql_copy >/dev/null <<'SQL'
 BEGIN;
@@ -569,6 +589,7 @@ run_stage prepare prepare_tables
 run_stage load load_rows
 run_stage sequences reset_sequences
 run_stage keys prune_and_validate
+run_stage visibility_states fill_visibility_states
 run_stage state reset_backfill
 run_stage rewrite rewrite_vectors
 run_stage indexes rebuild_indexes
