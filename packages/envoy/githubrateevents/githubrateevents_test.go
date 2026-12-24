@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A process restarted under the same name, as a container restarts as pid 1, starts its seq at 1
-// again but never repeats an id: the id names the
-// process's start time.
 func TestARestartAsPidOneNeverRepeatsAnID(t *testing.T) {
 	scope := InstallationScope(5341305, 171974194, "octo-org")
 	first := Identity{Program: ProgramDispatch, Deployment: "dispatch-60a4923", Process: "dispatch-60a4923-7d9f8c6b5-x2x9q/1",
@@ -44,10 +41,6 @@ func TestARestartAsPidOneNeverRepeatsAnID(t *testing.T) {
 	}
 }
 
-// A scope that leaves the set and comes back within one process goes on from its last seq, so its
-// next message never repeats the id of an earlier one, which the store would keep as a duplicate
-// and drop. Its leaving message says leaving, and its return names the leaving message's read time
-// as previous_read_at.
 func TestAScopeThatLeavesAndComesBackNeverRepeatsAnID(t *testing.T) {
 	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
 	scope := InstallationScope(5341305, 171974194, "octo-org")
@@ -93,7 +86,6 @@ func TestAScopeThatLeavesAndComesBackNeverRepeatsAnID(t *testing.T) {
 	}
 }
 
-// countLines is how many of lines are at level with msg.
 func countLines(lines []map[string]any, level, msg string) int {
 	n := 0
 	for _, line := range lines {
@@ -104,11 +96,6 @@ func countLines(lines []map[string]any, level, msg string) int {
 	return n
 }
 
-// The calls and holds a process counts under a scope outside its set are let go at each pass, so
-// an accumulator holds nothing for a scope no message takes: they would otherwise be kept for the
-// life of the process, a cancel App's installation or an App counted under its client ID among
-// them. Each such scope is named once, at WARN, with what was let go; a scope in the set keeps its
-// calls for its message.
 func TestCallsOfAScopeOutsideTheSetAreLetGoAndNamedOnce(t *testing.T) {
 	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
 	accumulator := githubrate.NewAccumulator("ci_reconcile")
@@ -287,9 +274,6 @@ func TestASetLargerThanTheBufferIsSentWhole(t *testing.T) {
 	}
 }
 
-// notificationStream is a NATS server holding the notification stream with every subject this
-// build's stream carries (bus.StreamCarriedSubjects), with one replica and a small byte limit, and
-// a JetStream context on it. Stream names it as bus.Stream does.
 func notificationStream(t *testing.T) (*natsgo.Conn, natsgo.JetStreamContext) {
 	t.Helper()
 	if Stream != bus.Stream {
@@ -308,10 +292,6 @@ func notificationStream(t *testing.T) (*natsgo.Conn, natsgo.JetStreamContext) {
 	return conn, legacy
 }
 
-// A pass holds each minute's message until ClickHouse's durable reads the lane. On an
-// interest-retention stream, the control publish without that filter is discarded. Two held
-// minutes and the current minute then reach the durable separately, with their own sequence,
-// timestamp and call count; dropping the held counts makes this test fail.
 func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 	if ClickHouseDurable != bus.ClickHouseDurable {
 		t.Fatalf("ClickHouseDurable = %q, want ClickHouse's durable %q", ClickHouseDurable, bus.ClickHouseDurable)
@@ -364,8 +344,6 @@ func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 		t.Fatalf("the stream kept %d message(s) published before ClickHouse's durable read the lane, want none: the control is not a stream of interest retention", got)
 	}
 
-	// Control for shutdown: without the readiness gate, a final leaving message is acknowledged by
-	// the stream and immediately discarded because the durable's filter does not cover the lane.
 	controlIdentity := identity
 	controlIdentity.Process = "control/1"
 	attempts := 0
@@ -521,9 +499,6 @@ func TestAWaitPastItsBoundLeavesVisibleSequenceGaps(t *testing.T) {
 	}
 }
 
-// If overflow drops the final leaving message of an installation that never comes back, a later
-// leaving marker exposes the missing sequence; otherwise the stored stream would end cleanly
-// before the lost minute and a reader could not see it.
 func TestOverflowOfALeavingMessageLeavesAVisibleGap(t *testing.T) {
 	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
 	ready := false
@@ -572,9 +547,6 @@ func TestOverflowOfALeavingMessageLeavesAVisibleGap(t *testing.T) {
 	}
 }
 
-// A single message larger than the waiting buffer's byte bound cannot evade the message-count
-// bound: it is dropped, its scope is marked lost, and no bytes remain in the buffer. It is dropped
-// alone: the messages already held, and their scopes, stay as they were.
 func TestAnOversizedWaitingMessageDoesNotExceedTheByteBound(t *testing.T) {
 	pass := NewPass(Config{Log: slog.New(slog.DiscardHandler)})
 	state := &scopeState{}
@@ -593,10 +565,6 @@ func TestAnOversizedWaitingMessageDoesNotExceedTheByteBound(t *testing.T) {
 	}
 }
 
-// A scope whose leaving message was too large to hold stays lost when an older message of it is
-// flushed: the stop sends a later leaving message, whose seq shows the dropped one as a gap. The
-// none scope holds seq 1, then its leaving message, seq 2, is dropped; the scope has left the set,
-// so only its lost mark makes the stop send seq 3, leaving true.
 func TestAnOlderFlushedMessageKeepsANewerDroppedOneVisible(t *testing.T) {
 	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
 	var published []Payload
@@ -634,8 +602,6 @@ func TestAnOlderFlushedMessageKeepsANewerDroppedOneVisible(t *testing.T) {
 	}
 }
 
-// A graceful stop waits within its deadline when the reader is not ready. If the reader becomes
-// ready, it sends every buffered minute and then a final leaving message, preserving their order.
 func TestStopFlushesBufferedMinutesAndLeavesWhenReaderBecomesReady(t *testing.T) {
 	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
 	ready := make(chan struct{})
@@ -739,9 +705,6 @@ func TestAStopSendsAgainWhatTheStreamDidNotTake(t *testing.T) {
 	}
 }
 
-// A stop whose reader never becomes ready before its deadline publishes nothing and logs the
-// undelivered buffered messages once. The interest-retention control in
-// TestAPassWaitsUntilClickHousesDurableReadsTheLane shows a direct publish would be discarded.
 func TestStopWithoutReadyReaderPublishesNothingAndLogsLoss(t *testing.T) {
 	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
 	var logged bytes.Buffer
@@ -795,8 +758,6 @@ func TestAStopReadsItsReadinessOnceASecond(t *testing.T) {
 	}
 }
 
-// Run's ordinary cancellation emits the last message of a live scope with leaving true. The
-// process join must wait for Run before closing its NATS connection.
 func TestRunLeavesItsLiveScopesOnCancellation(t *testing.T) {
 	at := time.Now()
 	var messages []listenerwire.Envelope
@@ -829,11 +790,6 @@ func TestRunLeavesItsLiveScopesOnCancellation(t *testing.T) {
 	}
 }
 
-// A stop bounded by Config.StopBy, a program's exit deadline, ends by it rather than after
-// ShutdownGrace, and drops nothing silently: with the reader never ready, Run stops within a
-// second of a StopBy 300 ms ahead, publishes nothing, and logs once that one buffered message and
-// two leaving messages (the none scope and the installation first met in the partial minute) were
-// not sent.
 func TestARunStopsByItsStopByAndCountsWhatItDidNotSend(t *testing.T) {
 	at := time.Now()
 	var logged bytes.Buffer
@@ -875,9 +831,6 @@ func TestARunStopsByItsStopByAndCountsWhatItDidNotSend(t *testing.T) {
 	}
 }
 
-// seqGaps is each seq the stored messages lack, by the stream a reader keys seq by: (program,
-// deployment, process, process start, scope kind, scope id), from 1 to that stream's last seq. It
-// is the completeness rule of the store's sequences view.
 func seqGaps(payloads []Payload) map[string][]int64 {
 	seen := map[string]map[int64]bool{}
 	for _, payload := range payloads {
@@ -994,9 +947,6 @@ func TestAMessageTheStreamDidNotTakeIsSentAgainUnderItsID(t *testing.T) {
 	}
 }
 
-// The largest message a process may send fits the hub's max payload and the notification stream
-// stores it under its message id: 60 caller kinds each with 3 resources × the 7 status classes, 4
-// windows and 20 holds, published through JetStreamPublish, the daemon's path.
 func TestAGithubRateMessageTakesItsSizeOnTheStream(t *testing.T) {
 	conn, legacy := notificationStream(t)
 	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
@@ -1051,8 +1001,6 @@ func TestAGithubRateMessageTakesItsSizeOnTheStream(t *testing.T) {
 	t.Logf("the largest message: %d bytes of the hub's %d", len(encoded), conn.MaxPayload())
 }
 
-// A pod's Deployment is its name less the ReplicaSet's and the pod's generated suffixes; a name of
-// no such form, a host outside Kubernetes, is its own.
 func TestAPodsDeploymentIsItsNameLessItsGeneratedSuffixes(t *testing.T) {
 	for pod, want := range map[string]string{
 		"dispatch-60a4923-7d9f8c6b5-x2x9q": "dispatch-60a4923",
