@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -99,4 +100,63 @@ func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.St
 		doneFailedLine: "dispatch: reading whether the search items fill is finished failed",
 		goneLine:       "dispatch: the search items fill has no record to keep its place in, so this process will not try to fill again",
 	})
+}
+
+var bm25CountsFillPauseLines = sessionanswers.PauseLines{
+	Paused:    "dispatch: BM25 count fill paused for slow answers reads",
+	Continues: "dispatch: BM25 count fill continues",
+}
+
+// RunBM25CountsFill makes the BM25 counts fill's pass (store.FillBM25CountsWhen) under
+// searchItemsFillLease, pausing before each batch while the answers reads latency times are slow
+// (sessionanswers.Pause). The boot runs it on the search items fill's goroutine once
+// RunSearchItemsFill returns, so it holds that fill's reservation and lease after that fill is done
+// (cmd/dispatch/startup_store_loops.go).
+//
+// It takes nothing and writes nothing until serving closes, once the process listens and the
+// registry of live server processes admitted it, as the keyword fill does (textversions'
+// Config.Serving): its pause reads the answers reads this process serves, and a process the
+// registry has not admitted serves none, so before then the pause would never hold the fill back.
+// So it writes nothing in a process the registry refuses or still waits to admit. ctx ending
+// before serving closes returns at once.
+func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-serving:
+	}
+	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
+}
+
+func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+	var pause func(context.Context) error
+	if latency != nil {
+		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
+	}
+	loop := fillLoop{
+		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
+		done:           database.BM25CountsFillDone,
+		retry:          searchItemsFillRetry,
+		gone:           store.ErrBM25CountsFillGone,
+		table:          "search_items_bm25_terms_fill",
+		failedLine:     "dispatch: BM25 count fill failed",
+		doneFailedLine: "dispatch: reading BM25 count fill progress failed",
+		goneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
+	}
+	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
+		if ctx.Err() != nil || loop.progressRowGone(err) {
+			return
+		}
+		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
+	}
+	done, err := loop.done(ctx)
+	if err != nil {
+		if ctx.Err() != nil || loop.progressRowGone(err) {
+			return
+		}
+		slog.Error(loop.doneFailedLine, "error", err)
+	} else if done {
+		return
+	}
+	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
 }

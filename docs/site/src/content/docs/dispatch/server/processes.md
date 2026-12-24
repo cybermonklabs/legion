@@ -134,12 +134,16 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A route that decodes its body with `decodeJSON` (`api/server.go`), and the JSON upload, which decodes its own (`jsonArtifactUpload`), take the members they declare, ignore every other one and log the ignored top-level names at debug with the route.
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
+  A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
+  Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
   Block IDs (`block_id`, `task_block_id`, `attester_block_id`) rest on deploying Dispatch before the daemon and gate the check (`docs/rollbacks/20261222161400_attestation_block_identity.md`): an older Dispatch keeps verdicts under the slug; a newer one fills only plan-task IDs and hides verdicts whose IDs differ from the plan's.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+  Two routes, `POST /asks/{id}/rewrites` and `POST /asks/{id}/instructed-rewrites`, refuse every member they do not declare, by name, rather than ignore it, because a person's Rewrite that dropped what the body said would be applied with nothing to say so (`api/ask_rewrite_request.go`).
+  So a member either route takes later ships as a new route, whatever its loss would change.
 
 - **Routes.**
   A route is added freely.

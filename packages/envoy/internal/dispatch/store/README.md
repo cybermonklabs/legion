@@ -194,7 +194,12 @@ The databases that tests, developers and the browser harness boot hold far less 
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
 
 A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches only an index the builder builds after the change.
-After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
+After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
+
+**BM25 word counts.**
+The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
+Two AFTER triggers on `search_items` write them, so any writer of `search_items`, an older binary's worker included, keeps them current.
+The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a statement of its own before it counts their texts in a new snapshot, since counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function of the row already computed (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).
 
 ## Retired indexes
 

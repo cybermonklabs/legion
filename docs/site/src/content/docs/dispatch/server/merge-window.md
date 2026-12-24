@@ -12,7 +12,7 @@ Four prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_R
 
 - Before enabling a repository, verify that the deployed App can read `mergeQueue`, `stack` and the writers' reviews.
   Use the deployed App's own installation token for these checks, not a `gh` credential.
-  Measure a complete pass with that token before any ruleset requires `merge-window`.
+  Measure a complete read of the repository, which its first pass makes, with that token before any ruleset requires `merge-window`.
   The pass's `dispatch: merge window reconcile pass` line gives its queries, points and wall time.
 
 - Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
@@ -21,12 +21,20 @@ Four prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_R
   It reads no team's members, which needs an organization permission: for a file a team owns, the pull request's `reviewDecision`, which GitHub computes with team code owners included, answers.
 
 Two different push deliveries in the same second can mark the same base branch because GitHub's timestamp and destination cannot distinguish a replay from a return to the same tip.
-If Dispatch cannot record the invalidation of the base branch's saved file lists within its retry limit, the old lists remain eligible, even if the separate default-branch tip and journal writes succeed.
-To repair the invalidation, replay the push or remove the affected saved lists after any in-flight file reads have drained.
 
 GitHub counts no approval from an account that cannot write to the repository, but a public repository accepts reviews from any account.
 
 A stack's chain of base branches steps onto no fork's pull request, since a fork's head branch can share a layer's name.
+
+GitHub's events keep the window's state ([`window_apply.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_apply.go)), and the window's repair pass (`WindowReconcile.Repair`) stamps `read_at` with the pass's start only where the delivery durable is bound and holds no window event the window has not applied: its acknowledgement floor has reached the stream's last sequence read at that start, or the stream holds nothing for it, undelivered or unacknowledged.
+The floor moves only on a message the durable's filters take, and the stream carries the agent, Dispatch, Slack and CI subjects they leave out, so one message of another lane after the last window event leaves a caught-up durable below that sequence.
+The repair pass reads each repository's default-branch rules at every pass, since no event the listener's App receives says a ruleset changed.
+After a push to the base, GitHub can answer a pull request's `mergeable` with `UNKNOWN` while it computes the merges, so a complete read that leaves an open pull request with no answer owes another complete read at the next pass, up to three more at that base (`windowUnknownReads`): one measurement on agent-infra read 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to main, and none 78 seconds after it.
+
+A fall of the delivery durable's `NumPending` between two first deliveries by more than the one delivery takes records a gap of the window's events (`intakeDelivery.checkMissed`): only a delivery lowers that count by one and only a stored message raises it, so a larger fall means messages left the stream before their delivery, by a purge, an expiry or a loss.
+A purge while no intake runs, or one that as many new messages mask between two deliveries, shows no fall; the slow reconcile, which reads each repository whole once an hour, bounds it.
+A failed HTTP delivery never reaches the stream; Dispatch's webhook redelivery sweep has GitHub send it again, and the window applies it then.
+A lost event that leaves no other evidence, a dismissal or request for changes, a draft flip, a retarget or stack change, a close, or an `opened` of a pull request no other event names, is caught by a gap where one is recorded, and otherwise by the slow reconcile, so no lost event leaves a pull request's state wrong longer than an hour.
 
 The open pull request list the reconcile reads is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
 

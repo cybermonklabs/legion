@@ -221,7 +221,9 @@ A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
 After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
-The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+The clone's own objects are only what its fetches brought. What its comparisons, landings, stagings and forward-merge answers write, and the blobs their merges fetch from the origin, go into a comparison store beside the clone (`comparison-objects/`), an object directory with the clone's objects as its alternate.
+The landings and merges it keeps for a base, and the store's loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+An answer from the cache counts as no work, so after every `storeCheckEvery` (128) units of work it also checks the clone's store, trash and packs. Where the store and `maintenance-trash` take more than `storeBudget` (2 GiB) or the store holds more than `storePackLimit` (1,024) packs, it runs a pass that also clears the kept landings and merges and deletes the whole store, packs too, and the trash; a base move deletes only the store's loose objects. Where the clone holds more than `clonePackLimit` (256) packs of its own, it runs a pass that rolls them.
 A forward-merge request moves no base, since its answer reads only the base it names.
 The method needs git 2.43 or later.
 
@@ -253,6 +255,8 @@ The job reads pull request facts from `events.github_pull_messages`.
 For older commits with no stored message, those before the oldest stored message, it reads GitHub's pull request list twice, one whole read after the other, and asks GitHub about none of those commits one by one: a pull request reopened during a read can move another past a page boundary so that read skips it, and the other read names it unless a second reopen moves it again; a commit neither read names merged no pull request.
 For a missing message at or after the oldest stored one, it asks GitHub about the commit.
 It saves each answer in `events.code_commit_pulls`, including when the commit merged no pull request, in batches of at most 500 answers to per-commit questions (50,000 rows in all) while it asks, so a run that fails or is cut off keeps all but its last batch and the next run asks only about the rest.
+An answer that a commit merged no pull request stands only while no stored merged message names the commit as its merge commit: a message stored later replaces it, so a pull request that both reads of the list missed is measured once the store holds its message.
+The run that measures it also measures again each earlier measured pull request on the first-parent chain whose 30-day mark is at or after the commit's committer time, so the lines the commit removed from them are attributed to its pull request; once the commit's own row is written, no later run repeats this.
 The job also fetches a body marked truncated when it needs it.
 When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Remaining: 0`), the job waits as long as the answer says, at most an hour at a time, and reads again.
 The deployment installs the job's views and result tables before the first run.
@@ -305,6 +309,9 @@ An item replaces that row's state only when the listener sent it (`received_at`)
 Each run takes each pull request's newest item, whenever the store came to hold it, so a close sent before a run's start that the store held only after the run read the items is read by the next run.
 An item sent before the stamp of the backfill run that read a pull request from GitHub never replaces the state GitHub gave; the item's time is the listener's clock and the stamp the job's, so a skew between the two clocks moves that boundary by as much.
 A distinct item sent in the same millisecond as the state's source is taken as already read, and changes nothing until a newer item comes.
+It also reads each pull request with a newest `events.git_pr_runs` row and a stored `review` item that `events.git_return_fixes` counts and the store holds no fact of: an approving or changes-requested review of a commit by a `legion-reviewer` login, with no `events.git_return_fixes` or `events.git_approvals` row of its review ID.
+That run keeps the row's state and `state_at`, so a review delivered after a closed pull request's last run gets its return fix, and ends the same login's fix before it at its commit, whenever the store came to hold the review.
+A changes-requested review whose commit the remote lacks gets no `events.git_return_fixes` row, so its pull request is read again at every run.
 Stored items come from `events.github_pull_items`.
 
 Each run writes these tables:
