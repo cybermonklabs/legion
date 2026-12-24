@@ -145,11 +145,14 @@ describe("the dispatch CLI the package ships", () => {
 
     test("the packed manifest points the host at its bundle and at every skill of the plugin's partition", () => {
       const packed: {
-        readonly omp: { readonly extensions: readonly string[]; readonly skills: readonly string[] };
+        readonly omp: {
+          readonly extensions: readonly string[];
+          readonly skills: readonly string[];
+        };
       } = JSON.parse(readFileSync(path.join(unpacked, "package.json"), "utf8"));
-      expect(packed.omp.extensions.filter((entry) => !existsSync(path.join(unpacked, entry)))).toEqual(
-        []
-      );
+      expect(
+        packed.omp.extensions.filter((entry) => !existsSync(path.join(unpacked, entry)))
+      ).toEqual([]);
       const staged = stageSkills(manifest.name);
       try {
         const partition = readdirSync(staged).sort();

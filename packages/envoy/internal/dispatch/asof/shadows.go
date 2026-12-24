@@ -384,8 +384,8 @@ var CutReadTables = map[string]string{
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a comment deleted at any time, whose blocks read removed with no text as the comment reads deleted at the cut: " +
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut: " +
-		"the transaction that creates a comment writes its mentions, and no write changes them after it.",
+	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
+		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
@@ -397,10 +397,6 @@ var CutReadTables = map[string]string{
 		"for a version that document_indexed_versions holds.",
 	"document_indexed_versions": "Only the rows of the document's version at the cut.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
-	"document_search_state": "Only the documents whose version read now was made at or before the cut, " +
-		"each read at that version (migration 20261221070000): its created_at is the version's.",
-	"document_search_chunks": "Only the chunks the complete state of a document read at or before the cut names, " +
-		"as candidates whose version's own vector, read through the artifact_versions shadow, is tested.",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
@@ -415,9 +411,8 @@ var CutReadTables = map[string]string{
 		"the first rows in edited_at and id order, as many as the post has such events at or after that time " +
 		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
 	"search_text_versions": "Only the version of each item that held at the cut, which store.TextVersionsAt gives only for a cut " +
-		"the keyword table's fill has reached: through store.TextVersions.SQL(), or Of over a kind's newest versions in the capped read " +
-		"(api's searchAsOfCappedMatched), or, in a meaning arm at a cut, " +
+		"the keyword table's fill has reached: through store.TextVersions.SQL(), or, in a meaning arm at a cut, " +
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
 		"(api's searchAsOfVersionThen).",
-	"search_text_versions_spec": "Only through store.TextVersions.SQL() or Of, for the rows of search_text_versions it names.",
+	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 }

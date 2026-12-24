@@ -10,13 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The seed creates named meaning-vector partitions before writing vectors. A server's first
-// partition pass therefore moves no seeded vectors and queues no owner repairs.
 func TestSeedPlacesMeaningVectorsBeforeTheFirstAttach(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	if _, err := seed(ctx, database, newSizes(minScale), embeddingShare{}, defaultEmbeddingModel, io.Discard); err != nil {
+	if _, err := seed(ctx, database, newSizes(minScale), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var sources, copies, defaults int
@@ -41,8 +39,6 @@ func TestSeedPlacesMeaningVectorsBeforeTheFirstAttach(t *testing.T) {
 	}
 }
 
-// A database migrated by an earlier release has no meaning-vector table. The same seed path must
-// still work there, as it does when the command is run with --no-migrate.
 func TestSeedSkipsMeaningPartitionsOnAnOlderSchema(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -68,7 +64,7 @@ func TestSeedSkipsMeaningPartitionsOnAnOlderSchema(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.meaning_vectors') is null`).Scan(&absent); err != nil || !absent {
 		t.Fatalf("older schema has no meaning_vectors: %t (%v)", absent, err)
 	}
-	if _, err := seed(ctx, database, newSizes(minScale), embeddingShare{}, defaultEmbeddingModel, io.Discard); err != nil {
+	if _, err := seed(ctx, database, newSizes(minScale), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var sources int

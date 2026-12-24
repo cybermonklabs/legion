@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// The group and people of the decision tests: example.com names alone.
 const (
 	testGroup     = "approvers@example.com"
 	testGroupForm = GroupPrefix + testGroup
@@ -19,17 +18,12 @@ const (
 	testOutsider  = "outsider@example.com"
 )
 
-// memberDirectory is a group reader listing testMember in testGroup, fresh.
 func memberDirectory() *groupstest.Directory {
 	d := groupstest.New()
 	d.Set(testGroup, testMember)
 	return d
 }
 
-// TestMayDecideAdmitsAMemberOfAGroupApprover: an agent_secret record whose approver is a group is
-// decided by a member of the group in any casing, and by no non-member, nobody with no group
-// reader, nobody once the group is stale, and no login spelled as the group itself; a person
-// approver still admits that person alone, and a machine login naming a group admits nobody.
 func TestMayDecideAdmitsAMemberOfAGroupApprover(t *testing.T) {
 	fresh, stale := memberDirectory(), memberDirectory()
 	stale.MarkStale(testGroup)
@@ -69,11 +63,6 @@ func TestMayDecideAdmitsAMemberOfAGroupApprover(t *testing.T) {
 	}
 }
 
-// TestChainVerifierAdmitsAGroupMembersApproval: a group-approved record decided by a member
-// verifies; once the group is stale it is a lapsed grant (ErrApproverNotAdmittedNow, no broken
-// chain); with the member dropped from a group that stays fresh it is a broken chain that carries
-// the typed error, as is a decision row naming an outsider; and a body whose approver was changed
-// after it was hashed is a broken chain whatever the group says.
 func TestChainVerifierAdmitsAGroupMembersApproval(t *testing.T) {
 	key, _ := proof.NewKey()
 	now := time.Now()
@@ -123,8 +112,6 @@ func TestChainVerifierAdmitsAGroupMembersApproval(t *testing.T) {
 	}
 }
 
-// TestGroupOfReadsTheGroupForm: an approver of the group form answers its bare address, and an
-// approver that is a person, a sentinel, or the prefix with no address answers none.
 func TestGroupOfReadsTheGroupForm(t *testing.T) {
 	if address, ok := GroupOf("group:approvers@example.com"); !ok || address != "approvers@example.com" {
 		t.Fatalf(`GroupOf("group:approvers@example.com") = %q, %v; want "approvers@example.com", true`, address, ok)
@@ -136,14 +123,10 @@ func TestGroupOfReadsTheGroupForm(t *testing.T) {
 	}
 }
 
-// listsEveryone is a reader that answers every login listed and fresh, the empty one included.
 type listsEveryone struct{}
 
 func (listsEveryone) Membership(string, string) (listed, fresh bool) { return true, true }
 
-// TestGroupStandingListsNoEmptyLogin: an empty login, or one of white space alone, is listed in no
-// group, whatever the reader answers for it, though the group's freshness is still answered; a
-// person's login is listed as the reader answers.
 func TestGroupStandingListsNoEmptyLogin(t *testing.T) {
 	for _, login := range []string{"", "  "} {
 		if group, listed, fresh, ok := GroupStanding(listsEveryone{}, testGroupForm, login); !ok || group != testGroup || listed || !fresh {
@@ -155,9 +138,6 @@ func TestGroupStandingListsNoEmptyLogin(t *testing.T) {
 	}
 }
 
-// TestApproverNotAdmittedIsLapsedOnlyWhenStale: a decider a stale group cannot vouch for is a
-// lapsed grant (ErrApproverNotAdmittedNow), a decider a fresh group does not list is not, and the
-// typed error is still found inside the broken-chain error that wraps it.
 func TestApproverNotAdmittedIsLapsedOnlyWhenStale(t *testing.T) {
 	stale := ApproverNotAdmittedError{Group: "approvers@example.com", Login: "member@example.com", Fresh: false}
 	if !errors.Is(stale, ErrApproverNotAdmittedNow) {

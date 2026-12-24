@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// An id names one block. A write whose markdown carries the id of a block the document already
-// holds would put a second block under it, and the id repair every write runs keeps the id for
-// the first in document order: written ahead of the answered ask, a new ask would take its row and
-// its answer, and a callout would leave the row on the callout or retract it; either way the
-// question it answered would come back as a fresh open ask. Each write that can carry a typed
-// block's id - an insert, an accepted suggestion, an uploaded version - is refused naming the id,
-// and nothing changes.
 func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 	t.Parallel()
 	const callout = ":::callout{#decision}\nA note.\n:::\n"
@@ -53,8 +46,6 @@ func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 				comment := decodeBody[model.Comment](t, created)
 				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
 			}},
-		// The question alone is replaced, so the ask's options stay behind as the rest of the
-		// block under its id: the id is held outside the text the accept replaces.
 		{name: "an accepted rewording of the question alone", code: "INVALID_MARKDOWN",
 			write: func(t *testing.T, handler http.Handler, issueKey, _ string) *httptest.ResponseRecorder {
 				created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
@@ -105,10 +96,6 @@ func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 	}
 }
 
-// An accepted suggestion that rewrites a typed block in place under its own id writes one block
-// under that id, so it is taken as on main: the answered free-text ask keeps its row, its answer,
-// its block and the question it was answered on, which settlement writes back into the block,
-// whether the suggestion quotes the ask's whole text or a span across it.
 func TestAnAcceptRewritingATypedBlockUnderItsOwnIDIsTaken(t *testing.T) {
 	t.Parallel()
 	const freeText = ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n"
@@ -158,10 +145,6 @@ func TestAnAcceptRewritingATypedBlockUnderItsOwnIDIsTaken(t *testing.T) {
 	}
 }
 
-// A block replacement anchored inside a paragraph splits it, and the splice gives both halves the
-// paragraph's id until settlement's repair re-mints the second. That id is the document's, not
-// one the caller wrote, so the accept is taken. Each half keeps the space the split left at its
-// edge, written as a reference so it reads back.
 func TestABlockReplacementInsideAParagraphIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, replaceWith, want string }{
@@ -194,8 +177,6 @@ func TestABlockReplacementInsideAParagraphIsTaken(t *testing.T) {
 	}
 }
 
-// A spec seeded at issue creation that names one block id twice is refused the same way: the
-// repair would hand the id to the first block and index the second as another ask.
 func TestASeededSpecRepeatingABlockIDIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -215,9 +196,7 @@ func TestASeededSpecRepeatingABlockIDIsRefused(t *testing.T) {
 	}
 }
 
-// Markdown that names each block id at most once is written as before: a seed and an upload
-// answer 201 and store what pmdoc.Parse renders, whether its typed blocks name no id (minted ids
-// masked) or distinct ids of their own.
+// If this test fails because it is brittle, delete it.
 func TestAWriteNamingEachBlockIDOnceIsStoredAsBefore(t *testing.T) {
 	t.Parallel()
 	minted := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)

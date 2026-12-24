@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -12,27 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestATickLocksNoOwnerOfACommentThatNamesANode holds the block-index tick's read of the events
-// after its build's cursor (readEventsAfterCursor) to the owner locks it takes: those of the
-// comments the events name whose row names no node, and no other. Every tick reads the event of
-// each comment written since its cursor, and the row of a comment this build writes names its node
-// from the write that stores it, so a tick that locked the owner of every comment its page names
-// would wait for, and hold up, the writers of every issue a recent comment was written on, though
-// it has nothing to write for any of those comments.
-//
-// The comment is written after this build's cursor as the release before this one writes one
-// (commentAsThePreviousRelease), and then given its node by the write the tick and the backfill
-// give one (refs.CommentsNamingNoNode, refs.CommentWrite's Queue), so its row names its node while
-// its comment.created is still unread. The test then holds the owner lock of the comment's issue,
-// CORE-1, and runs the tick's read: it must answer, having read that event and written no comment,
-// with no backend waiting on an owner lock.
 func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
-	// This build's first tick that reads a proven horizon starts the build's cursor at it, so the
-	// comment's event below is after the cursor.
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	cursor := blockIndexEventCursor(t, database, "")
@@ -99,61 +82,6 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	}
 }
 
-// TestATickWaitsForTheOwnerOfACommentNamingNoNodeOutsideItsTransaction holds the owner of a
-// comment the release before this one wrote, whose row names no node, and runs the block-index
-// tick's read of the events after its build's cursor (readEventsAfterCursor), which locks that
-// owner before it gives the comment its node. The hold is another session's, kept for
-// storetest.HeldWaitSpan once the tick's backend queues behind it (requireHeldDocumentRunOutside):
-// the tick waits on the hold's statement with no transaction older than
-// storetest.HeldWaitTransactionBound, its wait and its write in different virtualtransactions, and
-// once the lock is given back gives the comment its node.
-func TestATickWaitsForTheOwnerOfACommentNamingNoNodeOutsideItsTransaction(t *testing.T) {
-	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	requireHeldDocumentRunOutside(t, storetest.HeldWaitSpan, readyHeldTickComment)
-}
-
-// readyHeldTickComment is a comment of CORE-1 the release before this one wrote after this build's
-// cursor, whose row names no node, and the tick's read of the events after that cursor, which gives
-// it its node (readEventsAfterCursor).
-func readyHeldTickComment(t *testing.T) heldDocumentRun {
-	t.Helper()
-	database, service := blockIndexService(t)
-	ctx := context.Background()
-	appendIssueEvent(t, database)
-	awaitedBlockIndexTick(t, service)
-	cursor := blockIndexEventCursor(t, database, "")
-	comment, created := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Bob"}, "",
-		"A remark whose row names no node until the held tick reads its event.")
-	if created <= cursor {
-		t.Fatalf("the comment's event %d is not after this build's cursor %d, so this test proves nothing", created, cursor)
-	}
-	if commentNamesItsNode(t, database, comment) {
-		t.Fatalf("comment %s names its node before the tick, so this test proves nothing", comment)
-	}
-	horizon, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if _, err := service.blockIndexHorizon().Await(horizon); err != nil {
-		t.Fatalf("await the event log's safe horizon: %v", err)
-	}
-	return heldDocumentRun{
-		database: database,
-		owner:    store.IssueOwner("CORE-1"),
-		run: func(ctx context.Context) error {
-			var tick BlockIndexTick
-			_, _, err := service.readEventsAfterCursor(ctx, &tick)
-			if err == nil && tick.Comments != 1 {
-				err = fmt.Errorf("the tick gave %d comments their node, want the one", tick.Comments)
-			}
-			return err
-		},
-		wrote: func(t *testing.T) bool { return commentNamesItsNode(t, database, comment) },
-	}
-}
-
-// giveTheCommentItsNode gives comment its node, the facts its row projects and who wrote it, with
-// event, the event that stored it, as their cause, in a transaction of its own and under the
-// comment's owner lock, as the tick and the backfill give a comments row that names no node its
-// node (refs.LockCommentOwners, refs.CommentsNamingNoNode, refs.CommentWrite's Queue).
 func giveTheCommentItsNode(t *testing.T, database *store.Store, comment string, event int64) {
 	t.Helper()
 	ctx := context.Background()

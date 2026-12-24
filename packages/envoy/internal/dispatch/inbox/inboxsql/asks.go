@@ -115,6 +115,9 @@ func ownerProjectKey() string {
 	return projectKey
 }
 
+var askOwnerProjectByLookup = replacedOnce(AskOwnerProject, "ar.project_key",
+	"(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
+
 // AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
 //
 // Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
@@ -137,9 +140,8 @@ const AskedOfPersonJoins = `
 var AskedOfPersonLookup = askedOfPersonLookup()
 
 func askedOfPersonLookup() string {
-	projectKey := replacedOnce(AskOwnerProject, "ar.project_key", "(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
 	return replacedOnce(AskedOfPersonExpression, "p.default_assignee",
-		"(select p.default_assignee from projects p where p.key = "+projectKey+")")
+		"(select p.default_assignee from projects p where p.key = "+askOwnerProjectByLookup+")")
 }
 
 // replacedOnce is text with its one old replaced by replacement. A fragment it is built from that no
@@ -179,8 +181,8 @@ var AskReadColumns = AskRowColumns + `, lr.author, lr.created_at, ` + WaitingOnE
 
 // AskOpenOf checks both the row and node state. The row predicate (AskRowOpenOf) uses the
 // asks_open partial index to select candidates; the node state decides whether the ask is open.
-// During a rolling release, an older process can answer an ask on its row alone, leaving its node
-// open, so the row predicate must also exclude answered asks.
+// During a rolling release, an older process can answer an ask on its row before catch-up updates
+// the node, so the row predicate must also exclude answered asks.
 func AskOpenOf(ask string) string {
 	return AskRowOpenOf(ask) + ` and ` + asks.NodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
 }
@@ -227,23 +229,16 @@ func InboxListedAsks(project, viewer string) string {
 		  and ` + InboxAskVisible(viewer)
 }
 
-// InboxAskVisible checks the project of the ask's joined issue and artifact.
+// InboxAskVisible checks the ask's joined project or conversation file.
 func InboxAskVisible(viewer string) string {
-	return askProjectVisible(AskOwnerProject, "ar.session_id", viewer)
+	return access.ConversationFilePostClause(AskOwnerProject, "ar.session_id", viewer)
 }
 
 // InboxAskVisibleByLookup applies the same rule without joining the artifact when counting.
 func InboxAskVisibleByLookup(viewer string) string {
-	return askProjectVisible(
-		"coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))",
+	return access.ConversationFilePostClause(askOwnerProjectByLookup,
 		"(select ar.session_id from artifacts ar where ar.id = a.artifact_id)", viewer,
 	)
-}
-
-// A stored conversation-file ask keeps its visibility without a session ownership record.
-func askProjectVisible(project, session, viewer string) string {
-	return `(case when ` + project + ` is null then ` + session + ` is not null
-		else ` + access.ProjectClause(project, viewer) + ` end)`
 }
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the

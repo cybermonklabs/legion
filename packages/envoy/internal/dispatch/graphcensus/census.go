@@ -78,7 +78,7 @@ type projection struct {
 	pastBound string
 	// unmarked counts the rows of the kind's table that name no node and are no difference: an
 	// asks or ask_followers row a process of the release before wrote, which graph_edges' old
-	// arms answer until the decisions step's backfill marks it. It is a full
+	// arms answer until the decisions step's backfill or catch-up marks it. It is a full
 	// `select count(*)` of the rows of the kind's own population - an ask's
 	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
 	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
@@ -175,7 +175,7 @@ type StoreReport struct {
 	// restore by design, and the moved set is a finding the driver that watches it holds to zero.
 	Dangling   DanglingReport
 	Collisions []Collision
-	// Decisions is what the decisions step's second phase still owes (DecisionsCensus), set by the
+	// Decisions is what the decisions step's third phase still owes (DecisionsCensus), set by the
 	// census command from docs' reader of the decisions documents' sections, nil where no caller
 	// read it. It refuses nothing.
 	//
@@ -280,8 +280,8 @@ func (r *StoreReport) Refused() bool {
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with and the savepoint the growth pass reads the store's type nodes in
-// (installStoreBlockSchema).
+// off` and `set local statement_timeout = 0` it opens with and the savepoint the growth pass reads
+// the store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -327,6 +327,9 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	// as a table's statistics count its rows.
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database this build's migrations have

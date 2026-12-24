@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// reviewOnGitHubFile is minimalFile with value as DEMO's `review_on_github`, and minimalFile
-// itself for the empty value, which is the project that names no key.
 func reviewOnGitHubFile(value string) string {
 	if value == "" {
 		return minimalFile
@@ -14,11 +12,6 @@ func reviewOnGitHubFile(value string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {review_on_github: "+value+"}\n", 1)
 }
 
-// projects.<KEY>.review_on_github is `approve` where the file names none or names `approve`: the
-// reviewer's APPROVE or REQUEST_CHANGES decides its round, as before the key. `comment` is refused
-// while the reviewer cannot send its verdict at its completion, since a round whose GitHub review
-// decides nothing would then have nothing to decide it. Every other word is refused naming the key,
-// and naming the word only where it has a key's shape (keyShape), as production_check's words are.
 func TestProjectReviewOnGitHubIsApproveAndRefusesCommentUntilTheVerdict(t *testing.T) {
 	const token = "0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {

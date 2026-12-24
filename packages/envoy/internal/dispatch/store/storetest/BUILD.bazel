@@ -1,4 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 go_library(
     name = "storetest",
@@ -8,27 +11,25 @@ go_library(
         "clones.go",
         "document_storage.go",
         "elsewhere.go",
-        "held_vxid.go",
         "holds.go",
-        "invocation_witness.go",
-        "issue_search_owed.go",
         "judgements.go",
         "large_arguments.go",
         "leases.go",
         "linked.go",
         "locks.go",
+        "lockwait.go",
         "log.go",
         "machine_login_revocations.go",
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
         "rollback.go",
-        "row_wait.go",
+        "runs.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
-        "statement_failure.go",
+        "statement_timeout.go",
         "storetest.go",
         "text_tree_partitions.go",
         "traced.go",
@@ -59,14 +60,12 @@ go_library(
 go_test(
     name = "storetest_test",
     srcs = [
+        "applied_texts_test.go",
         "filled_test.go",
-        "held_wait_test.go",
-        "invocation_witness_test.go",
+        "fixture_timeout_test.go",
         "jit_test.go",
         "pool_hold_test.go",
         "sent_test.go",
-        "server_template_children_test.go",
-        "server_template_rows_test.go",
         "storetest_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -79,7 +78,6 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/poolguard",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

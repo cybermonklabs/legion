@@ -20,8 +20,6 @@ const under = (prefix: string, members: string) =>
     .map((field) => `${prefix}.${field}`)
     .join(" ");
 
-// OpenAPI string fields that the scorer and T40 leave out. Match whole field paths; a known
-// object name does not exempt new members of that object.
 const BODY = exclusions(
   [
     "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
@@ -120,6 +118,14 @@ const SCOPED_BODY = [
     match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      [
+        "PUT",
+        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
+      [
+        "PUT",
+        "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
     ]),
     fields: exclusions(
       [
@@ -279,6 +285,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/settings/new-issue"],
+      ["PUT", "/api/v2/settings/new-issue"],
+    ]),
+    fields: exclusions([
+      "label",
+      "the label the search bar's new issues carry, a deployment configuration selector",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),
@@ -314,17 +330,27 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
-      ["POST", "/api/v1/transactions/_test/fixture"],
-      ["POST", "/api/v2/_test/transactions/fixture"],
-    ]),
-    fields: exclusions(["way", "test-only control input"]),
-  },
-  {
-    match: routes([
       ["POST", "/api/v1/github/_test/age"],
       ["POST", "/api/v2/_test/github/age"],
     ]),
     fields: exclusions(["github_user_id person repository", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/artifacts/_test/safe-delete"],
+      ["PUT", "/api/v2/_test/artifacts/safe-delete"],
+    ]),
+    fields: exclusions([
+      "fail_next_append hold_off_artifact parked_append_pause settlement_commit_pause",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
+      ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
+    ]),
+    fields: exclusions(["action", "test-only control input"]),
   },
   {
     match: routes([
@@ -343,8 +369,6 @@ const SCOPED_BODY = [
     ),
   },
   {
-    // The project daemon's outage write: its `last_error` is the start error the outage issue's
-    // comment quotes, a text field of the route (dispatch-routes.ts).
     match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
     fields: exclusions(
       ["action", "state or routing tags (join or end)"],
@@ -352,7 +376,6 @@ const SCOPED_BODY = [
     ),
   },
   {
-    // A command-bar run: its `words` is a text field of the route (dispatch-routes.ts).
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
       [

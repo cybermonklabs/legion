@@ -221,12 +221,10 @@ func TestEveryCountedTableCarriesItsCountingTrigger(t *testing.T) {
 // the triggers" where two transactions change two inputs of one issue at once: A edits its title
 // and B rewrites its spec's latest version in place, B's statement starting while A, which has
 // refreshed the issue, is still open. The issue's vector is of the text both writes make
-// together, so its state row matches that vector only once computed from both. B's refresh
+// together, so it is current only once the issue's state row is computed from both. B's refresh
 // waits for the issue's state row until A commits and only then computes the row, so it reads A's
 // title; a refresh that computed before it waited would read the title A had not committed yet
-// and write, after A's commit, a class with no vector of the issue's text. A's title write owes the
-// issue its text (embeddings_enqueue_issue), which main's statements cannot tell, so the report is
-// compared with them once the queue has written it.
+// and write, after A's commit, a class with no vector of the issue's text.
 func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -277,26 +275,18 @@ func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
 	if err := b.Commit(ctx); err != nil {
 		t.Fatalf("commit B: %v", err)
 	}
-	var matched bool
-	if err := database.Pool.QueryRow(ctx, `select matched from search_coverage_issues where key = $1`, key).Scan(&matched); err != nil {
-		t.Fatalf("read the issue's state row: %v", err)
-	}
-	if !matched {
-		t.Fatal("after A and B committed the issue's state row does not match its vector of the text both writes make: B's refresh computed before it waited for A")
-	}
-	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
-	requireMainsAnswer(t, database, "after A and B committed and the queue wrote the issue's text")
+	requireMainsAnswer(t, database, "after A and B committed")
 }
 
 // TestAClaimOfAnIssuesRowRefreshesNothing holds that a claim is no input of an issue's class: an
 // update of an issue's embeddings row refreshes the issue's state row only where it changed the
 // row's embedding is null, embedded_hash, model, dead or pending_since. The issue's row holds a
-// vector of an older title, so the queue claims it. scanPending's claim and claimRenewal's renewal
-// write the row's claim alone (embeddings_claims), so its xmin stays; each leaves the issue's state
-// row as it was, its xmin unchanged, and writes no delta row. An update of embedded_hash alone, to
-// the row's content_hash, refreshes it: the state row is written again and the issue moves from
-// lacking to current, one delta row minus and one plus. After each write the counts equal main's
-// statement's.
+// vector of an older title, so the queue claims it. Each of the queue's two claims, scanPending's
+// and claimRenewal's, writes the row (its xmin moves) and changes next_attempt_at alone, and each
+// leaves the issue's state row as it was, its xmin unchanged, and writes no delta row. An update
+// of embedded_hash alone, to the row's content_hash, refreshes it: the state row is written again
+// and the issue moves from lacking to current, one delta row minus and one plus. After each write
+// the counts equal main's statement's.
 func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -304,12 +294,7 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	const key = "CLM-1"
 	seedIssue(t, database, "CLM", key, "The title the vector is of")
 	embedRowAs(t, database.Pool, "issue", key, configuredIdentity)
-	// A title write leaves a row holding a vector as it was (embeddings_enqueue_issue), so the test
-	// writes the row pending at the issue's new text as the queue's enqueue does.
-	withTableTriggersOff(t, database, "issues", func(q querier) {
-		mustExec(t, q, `update issues set title = 'The title the queue claims' where key = $1`, key)
-	})
-	mustExec(t, database.Pool, `select embeddings_enqueue('issue', key, issue_embedding_text(title, issue_embedding_spec(key))) from issues where key = $1`, key)
+	mustExec(t, database.Pool, `update issues set title = 'The title the queue claims' where key = $1`, key)
 	fillCounts(t, database)
 	requireMainsAnswer(t, database, "before the claims")
 
@@ -326,11 +311,11 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 		return embeddingXmin, stateXmin, deltas
 	}
 	embeddingXmin, stateXmin, deltas := rows()
-	requireUnrefreshed := func(claim string, writes bool) {
+	requireUnrefreshed := func(claim string) {
 		t.Helper()
 		claimedXmin, gotStateXmin, gotDeltas := rows()
-		if wrote := claimedXmin != embeddingXmin; wrote != writes {
-			t.Fatalf("%s wrote the issue's embeddings row %t (xmin %s, %s before), want %t", claim, wrote, claimedXmin, embeddingXmin, writes)
+		if claimedXmin == embeddingXmin {
+			t.Fatalf("%s did not write the issue's embeddings row (xmin %s before and after)", claim, claimedXmin)
 		}
 		embeddingXmin = claimedXmin
 		if gotStateXmin != stateXmin || gotDeltas != deltas {
@@ -348,11 +333,11 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	if err != nil || len(claimed) != 1 || claimed[0].id != key || settled != 0 {
 		t.Fatalf("scanPending = %v, %d settled, %v, want %s claimed", claimed, settled, err, key)
 	}
-	requireUnrefreshed("scanPending's claim", false)
+	requireUnrefreshed("scanPending's claim")
 	renewal := newClaimRenewal(deps, claimed, queueClock.Now())
 	queueClock.Advance(renewClaimInterval)
 	renewal.renew(ctx, 0)
-	requireUnrefreshed("claimRenewal's renewal", false)
+	requireUnrefreshed("claimRenewal's renewal")
 
 	updateRow(t, database.Pool, "issue", key, `embedded_hash = content_hash`)
 	if _, gotStateXmin, gotDeltas := rows(); gotStateXmin == stateXmin || gotDeltas != deltas+2 {
@@ -470,8 +455,8 @@ func issueStateXmins(t *testing.T, database *store.Store) map[string]string {
 }
 
 // requireClaimRefreshedNothing fails the test unless claim claimed an issue's row and left the
-// state row of every issue whose row it claimed as before (its xmin unchanged): a claim writes
-// the row's claim alone, which moves no count and refreshes no issue.
+// state row of every issue whose row it claimed as before (its xmin unchanged): a claim moves
+// next_attempt_at alone, which moves no count and refreshes no issue.
 func requireClaimRefreshedNothing(t *testing.T, database *store.Store, claim string, claimed []pendingRow, before map[string]string) {
 	t.Helper()
 	after := issueStateXmins(t, database)
@@ -665,34 +650,6 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 			return 0
 		})
 	}
-	var windowID, windowTitle string
-	if err := q.QueryRow(ctx, `select id from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1`, notes).Scan(&windowID); err != nil {
-		t.Fatal(err)
-	}
-	if err := q.QueryRow(ctx, `select name from artifacts where id = $1`, notes).Scan(&windowTitle); err != nil {
-		t.Fatal(err)
-	}
-	requireWriteKept(t, database, "a vector retained by a split window prewrite", func(tx pgx.Tx) int64 {
-		embedRowAs(t, tx, refs.DocumentWindowKind, windowID, configuredIdentity)
-		return 0
-	})
-	requireWriteKept(t, database, "a split window prewrite (refs.WriteChangedWindows)", func(tx pgx.Tx) int64 {
-		windows, err := refs.ChangedEmbeddedWindows(ctx, tx, refs.DocumentWindowKind, notes,
-			refs.DocumentWindows(windowTitle, twoSections, twoSectionsBlocks))
-		if err != nil || len(windows) != 1 {
-			t.Fatalf("changed embedded windows = %d, %v; want one", len(windows), err)
-		}
-		if err := refs.WriteChangedWindows(ctx, tx, refs.DocumentWindowKind, notes, windows); err != nil {
-			t.Fatal(err)
-		}
-		return 0
-	})
-	requireWriteKept(t, database, "the final statement of a split window write", func(tx pgx.Tx) int64 {
-		if err := refs.WriteDocumentWindows(ctx, tx, notes, twoSections, twoSectionsBlocks); err != nil {
-			t.Fatal(err)
-		}
-		return 0
-	})
 	requireWriteKept(t, database, "a window whose text becomes blank", func(tx pgx.Tx) int64 {
 		enqueueWindow(t, tx, "comment_block", "comment_block/oracle", "current", " \t ", "b1")
 		return 0
@@ -738,28 +695,21 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	requireClaimRefreshedNothing(t, database, "claimRenewal's renewal", claimed, before)
 
 	requirePoolWriteKept(t, database, "commitEmbeddings' embed of the claimed rows", func() int64 {
-		succeeded, permanent, err := commitEmbeddings(ctx, deps, claimed, fakeVectors(len(claimed)), nil)
+		succeeded, permanent, err := commitEmbeddings(ctx, deps, claimed, fakeVectors(len(claimed)))
 		if err != nil || len(permanent) != 0 || succeeded != len(claimed) {
 			t.Fatalf("commitEmbeddings = %d, %d permanent, %v; want all %d committed", succeeded, len(permanent), err, len(claimed))
 		}
 		return int64(succeeded)
 	})
-	// A title write leaves a row holding a vector as it was and owes the issue
-	// (embeddings_enqueue_issue), so the step makes the row wait as embeddings_enqueue does, over a
-	// title change the issues triggers do not see.
-	requireWriteKept(t, database, "embeddings_enqueue's write that makes an issue's row wait", func(tx pgx.Tx) int64 {
-		mustExec(t, tx, `alter table issues disable trigger user`)
+	requireWriteKept(t, database, "a title edit that makes an issue's row wait", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `update issues set title = 'An issue a primary document moved to, edited' where key = 'EVRY-2'`)
-		mustExec(t, tx, `alter table issues enable trigger user`)
-		mustExec(t, tx, `select embeddings_enqueue('issue', key, issue_embedding_text(title, issue_embedding_spec(key))) from issues where key = 'EVRY-2'`)
 		return 0
 	})
-	pendingEVRY2 := func(row pendingRow) bool { return row.kind == issueKind && row.id == "EVRY-2" && !row.owed }
 	var reclaimed []pendingRow
 	before = issueStateXmins(t, database)
 	if deltas := requirePoolWriteKept(t, database, "scanPending's claim of a row, settling none", func() int64 {
 		pending, settled, err := scanPending(ctx, deps)
-		if err != nil || settled != 0 || !slices.ContainsFunc(pending, pendingEVRY2) {
+		if err != nil || settled != 0 || !slices.ContainsFunc(pending, func(row pendingRow) bool { return row.kind == issueKind && row.id == "EVRY-2" }) {
 			t.Fatalf("scanPending = %v, %d settled, %v; want EVRY-2's row claimed and nothing settled", pending, settled, err)
 		}
 		reclaimed = pending
@@ -768,7 +718,7 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		t.Errorf("scanPending's claim inserted %d delta rows, want none: a claim moves no count", deltas)
 	}
 	requireClaimRefreshedNothing(t, database, "scanPending's claim of a row", reclaimed, before)
-	row := reclaimed[slices.IndexFunc(reclaimed, pendingEVRY2)]
+	row := reclaimed[slices.IndexFunc(reclaimed, func(row pendingRow) bool { return row.kind == issueKind && row.id == "EVRY-2" })]
 	requirePoolWriteKept(t, database, "retryRows' failure of a row", func() int64 {
 		if blocked := retryRows(ctx, deps, []pendingRow{row}, false); blocked {
 			t.Fatal("retryRows' failure of EVRY-2's row did not write it")
@@ -788,10 +738,10 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		t.Fatalf("EVRY-2's row is dead %t (%v) after retryRows' death, want dead", dead, err)
 	}
 
-	// embeddings: the coverage pass's steps, each walked over its kind's keys in the transaction.
+	// embeddings: the coverage pass's steps, each its own statement.
 	for _, step := range []struct {
 		name      string
-		statement coverStatement
+		statement string
 		kinds     []string
 		identity  bool
 	}{
@@ -803,12 +753,11 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	} {
 		requireWriteKept(t, database, step.name, func(tx pgx.Tx) int64 {
 			for _, kind := range step.kinds {
-				args := []any{kind}
+				args := []any{kind, coverageStatementRows}
 				if step.identity {
-					args = []any{kind, configuredIdentity}
+					args = []any{kind, configuredIdentity, coverageStatementRows}
 				}
-				var changed int64
-				if err := (coverStep{&changed, step.statement, args, coverageStatementRows}).walk(ctx, tx, func() {}, kind); err != nil {
+				if _, err := tx.Exec(ctx, step.statement, args...); err != nil {
 					t.Fatalf("%s of %s: %v", step.name, kind, err)
 				}
 			}
@@ -1017,8 +966,14 @@ func TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike(t *testing.T) {
 	// inputs its state row records beside the inputs the find renders.
 	stale := func() (keys, differences []string) {
 		t.Helper()
-		keys = staleIssues(t, q)
-		rows, err := q.Query(ctx, `
+		rows, err := q.Query(ctx, staleIssueKeys, "", coverageStatementRows)
+		if err != nil {
+			t.Fatalf("find the stale issues: %v", err)
+		}
+		if keys, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatalf("read the stale issues: %v", err)
+		}
+		rows, err = q.Query(ctx, `
 			select i.key, coalesce(s.inputs, '(no state row)'), search_coverage_issue_inputs(`+issueSource+`, i.created_at, e.id, e.xmin)
 			from `+issueSourceFrom+`
 			left join search_coverage_issues s on s.key = i.key

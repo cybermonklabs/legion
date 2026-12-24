@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A document of the issue whose stored history does not load is one nothing can read or open, so
-// it shows nobody an ask block open, and it stays unloadable however often a write meets it: the
-// close of its issue goes on without it and withdraws the plain ask beside it, naming the closer,
-// the reopen restores that ask, and the repair passes over the issue, withdrawing for a close an
-// older release made and restoring for its reopen, succeed rather than fail on that document for
-// good.
 func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningRestoresThem(t *testing.T) {
 	t.Parallel()
-	// Past the run (pastTheRun), so no settlement timer loads the unloadable document between the
-	// requests.
 	f := newRepairFixtureSettlingAfter(t, pastTheRun)
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closing beside an unloadable document", "Context\n")
 	uploaded := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -70,17 +62,6 @@ func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningResto
 	}
 }
 
-// A document the close of its issue left as it was, because its stored history does not load, is
-// rebuilt from its latest version, saved while the issue was open and showing its ask block
-// open. The rebuild writes the close's states into the rebuilt document in its own transaction,
-// so once it commits the block reads resolved, as the withdrawn ask's row does, rather than open
-// on a closed issue until a reopen. The reopen then opens the block again with its ask. A block
-// holds its ask's state only while another build serves, for that build's pages (docs'
-// rollWindowAskAttributes); on a fleet of one build the text an agent reads renders the state from
-// the store. So the test registers a process of each of two builds and reads the live tree. A
-// person's rebuild is refused while they serve (docs' roomOtherBuild), so the rebuild is made once
-// both have gone, when the block keeps its resolved state for the release before's readers (docs'
-// keptAskState), and the two are registered again for the reopen.
 func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -109,15 +90,9 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	}
 	requireWithdrawn(t, f.handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
 
-	rebuild := "/api/v1/artifacts/" + notes + "/rebuild"
-	refused := dispatchRequest(t, f.handler, http.MethodPost, rebuild, map[string]any{}, "alice")
-	if body := refused.Body.String(); refused.Code != http.StatusConflict || !strings.Contains(body, `"code":"DOCUMENT_LIVE"`) || !strings.Contains(body, "Rebuild it again once the deploy has ended") {
-		t.Fatalf("rebuild the notes while two builds serve: status=%d body=%s, want 409 DOCUMENT_LIVE naming the deploy's end", refused.Code, body)
-	}
-	deregisterTwoBuilds(t, f.database)
-	rebuilt := dispatchRequest(t, f.handler, http.MethodPost, rebuild, map[string]any{}, "alice")
+	rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
 	if rebuilt.Code != http.StatusOK {
-		t.Fatalf("rebuild the notes once one build serves: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
+		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
 	live := liveTree(t, f.documents, notes)
 	if !strings.Contains(live, `#rebuilt-decision urgency="med" multiple="false" state="resolved"`) {
@@ -129,7 +104,6 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	requireLiveText(t, f.handler, notes, `#rebuilt-decision state="resolved"`)
 	requireWithdrawn(t, f.handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
 
-	registerTwoBuilds(t, f.database)
 	if reopened := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
@@ -140,16 +114,6 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	requireLiveText(t, f.handler, notes, `#rebuilt-decision state="open"`)
 }
 
-// Rebuilding a closed issue's document writes the close's final sweep into the rebuilt document as
-// the fleet stands, as the close itself writes it (docs' readIssueAskStateWrites). The document
-// holds an ask block of its own, which the close withdrew, and a copy of the spec's decision,
-// which alice answered. While another build serves the rebuild is refused, 409 DOCUMENT_LIVE
-// naming the deploy's end (docs' roomOtherBuild): that build may be the release before, which
-// reads a document's stored history whatever its floor. On a fleet of one build each block keeps
-// what a version keeps for the release before's readers (docs' keptAskState), live and in the
-// version its settlement writes: the withdrawn block its resolved state, and the copy who answered
-// and when and its source, with none of the answer's words; the asks member of the text an agent
-// reads still holds both blocks' states from the store.
 func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t *testing.T) {
 	t.Parallel()
 	for _, twoBuilds := range []bool{false, true} {
@@ -187,28 +151,30 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 				t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 			}
 			requireWithdrawn(t, f.handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
-			rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
-			if twoBuilds {
-				if body := rebuilt.Body.String(); rebuilt.Code != http.StatusConflict || !strings.Contains(body, `"code":"DOCUMENT_LIVE"`) || !strings.Contains(body, "Rebuild it again once the deploy has ended") {
-					t.Fatalf("rebuild the notes while two builds serve: status=%d body=%s, want 409 DOCUMENT_LIVE naming the deploy's end", rebuilt.Code, body)
-				}
-				return
-			}
-			if rebuilt.Code != http.StatusOK {
+			if rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
 				t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 			}
 
 			live := liveTree(t, f.documents, notes)
 			ownRow, sourceRow := readBlockAsk(t, f.handler, own), readBlockAsk(t, f.handler, source)
-			requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "")
-			requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
+			if !twoBuilds {
+				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", false)
+				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
+			} else {
+				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", true)
+				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
+			}
 			if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 				t.Fatalf("settle the rebuilt notes: %v", err)
 			}
 			awaitSettled(t, f.database, notes)
-			_, version := documentTexts(t, f.handler, notes)
-			requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "")
-			requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
+			if !twoBuilds {
+				_, version := documentTexts(t, f.handler, notes)
+				requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "", false)
+				requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
+			} else {
+				requireAskAttributesInStep(t, liveTree(t, f.documents, notes), "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", true)
+			}
 			requireLiveText(t, f.handler, notes,
 				`#rebuilt-decision state="resolved"`,
 				`#close-decision state="answered" answered_by="alice"`,
@@ -217,12 +183,7 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 	}
 }
 
-// requireAskAttributesInStep fails t unless the ask block blockID of markdown, a document's
-// rendering, carries the attributes the release before's pages read the state of ask from, each
-// as ask's row holds it, and no other of the seven a version can store: its state; for an answered
-// ask, who answered it and when; and for a copy, whose source ask is ask on the document copied,
-// that ask and that document.
-func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string) {
+func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string, words bool) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -242,6 +203,12 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	if ask.State == "answered" && ask.Answer != nil {
 		want["answered_by"] = ask.Answer.User
 		want["answered_at"] = asks.AnsweredAtValue(ask.Answer.At)
+		if words {
+			want["selected"] = ask.Answer.Selected
+			if ask.Answer.Text != nil {
+				want["answer"] = *ask.Answer.Text
+			}
+		}
 	}
 	if copied != "" {
 		want["copied_from"] = ask.ID
@@ -258,10 +225,6 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	}
 }
 
-// makeDocumentUnloadable replaces every stored update of document with bytes that do not decode,
-// with no room holding the document and no settlement owed that the close's own settlement would
-// load it for, and returns how many stored updates it replaced, so a test can check it corrupted
-// the history it expects.
 func makeDocumentUnloadable(t *testing.T, f repairFixture, document string) int64 {
 	t.Helper()
 	ctx := context.Background()

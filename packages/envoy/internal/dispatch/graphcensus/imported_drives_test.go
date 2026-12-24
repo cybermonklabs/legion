@@ -78,8 +78,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
 	}, {
-		Name: "api/artifacts.go#storeArtifactIn", Database: r.database,
-		Sites: []string{"api/artifacts.go#storeArtifactIn", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
+		Name: "api/artifacts.go#storeArtifact", Database: r.database,
+		Sites: []string{"api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			notes := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -136,8 +136,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
 		},
 	}, {
-		Name: "api/comment_delivery.go#completeCommentDelivery", Database: r.database,
-		Sites: []string{"api/comment_delivery.go#completeCommentDelivery", "graphstore/people.go#QueueReached",
+		// The relay's settle of the held mention's send, once the listener answers it: the session
+		// the attempt reached, recorded with its node.
+		Name: "api/relay_intent.go#settleRelayIntent, over the held mention", Database: r.database,
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached",
 			"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.release()
@@ -177,9 +179,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A message the request stores on the issue, targeted at a session the listener takes the
 		// send of at once: the message's node, in the issue's project, and the session's node the
-		// settle of its attempt records.
-		Name: "api/message_delivery.go#completeMessageDelivery", Database: r.database,
-		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "api/messages.go#storeMessage",
+		// relay's settle of its attempt records.
+		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
@@ -225,8 +227,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
 		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).
-		Name: "api/asks.go#openAskPrepared", Database: r.database,
-		Sites: []string{"api/asks.go#openAskPrepared", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "api/asks.go#openAsk", Database: r.database,
+		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),
@@ -239,8 +241,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// counts, and the lens, stale once the row it recorded is deleted, stated gone in the
 		// removal's own write of the stale lenses on the document (refs.StaleLensesOn), whose state
 		// tuple the term lens counts.
-		Name: "api/artifact_removal.go#removeArtifactOnce", Database: r.database,
-		Sites: []string{"api/artifact_removal.go#removeArtifactOnce", "api/server.go#appendCausingEvent"},
+		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
+		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
 		Ready: func(t *testing.T) {
 			removable := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -455,8 +457,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: changedByRunCounted(graphstore.KindAsk),
 	}, {
 		// A comment of alice's reworded for a run she asked: the comment's node named changed by it.
-		Name: "api/comment_actions.go#editCommentPrepared, made for a run", Database: r.database,
-		Sites: []string{"api/comment_actions.go#editCommentPrepared"},
+		Name: "api/comment_actions.go#editCommentAs, made for a run", Database: r.database,
+		Sites: []string{"api/comment_actions.go#editCommentAs"},
 		Ready: func(t *testing.T) {
 			edited = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run rewords."}, "alice", http.StatusCreated)).ID
@@ -485,8 +487,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A comment of alice's on the issue deleted for a run she asked: the comment's node named
 		// changed by it.
-		Name: "api/comment_delete.go#deleteCommentPrepared, made for a run", Database: r.database,
-		Sites: []string{"api/comment_delete.go#deleteCommentPrepared"},
+		Name: "api/comment_delete.go#deleteCommentAs, made for a run", Database: r.database,
+		Sites: []string{"api/comment_delete.go#deleteCommentAs"},
 		Ready: func(t *testing.T) {
 			deletedComment = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run deletes."}, "alice", http.StatusCreated)).ID
@@ -499,8 +501,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A message of alice's on the issue deleted for a run she asked: the message's node named
 		// changed by it.
-		Name: "api/message_corrections.go#deleteMessageAttempt, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#deleteMessageAttempt"},
+		Name: "api/message_corrections.go#deleteMessageAs, made for a run", Database: r.database,
+		Sites: []string{"api/message_corrections.go#deleteMessageAs"},
 		Ready: func(t *testing.T) {
 			deletedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
 				map[string]any{"body": "A message a run deletes."}, "alice", http.StatusCreated)).ID

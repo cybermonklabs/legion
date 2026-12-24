@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A holds the issue row before its first triggering write, while B inserts a primary-document
-// version and queues behind A.
-// A's title update must finish without waiting for embedding or coverage state B already holds.
-// The vector is of the final title and spec, so the coverage row is current only after both writes.
-// The issue's row holds a vector, so A's title update and B's version each leave it as it was and
-// owe the issue the final text (embeddings_issue_owed, migrations 20261209213003 and
-// 20261221032447), which the queue then writes.
 func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -32,10 +25,8 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		 embedded_hash = encode(sha256(convert_to(issue_embedding_text($5, $6), 'UTF8')), 'hex')`,
 		embed.Literal(oneVector()), configuredIdentity, title, spec)
 	fillCounts(t, database)
-	seeded, _ := issueRow(t, database, key)
 	requireMainsAnswer(t, database, "before the writes")
 
-	// Keep PostgreSQL's detail and SQL context whichever transaction it chooses as the victim.
 	requireWrite := func(what string, err error) {
 		t.Helper()
 		if err != nil {
@@ -66,7 +57,6 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	insertCtx, cancelInsert := context.WithCancel(ctx)
 	inserted := make(chan error, 1)
 	defer func() {
-		// Release the holder before joining B, and never roll B back while its Exec is running.
 		_ = a.Rollback(ctx)
 		cancelInsert()
 		testwait.Receive(t, "B's version insert to finish during cleanup", inserted)
@@ -99,7 +89,6 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	if number != 2 || markdown != spec {
 		t.Fatalf("latest version is %d with markdown %q, want version 2 with %q", number, markdown, spec)
 	}
-	storetest.WriteOwedIssueSearch(t, database)
 	var storedTitle string
 	var searchCurrent bool
 	if err := database.Pool.QueryRow(ctx, `
@@ -110,29 +99,20 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	if storedTitle != title || !searchCurrent {
 		t.Fatalf("issue holds title %q with current search %t, want %q and the final spec's vector", storedTitle, searchCurrent, title)
 	}
-	if text, _ := issueRow(t, database, key); text != seeded || !issueOwed(t, database, key) {
-		t.Fatalf("issue's embedding row holds %q and the issue is owed %t, want the row as seeded, %q, and the issue owed the final text",
-			text, issueOwed(t, database, key), seeded)
+	wantText := title + "\n\n" + spec
+	if text, pending := issueRow(t, database, key); text != wantText || pending {
+		t.Fatalf("issue's embedding row holds %q (pending %t), want %q current", text, pending, wantText)
 	}
-	if stale := staleIssues(t, database.Pool); len(stale) != 0 {
+	var stale []string
+	if err := database.Pool.QueryRow(ctx, `select array(`+staleIssueKeys+`)`, "", coverageStatementRows).Scan(&stale); err != nil {
+		t.Fatalf("read the issues whose coverage inputs are stale: %v", err)
+	}
+	if len(stale) != 0 {
 		t.Fatalf("coverage inputs are stale for %v, want none after both writes", stale)
 	}
-	// The issue is owed, which main's statements cannot tell, so the report is compared with them once
-	// the queue has written; here the state row must match the vector of the text both writes make.
-	var matched bool
-	if err := database.Pool.QueryRow(ctx, `select matched from search_coverage_issues where key = $1`, key).Scan(&matched); err != nil || !matched {
-		t.Fatalf("after A and B committed the issue's state row matches its vector %t (%v); want it computed from both writes", matched, err)
-	}
-
-	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
-	wantText := title + "\n\n" + spec
-	if text, pending := issueRow(t, database, key); text != wantText || pending || issueOwed(t, database, key) {
-		t.Fatalf("once the queue ran the issue's row holds %q (pending %t) and the issue is owed %t, want %q current and nothing owed",
-			text, pending, issueOwed(t, database, key), wantText)
-	}
-	_, counts := requireMainsAnswer(t, database, "once the queue wrote the final text")
+	_, counts := requireMainsAnswer(t, database, "after A and B committed")
 	if issue := counts["issue"]; issue.items != 1 || issue.current != 1 || issue.failed != 0 || issue.oldest != nil {
-		t.Errorf("once the queue wrote the final text the issue coverage is %s, want one current issue with no failure or lacking age", issue)
+		t.Errorf("issue coverage is %s, want one current issue with no failure or lacking age", issue)
 	}
 	if versions := counts["document_version"].items; versions != 2 {
 		t.Errorf("coverage counts %d document versions, want the original and B's insert", versions)

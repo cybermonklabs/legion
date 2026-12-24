@@ -1,48 +1,3 @@
-// Package storewriters holds the register of the writers of the graph store's tables,
-// graph_nodes and graph_tuples: every function of a non-test file of the module that names one of
-// graphstore's writers (graphstoretest.WriteFunctions), called or passed on as a value, is a site
-// graphstoretest.StoreWriteCallSites lists (internal/dispatch/graphstore/graphstoretest/sites.go),
-// each listed site still names one, each names beside it a test of a package that declares it, and
-// no non-test file outside the packages graphstore and graphseedtest writes those tables with a
-// statement of its own.
-//
-// A writer of the store takes the lock order written on api/inbox_read.go's
-// markInboxReadThreads, and a test of its own package proves it: the test the register names beside
-// the site runs the site's real code and holds each step in another transaction to read where the
-// write waits. A site the register does not list has had nobody prove its steps; a listed site that
-// names no writer any more keeps the register from naming the writers there are; a site whose
-// driver names no test is one whose lock steps no test drives. graphstore is the one place
-// that writes those tables, so a statement elsewhere that writes them moves behind its writers.
-// graphseedtest, which no deployment builds, seeds for other packages' tests the rows those
-// writers refuse, so its statements write them too; a package below graphstore's directory other
-// than graphseedtest is held to the rule like any other.
-//
-// The rule reads the source as it is written. A writer is named through the name a file imports
-// graphstore under (a selector whose left side is that name), or bare in a file of graphstore's own
-// directory or a file that dot-imports it; the name after a dot is a field or a method of something
-// else, never the store's function, and a comment that names a writer is no call. A site is a
-// file, from internal/dispatch where it lives under it and from the module otherwise, a '#', and
-// the function's own name, or "package-level declaration" for anything outside a function. A
-// statement is read as package sqltext folds it, in any case, over any whitespace, and under the
-// schema's name as well as bare.
-//
-// A driver is "<package dir>#<TestName>": the package's directory, named as a site's file is, and
-// a test that a _test.go file of it, built with no build tag, declares as a function, not a
-// method. It is judged in the pass that holds the package's internal test files, which reads those
-// files and each test file the run's tags leave out, whichever a build with no tag selects; an
-// external test package's file is read only where the package has no internal test file. A
-// malformed driver is reported at its entry in graphstoretest's pass; a stale entry by the pass of
-// the site's package, at the function's declaration, at its file's package clause where the
-// function is gone, and at the package clause of the package's first file where the file is gone;
-// and a driver whose test is missing at the package clause of the first test file of its package.
-//
-// The rule reads a driver's test in the test files the build leaves out (pass.IgnoredFiles) too,
-// and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
-// change to such a file: go vet reuses the package's result, and the rule does not read the changed
-// file. A local run therefore uses an empty GOCACHE, as the Bazel test
-// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
-//
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 package storewriters
 
 import (
@@ -69,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each site of a non-test file that names a writer of the graph store and the
-// register does not list, each listed site that names none, each driver that names no test its
-// package declares, and each statement of a non-test file outside graphstore and graphseedtest that
-// writes the store's tables.
 var Analyzer = &analysis.Analyzer{
 	Name:     "storewriters",
 	Doc:      "reports a function of a non-test file that names a writer of graphstore and graphstoretest.StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, and a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples",
@@ -91,7 +42,6 @@ const (
 	packageLevel           = "package-level declaration"
 )
 
-// CallSites is the register of the store's writers, each site with its driver, read once.
 var CallSites = graphstoretest.StoreWriteCallSites()
 
 var writeFunctions = graphstoretest.WriteFunctions()

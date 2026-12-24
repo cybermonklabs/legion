@@ -1,9 +1,5 @@
 package api
 
-// The rig of TestRankAcrossProjects (rank_across_projects_test.go): a test server whose statements
-// a trace records and can hold, the issues it files at chosen ranks, and the checks of the one order
-// and of the events a move appends.
-
 import (
 	"context"
 	"encoding/json"
@@ -25,15 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// crossRankTrace records the statements of each request marked with crossRankMark, with the
-// backend that ran each, and holds the first one pause matches at its end until the test lets it
-// go: the barrier that stops a write between two of its statements. waits records, as each is
-// sent, every begin of a transaction and every try of a session-level lock a hold makes before its
-// transaction begins, whose result, and so its statements' record, comes only once the wait ends.
 type crossRankTrace struct {
 	mu         sync.Mutex
 	statements []crossRankStatement
-	waits      []crossRankStatement
 	pause      func(crossRankStatement) bool
 	paused     bool
 	arrived    chan crossRankStatement
@@ -46,8 +36,6 @@ type crossRankStatement struct {
 	PID     uint32
 	SQL     string
 	Args    []any
-	// At is when the statement was sent, or for a batched one when its result was read.
-	At time.Time
 }
 
 type crossRankRequest struct{}
@@ -66,13 +54,10 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	if name == "" {
 		return ctx
 	}
-	s := crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: data.SQL, Args: slices.Clone(data.Args), At: time.Now()}
+	s := crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: data.SQL, Args: slices.Clone(data.Args)}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statements = append(r.statements, s)
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.SQL)), "begin") {
-		r.waits = append(r.waits, s)
-	}
 	if r.pause != nil && !r.paused && r.pause(s) {
 		r.paused = true
 		return context.WithValue(ctx, crossRankPaused{}, s)
@@ -80,36 +65,37 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	return ctx
 }
 
-// TraceBatchStart, TraceBatchQuery and TraceBatchEnd record each statement of a batch a marked
-// request sends, as TraceQueryStart records a lone statement: the owner locks go as a batch
-// (store.LockOwnersAndRead). A batched statement is never held. A batch that tries a session-level
-// lock (store.WaitForSessionLock, `select pg_advisory_lock...`) is a wait as it is sent.
 func (r *crossRankTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	name, _ := ctx.Value(crossRankRequest{}).(string)
 	if name == "" || data.Batch == nil {
 		return ctx
 	}
-	for _, query := range data.Batch.QueuedQueries {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(query.SQL)), "select pg_advisory_lock") {
-			r.mu.Lock()
-			r.waits = append(r.waits, crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: query.SQL, At: time.Now()})
-			r.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, queued := range data.Batch.QueuedQueries {
+		s := crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: queued.SQL, Args: slices.Clone(queued.Arguments)}
+		r.statements = append(r.statements, s)
+		if r.pause != nil && !r.paused && r.pause(s) {
+			r.paused = true
+			ctx = context.WithValue(ctx, crossRankPaused{}, s)
 		}
 	}
 	return ctx
 }
 
-func (r *crossRankTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	name, _ := ctx.Value(crossRankRequest{}).(string)
-	if name == "" {
+func (r *crossRankTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *crossRankTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	s, ok := ctx.Value(crossRankPaused{}).(crossRankStatement)
+	if !ok || data.Err != nil {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.statements = append(r.statements, crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: data.SQL, Args: slices.Clone(data.Args), At: time.Now()})
+	r.arrived <- s
+	select {
+	case <-r.released:
+	case <-ctx.Done():
+	}
 }
-
-func (r *crossRankTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (r *crossRankTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	s, ok := ctx.Value(crossRankPaused{}).(crossRankStatement)
@@ -125,23 +111,11 @@ func (r *crossRankTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 
 func (r *crossRankTrace) Release() { r.release.Do(func() { close(r.released) }) }
 
-// of is every statement the request name sent, in order.
 func (r *crossRankTrace) of(name string) []crossRankStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return requestStatements(r.statements, name)
-}
-
-// waitsOf is every wait the request name began, in order (crossRankTrace.waits).
-func (r *crossRankTrace) waitsOf(name string) []crossRankStatement {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return requestStatements(r.waits, name)
-}
-
-func requestStatements(statements []crossRankStatement, name string) []crossRankStatement {
 	var out []crossRankStatement
-	for _, s := range statements {
+	for _, s := range r.statements {
 		if s.Request == name {
 			out = append(out, s)
 		}
@@ -157,8 +131,6 @@ type crossRankRig struct {
 	trace    *crossRankTrace
 }
 
-// newCrossRankRig is a test server whose statements trace records, so a barrier can watch the
-// backend of the request it holds (waitBackend); a nil trace records without holding any statement.
 func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
 	t.Helper()
 	if trace == nil {
@@ -168,22 +140,18 @@ func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
 	return &crossRankRig{t: t, h: h, db: db, projects: map[string]bool{}, trace: trace}
 }
 
-// waitBackend is the backend of the latest wait the marked request name began (waitsOf), 0 before
-// it began one: a transaction's begin, or a hold's try of a session-level lock, which a held
-// transaction (store.Pool.BeginHolding) and a wait for a board rank key alone (boardrank.WaitKey)
-// make before they begin. That backend is the one a lock it waits for is waited on, its retry's or
-// its separate wait's included.
-func (r *crossRankTrace) waitBackend(name string) uint32 {
-	waits := r.waitsOf(name)
-	if len(waits) == 0 {
-		return 0
+func (r *crossRankTrace) txBackend(name string) uint32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var pid uint32
+	for _, s := range r.statements {
+		if s.Request == name && strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.SQL)), "begin") {
+			pid = s.PID
+		}
 	}
-	return waits[len(waits)-1].PID
+	return pid
 }
 
-// awaitBehind waits for the request name's wait to queue behind a lock holder holds
-// (storetest.QueuedBehind on that request's own backend), and fails the test at once where the
-// request answers first: it never waited there.
 func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
 	r.t.Helper()
 	return testwait.Until(r.t, name+" to queue behind the held lock", func() (uint32, bool) {
@@ -192,7 +160,7 @@ func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *ht
 			r.t.Fatalf("%s answered %d %s before it queued behind the held lock", name, early.Code, early.Body)
 		default:
 		}
-		pid := r.trace.waitBackend(name)
+		pid := r.trace.txBackend(name)
 		if pid == 0 {
 			return 0, false
 		}
@@ -204,8 +172,6 @@ func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *ht
 	})
 }
 
-// issue files an issue of project and sets its rank and its creation time, the second ordinal
-// of 2026: two issues of one ordinal tie on created_at, and their keys order them.
 func (r *crossRankRig) issue(project, rank string, ordinal int) string {
 	r.t.Helper()
 	if !r.projects[project] {
@@ -290,8 +256,6 @@ func crossRankPlace(after, before string) map[string]any {
 	return map[string]any{"rank": place}
 }
 
-// send serves one marked request on a goroutine of its own, bounded by ctx, and answers its
-// recorder on the channel it returns.
 func (r *crossRankRig) send(ctx context.Context, name, method, target string, body any) <-chan *httptest.ResponseRecorder {
 	r.t.Helper()
 	request := newDispatchRequest(r.t, method, target, body, "alice").WithContext(crossRankMark(ctx, name))
@@ -313,9 +277,6 @@ func (r *crossRankRig) move(moved, after, before string) *httptest.ResponseRecor
 	return response
 }
 
-// events holds that every issue whose rank changed since before got exactly one issue.updated
-// with its new rank, its whole row and its parent chain as its ancestors ([] for a root), the moved
-// issues naming no cause and every other naming one of them, with changed rank alone.
 func (r *crossRankRig) events(before crossRankSnapshot, moved ...string) {
 	r.t.Helper()
 	old, changed := map[string]string{}, map[string]string{}
@@ -373,8 +334,6 @@ func (r *crossRankRig) events(before crossRankSnapshot, moved ...string) {
 	}
 }
 
-// chain is the parent chain of the issue key, parent first up to the root, read a link at a time
-// from parent_key, so it is no copy of the walk the server runs.
 func (r *crossRankRig) chain(key string) []string {
 	r.t.Helper()
 	chain := []string{}
@@ -391,7 +350,6 @@ func (r *crossRankRig) chain(key string) []string {
 	}
 }
 
-// rankKey is project's board rank key, hashtext('issue-rank:' || project).
 func (r *crossRankRig) rankKey(project string) int64 {
 	r.t.Helper()
 	var key int64
@@ -401,8 +359,6 @@ func (r *crossRankRig) rankKey(project string) int64 {
 	return key
 }
 
-// holdRankKey takes project's board rank key in a transaction of the test's, rolled back at the
-// end of the test unless the test ends it first.
 func (r *crossRankRig) holdRankKey(project string) pgx.Tx {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(context.Background())
@@ -416,7 +372,6 @@ func (r *crossRankRig) holdRankKey(project string) pgx.Tx {
 	return tx
 }
 
-// holdOwners takes the owner locks of keys in a transaction of the test's.
 func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(context.Background())
@@ -434,14 +389,10 @@ func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
 	return tx
 }
 
-// crossRankKeyLock matches a board rank key's lock in this test's own database: advisory locks
-// are per database, and other tests' databases share the server.
 const crossRankKeyLock = `locktype = 'advisory' and objsubid = 1
 	and database = (select oid from pg_database where datname = current_database())
 	and classid = ((($1::bigint) >> 32) & 4294967295)::oid and objid = (($1::bigint) & 4294967295)::oid`
 
-// rankKeyWaiter waits for the request name's latest wait (waitBackend) to wait for project's board
-// rank key, and answers its backend. It fails the test at once where the request answers first.
 func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
 	r.t.Helper()
 	key := r.rankKey(project)
@@ -451,7 +402,7 @@ func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httpte
 			r.t.Fatalf("%s answered %d %s before it waited for the board rank key of %s", name, early.Code, early.Body, project)
 		default:
 		}
-		pid := r.trace.waitBackend(name)
+		pid := r.trace.txBackend(name)
 		var waiting bool
 		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where not granted and pid = $2 and `+crossRankKeyLock+`)`,
 			key, pid).Scan(&waiting); err != nil {
@@ -461,25 +412,6 @@ func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httpte
 	})
 }
 
-// heldRankProjects is which of projects pid holds the board rank key of.
-func (r *crossRankRig) heldRankProjects(pid uint32, projects ...string) []string {
-	r.t.Helper()
-	var held []string
-	for _, project := range projects {
-		var holds bool
-		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where granted and pid = $2 and `+crossRankKeyLock+`)`,
-			r.rankKey(project), pid).Scan(&holds); err != nil {
-			r.t.Fatal(err)
-		}
-		if holds {
-			held = append(held, project)
-		}
-	}
-	return held
-}
-
-// crossRankContext is a request's context: the test binary's deadline, which a barrier, not a
-// machine-speed bound, orders.
 func crossRankContext(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
 	return context.WithCancel(testwait.Context(t))

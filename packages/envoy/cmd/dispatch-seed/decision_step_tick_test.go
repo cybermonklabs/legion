@@ -16,31 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt holds the asks seeded in
-// database to the first tick of the decisions step, which a server with no test hook runs as it
-// starts to listen (cmd/dispatch's go decisionStep.Run, docs.DecisionStep.Tick). The step is given
-// a document service over database (UseDocuments), as the server gives it its own, so the tick
-// runs the second phase, the restore and the conversion (RestoreAndConvert), wherever the count its
-// probe takes finds work for them. A seeded ask must read as the seed wrote it. The check
-// reads the seeded asks' rows and nodes before and after the tick, not only their states: the tick
-// must append no tuple to an ask's node (followed_by among them), leave every ask's node, every
-// asks row and every ask_followers row whole as the seed wrote it, and so every ask in the state
-// and resolution kind the seed wrote, and leave no closed issue holding an open ask nor an open
-// issue holding a withdrawn one (api.IssueAsksOwed), or a seeded measurement reads a data set the
-// server rewrote under it, and the repair's interval pass reads and logs the closed issues again
-// every api.IssueAskRepairInterval.
-//
-// It reads database as the seed left it, so TestSeedAtASmallScale runs it on its second database
-// before the checks that change rows there.
-//
-// A pass also requires that count (DecisionStep.Owed) to find nothing left for the restore and the
-// conversion, in each of its parts. A failed restore rolls its issue back and leaves every digest
-// the check reads equal to the one before the tick, so the digests do not show it. Such a restore
-// logs at level ERROR (DecisionStep.Tick), which the check refuses. The tick takes the step's count
-// before its restore runs, so the count, whose sum /healthz answers as decisions_step_owed, shows
-// the work such a restore left, which a restore that wrote nothing and logged nothing would leave
-// too.
-//
 // kept for one release: decisions-step
 func assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -119,8 +94,6 @@ func assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *test
 	}
 }
 
-// readSeededAskStates reads each ask's state, with the kind of its resolution where it holds one
-// (resolved/withdrawn), by the ask's id.
 func readSeededAskStates(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -142,10 +115,6 @@ func readSeededAskStates(t *testing.T, database *store.Store) map[string]string 
 	return states
 }
 
-// askFootprint is what the seeded asks hold at one moment, read whole: how many tuples stand
-// from an ask's node, followed_by among them, and the highest seq of those, how many ask nodes
-// there are with a digest of every one of them, and a digest of every asks row and of every
-// ask_followers row.
 type askFootprint struct {
 	tuples          int
 	newestTuple     int64
@@ -155,8 +124,6 @@ type askFootprint struct {
 	followersDigest string
 }
 
-// readSeededAskFootprint reads the askFootprint of database in one statement, so its four reads
-// see one snapshot.
 func readSeededAskFootprint(t *testing.T, database *store.Store) askFootprint {
 	t.Helper()
 	var footprint askFootprint

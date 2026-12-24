@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
@@ -323,7 +321,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 		}
 		var row stored
 		if err := database.Pool.QueryRow(context.Background(),
-			`select attempt_count, claimed_until from embeddings_claims where kind = 'issue' and id = 'THWR-1'`,
+			`select attempt_count, next_attempt_at from embeddings where kind = 'issue' and id = 'THWR-1'`,
 		).Scan(&row.attempts, &row.due); err != nil {
 			t.Errorf("read THWR-1 as its WARN is written: %v", err)
 		}
@@ -332,7 +330,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 
 	mustExec(t, database.Pool, `create function refuse_retry() returns trigger language plpgsql as $$
 		begin raise exception 'the test refuses every retry write'; end $$`)
-	mustExec(t, database.Pool, `create trigger refuse_retry before update of attempt_count on embeddings_claims
+	mustExec(t, database.Pool, `create trigger refuse_retry before update of attempt_count on embeddings
 		for each row execute function refuse_retry()`)
 	_, failed, blocked, throttled, err := ProcessBatch(context.Background(), deps)
 	if err != nil || !blocked || !throttled || failed != 1 {
@@ -345,7 +343,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 		t.Errorf("a refused retry write left %d throttled-group WARN lines (%v), want none: no retry was scheduled", len(lines), attrsOf(lines[0]))
 	}
 
-	mustExec(t, database.Pool, `drop trigger refuse_retry on embeddings_claims`)
+	mustExec(t, database.Pool, `drop trigger refuse_retry on embeddings`)
 	forceEligible(t, database, "issue", "THWR-1")
 	if _, _, blocked, throttled, err := ProcessBatch(context.Background(), deps); err != nil || blocked || !throttled {
 		t.Fatalf("ProcessBatch with the retry write allowed = %v, %v, %v; want not blocked, throttled", blocked, throttled, err)
@@ -389,16 +387,13 @@ func bedrockClientFor(server *httptest.Server) *embed.BedrockClient {
 	return embed.NewBedrockWithConfig(embedtest.BedrockConfig(), embed.WithBaseEndpoint(server.URL))
 }
 
-// embeddingStates is each issue row's id with whether it is embedded, its confirmed failures - its
-// claim's while a claim holds it at its text, which a retry writes, else the row's own - and
+// embeddingStates is each issue row's id with whether it is embedded, its confirmed failures and
 // whether it is dead.
 func embeddingStates(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select e.id, e.embedded_hash is not distinct from e.content_hash, coalesce(c.confirmed_failures, e.confirmed_failures), e.dead
-		from embeddings e
-		left join embeddings_claims c on c.kind = e.kind and c.id = e.id and c.content_hash = e.content_hash
-		where e.kind = 'issue'`)
+		select id, embedded_hash is not distinct from content_hash, confirmed_failures, dead
+		from embeddings where kind = 'issue'`)
 	if err != nil {
 		t.Fatalf("read rows: %v", err)
 	}
@@ -794,7 +789,6 @@ func (c callErrors) Embed(ctx context.Context, texts []string, inputType embed.I
 func TestNoBedrockCallCarriesMoreThanItsByteBudget(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	withoutAutovacuum(t, database)
 	seedManyIssues(t, database, "BYTE", 25, fullText)
 	fake := &bedrockFake{}
 	server := httptest.NewServer(fake)
@@ -843,7 +837,6 @@ func TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection(t *t
 	limits := azureLimits(t)
 	// The token pace is not under test: a ceiling this high never waits.
 	limits.BackgroundTokensPerMinute = 100_000_000
-	withoutAutovacuum(t, database)
 	seedManyIssues(t, database, "DENS", limits.MaxBatchTexts, func(i int) string { return denseCJK(32_000, i) })
 	embedder := &timeoutEmbedder{placeEmbedder{identity: configuredIdentity, limits: limits}}
 
@@ -880,33 +873,6 @@ func requireCallsWithinBudget(t *testing.T, calls [][]string, budget int) (carri
 		}
 	}
 	return carried, len(seen)
-}
-
-// withoutAutovacuum turns autovacuum off for every table database holds, before a test writes texts
-// past TOAST's threshold. Autovacuum reaches a clone on its own schedule, and a vacuum takes brief
-// locks of each relation it visits (its relation extension lock, truncation's ACCESS EXCLUSIVE
-// lock), toast relations included. The embedding commit's try refuses even that wait at its 1 ms
-// lock_timeout and leaves the statement's rows for a later pass, as it must in production, so a
-// test that counts every row committed in one pass would fail whenever a vacuum lands in it.
-func withoutAutovacuum(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `
-		select format('alter table %I.%I set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', n.nspname, c.relname)
-		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind = 'r' and n.nspname = 'public'`)
-	if err != nil {
-		t.Fatalf("list the tables: %v", err)
-	}
-	statements, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("list the tables: %v", err)
-	}
-	for _, statement := range statements {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
 }
 
 func callSizes(calls [][]string) []int {

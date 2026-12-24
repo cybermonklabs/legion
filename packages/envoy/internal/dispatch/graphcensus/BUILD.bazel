@@ -54,9 +54,11 @@ go_library(
 
 go_test(
     name = "graphcensus_test",
-    timeout = "long",  # keep
+    size = "medium",  # keep
+    timeout = "moderate",  # keep
     srcs = [
         "backfill_address_bound_test.go",
+        "backfill_analyze_bound_test.go",
         "backfill_ask_event_reads_plan_test.go",
         "backfill_backoff_test.go",
         "backfill_block_rows_materialized_test.go",
@@ -78,20 +80,20 @@ go_test(
         "census_reasoning_authors_test.go",
         "census_roles_test.go",
         "census_snapshot_test.go",
+        "census_statement_timeout_test.go",
         "census_states_test.go",
         "census_tuples_test.go",
         "census_visibility_state_test.go",
         "dangling_citations_test.go",
         "delegation_test.go",
-        "held_owner_wait_test.go",
         "imported_ask_drives_test.go",
         "imported_drives_test.go",
         "issue_resolved_test.go",
+        "lock_waits_test.go",
         "misnamed_absent_test.go",
         "object_pass_owed_test.go",
-        "object_pass_window_reads_test.go",
+        "object_read_bound_test.go",
         "orphans_test.go",
-        "own_live_statement_plan_test.go",
         "priority_members_deploy_stops_test.go",
         "priority_members_fields_test.go",
         "priority_members_lock_order_test.go",
@@ -130,6 +132,8 @@ go_test(
     })},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
+    # Each shard starts its own PostgreSQL server and CI can place the shards in separate jobs.
+    shards = 8,  # keep
     deps = [
         "//packages/envoy/going/eval",
         "//packages/envoy/internal/bus",
@@ -169,12 +173,13 @@ go_test(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/poolguard",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
     ],
 )

@@ -4,8 +4,9 @@ package docs
 
 // The kinds of a review.
 const (
-	ReviewKindPerson     = "person"
-	ReviewKindPlanReview = "plan_review"
+	ReviewKindPerson      = "person"
+	ReviewKindPlanReview  = "plan_review"
+	ReviewKindParentOwner = "parent_owner"
 )
 
 // Ledger hands a review's warning to its service's logger.
@@ -28,15 +29,11 @@ func (l *Ledger) QueueReview(kind string) error { return queueReview(l.logger, k
 
 func queueReview(logger func(string), kind string) error { return nil }
 
-// FormGate is the form gate a carry holds.
-type FormGate struct{}
-
-// Breaks judges kind's approval against the form.
-func (FormGate) Breaks(kind string) error { return nil }
+func gate(kind string) error { return nil }
 
 // writeCarriedReview is the carry of an approval, beside its call of the form gate.
-func writeCarriedReview(gate FormGate, kind string) error {
-	if err := gate.Breaks(kind); err != nil { // allowed: the carry's gate, which formgate.ApprovalCallers names
+func writeCarriedReview(kind string) error {
+	if err := gate(kind); err != nil { // allowed: the carry's gate, which formgate.ApprovalCallers names
 		return err
 	}
 	return QueueReview(kind) // allowed: the carry's write of a person's review, which formgate.ApprovalCallers names

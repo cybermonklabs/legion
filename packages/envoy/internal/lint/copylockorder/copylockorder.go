@@ -96,45 +96,28 @@ type Function struct {
 // OwnTransactionFunctions are the functions that run in a transaction of their own, never their
 // caller's, and commit it before they return: each settlement settleOwedNow runs opens and
 // commits its own, and SettleIssueDocuments, which settleIssueBeforeClose calls, refuses a joined
-// context; each attempt of a settlement (settlement.inTransaction) begins its own and commits it
-// or its deferred rollback ends it, and one that ends to catch its room up outside it
-// (catchUpOutside) has written nothing; sweepClosedIssueAsks begins and commits its own;
-// writeIssue, the PATCH's write core, runs each attempt (writeIssueAttempt) in a transaction the
-// attempt begins and commits or rolls back, and writeIssueAgainOnStale, through which every caller
-// runs it, runs it again only once its last attempt has rolled back, so what one attempt or one
-// call of either takes does not order the next attempt or its caller's later calls;
-// writeIssuePrepared, one attempt of writeIssueAgainOnStale, runs writeIssue under
-// withPreparedWrite, whose every transaction - writeIssueAttempt's own - has committed or rolled
-// back, and whose wait for a list of terms holds none open, when it returns; the parent status
-// repair reads its candidates without a transaction and reopens each through writeIssue, so it
-// holds nothing between reopens. Each attempt of a wording restoration commits or rolls back one
-// ask before the next attempt or the next ask starts (docs.Service.restoreDecidedWording); the
-// issue ask repair likewise owns one transaction per issue (api.server.repairIssueAsksOf). Each
-// attempt at a one-shot repair (main.tryBootRepair) likewise finishes its own transactions before
-// returning. Each release pass (main.releasePass.run) also finishes its own transactions before
-// returning. Database startup (main.startupState.openDatabase) likewise holds no transaction
-// across its return: migrations finish their own transactions, the schema read rolls back before
-// install, delivery.DrainPending drains in standalone statements, and releasePass.run ends each
-// pass's transactions. Later startup actions receive the pool, not an open transaction. A claim of
-// a settlement's room (settlement.claimRoom) begins each attempt's transaction in inTransaction
-// and commits it or rolls it back there, and catches its room up outside any, so it holds no
-// transaction when it returns. Each attempt of an ask's close (closeAskOnce) runs its transaction
-// under withPreparedWrite and has committed or rolled it back when it returns, so the attempt
-// closeAsk makes after the ask's block moved (errAskBlockMoved) is not ordered after it.
+// context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
+// runs each attempt (writeIssueAttempt) in a transaction the attempt begins and commits or rolls
+// back, so what one attempt or one call takes does not order the next attempt or its caller's
+// later calls; the parent status repair reads its candidates without a transaction and reopens
+// each through writeIssue, so it holds nothing between reopens. Each
+// wording restoration commits or rolls back one ask before it starts the next
+// (docs.Service.restoreDecidedWording); the issue ask repair likewise owns one transaction per
+// issue (api.server.repairIssueAsksOf). Each attempt at a one-shot repair (main.tryBootRepair)
+// likewise finishes its own transactions before returning. Each release pass (main.releasePass.run)
+// also finishes its own transactions before returning. Database startup
+// (main.startupState.openDatabase) likewise holds no transaction across its return: migrations
+// finish their own transactions, the schema read rolls back before install, delivery.DrainPending
+// drains in standalone statements, and releasePass.run ends each pass's transactions. Later
+// startup actions receive the pool, not an open transaction.
 var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/docs/ask_lifecycle.go", "Service.settleOwedNow"},
-	{"internal/dispatch/docs/settlement.go", "settlement.inTransaction"},
-	{"internal/dispatch/docs/settlement.go", "settlement.claimRoom"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
 	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssue"},
-	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAgainOnStale"},
-	{"internal/dispatch/api/issue_patch.go", "server.writeIssuePrepared"},
-	{"internal/dispatch/api/ask_transitions.go", "server.closeAskOnce"},
 	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},
-	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWordingAgain"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWording"},
 	{"internal/dispatch/api/issue_ask_repair.go", "server.repairIssueAsksOf"},
 	{"cmd/dispatch/boot_repairs.go", "tryBootRepair"},

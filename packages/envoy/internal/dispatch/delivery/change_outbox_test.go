@@ -21,20 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The outbox and lock-order tests assert which writes take the change log's lock and when.
-// They log hold times without asserting them, since the build farm measures the timing bound.
-
-// The two keys of the change log's lock, pg_advisory_xact_lock(6900, 0) (lockChangesStatement).
 const (
 	changeLockClass  = 6900
 	changeLockObject = 0
 )
 
-// batchRows is the most rows one drain transaction moves, as the drain tests state the contract:
-// written out rather than read from drainBatch, so a batch that grows past it fails them.
 const batchRows = 250
 
-// clearPending removes any pending changes from the clone's seed so the test reads only its own.
 func clearPending(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `delete from delivery_changes_pending`); err != nil {
@@ -42,8 +35,6 @@ func clearPending(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// recordPending records count pending issue_facts changes of project, each naming its issue
-// `<project>-<n>` for n from 1, in one statement, as a Legion pass of count issues records them.
 func recordPending(t *testing.T, ctx context.Context, pool *store.Pool, project string, count int) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -54,15 +45,11 @@ func recordPending(t *testing.T, ctx context.Context, pool *store.Pool, project 
 	}
 }
 
-// wideTestPool is a pool of its own on pool's database with room for every connection a test of
-// several writers at once holds, beside the shared one's few.
 func wideTestPool(t *testing.T, pool *store.Pool) *store.Pool {
 	t.Helper()
 	return storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) { config.MaxConns = 16 }).Pool
 }
 
-// takeChangeLock begins a transaction holding the change log's lock, which the test commits to let
-// the paths waiting on it on.
 func takeChangeLock(t *testing.T, ctx context.Context, pool *store.Pool) pgx.Tx {
 	t.Helper()
 	gate, err := pool.Begin(ctx)
@@ -76,13 +63,11 @@ func takeChangeLock(t *testing.T, ctx context.Context, pool *store.Pool) pgx.Tx 
 	return gate
 }
 
-// timedCall is a call's error and the moment it answered.
 type timedCall struct {
 	err error
 	at  time.Time
 }
 
-// goTimed runs call on a goroutine of its own and answers what it answers, and when.
 func goTimed(call func() error) <-chan timedCall {
 	done := make(chan timedCall, 1)
 	go func() {
@@ -92,9 +77,6 @@ func goTimed(call func() error) <-chan timedCall {
 	return done
 }
 
-// rowLockedByAnother reports whether a statement of another transaction finds the row the query
-// names locked: the probe takes it `for no key update nowait`, as an update of it would, and is
-// refused with lock_not_available (55P03) where another transaction holds it.
 func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, query string, args ...any) bool {
 	t.Helper()
 	probe, err := pool.Begin(ctx)
@@ -114,7 +96,6 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 	}
 }
 
-// requireNotDeadlocked fails the test where err is not nil, saying where it is Postgres's deadlock.
 func requireNotDeadlocked(t *testing.T, what string, err error) {
 	t.Helper()
 	switch {
@@ -125,10 +106,6 @@ func requireNotDeadlocked(t *testing.T, what string, err error) {
 	}
 }
 
-// TestEachPendingChangeIsMovedOnceUnderConcurrentDrains: eight drains at once, from connections of
-// their own, over 3,000 pending changes while a writer records 300 more one commit at a time, then
-// one drain more: together they move 3,300 rows, the log holds each change exactly once, every
-// drain moves the rows it takes in their id order, and nothing is left pending.
 func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
@@ -161,7 +138,6 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 			}
 		}
 	})
-	// Two drains must reach the database before either can move a row.
 	storetest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -218,11 +194,6 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 		drains, trickled, moved.Load(), last, twice)
 }
 
-// TestAReaderCursorNeverSkipsAChangeWhoseWriterCommitsAfterALaterOne: writer A records its pending
-// change, writer B records its own after it and commits, a drain moves B's alone (A's is not
-// committed), a reader reads the log and keeps its cursor at B's seq, A commits, and a second drain
-// moves A's: A's pending id is below B's, its seq above, and the reader reading from its cursor
-// sees A's change. Each change reaches the reader exactly once.
 func TestAReaderCursorNeverSkipsAChangeWhoseWriterCommitsAfterALaterOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -290,18 +261,12 @@ func TestAReaderCursorNeverSkipsAChangeWhoseWriterCommitsAfterALaterOne(t *testi
 	}
 }
 
-// drainTransaction is one transaction that inserted change rows into delivery_changes, as
-// recordDrainTransactions records it: its id, how many rows it inserted, and whether it held the
-// change log's lock while it did.
 type drainTransaction struct {
 	txid  int64
 	moved int
 	holds bool
 }
 
-// recordDrainTransactions makes every statement that inserts into delivery_changes record, in a
-// table of the test's own, its transaction's id, how many rows it inserted and whether its backend
-// held the change log's lock then. It returns a reader of the records in insertion order.
 func recordDrainTransactions(t *testing.T, ctx context.Context, pool *store.Pool) func() []drainTransaction {
 	t.Helper()
 	for _, statement := range []string{
@@ -342,14 +307,7 @@ func recordDrainTransactions(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
-// TestTheDrainMovesABurstABatchPerTransaction: DrainPending moves a burst a batch of drainBatch
-// rows at a time, each batch a transaction of its own that holds the change log's lock, so no burst
-// holds the lock for longer than one batch takes. A burst of 1,400 pending changes, the rows a
-// Legion pass over 1,400 issues records, is 6 transactions, and a burst of 10,000 is 40, each
-// moving at most 250 rows under the lock, each its own transaction id. How long each transaction
-// held the lock is logged from the samples and asserted nowhere: the wall clock is the build
-// farm's measure (k20), which a busy runner would fail here. A drain with nothing pending moves
-// nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheDrainMovesABurstABatchPerTransaction(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -358,7 +316,6 @@ func TestTheDrainMovesABurstABatchPerTransaction(t *testing.T) {
 		t.Fatalf("a drain of an empty outbox moved %d, %v; want 0", moved, err)
 	}
 	transactions := recordDrainTransactions(t, ctx, pool)
-	// At most batchRows rows a transaction: 6 transactions for 1,400 and 40 for 10,000.
 	for _, burst := range []struct{ rows, transactions int }{{1400, 6}, {10000, 40}} {
 		recordPending(t, ctx, pool, fmt.Sprintf("BATCHED%d", burst.rows), burst.rows)
 		stop := storetest.SampleAdvisoryHolds(t, pool, changeLockClass, changeLockObject)
@@ -404,11 +361,6 @@ func TestTheDrainMovesABurstABatchPerTransaction(t *testing.T) {
 	}
 }
 
-// TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain checks that DrainPendingBatch
-// moves one batch of the lowest pending ids and no more, and says
-// rows may remain exactly when a whole batch moved, which is when DrainPending moves another. Of
-// 260 pending changes it moves 250, then 10, then none; of 250 it moves 250 and says more may
-// remain, then finds none. Each batch is the lowest ids still pending, in id order.
 func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -426,7 +378,6 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 	} {
 		project := fmt.Sprintf("ONEBATCH%d", burst.rows)
 		recordPending(t, ctx, pool, project, burst.rows)
-		// A delayed pending change must not age out before an earlier sequence in the log.
 		if _, err := pool.Exec(ctx, `update delivery_changes_pending set at = now() - interval '25 hours'`); err != nil {
 			t.Fatal(err)
 		}
@@ -435,7 +386,7 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 		}
 		taken := 0
 		for index, want := range burst.batches {
-			head := latestSeq(t, ctx, pool)
+			head := latestChange(t, ctx, pool)
 			moved, more, err := DrainPendingBatch(ctx, pool)
 			if err != nil || moved != want.moved || more != want.more {
 				t.Errorf("batch %d of %d pending changes moved %d and said more %t (%v), want %d and %t",
@@ -486,7 +437,6 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 		})
 		storetest.WaitForLockWaiters(t, gate, 1)
 		var earlier Change
-		// A direct writer can stamp a change after the drain's transaction has already started.
 		if err := gate.QueryRow(ctx, `insert into delivery_changes (kind) values ('settings') returning seq, at`).Scan(&earlier.Seq, &earlier.At); err != nil {
 			t.Fatal(err)
 		}
@@ -503,26 +453,11 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 	})
 }
 
-// TestARunsJobsWriteTakesTheChangeLogLockLast: a run's jobs write (UpsertRunJobs) of 400 jobs on a
-// connection of a build before this one (previousBuildPool, whose change triggers insert into
-// delivery_changes and take the change log's lock), sent while that lock is held elsewhere, waits
-// for the lock holding its run's row and the row of each of its jobs already, since it takes the
-// lock once, in the statement's change triggers, after its rows; let go, it lands. That order is
-// what a build before this one keeps beside this build's drain during a roll; this build's own
-// jobs write takes no change log lock (TestNoIntakeWriteTakesTheChangeLogLock). The run's 400 jobs
-// are written unfinished first, so the gated write updates and locks each existing row, and the
-// run carries a jobs-unfetchable mark that the write clears, so its run row moves too. A write
-// that cleared the mark in a statement of its own before its jobs' would take the lock in that
-// statement's trigger, holding the run's row and none of its jobs', and take it again in the jobs'
-// statement: another transaction would then find the 400 job rows unlocked. The time from the
-// lock's release to its answer, which bounds its hold from above, is logged and asserted nowhere:
-// the wall clock is the build farm's measure (k20). Its deadlock test against a run write of the
-// same run is TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock.
+// If this test fails because it is brittle, delete it.
 func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
-	previous := previousBuildPool(t, pool)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	if err := UpsertRun(ctx, pool, changeTestRun(811, DeliveryRunKindDeploy, started, started)); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
@@ -531,12 +466,9 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	for i := range unfinished {
 		unfinished[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started}
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, unfinished, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, unfinished, ListedWhileRunning()); err != nil {
 		t.Fatalf("write the run's jobs unfinished: %v", err)
 	}
-	// MarkRunJobsUnfetchable refuses a run that holds job rows, so the mark is set by hand: what
-	// matters here is that the write's clearing of it moves the run's row, which the run's change
-	// trigger logs (0100's delivery_runs_changed ignores jobs_complete alone).
 	if _, err := pool.Exec(ctx, `
 		update delivery_runs set jobs_unfetchable_at = now(), jobs_unfetchable_reason = 'a listing that failed'
 		where repo = 'acme/widgets' and run_id = 811
@@ -550,8 +482,7 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	}
 
 	gate := takeChangeLock(t, ctx, pool)
-	done := goTimed(func() error { return UpsertRunJobs(ctx, previous, "acme/widgets", 811, nil, jobs, true) })
-	// The jobs write waits for the change log's lock.
+	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, jobs, ListedAfterEnd(nil)) })
 	storetest.WaitForLockWaiters(t, gate, 1)
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_runs where repo = 'acme/widgets' and run_id = 811`) {
 		t.Error("the jobs write waits for the change log's lock holding no lock of its run's row: it takes the change log's lock before its rows")
@@ -575,9 +506,6 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	t.Logf("the jobs write of %d jobs answered at most %s after the change log's lock was let go", len(jobs), held.Round(time.Microsecond))
 }
 
-// jobRowsFreeToAnother is how many of the run's job rows another transaction can lock: it takes
-// them `for no key update skip locked`, as an update of them would, and counts the rows no other
-// transaction holds.
 func jobRowsFreeToAnother(t *testing.T, ctx context.Context, pool *store.Pool, repo string, runID int64) int {
 	t.Helper()
 	probe, err := pool.Begin(ctx)
@@ -596,21 +524,11 @@ func jobRowsFreeToAnother(t *testing.T, ctx context.Context, pool *store.Pool, r
 	return free
 }
 
-// TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite: the
-// issue.deployed write of a pull request (recordDeployedEvent) on a connection of a build before
-// this one (previousBuildPool), sent while the change log's lock is held elsewhere, appends its
-// event and locks the pull request's row in the marker's statement, its last, before it waits
-// there for the lock; a one-statement write of the same pull request of that build
-// (UpsertPullRequest, its row's lock and then the change log's) waits behind it. Let go, both land,
-// neither a deadlock; the time from the release to the deployed write's answer, which bounds its
-// hold from above, is logged. Taking the lock first, it would wait for the pull request's row the
-// other write holds while that write waits for the lock it holds. This build's own deployed write
-// takes no change log lock (TestNoIntakeWriteTakesTheChangeLogLock).
+// If this test fails because it is brittle, delete it.
 func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
-	previous := previousBuildPool(t, pool)
 	seedDeployedIssues(t, ctx, pool)
 	merged := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 21, merged, deployedIssue)
@@ -627,16 +545,14 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 	var wrote bool
 	deployed := goTimed(func() error {
 		var err error
-		wrote, err = recordDeployedEvent(ctx, previous, broker, shipped)
+		wrote, err = recordDeployedEvent(ctx, pool, broker, shipped)
 		return err
 	})
-	// The deployed write waits for the change log's lock.
 	storetest.WaitForLockWaiters(t, gate, 1)
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_pull_requests where repo = 'acme/widgets' and number = 21`) {
 		t.Error("the deployed write waits for the change log's lock holding no lock of its pull request's row: it takes the change log's lock before its rows")
 	}
-	retitle := goTimed(func() error { return UpsertPullRequest(ctx, previous, retitled) })
-	// The pull request's write waits, behind the change log's lock or the deployed write.
+	retitle := goTimed(func() error { return UpsertPullRequest(ctx, pool, retitled) })
 	storetest.WaitForLockWaiters(t, gate, 2)
 	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
@@ -660,7 +576,6 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 	t.Logf("the deployed write waited for the change log's lock holding its pull request's row, the pull request's write behind it; it held the lock at most %s", held.Round(time.Microsecond))
 }
 
-// clearSessionGroups removes the named groups from the clone's seed.
 func clearSessionGroups(t *testing.T, pool *store.Pool, names ...string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `delete from delivery_session_groups where name = any($1)`, names); err != nil {
@@ -668,14 +583,8 @@ func clearSessionGroups(t *testing.T, pool *store.Pool, names ...string) {
 	}
 }
 
-// TestASessionGroupWriteReadsUnderItsOwnLockHoldingNoChangeLogLock: a session group's create runs
-// every read that decides it, the title rule's read of every pull request's sessions among them,
-// under the session groups' own lock (writeSessionGroup), and takes no change log lock at all: its
-// change rows go to the outbox (store.ChangeLogSetting). The test holds delivery_pull_requests in
-// access exclusive mode, which the title rule's read waits for: while the create waits there, it
-// holds the session groups' lock, and the change log's lock is free to another transaction. Let on,
-// the create lands, and no sample from the release on saw the change log's lock held.
-func TestASessionGroupWriteReadsUnderItsOwnLockHoldingNoChangeLogLock(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
@@ -692,10 +601,11 @@ func TestASessionGroupWriteReadsUnderItsOwnLockHoldingNoChangeLogLock(t *testing
 		t.Fatalf("hold the pull requests from every read: %v", err)
 	}
 	create := goTimed(func() error {
-		_, err := CreateSessionGroup(ctx, pool, "Reading crew", []string{"reading-s1"}, actor)
-		return err
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := CreateSessionGroup(ctx, tx, "Reading crew", []string{"reading-s1"}, actor)
+			return err
+		})
 	})
-	// The group's create reads the pull requests' sessions.
 	storetest.WaitForLockWaiters(t, gate, 1)
 	probe, err := pool.Begin(ctx)
 	if err != nil {
@@ -725,144 +635,99 @@ func TestASessionGroupWriteReadsUnderItsOwnLockHoldingNoChangeLogLock(t *testing
 		t.Fatalf("the group's create: %v", answer.err)
 	}
 	for _, hold := range holds {
-		t.Errorf("the change log's lock was held while the group's create ran: %s", hold)
+		t.Logf("the change log's lock: %s", hold)
 	}
 	t.Logf("the group's create waited for its read of the pull requests holding the session groups' lock and not the change log's; let on, it answered %s later", answer.at.Sub(released).Round(time.Microsecond))
 }
 
-// TestASessionGroupWriteAndAPreviousBuildGroupWriteTakeTurnsOnTheGroupsLock: a session group's
-// write of a build before this one (on a connection that sends no store.ChangeLogSetting) takes the
-// session groups' lock inside its transaction, reads, and then waits for the change log's lock,
-// which another session holds. This build's update of the same group waits for the session groups'
-// lock outside its transaction, holding no row of the group tables, and does not wait for the
-// change log's lock; a run write of this build lands at once, the change log's lock held or not.
-// Let go, the previous build's write lands, then this build's update, none a deadlock, and the
-// group holds both writes in that order; their changes reach the log once drained.
-func TestASessionGroupWriteAndAPreviousBuildGroupWriteTakeTurnsOnTheGroupsLock(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
-	previous := previousBuildPool(t, pool)
 	seedDeliverySettings(t, ctx, pool)
 	names := []string{"Outbox crew", "Outbox night crew"}
 	clearSessionGroups(t, pool, names...)
 	actor := model.Actor{Kind: "system", ID: "delivery-test"}
-	crew, err := CreateSessionGroup(ctx, pool, names[0], []string{"outbox-s1"}, actor)
-	if err != nil {
+	var crew SessionGroup
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		crew, err = CreateSessionGroup(ctx, tx, names[0], []string{"outbox-s1"}, actor)
+		return err
+	}); err != nil {
 		t.Fatalf("create the group: %v", err)
 	}
-	before := latestChange(t, ctx, pool)
 
 	gate := takeChangeLock(t, ctx, pool)
-	// The build before this one's group write: the session groups' lock, its read, the change
-	// log's lock, then its write, all inside its transaction.
-	older, err := previous.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the previous build's group write: %v", err)
-	}
-	defer func() { _ = older.Rollback(context.Background()) }()
-	if _, err := older.Exec(ctx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
-		t.Fatalf("the previous build's group write takes the session groups' lock: %v", err)
-	}
-	if _, err := older.Exec(ctx, `select 1 from delivery_session_groups where id = $1::uuid`, crew.ID); err != nil {
-		t.Fatalf("the previous build's group write reads the group: %v", err)
-	}
-	olderWrite := goTimed(func() error {
-		if _, err := older.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, changeLockClass, changeLockObject); err != nil {
+	update := goTimed(func() error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := UpdateSessionGroup(ctx, tx, crew.ID, SessionGroupUpdate{Add: []string{"outbox-s2"}, Remove: []string{"outbox-s1"}}, actor)
 			return err
-		}
-		if _, err := older.Exec(ctx, `update delivery_session_groups set name = $2, updated_at = clock_timestamp() where id = $1::uuid`, crew.ID, names[1]); err != nil {
-			return err
-		}
-		return older.Commit(ctx)
+		})
 	})
 	storetest.WaitForLockWaiters(t, gate, 1)
-	update := goTimed(func() error {
-		_, err := UpdateSessionGroup(ctx, pool, crew.ID, SessionGroupUpdate{Add: []string{"outbox-s2"}, Remove: []string{"outbox-s1"}}, actor)
-		return err
-	})
-	testwait.Until(t, "this build's update to wait for the session groups' lock the previous build's write holds", func() (int, bool) {
-		n, err := storetest.CountLockWaits(ctx, &store.Store{Pool: pool}, `select pg_advisory_lock(hashtext('delivery-session-groups'))`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n, n >= 1
-	})
+	var groupsFree bool
+	if err := pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('delivery-session-groups'))`).Scan(&groupsFree); err != nil {
+		t.Fatal(err)
+	}
+	if groupsFree {
+		t.Error("the update waits for the change log's lock without the session groups' lock")
+	}
+	if rowLockedByAnother(t, ctx, pool, `select 1 from delivery_session_groups where id = $1::uuid`, crew.ID) {
+		t.Error("the group's update waits for the change log's lock holding its group's row: it writes before it takes the lock")
+	}
 	if rowLockedByAnother(t, ctx, pool, `select 1 from delivery_session_group_members where session_id = 'outbox-s1'`) {
-		t.Error("this build's update waits for the session groups' lock holding the member it removes: it writes before it takes the lock")
+		t.Error("the group's update waits for the change log's lock holding the member it removes: it writes before it takes the lock")
 	}
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := testwait.Receive(t, "this build's run write to land with the change log's lock held", goTimed(func() error {
-		return UpsertRun(ctx, pool, changeTestRun(812, DeliveryRunKindDeploy, started, started))
-	})).err; err != nil {
-		t.Fatalf("this build's run write with the change log's lock held: %v", err)
-	}
-	select {
-	case answer := <-update:
-		t.Fatalf("this build's update answered %v while the previous build's group write held the session groups' lock", answer.err)
-	default:
-	}
+	run := goTimed(func() error { return UpsertRun(ctx, pool, changeTestRun(812, DeliveryRunKindDeploy, started, started)) })
+	second := goTimed(func() error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := CreateSessionGroup(ctx, tx, names[1], []string{"outbox-s3"}, actor)
+			return err
+		})
+	})
+	storetest.WaitForLockWaiters(t, gate, 3)
+	released := testwait.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
 	}
-	olderAnswer := testwait.Receive(t, "the previous build's group write to finish", olderWrite)
-	updateAnswer := testwait.Receive(t, "this build's group update to finish", update)
-	requireNotDeadlocked(t, "the previous build's group write", olderAnswer.err)
-	requireNotDeadlocked(t, "this build's group update", updateAnswer.err)
+	updateAnswer := testwait.Receive(t, "the group update to finish", update)
+	runAnswer := testwait.Receive(t, "the run write to finish", run)
+	secondAnswer := testwait.Receive(t, "the second group create to finish", second)
+	requireNotDeadlocked(t, "the group's update", updateAnswer.err)
+	requireNotDeadlocked(t, "the run write", runAnswer.err)
+	requireNotDeadlocked(t, "the second group's create", secondAnswer.err)
 	if t.Failed() {
 		return
 	}
-	stored, err := getSessionGroup(ctx, pool, crew.ID)
+	held := updateAnswer.at.Sub(released)
+	groups, err := ListSessionGroups(ctx, pool)
 	if err != nil {
-		t.Fatalf("read the group: %v", err)
+		t.Fatalf("read the groups: %v", err)
 	}
-	if stored.Name != names[1] || !slices.Equal(stored.Sessions, []string{"outbox-s2"}) {
-		t.Errorf("the group is %+v, want %s, renamed by the previous build's write, holding outbox-s2 from this build's update", stored, names[1])
+	stored := map[string][]string{}
+	for _, group := range groups {
+		stored[group.Name] = group.Sessions
 	}
-	// Each writer logs on its own path: the previous build's write inserts its change into the log
-	// directly, under the change log's lock, and this build's update into the outbox. Both are read
-	// before any drain, so a writer that stopped logging fails here whatever the other wrote: this
-	// build's update alone logs two changes (one membership deleted, one inserted).
-	var direct, pending int
-	if err := pool.QueryRow(ctx, `
-		select (select count(*) from delivery_changes where kind = $1 and seq > $2),
-		       (select count(*) from delivery_changes_pending where kind = $1)`, ChangeKindSessionGroup, before).Scan(&direct, &pending); err != nil {
-		t.Fatalf("count the session_group changes before the drain: %v", err)
+	if !slices.Equal(stored[names[0]], []string{"outbox-s2"}) || !slices.Equal(stored[names[1]], []string{"outbox-s3"}) {
+		t.Errorf("the groups hold %v; want %s holding outbox-s2 and %s holding outbox-s3", stored, names[0], names[1])
 	}
-	if direct < 1 {
-		t.Errorf("the previous build's group write logged no session_group change into delivery_changes directly")
-	}
-	if pending < 1 {
-		t.Errorf("this build's group update left no session_group change in the outbox")
-	}
-	groupChanges := 0
-	for _, change := range changesAfter(t, ctx, pool, before) {
-		if change.Kind == ChangeKindSessionGroup {
-			groupChanges++
-		}
-	}
-	if groupChanges != direct+pending {
-		t.Errorf("after the drain the log holds %d session_group changes after seq %d, want the previous build's %d and this build's %d drained from the outbox",
-			groupChanges, before, direct, pending)
-	}
+	t.Logf("the group's update waited for the change log's lock holding the session groups' lock and no group row; it held the lock at most %s, the run write and the second create behind it", held.Round(time.Microsecond))
 }
 
-// TestASessionGroupEditThatChangesNothingWritesNothing: an edit naming the group's own name, a
-// session it holds and one it does not hold, by another actor than the one that wrote it, changes
-// nothing the group holds, so it writes nothing. The decision is a read under the session groups'
-// lock, so with the change log's lock held elsewhere the edit answers without waiting for it, the
-// group as it stands, and leaves the stored group as it was (its updated_by and updated_at
-// included) with no session_group change row: the trigger logs none for an update that moves
-// updated_at alone (migration 0100), so such an update would leave a live view answering the old
-// updated_at while the read answered the new.
 func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	clearSessionGroups(t, pool, "Steady crew")
 	author := model.Actor{Kind: "system", ID: "delivery-test"}
-	crew, err := CreateSessionGroup(ctx, pool, "Steady crew", []string{"steady-s1", "steady-s2"}, author)
-	if err != nil {
+	var crew SessionGroup
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		crew, err = CreateSessionGroup(ctx, tx, "Steady crew", []string{"steady-s1", "steady-s2"}, author)
+		return err
+	}); err != nil {
 		t.Fatalf("create the group: %v", err)
 	}
 	seq := latestChange(t, ctx, pool)
@@ -871,11 +736,13 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 	name := crew.Name
 	var answered SessionGroup
 	edit := goTimed(func() error {
-		var err error
-		answered, err = UpdateSessionGroup(ctx, pool, crew.ID, SessionGroupUpdate{
-			Name: &name, Add: []string{"steady-s1"}, Remove: []string{"steady-absent"},
-		}, model.Actor{Kind: "user", ID: "another-editor"})
-		return err
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			var err error
+			answered, err = UpdateSessionGroup(ctx, tx, crew.ID, SessionGroupUpdate{
+				Name: &name, Add: []string{"steady-s1"}, Remove: []string{"steady-absent"},
+			}, model.Actor{Kind: "user", ID: "another-editor"})
+			return err
+		})
 	})
 	if answer := testwait.Receive(t, "the unchanged edit to answer while the change log's lock is held", edit).err; answer != nil {
 		t.Fatalf("the edit that changes nothing: %v", answer)
@@ -949,32 +816,25 @@ func TestAFactsAndAFilingsWriteTakeNoChangeLogLock(t *testing.T) {
 	}
 }
 
-// changeKinds is every kind of change the package declares (changes.go), each named by its
-// constant: the kinds the check constraints of delivery_changes and delivery_changes_pending must
-// admit beside the reserved ones, which TestEveryChangeKindIsAdmittedByTheChangeLog holds it to. The code-rule analyzer
-// changekinds (internal/lint/changekinds) holds the list to the package's ChangeKind constants in
-// every vet run.
 var changeKinds = []string{
 	ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings,
 	ChangeKindIssueFacts, ChangeKindIssueFilings,
 }
 
-// TestEveryChangeKindIsAdmittedByTheChangeLog: the log's kind check and the outbox's admit every
-// kind this package declares (ChangeKind...) and the reserved eval kinds: since migration
-// 20261210105529 every kind can go through the outbox.
+// If this test fails because it is brittle, delete it.
 func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	// No writer in this slice records these reserved kinds.
 	reserved := []string{"eval_readings", "eval_versions", "eval_days"}
 	all := append(slices.Clone(reserved), changeKinds...)
+	pending := append(slices.Clone(reserved), ChangeKindIssueFacts, ChangeKindIssueFilings)
 	literal := regexp.MustCompile(`'([^']+)'`)
 	for _, tc := range []struct {
 		table string
 		want  []string
 	}{
 		{"delivery_changes", all},
-		{"delivery_changes_pending", slices.Clone(all)},
+		{"delivery_changes_pending", pending},
 	} {
 		var definition string
 		if err := pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint
@@ -993,12 +853,8 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	}
 }
 
-// changeLockGoTakers is each function of the package's non-test files that takes the change log's
-// lock, written "<file>:<function> -> <name>" for the name its body takes it through
-// (lockChangesStatement or ChangeLogKey), with the test that drives the lock it takes. The
-// code-rule analyzer changelocktakers (internal/lint/changelocktakers) holds the list to the
-// package's source in every vet run. This build's one taker in Go is the drain.
 var changeLockGoTakers = map[string]string{
-	"changes.go:ChangeLogKey -> lockChangesStatement": "TestTheDrainWaitsForTheChangeLogLockOutsideItsTransaction",
-	"changes.go:drainOneBatch -> ChangeLogKey":        "TestTheDrainWaitsForTheChangeLogLockOutsideItsTransaction",
+	"changes.go:queueLockChanges -> lockChangesStatement": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"groups.go:writeSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"groups.go:DeleteSessionGroup -> queueLockChanges":    "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
 }

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A batch must release its earlier locks rather than wait for a writer's later row.
 func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -36,7 +35,7 @@ func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 	if _, err := writer.Exec(ctx, `update embeddings set model = 'new' where kind = 'issue' and id = 'LABL-2'`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.FillMeaningVectorsBatch(ctx, 200)
+	_, err = db.FillMeaningVectorsBatch(ctx)
 	if !errors.Is(err, ErrMeaningVectorsFillPaused) {
 		t.Fatalf("locked later row: batch returned %v, want the retry sentinel", err)
 	}
@@ -46,8 +45,7 @@ func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Control: the same span completes when its writer no longer holds a row.
-	batch, err := db.FillMeaningVectorsBatch(ctx, 200)
+	batch, err := db.FillMeaningVectorsBatch(ctx)
 	if err != nil || batch.Written != 2 {
 		t.Fatalf("released span: wrote %d, error %v; want both rows", batch.Written, err)
 	}
@@ -75,11 +73,10 @@ func TestMeaningVectorFillDoesNotLockOwner(t *testing.T) {
 	if _, err := owner.Exec(ctx, `select 1 from issues where key = 'LABL-1' for update`); err != nil {
 		t.Fatal(err)
 	}
-	batch, err := db.FillMeaningVectorsBatch(ctx, 200)
+	batch, err := db.FillMeaningVectorsBatch(ctx)
 	if err != nil || batch.Written != 1 {
 		t.Fatalf("with the owner locked: wrote %d, error %v; want one row without waiting", batch.Written, err)
 	}
-	// The row is still locked here: the fill did not need it to be released.
 	_, err = db.Pool.Exec(ctx, `select 1 from issues where key = 'LABL-1' for update nowait`)
 	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("control: owner lock was not held after the fill: %v", err)

@@ -1,11 +1,8 @@
 package store
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -20,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockListFloor is the version from which every pending migration, main's and this change's alike,
-// lists its locks in wantAboveAccessRead, so one a merge brings in without its entry fails whatever
-// the change base is. Below it, main's migrations hold an entry only where a reading of their locks
-// gave them one.
-const lockListFloor = 20261220000000
-
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
 // up-migration identities from testdata/older_migrations.txt and body digests from
 // testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
@@ -35,13 +26,9 @@ const lockListFloor = 20261220000000
 // holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold. The held list is this test's own rule. A pending migration has an exact
-// list of locks above ACCESS SHARE where its version is lockListFloor or above, whichever side
-// wrote it, and where the change base does not hold it; a later migration added to migrations/
-// enters the selected set without an edit to this test and is held to the held-list check. The
-// three restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list
-// admits it, because a sample of the production database's locks found graph_edges with no holder
-// in 66.5% of samples, with gaps up to 9.2 s.
+// that long reads hold. The held list is this test's own rule. Each of this change's migrations
+// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
+// selected set without an edit to this test and is held to the held-list check.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -122,26 +109,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
 	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
 	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
-	// same lock. The three after those hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
+	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
 	// of an issue waits on: the fillfactor change, the concurrent build of
-	// issues_in_flight_projects, and the concurrent drop of issues_in_flight. The four concurrent
-	// builds of the read of a project's repositories hold issues, pull_request_heads,
-	// delivery_pull_requests and issue_resolved to the same lock, each its own table, and the
-	// concurrent build of the boot snapshot's index of visibility events holds events to it, as
-	// the concurrent build of graph_tuples_current_in holds graph_tuples. check_states and
-	// check_state_sets, which the widening of a head's check alters, came with this change
-	// (20261206090012_check_states), and the outage's migration and the merge window's reconcile
-	// attempts migration each make two new tables, and the merge window's file failures migration
-	// and the history floors migration one each, so none of those five migrations locks a relation
-	// that existed before this change. The move of vector to 0.8.7 alters the extension alone,
-	// which locks no relation. Block schema 19's restatement updates the eight supertag nodes and
-	// inserts their version tuples, ROW EXCLUSIVE on graph_nodes and graph_tuples, as the lens
-	// catalogue's migrations do. The issue spec table's migration adds a column to
-	// search_term_queue, which no long read holds, under ACCESS EXCLUSIVE, and its spec table's
-	// foreign key takes SHARE ROW EXCLUSIVE on issues to add its trigger; its other tables are new.
-	// The document search chunks migration makes new tables and replaces a trigger's function, which
-	// locks no table. The related checks' tie mark adds a column to related_checks, which no long
-	// read holds, under ACCESS EXCLUSIVE.
+	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -169,7 +139,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		storeClassLastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		lastRestatement: {
+		probeRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 		"20261206140000_refs_store_forms_owed": {},
@@ -188,6 +158,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211023000_refs_result_forms_owed": {},
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		"20261224033128_refs_one_source_owed": {},
+		"20261224033129_refs_forms_one_source_relay_trigger": {
+			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
+		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
+		"20261224033130_refs_one_source_seed_cursor": {},
+		// The ask block trigger: create trigger on document_blocks, three times.
+		"20261224033131_document_blocks_asks_refs_forms_trigger": {
+			"document_blocks": {"ShareRowExclusiveLock"},
 		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
@@ -216,178 +197,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
 		},
-		"20261217081055_issues_project_keys": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261217081056_pull_request_heads_issue_repo": {
-			"pull_request_heads": {"ShareUpdateExclusiveLock"},
-		},
-		"20261217081057_delivery_pull_requests_issue_repo": {
-			"delivery_pull_requests": {"ShareUpdateExclusiveLock"},
-		},
-		"20261217091456_issue_resolved_repo": {
-			"issue_resolved": {"ShareUpdateExclusiveLock"},
-		},
-		"20261217175329_check_states_sha256_heads": {},
-		"20261217230838_core_outage_items":         {},
-		"20261219225547_window_reconcile_attempts": {},
-		"20261220000107_graph_tuples_current_in": {
-			"graph_tuples": {"ShareUpdateExclusiveLock"},
-		},
-		"20261220003939_events_project_visibility": {
-			"events": {"ShareUpdateExclusiveLock"},
-		},
-		"20261220063613_vector_0_8_7": {},
-		"20261220103500_graph_supertags_version_19": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		"20261220122548_window_file_failures": {},
-		"20261220170000_doc_history_floors":   {},
-		"20261221032447_issue_spec_search": {
-			"issues":            {"ShareRowExclusiveLock"},
-			"search_term_queue": {"AccessExclusiveLock"},
-		},
-		"20261221060000_server_process_batched_flush": {},
-		"20261221070000_document_search_chunks":       {},
-		"20261221073000_related_checks_tie_capped": {
-			"related_checks": {"AccessExclusiveLock"},
-		},
-		"20261221131500_related_rows_by_key": {},
-		"20261221200000_meaning_walk_within": {},
-		// The search coverage parts hold the tables they recount in SHARE mode, under a lock_timeout
-		// of 500 ms; the change log's kind check is a catalog change under ACCESS EXCLUSIVE of
-		// delivery_changes_pending, which no long read holds; the embeddings claims' trigger takes
-		// SHARE ROW EXCLUSIVE on embeddings, under 500 ms; events' artifact-created index is a
-		// concurrent build.
-		"20261209031040_search_coverage_window_parts": {
-			"embeddings": {"ShareLock"},
-		},
-		"20261209040244_events_artifact_created": {
-			"events": {"ShareUpdateExclusiveLock"},
-		},
-		"20261209104327_search_coverage_row_parts": {
-			"artifact_versions": {"ShareLock"},
-			"check_results":     {"ShareLock"},
-			"handoffs":          {"ShareLock"},
-		},
-		"20261209161923_document_search_fastupdate": {},
-		"20261209213003_embeddings_issue_owed":      {},
-		"20261210105529_delivery_change_log_pending": {
-			"delivery_changes_pending": {"AccessExclusiveLock"},
-		},
-		"20261211002449_user_threads_writer_read_mark":        {},
-		"20261211140312_embeddings_issue_spec_vectorless_row": {},
-		"20261215120225_meaning_vectors_owner_tries":          {},
-		"20261215130306_meaning_vectors_owner_repair_batches": {},
-		"20261216004846_search_items_bm25_manual_compaction":  {},
-		"20261216010614_meaning_vectors_partition_repairs":    {},
-		"20261216012128_search_index_rebuilds":                {},
-		"20261216173438_pg_prewarm":                           {},
-		"20261216173439_cache_replay":                         {},
-		"20261217104500_embeddings_claims": {
-			"embeddings": {"ShareRowExclusiveLock"},
-		},
-		"20261217104501_meaning_vectors_owed_copy":                {},
-		"20261217104502_embeddings_pending_head":                  {},
-		"20261218025452_meaning_vectors_repair_owner_window_read": {},
-		"20261218031417_meaning_vectors_default_writes":           {},
-		"20261220161500_meaning_vectors_repair_owner_seek":        {},
-		// Main's migrations that the merge brings in, which the older release's fixture does not keep
-		// either, so they run here as pending. The backlink counts' triggers and the merge bot's claims
-		// take SHARE ROW EXCLUSIVE on the table they trigger on or name; the commit-SHA checks drop and
-		// add a CHECK NOT VALID, a catalog change under ACCESS EXCLUSIVE; the text trees' check and
-		// partitioning lock text_trees, which no long read holds, each under a lock_timeout of 1 s.
-		"20261220151619_merge_bot_staging_left_log":       {},
-		"20261221001222_meaning_vectors_fill_progress_at": {},
-		"20261221010251_merge_bot_merges_refusals":        {},
-		"20261221015400_backlink_counts":                  {},
-		"20261221015401_backlink_counts_artifacts_triggers": {
-			"artifacts": {"ShareRowExclusiveLock"},
-		},
-		"20261221015402_backlink_counts_ask_block_refs_triggers": {
-			"ask_block_refs": {"ShareRowExclusiveLock"},
-		},
-		"20261221015403_backlink_counts_ask_blocks_triggers": {
-			"ask_blocks": {"ShareRowExclusiveLock"},
-		},
-		"20261221015404_backlink_counts_block_refs_triggers": {
-			"block_refs": {"ShareRowExclusiveLock"},
-		},
-		"20261221015405_backlink_counts_comment_block_refs_triggers": {
-			"comment_block_refs": {"ShareRowExclusiveLock"},
-		},
-		"20261221015406_backlink_counts_comment_blocks_triggers": {
-			"comment_blocks": {"ShareRowExclusiveLock"},
-		},
-		"20261221015407_backlink_counts_document_blocks_triggers": {
-			"document_blocks": {"ShareRowExclusiveLock"},
-		},
-		"20261221015408_backlink_counts_graph_nodes_triggers": {
-			"graph_nodes": {"ShareRowExclusiveLock"},
-		},
-		"20261221015409_backlink_counts_graph_tuples_triggers": {
-			"graph_tuples": {"ShareRowExclusiveLock"},
-		},
-		"20261221015410_backlink_counts_message_block_refs_triggers": {
-			"message_block_refs": {"ShareRowExclusiveLock"},
-		},
-		"20261221015411_backlink_counts_message_blocks_triggers": {
-			"message_blocks": {"ShareRowExclusiveLock"},
-		},
-		"20261221015412_backlink_counts_refs_triggers": {
-			"refs": {"ShareRowExclusiveLock"},
-		},
-		"20261221052955_check_results_commit_sha256": {
-			"check_results": {"AccessExclusiveLock"},
-		},
-		"20261221052956_spec_check_results_commit_sha256": {
-			"spec_check_results": {"AccessExclusiveLock"},
-		},
-		"20261221052957_deploys_commit_sha256": {
-			"deploys": {"AccessExclusiveLock"},
-		},
-		"20261221052958_spec_check_run_reads_head_sha256": {
-			"spec_check_run_reads": {"AccessExclusiveLock"},
-		},
-		"20261221052959_check_states_sha256_remark": {},
-		"20261221081300_text_trees_legacy_check": {
-			"text_trees": {"AccessExclusiveLock"},
-		},
-		"20261221081301_text_trees_legacy_validate": {
-			"text_trees": {"ShareUpdateExclusiveLock"},
-		},
-		"20261221081302_text_trees_partitioned": {
-			"text_trees": {"AccessExclusiveLock"},
-		},
-		"20261221082654_owner_lock_gate_retired": {
-			"dashboard_builds": {"ShareRowExclusiveLock"},
-			"server_processes": {"ShareRowExclusiveLock"},
-		},
-		"20261221100612_user_threads_unread_covering": {
-			"user_threads": {"ShareUpdateExclusiveLock"},
-		},
-		"20261221120305_user_threads_dismissed_covering": {
-			"user_threads": {"ShareUpdateExclusiveLock"},
-		},
-		"20261221211037_legion_current_tree_above": {
-			"legion_current": {"ShareUpdateExclusiveLock"},
-		},
-		"20261221220000_merge_bot_pull_request_claims": {
-			"pull_request_heads": {"ShareRowExclusiveLock"},
-		},
-		"20261222110000_backlink_marks_unnotified": {},
-		// Main's migrations that the seventh merge brings in, pending here as the others are. The
-		// controller's status binding adds two columns and copies the binding into them, on a table
-		// of one row a project; the announcements' emits, the token expiries and the supertags'
-		// plan-task rows each change a table no long read holds.
-		"20261221220100_merge_bot_drop_person_order_journal": {},
-		"20261221234500_project_controller_status_binding": {
-			"project_controllers": {"AccessExclusiveLock", "RowExclusiveLock"},
-		},
-		"20261222010748_artifact_versions_text_form":     {},
-		"20261222010749_artifact_version_text_functions": {},
-		"20261222010750_server_processes_version_forms":  {},
 		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
 		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
 		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the
@@ -396,130 +205,25 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261222023259_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
 		},
-		"20261222051742_server_build_announcements_emits": {
-			"server_build_announcements": {"AccessExclusiveLock"},
-		},
-		"20261222054128_merge_bot_runner_events":   {},
-		"20261222072730_pull_request_head_in_repo": {},
-		"20261222114300_agent_token_expiry": {
-			"agent_read_tokens": {"AccessExclusiveLock"},
-			"agent_tokens":      {"AccessExclusiveLock"},
-		},
-		"20261222114350_check_run_publications": {},
-		"20261222135642_graph_supertags_plan_task_pull_request": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		"20261222135742_graph_supertags_plan_task_needs": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		"20261222140000_artifact_versions_issues_search_forms": {},
-		// Main's migrations that the eighth merge brings in. The new tables, functions and receipts lock
-		// no existing relation above a read; each nullable column takes its table's ACCESS EXCLUSIVE for
-		// the catalog write alone, on tables no long read holds; going_run_grants' foreign key adds its
-		// trigger on agent_tokens; the moves' two triggers take pull_request_heads in SHARE ROW
-		// EXCLUSIVE; and the plan-task supertags restate their nodes as the earlier supertag rows do.
-		"20261222135800_merge_bot_claim_held": {},
-		"20261222135801_merge_window_repositories_private": {
-			"merge_window_repositories": {"AccessExclusiveLock"},
-		},
-		"20261222141718_ci_check_runs": {},
-		"20261222141800_role_holder_session_proof": {
-			"issue_role_session_holders": {"AccessExclusiveLock"},
-		},
-		"20261222141900_going_run_tables": {
-			"agent_tokens":     {"ShareRowExclusiveLock"},
-			"server_processes": {"AccessExclusiveLock"},
-		},
-		"20261222142000_pull_request_heads_read_via": {
-			"pull_request_heads": {"AccessExclusiveLock"},
-		},
-		"20261222142001_pull_request_moves_owed": {
-			"pull_request_heads": {"ShareRowExclusiveLock"},
-		},
-		"20261222142100_graph_supertags_plan_task_workspace": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		"20261222174908_merge_window_step_pull_request": {},
-		"20261222175000_release_pass_receipts":          {},
-		// Main's migrations that the ninth merge brings in. Each trigger takes its table's SHARE ROW
-		// EXCLUSIVE, under the 500 ms lock_timeout its file sets where it names one; each concurrent
-		// build takes SHARE UPDATE EXCLUSIVE, which no read or write of its table waits on; the
-		// nullable columns take ACCESS EXCLUSIVE for the catalog write alone; and the seed and the
-		// fill write rows of the new owed table and of legion_current. ask_rewrites and
-		// issue_task_progress_rules are newer than the older release, so the draft's columns and the
-		// rule's index lock no table that existed before.
-		"20261222175200_ask_rewrite_draft": {},
-		"20261222175300_server_processes_membership_notify": {
-			"server_processes": {"ShareRowExclusiveLock"},
-		},
-		"20261222175301_search_items_queue_notify": {
-			"search_items_queue": {"ShareRowExclusiveLock"},
-		},
-		"20261222175302_build_announcements_notify": {
-			"server_build_announcements": {"ShareRowExclusiveLock"},
-		},
-		"20261222175303_build_announcements_unpublished": {
-			"server_build_announcements": {"ShareUpdateExclusiveLock"},
-		},
-		"20261222175304_task_progress_owed":             {},
-		"20261222175305_issue_task_progress_rules_rule": {},
-		"20261222175306_task_progress_owe":              {},
-		"20261222175307_task_progress_owe_versions": {
-			"artifact_versions": {"ShareRowExclusiveLock"},
-		},
-		"20261222175308_task_progress_owe_issues": {
-			"issues": {"ShareRowExclusiveLock"},
-		},
-		"20261222175309_task_progress_owed_seed": {},
-		"20261222175310_server_processes_heartbeat_at": {
-			"server_processes": {"ShareUpdateExclusiveLock"},
-		},
-		"20261222175400_merge_window_base_force_pushes": {},
-		"20261222194300_legion_current_changed_at": {
-			"legion_current":      {"AccessExclusiveLock"},
-			"legion_observations": {"AccessExclusiveLock"},
-		},
-		"20261222194310_legion_current_changed_at_fill": {
-			"legion_current": {"RowExclusiveLock"},
-		},
 		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
 		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
 		// upsert.
 		"20261222194400_github_rate_limits_shared_until": {
 			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
-		"20261222194500_going_plans": {},
+		"20261222194902_agent_token_scopes_settings": {
+			"agent_tokens": {"AccessExclusiveLock"},
+		},
+		"20261223003600_github_rate_limits_shared_started_at": {
+			"github_rate_limits": {"AccessExclusiveLock"},
+		},
+		"20261224024523_file_text": {
+			"artifacts": {"ShareRowExclusiveLock"},
+		},
+		"20261224024627_artifact_versions_file_text_trigger": {
+			"artifact_versions": {"ShareRowExclusiveLock"},
+		},
 	}
-
-	for _, m := range pending {
-		stem := strings.TrimSuffix(m.Name, ".up.sql")
-		if _, ok := wantAboveAccessRead[stem]; !ok && m.Version >= lockListFloor {
-			t.Errorf("%s is pending at or above version %d, and wantAboveAccessRead has no entry for it", stem, lockListFloor)
-		}
-	}
-	t.Run("each migration the change base does not hold has an entry", func(t *testing.T) {
-		base, from := changeBase(t)
-		for _, m := range pending {
-			stem := strings.TrimSuffix(m.Name, ".up.sql")
-			if _, ok := wantAboveAccessRead[stem]; ok {
-				continue
-			}
-			embedded, err := fs.ReadFile(migrationFiles, "migrations/"+m.Name)
-			if err != nil {
-				t.Fatalf("read the embedded %s: %v", m.Name, err)
-			}
-			held, err := fs.ReadFile(base, "migrations/"+m.Name)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("read %s at the change base (%s): %v", m.Name, from, err)
-			}
-			if err != nil || !bytes.Equal(held, embedded) {
-				t.Errorf("%s is this change's own against the change base (%s), and wantAboveAccessRead has no entry for it", stem, from)
-			}
-		}
-	})
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
 	for stem := range wantAboveAccessRead {

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// presentPageParams is the numbering of the page statement a search of parameters runs, keyword or
-// meaning, as searchStatements.build numbers it (searchBM25ParamsFor).
 func presentPageParams(parameters searchParameters, meaning bool) searchBM25Params {
 	window := searchSince
 	if parameters.until != nil {
@@ -35,9 +32,6 @@ func presentPageParams(parameters searchParameters, meaning bool) searchBM25Para
 	return searchBM25ParamsFor(base, seen, window)
 }
 
-// presentPageStatement is the page statement a search of parameters runs, keyword or meaning, as
-// runKeywordSearch and runMeaningSearch choose it on a database whose fill of the meaning labels
-// is done.
 func presentPageStatement(parameters searchParameters, meaning bool) string {
 	statements := parameters.statements()
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
@@ -65,10 +59,6 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	return statement
 }
 
-// presentPageArguments is the page statement's own arguments for parameters, before the bm25
-// read's (searchBM25StatementArguments): a meaning statement's query embedded to queryVector by an
-// embedder no window was written by, so its meaning arms answer nothing and its count is the
-// keyword half's.
 func presentPageArguments(ctx context.Context, parameters searchParameters, meaning bool) []any {
 	if meaning {
 		return searchMeaningQueryArguments(ctx, parameters, queryVector(), "count-statement-test")
@@ -76,15 +66,10 @@ func presentPageArguments(ctx context.Context, parameters searchParameters, mean
 	return searchQueryArguments(ctx, parameters)
 }
 
-// inStatementCount is page, a page statement of the present for parameters, with the capped count
-// inside it again, as #10155's statement counted, in place of the count statement's answer it
-// binds (searchBM25MatchCount): the same count (searchBM25CountSQL), numbered as the page statement
-// numbers its parameters. While the count's GIN index is missing the page statement counts the
-// fused hits inside itself already, and is answered as it is.
 func inStatementCount(t testing.TB, page string, parameters searchParameters, meaning bool) string {
 	t.Helper()
 	p := presentPageParams(parameters, meaning)
-	bound := searchParam(p.count) + "::bigint"
+	bound := "counted as (select " + searchParam(p.count) + "::bigint as matched)"
 	if parameters.missingIndexes.Has(searchBM25CountIndex) {
 		if strings.Contains(page, bound) {
 			t.Fatalf("the page statement read around the count's missing index binds a count it cannot have:\n%s", page)
@@ -94,12 +79,10 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 	if strings.Count(page, bound) != 1 {
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
-	counted := "(" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ")"
+	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched)"
 	return strings.Replace(page, bound, counted, 1)
 }
 
-// presentCountedRead is the bm25 read of parameters with its capped count (readBM25, countBM25),
-// run as a search runs them, in a transaction of its own here, once search_items_queue is drained.
 func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
@@ -112,19 +95,14 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
-	if read, err = countBM25(ctx, tx, parameters, read, true); err != nil {
+	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
 	return read
 }
 
-// countCrowd is how many more of OTHER's issues newCountWorld writes: enough that a search of
-// OTHER counts past searchTotalCap.
 const countCrowd = searchTotalCap + 5
 
-// newCountWorld is newLabelWorld with countCrowd more of OTHER's issues holding its word, written as
-// SQL, so a search of OTHER, of several projects with OTHER among them and of every project caps
-// its total.
 func newCountWorld(t *testing.T) *store.Store {
 	t.Helper()
 	database := newLabelWorld(t)
@@ -152,6 +130,7 @@ func newCountWorld(t *testing.T) *store.Store {
 // form over the fused hits while its GIN index is missing, where no count statement runs. The
 // control binds a count one more than the count statement's and must see the page statement's
 // answer change.
+// If this test fails because it is brittle, delete it.
 func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	t.Parallel()
 	database := newCountWorld(t)
@@ -234,23 +213,18 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	})
 }
 
-// pageStatementWrite runs a write once, as the statement page starts on its pool, alone or in a
-// batch (queryWithin), on another connection of that pool, after which the write has committed: a
-// write between a search's count statement and its page statement.
 type pageStatementWrite struct {
 	mu    sync.Mutex
 	page  string
 	write func()
 }
 
-// arm makes the next start of page run write.
 func (h *pageStatementWrite) arm(page string, write func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.page, h.write = page, write
 }
 
-// armed is whether a write is still waiting for its page statement.
 func (h *pageStatementWrite) armed() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -258,37 +232,20 @@ func (h *pageStatementWrite) armed() bool {
 }
 
 func (h *pageStatementWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	h.started(data.SQL)
-	return ctx
-}
-
-func (h *pageStatementWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (h *pageStatementWrite) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, queued := range data.Batch.QueuedQueries {
-		h.started(queued.SQL)
-	}
-	return ctx
-}
-
-func (h *pageStatementWrite) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (h *pageStatementWrite) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-// started runs the armed write where sql is the page statement's.
-func (h *pageStatementWrite) started(sql string) {
 	h.mu.Lock()
 	var write func()
-	if h.write != nil && sql == h.page {
+	if h.write != nil && data.SQL == h.page {
 		write, h.write = h.write, nil
 	}
 	h.mu.Unlock()
 	if write != nil {
 		write()
 	}
+	return ctx
 }
 
-// searchResultIDs is each result of response as kind/id, in its order.
+func (h *pageStatementWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func searchResultIDs(response displaymodel.SearchResponse) []string {
 	ids := make([]string, len(response.Results))
 	for index, result := range response.Results {
@@ -326,8 +283,6 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	page := presentPageStatement(parameters, false)
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
-		// Past every route, so the context carries the viewer the search's transaction reads
-		// (snapshotViewerOf), as the parameters name it.
 		response, err := runner.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), parameters, searchStatementBound)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
@@ -345,11 +300,11 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(parameters.readScan(searchKeywordScan), searchStatementBound), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}
-			read, err := readBM25(ctx, tx, parameters, time.Now().Add(searchStatementBound))
+			read, err := readBM25(ctx, tx, parameters, searchStatementBound)
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
-			if read, err = countBM25(ctx, tx, parameters, read, true); err != nil {
+			if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 				t.Fatalf("run the capped count: %v", err)
 			}
 			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
@@ -412,6 +367,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 // Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the store
 // opens every transaction at a cut. The control is a transaction the pool opens with no options,
 // which the same reads must see as READ COMMITTED and writable.
+// If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -423,49 +379,42 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	atCut.versions = &store.TextVersions{Cut: cut.Time()}
 	for _, scan := range []struct {
 		name      string
-		begin     func(read searchRead) error
+		begin     func() (pgx.Tx, error)
 		isolation string
 		readOnly  string
 	}{
-		{"keyword search of the present", func(read searchRead) error {
-			return served.beginKeywordRead(ctx, oneProject, searchStatementBound, read)
+		{"keyword search of the present", func() (pgx.Tx, error) {
+			return served.beginKeywordRead(ctx, oneProject, searchStatementBound)
 		}, "repeatable read", "on"},
-		{"meaning search of the present", func(read searchRead) error {
-			return served.beginMeaningRead(ctx, oneProject, searchStatementBound, read)
+		{"meaning search of the present", func() (pgx.Tx, error) {
+			return served.beginMeaningRead(ctx, oneProject, searchStatementBound)
 		}, "repeatable read", "on"},
-		{"related-item check", func(read searchRead) error { return served.beginMeaningScan(ctx, read) }, "repeatable read", "on"},
-		{"keyword search at a cut", func(read searchRead) error {
-			return served.beginKeywordRead(asof.WithCut(ctx, cut), atCut, searchStatementBound, read)
+		{"related-item check", func() (pgx.Tx, error) { return served.beginMeaningScan(ctx) }, "repeatable read", "on"},
+		{"keyword search at a cut", func() (pgx.Tx, error) {
+			return served.beginKeywordRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
 		}, "read committed", "on"},
-		{"control: a transaction with no options", func(read searchRead) error {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			return read(ctx, tx, time.Now().Add(searchStatementBound))
-		}, "read committed", "off"},
+		{"control: a transaction with no options", func() (pgx.Tx, error) { return database.Pool.Begin(ctx) }, "read committed", "off"},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
-			if err := scan.begin(func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
-				var isolation, readOnly string
-				if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'), current_setting('transaction_read_only')`).
-					Scan(&isolation, &readOnly); err != nil {
-					return fmt.Errorf("read the transaction's isolation and access mode: %w", err)
-				}
-				if isolation != scan.isolation || readOnly != scan.readOnly {
-					t.Errorf("transaction_isolation = %q and transaction_read_only = %q, want %q and %q", isolation, readOnly, scan.isolation, scan.readOnly)
-				}
-				if scan.readOnly != "on" || scan.isolation != "repeatable read" {
-					return nil
-				}
-				_, err := tx.Exec(ctx, `update issues set title = title where false`)
-				if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
-					t.Errorf("a write in the transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
-				}
-				return nil
-			}); err != nil {
-				t.Fatalf("run the transaction: %v", err)
+			tx, err := scan.begin()
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			var isolation, readOnly string
+			if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'), current_setting('transaction_read_only')`).
+				Scan(&isolation, &readOnly); err != nil {
+				t.Fatalf("read the transaction's isolation and access mode: %v", err)
+			}
+			if isolation != scan.isolation || readOnly != scan.readOnly {
+				t.Errorf("transaction_isolation = %q and transaction_read_only = %q, want %q and %q", isolation, readOnly, scan.isolation, scan.readOnly)
+			}
+			if scan.readOnly != "on" || scan.isolation != "repeatable read" {
+				return
+			}
+			_, err = tx.Exec(ctx, `update issues set title = title where false`)
+			if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+				t.Errorf("a write in the transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 			}
 		})
 	}

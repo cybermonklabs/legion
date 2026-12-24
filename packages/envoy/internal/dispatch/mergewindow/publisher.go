@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,13 +58,6 @@ func (j publicationJournal) exec(ctx context.Context, q interface {
 	return q.Exec(ctx, query, args...)
 }
 
-// tryExec is exec as a try (store.TryWrite): a row another transaction holds ends the statement
-// with an error rather than a wait inside tx.
-func (j publicationJournal) tryExec(ctx context.Context, tx pgx.Tx, query string, args ...any) (pgconn.CommandTag, error) {
-	query, args = j.bind(query, args)
-	return store.TryWrite(ctx, tx, query, args...)
-}
-
 func (j publicationJournal) query(ctx context.Context, q store.Queryer, query string, args ...any) (pgx.Rows, error) {
 	query, args = j.bind(query, args)
 	return q.Query(ctx, query, args...)
@@ -78,22 +72,8 @@ func (j publicationJournal) channel() string {
 
 // The window passes its original statement at each call site to preserve its exact SQL text.
 func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow, windowSQL string) error {
-	return j.writeVerdict(ctx, tx.Exec, repo, head, row, windowSQL)
-}
-
-// tryStoreVerdict is storeVerdict as a try (store.TryWrite), for a writer that must not wait
-// inside tx for a verdict row another transaction holds (recoverLostCreates).
-func (j publicationJournal) tryStoreVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow, windowSQL string) error {
-	return j.writeVerdict(ctx, func(ctx context.Context, statement string, args ...any) (pgconn.CommandTag, error) {
-		return store.TryWrite(ctx, tx, statement, args...)
-	}, repo, head, row, windowSQL)
-}
-
-func (j publicationJournal) writeVerdict(ctx context.Context, exec func(context.Context, string, ...any) (pgconn.CommandTag, error),
-	repo, head string, row verdictRow, windowSQL string,
-) error {
 	if j.named() {
-		_, err := exec(ctx, `insert into check_run_verdicts
+		_, err := tx.Exec(ctx, `insert into check_run_verdicts
 			(repo,head_sha,check_name,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed,decision_revision,app_id)
 			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 			on conflict (repo,head_sha,check_name) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
@@ -102,7 +82,7 @@ func (j publicationJournal) writeVerdict(ctx context.Context, exec func(context.
 			repo, head, j.checkName, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed, row.revision, row.appID)
 		return err
 	}
-	_, err := exec(ctx, windowSQL,
+	_, err := tx.Exec(ctx, windowSQL,
 		repo, head, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed)
 	return err
 }
@@ -243,7 +223,9 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		}
 		return falseFirst(a.verdict.Conclusion != "success", b.verdict.Conclusion != "success")
 	})
-	slices.SortStableFunc(pass.patches, failureFirst)
+	slices.SortStableFunc(pass.patches, func(a, b change) int {
+		return cmp.Or(writeOrder(a, b, true), failureFirst(a, b))
+	})
 	pass.left = len(pass.patches) + len(pass.creates)
 	firstOrdinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })
 	if firstOrdinary < 0 {

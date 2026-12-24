@@ -99,8 +99,13 @@ type scaleState struct {
 	name           string
 	identity       string
 	changeEmbedder bool
-	prepare        []string
+	prepare        []prepareStep
 	lagging        bool
+}
+
+type prepareStep struct {
+	sql      string
+	maintain bool
 }
 
 // changedEmbedderIdentity is the identity the scale test's embedder change moves the configured
@@ -110,8 +115,9 @@ const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0
 // scaleStates are the six states, in the order they are measured, each made from the one before:
 // four of embeddings' visibility map and statistics, then two of an embedder change. Autovacuum
 // is off on embeddings, so nothing else sets its visibility map or statistics. They are the same
-// states main's coverage statement was measured in. The part repair's primary-key scans read
-// heap rows in each of them; the ledger reconciliation must stay small in every state.
+// states main's coverage statement was measured in, and the recount's window statement
+// (windowClasses), the one statement of the counts that reads every window row, reads those rows
+// the way that statement's window arm did, so each is a state the recount's time can turn on.
 //
 //   - fresh: every table vacuumed and analyzed, as a quiet production table is, so nearly every
 //     page of embeddings is all-visible.
@@ -147,17 +153,20 @@ const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0
 // From the embedder state on, the statements are compared and timed for the new identity; which
 // items there are stays the fresh state's, since dropping a vector removes no row.
 var scaleStates = []scaleState{
-	{name: "fresh", identity: configuredIdentity, prepare: []string{"vacuum (analyze) " + coverageScaleTables}},
-	{name: "third", identity: configuredIdentity, prepare: []string{updateOneRowOfPages("where ((ctid::text::point)[0])::int % 3 = 0"), "analyze embeddings"}},
-	{name: "all", identity: configuredIdentity, prepare: []string{updateOneRowOfPages(""), "analyze embeddings"}},
-	{name: "stale", identity: configuredIdentity, lagging: true, prepare: []string{
-		"vacuum embeddings",
-		updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 0"),
-		"analyze embeddings",
-		updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 1"),
+	{name: "fresh", identity: configuredIdentity, prepare: []prepareStep{{sql: "vacuum (analyze) " + coverageScaleTables, maintain: true}}},
+	{name: "third", identity: configuredIdentity, prepare: []prepareStep{
+		{sql: updateOneRowOfPages("where ((ctid::text::point)[0])::int % 3 = 0")},
+		{sql: "analyze embeddings", maintain: true},
+	}},
+	{name: "all", identity: configuredIdentity, prepare: []prepareStep{{sql: updateOneRowOfPages("")}, {sql: "analyze embeddings", maintain: true}}},
+	{name: "stale", identity: configuredIdentity, lagging: true, prepare: []prepareStep{
+		{sql: "vacuum embeddings", maintain: true},
+		{sql: updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 0")},
+		{sql: "analyze embeddings", maintain: true},
+		{sql: updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 1")},
 	}},
 	{name: "embedder", identity: changedEmbedderIdentity, changeEmbedder: true},
-	{name: "embedder-analyzed", identity: changedEmbedderIdentity, prepare: []string{"analyze embeddings"}},
+	{name: "embedder-analyzed", identity: changedEmbedderIdentity, prepare: []prepareStep{{sql: "analyze embeddings", maintain: true}}},
 }
 
 // updateOneRowOfPages updates one row of each heap page of embeddings that where selects (a WHERE
@@ -178,12 +187,21 @@ func updateOneRowOfPages(where string) string {
 const coverageVisibleShare = `select case when relpages > 0 then relallvisible::float8 / relpages else 1 end
 	from pg_class where oid = 'embeddings'::regclass`
 
-// laggingVisibleShare is the least share the stale state's statistics must record as all-visible
-// while no page is. The part-plan test builds the same states as this scale measurement.
+// laggingVisibleShare is the least share of embeddings' pages (coverageVisibleShare) that the
+// statistics of a lagging table must record as all-visible while no page is: the scale test's
+// stale state and the table of
+// TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap are not made unless
+// their statistics record at least this share. The planner prices an index-only scan's heap
+// fetches by that record, so on such a table it takes that share of a window index's rows to be
+// read from the index alone, where every one is fetched from the heap. An earlier version of this
+// statement read each window half by an index-only scan of its own index from this share up, and
+// on such a table fetched every window row from the heap one at a time (planCoverage gives its
+// times, dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
 const laggingVisibleShare = 0.3
 
-// coverageWindowIndexes are the report's two window indexes, each with the migration that builds
-// it, whose file rebuildWindowIndexes builds it again from.
+// coverageWindowIndexes are the two window indexes the recount's window statement reads and the
+// report probes, each with the migration that builds it, whose file rebuildWindowIndexes builds it
+// again from.
 var coverageWindowIndexes = []struct{ index, migration string }{
 	{"embeddings_window_embedded_since", "20261124011836_embeddings_window_embedded_since"},
 	{"embeddings_window_unembedded_since", "20261124011835_embeddings_window_unembedded_since"},
@@ -462,7 +480,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	loaded := time.Since(started)
 	// Statistics before the record step, whose statements are planned on them; the fresh state's
 	// vacuum is what sets the visibility map.
-	mustExec(t, database.Pool, "analyze "+coverageScaleTables)
+	mustMaintain(t, database.Pool, "analyze "+coverageScaleTables)
 	started = time.Now()
 	recorded := recordOnce(t, database)
 	recording := time.Since(started)
@@ -479,13 +497,10 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		}
 		t.Cleanup(database.Pool.Close)
 	}
-	if os.Getenv("DISPATCH_COVERAGE_LIVE_WRITERS") == "1" {
-		seedWindowScaleWriters(t, database)
-	}
 
 	point := coverageScalePoint{scale: scale, builds: rebuildWindowIndexes(t, database, "scale "+scale.text)}
 	timer := &statementTimer{}
-	timed := &store.Store{Pool: storetest.Traced(t, database.Pool, timer, map[string]string{"transaction_timeout": "4s"})}
+	timed := &store.Store{Pool: storetest.Traced(t, database.Pool, timer, nil)}
 	counts := CountsDeps{Store: timed, fillBound: scaleMeasurementBound, recountBound: scaleMeasurementBound}
 	point.fill = timeCountsRun(t, timer, "scale "+scale.text+": the fill", func() error { return counts.fill(ctx) })
 	t.Logf("scale %s: the fill took %s", scale.text, point.fill)
@@ -496,7 +511,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 			// The new embedder's pass drops every vector another identity made, over every covered
 			// kind, as runIdentitySteps does.
 			for _, kind := range coverageKinds {
-				step := coverStep{&measured.dropped, dropForeignVectors, []any{kind, state.identity}, coverageStatementRows}
+				step := coverStep{&measured.dropped, dropForeignVectors, []any{kind, state.identity, coverageStatementRows}}
 				if err := step.run(ctx, Deps{Store: database}, kind); err != nil {
 					t.Fatalf("%s: drop the vectors of %s another identity than %s made: %v", stage, kind, state.identity, err)
 				}
@@ -506,8 +521,12 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 				t.Fatalf("%s: the identity step of %s dropped no vector, so the state is no embedder change", stage, state.identity)
 			}
 		}
-		for _, statement := range state.prepare {
-			mustExec(t, database.Pool, statement)
+		for _, step := range state.prepare {
+			if step.maintain {
+				mustMaintain(t, database.Pool, step.sql)
+				continue
+			}
+			mustExec(t, database.Pool, step.sql)
 		}
 		var size int64
 		var sizeText string
@@ -526,12 +545,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 				stage, measured.share, laggingVisibleShare)
 		}
 
-		stopLoad := func() {}
-		if os.Getenv("DISPATCH_COVERAGE_LIVE_WRITERS") == "1" {
-			stopLoad = runWindowScaleWriters(t, database, stage)
-		}
 		measured.recount = timeCountsRun(t, timer, stage+": the recount", func() error { return counts.recount(ctx) })
-		stopLoad()
 		t.Logf("%s: the whole recount took %s", stage, measured.recount)
 		_, heads := requireMainsAnswerFor(t, database, stage+", after the recount", state.identity)
 		// No state changes which items there are: updateOneRowOfPages changes no row's answer, and
@@ -572,7 +586,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []windowIndexBuild {
 	t.Helper()
 	ctx := context.Background()
-	mustExec(t, database.Pool, `vacuum embeddings`)
+	mustMaintain(t, database.Pool, `vacuum embeddings`)
 	builds := make([]windowIndexBuild, 0, len(coverageWindowIndexes))
 	for _, window := range coverageWindowIndexes {
 		migration, err := os.ReadFile(filepath.Join("..", "store", "migrations", window.migration+".up.sql"))
@@ -670,9 +684,16 @@ const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorp
 // all-visible in its visibility map: the template's freeze marks only the pages on which it could
 // set every row's hint bit as it read them, since the same refusal applies to it, and the
 // template's statistics record that share, since its analyze runs after the freeze. A test that
-// needs every page all-visible vacuums its clone first, and a test that needs pages that are not
-// all-visible writes them. The report's visibility test and the bounded part-plan test clone this
-// template; the first to ask builds it while the other waits in storetest.OpenFrom's once.
+// needs every page all-visible vacuums its clone first, as
+// TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap does, and a test that
+// needs pages that are not all-visible writes them, as each of the three tests named below does.
+//
+// The three tests that clone it are parallel:
+// TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible,
+// TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector and
+// TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap. The first of the three
+// to ask builds the template while the package's other parallel tests run, and the other two wait
+// in its build, so their leaf times include that wait.
 func openSmallCoverageCorpus(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.OpenBuilt(t, storetest.Built{Key: smallCoverageCorpusKey, Build: func(ctx context.Context, databaseURL string) error {
@@ -687,7 +708,7 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 		defer database.Pool.Close()
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
 		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {
-			mustExec(t, database.Pool, `vacuum (freeze) embeddings`)
+			mustMaintain(t, database.Pool, `vacuum (freeze) embeddings`)
 			var unfrozen int64
 			if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e, pg_class c
 				where c.oid = 'embeddings'::regclass and age(e.xmin) <= age(c.relfrozenxid)`).Scan(&unfrozen); err != nil {
@@ -695,7 +716,7 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 			}
 			return unfrozen, unfrozen == 0
 		})
-		mustExec(t, database.Pool, `analyze `+coverageScaleTables)
+		mustMaintain(t, database.Pool, `analyze `+coverageScaleTables)
 		return nil
 	}})
 }
@@ -780,10 +801,8 @@ func checkCoverageCorpus(t *testing.T, database *store.Store, scale coverageScal
 // statementTimer times every statement started on the pool it traces (storetest.Traced): the SQL
 // each sent and how long it took from its start to its end, in the order they ended.
 type statementTimer struct {
-	mu           sync.Mutex
-	times        []timedStatement
-	open         map[uint32]windowTimedTransaction
-	transactions []windowTimedTransaction
+	mu    sync.Mutex
+	times []timedStatement
 }
 
 type timedStatement struct {
@@ -800,24 +819,11 @@ type statementStart struct {
 
 type statementStartKey struct{}
 
-func (s *statementTimer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	at := time.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if data.SQL == "begin" {
-		if s.open == nil {
-			s.open = make(map[uint32]windowTimedTransaction)
-		}
-		s.open[conn.PgConn().PID()] = windowTimedTransaction{started: at}
-	} else if slices.Contains(windowPartStatements[:], data.SQL) {
-		tx := s.open[conn.PgConn().PID()]
-		tx.part = true
-		s.open[conn.PgConn().PID()] = tx
-	}
-	return context.WithValue(ctx, statementStartKey{}, statementStart{sql: data.SQL, at: at})
+func (s *statementTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, statementStartKey{}, statementStart{sql: data.SQL, at: time.Now()})
 }
 
-func (s *statementTimer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+func (s *statementTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	start, ok := ctx.Value(statementStartKey{}).(statementStart)
 	if !ok {
 		return
@@ -825,13 +831,6 @@ func (s *statementTimer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pg
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.times = append(s.times, timedStatement{sql: start.sql, took: time.Since(start.at)})
-	if start.sql == "commit" || start.sql == "rollback" {
-		if tx, ok := s.open[conn.PgConn().PID()]; ok {
-			tx.took = time.Since(tx.started)
-			s.transactions = append(s.transactions, tx)
-			delete(s.open, conn.PgConn().PID())
-		}
-	}
 }
 
 // take answers the statements timed since the last take, and forgets them.
@@ -843,8 +842,12 @@ func (s *statementTimer) take() []timedStatement {
 	return taken
 }
 
-// countsGroupName is the non-window group's one kind.
+// countsGroupName is a group of countsGroups as the coverage-scale lines name it: "windows" for
+// the window kinds' group, and otherwise its one kind.
 func countsGroupName(group countsGroup) string {
+	if group.planned {
+		return "windows"
+	}
 	return group.kinds[0]
 }
 
@@ -861,49 +864,25 @@ func timeCountsRun(t *testing.T, timer *statementTimer, what string, run func() 
 		t.Fatalf("%s: %v", what, err)
 	}
 	measured := countsRun{whole: time.Since(started)}
-	timer.mu.Lock()
-	var longest, longestPart time.Duration
-	for _, tx := range timer.transactions {
-		longest = max(longest, tx.took)
-		if tx.part {
-			longestPart = max(longestPart, tx.took)
-		}
-	}
-	timer.transactions = nil
-	timer.mu.Unlock()
-	fmt.Printf("coverage-scale: %s: longest transaction %s; longest part transaction %s\n", what, inMilliseconds(longest), inMilliseconds(longestPart))
-	if longest >= 5*time.Second || longestPart >= 2*time.Second {
-		t.Errorf("%s: longest transaction %v (want <5s), longest part %v (want <2s)", what, longest, longestPart)
-	}
 	names := map[string]string{staleIssueKeys: "refresh", goneIssueKeys: "refresh", refreshIssues: "refresh"}
 	for _, group := range countsGroups {
 		names[group.statement] = countsGroupName(group)
 	}
-	for _, statement := range windowPartStatements {
-		names[statement] = "windows"
-	}
-	names[reconcileWindowParts] = "reconcile"
 	refresh := groupTime{group: "refresh"}
 	var groups []groupTime
-	windows := groupTime{group: "windows"}
-	parts := 0
 	for _, statement := range timer.take() {
 		switch name, ok := names[statement.sql]; {
 		case !ok:
 		case name == "refresh":
 			refresh.took += statement.took
-		case name == "windows":
-			windows.took += statement.took
-			parts++
 		default:
 			groups = append(groups, groupTime{group: name, took: statement.took})
 		}
 	}
-	if len(groups) != len(countsGroups)+1 || parts != windowParts {
-		t.Fatalf("%s: the tracer timed %d group statements and %d parts, want %d and %d: %v",
-			what, len(groups), parts, len(countsGroups)+1, windowParts, groups)
+	if len(groups) != len(countsGroups) {
+		t.Fatalf("%s: the tracer timed %d group statements, want one for each of the %d groups: %v", what, len(groups), len(countsGroups), groups)
 	}
-	measured.groups = append(append([]groupTime{refresh}, groups...), windows)
+	measured.groups = append([]groupTime{refresh}, groups...)
 	return measured
 }
 

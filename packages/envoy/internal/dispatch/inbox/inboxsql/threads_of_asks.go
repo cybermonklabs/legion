@@ -21,23 +21,15 @@ const CommentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body
 
 // AskReplyChains hydrates every Inbox card's thread in one walk: the same recursion
 // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask. Its recursive step reads the replies of each
-// comment it holds by a probe of comments_reply_to: the lateral subquery is kept from being
-// pulled up into a join by its `offset 0`. As a join, the planner, which guesses a walk ten times
-// its seed, chose a merge join that read the whole index and every replying comment's row: 31,596
-// rows for 653 replies, 45 s cold under load. Planned by query_plan_test.go too.
+// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
 const AskReplyChains = `
 		with recursive replies as (
 			select c.ask_id as thread_id, ` + CommentThreadColumns + `
 			from comments c
 			where c.ask_id = any($1::uuid[])
 			union
-			select r.thread_id, reply.*
-			from replies r cross join lateral (
-				select ` + CommentThreadColumns + `
-				from comments c where c.reply_to = r.id
-				offset 0
-			) reply
+			select r.thread_id, ` + CommentThreadColumns + `
+			from comments c join replies r on c.reply_to = r.id
 		)
 		select ` + CommentColumns + `, thread_id::text
 		from replies
@@ -55,20 +47,32 @@ const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, ses
 // comment id, target, delivery and resolved session id by their places in this list.
 const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
 
+// CommentMentionAtCut keeps a mention written with its comment or added by an edit at or
+// before the cut ($2). A null cut keeps every mention.
+const CommentMentionAtCut = `($2::timestamptz is null or added_at is null or added_at <= $2)`
+
+// CommentSideTablesAtCut reads the same columns as CommentSideTables, filtering the mentions
+// by the cut ($2) but leaving the delivery attempts unchanged.
+const CommentSideTablesAtCut = commentSideTables + ` and ` + CommentMentionAtCut + commentSideTablesOrder
+
 // CommentSideTables reads the mentions and the delivery attempts of the comments $1 names, in
 // one statement. Both tables can have rows without a match in the other. Keep them separate so an
 // attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
 // CommentDeliveryColumns and a mention's CommentMentionColumns, and each ends with its kind, the
 // column named mention, false for an attempt and true for a mention, which scanCommentSideTables
 // finds by that name.
-const CommentSideTables = `
+const CommentSideTables = commentSideTables + commentSideTablesOrder
+
+const commentSideTables = `
 	select ` + CommentDeliveryColumns + `, false as mention
 	from comment_deliveries
 	where comment_id = any($1::uuid[])
 	union all
 	select ` + CommentMentionColumns + `, true
 	from comment_mentions
-	where comment_id = any($1::uuid[])
+	where comment_id = any($1::uuid[])`
+
+const commentSideTablesOrder = `
 	order by comment_id, target, attempt
 `
 
@@ -101,7 +105,7 @@ var AskRewrites = `
 		order by payload->>'id', id desc
 	)
 	select k.id::text, e.created_at, e.payload->'previous', e.payload->'rewrite',
-		r.state, r.started_at, r.finished_at, r.heartbeat_at, r.original, coalesce(r.reason, ''),
+		r.state, r.started_at, r.finished_at, r.heartbeat_at, r.original, coalesce(r.reason, ''), coalesce(r.instructions, ''),
 		coalesce(r.state = 'rewriting' and not ` + StoppedRewrite("r", "$2::interval") + `, false)
 	from unnest($1::uuid[]) as k(id)
 	left join newest e on e.ask_id = k.id::text

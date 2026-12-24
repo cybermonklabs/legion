@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A destination row can become visible while a re-embed waits on an older vector.
 func TestMeaningVectorMoveBeforeReembedKeepsLatestVector(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
@@ -139,7 +138,7 @@ func TestMeaningVectorMoveBeforeReembedKeepsLatestVector(t *testing.T) {
 			} else {
 				assertStored("after re-embed with source upsert", "second", 0.02)
 			}
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
 			}
 			assertStored("after repair", "second", 0.02)

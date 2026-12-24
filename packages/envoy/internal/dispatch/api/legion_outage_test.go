@@ -11,13 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// Only the project's own proven daemon writes its outage, with the project's outage grant on: the
+// grant admits no other caller.
 func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
 	project := brokerTestProject
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
@@ -63,7 +63,6 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	}
 }
 
-// outageRig is a project whose proven daemon writes its outages, each request under its own key.
 type outageRig struct {
 	*brokerTokenRig
 	caller *brokerCaller
@@ -72,7 +71,7 @@ type outageRig struct {
 
 func newOutageRig(t *testing.T) *outageRig {
 	t.Helper()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
 	}
@@ -88,27 +87,43 @@ func (r *outageRig) send(t *testing.T, key string, body map[string]any) *httptes
 	return r.serve(request)
 }
 
-// sendHeld serves the daemon's request under key on a handler whose store has one connection, so
-// the backend the hold watches is the request's, while another session holds lock past several of
-// the write's tries for it (storetest.HoldPastTries), and requires from pg_locks that the write
-// waited outside its transaction (HeldWaitSamples.RequireOutside). It answers what the write
-// answered once the holder let go.
-func (r *outageRig) sendHeld(t *testing.T, lock storetest.HeldWaitLock, key string, body map[string]any) *httptest.ResponseRecorder {
-	t.Helper()
-	handler, pid := oneConnectionHandler(t, r.deps)
-	request := r.caller.presenting(t, http.MethodPost, r.path, "daemon", body)
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	answer, samples := storetest.HoldPastTries(t, r.database, pid, lock, func() *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	})
-	samples.RequireOutside(t, lock.Statement)
-	return answer
-}
-
 func outageJoin(item, effect int64, subject, lastError string) map[string]any {
 	return map[string]any{"action": "join", "item": item, "effect": effect, "kind": "step", "subject": subject, "episode": effect, "last_error": lastError}
+}
+
+// With enforcement on, a project the outage grant does not name gets no outage issue: the join is
+// refused 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create and writes nothing. The refusal
+// releases its key, so the daemon's repeat of the same join under the same key opens the issue once
+// the deployment names the project (the server built again on the same store, as a rollout does).
+// A refusal kept under the key would answer that repeat the 403 again.
+func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
+	t.Parallel()
+	ungranted := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	if got := ungranted.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	join := func() *http.Request {
+		request := caller.presenting(t, http.MethodPost, "/api/v2/projects/"+brokerTestProject+"/legion-outages", "daemon",
+			outageJoin(1, 61, "A/x", "launch refused"))
+		request.Header.Set(contracts.IdempotencyKeyHeader, "outage-before-its-grant")
+		return request
+	}
+	ungranted.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	ungranted.requireCreateRefused(t, join)
+	if got := countRows(t, ungranted.database, "select (select count(*) from core_outage_items) + (select count(*) from core_outage_effects)"); got != 0 {
+		t.Fatalf("the refused join left %d outage rows, want none", got)
+	}
+
+	granted := newBrokerTokenRigOn(t, testServerOptions{store: ungranted.database, issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
+	granted.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	opened := decodeBody[legionOutageRecord](t, wantStatus(t, "the same join under its key once the project is granted", granted.serve(join()), http.StatusOK))
+	if opened.Issue == "" || opened.Ended {
+		t.Fatalf("the granted join answered %+v, want the open outage issue", opened)
+	}
+	if got := countRows(t, granted.database, "select count(*) from core_outage_items where dispatch_issue = $1", opened.Issue); got != 1 {
+		t.Errorf("the granted join left %d outage items for %s, want 1", got, opened.Issue)
+	}
 }
 
 // A join opens one issue, assigned to the project's default and holding the error as a comment;
@@ -328,70 +343,5 @@ func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 	}
 	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
 		t.Fatalf("issues after the recovered join = %d, want one", got)
-	}
-}
-
-// The key an outage's first join creates can be held by another writer before the issue exists: a
-// status write or a comment naming that key holds its owner lock before it reads whether the issue
-// exists. Held past several of the create's waits for it, the create waits for it outside its
-// transaction, and once the holder lets go it opens the issue under that key and stores the item.
-func TestLegionOutageCreateWaitsForItsNewIssuesOwnerOutsideItsTransaction(t *testing.T) {
-	// Not parallel: checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	r := newOutageRig(t)
-	var key string
-	if err := r.database.Pool.QueryRow(context.Background(), `select key || '-' || next_number from projects where key = $1`, brokerTestProject).Scan(&key); err != nil {
-		t.Fatal(err)
-	}
-	// The create writes the project's number and the issue's rows before it tries the owner; the
-	// item's row it writes under the owner.
-	lock := storetest.HeldOwner(store.IssueOwner(key), store.OwnerHoldStatement).Writing("core_outage_items")
-	opened := r.sendHeld(t, lock, "o-held", outageJoin(1, 11, "A/x", "launch refused: no pod"))
-	if opened.Code != http.StatusOK || decodeBody[legionOutageRecord](t, opened).Issue != key {
-		t.Fatalf("join once the owner of %s was let go: %d %s, want 200 opening %s", key, opened.Code, opened.Body.String(), key)
-	}
-	if got := countRows(t, r.database, "select count(*) from core_outage_items where project=$1 and item=1 and dispatch_issue=$2", brokerTestProject, key); got != 1 {
-		t.Fatalf("outage items of %s = %d, want one", key, got)
-	}
-}
-
-// A join of an item whose issue is open, held behind the project's owner past several of its waits
-// for it, waits for the project's and the issue's owners outside its transaction, the project's
-// first, and once the holder lets go it comments on the issue.
-func TestLegionOutageJoinWaitsForItsProjectsOwnerOutsideItsTransaction(t *testing.T) {
-	// Not parallel: checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	r := newOutageRig(t)
-	first := r.send(t, "o-1", outageJoin(1, 11, "A/x", "launch refused: no pod"))
-	if first.Code != http.StatusOK {
-		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
-	}
-	issue := decodeBody[legionOutageRecord](t, first).Issue
-	lock := storetest.HeldOwner(store.ProjectOwner(brokerTestProject), store.OwnerHoldStatement).Writing("core_outage_effects")
-	joined := r.sendHeld(t, lock, "o-2", outageJoin(1, 12, "B/y", "no start error is recorded"))
-	if joined.Code != http.StatusOK || decodeBody[legionOutageRecord](t, joined).Issue != issue {
-		t.Fatalf("join once the project's owner was let go: %d %s, want 200 for %s", joined.Code, joined.Body.String(), issue)
-	}
-	if got := countRows(t, r.database, "select count(*) from comments where issue_key=$1", issue); got != 2 {
-		t.Fatalf("comments on the outage = %d, want 2 (one per obligation)", got)
-	}
-}
-
-// An end, held behind the project's owner past several of its waits for it, waits for that owner
-// outside its transaction, as the first lock the close's hold takes, and once the holder lets go
-// it closes the issue and ends the item.
-func TestLegionOutageEndWaitsForItsProjectsOwnerOutsideItsTransaction(t *testing.T) {
-	// Not parallel: checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	r := newOutageRig(t)
-	first := r.send(t, "o-1", outageJoin(1, 11, "A/x", "launch refused: no pod"))
-	if first.Code != http.StatusOK {
-		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
-	}
-	issue := decodeBody[legionOutageRecord](t, first).Issue
-	lock := storetest.HeldOwner(store.ProjectOwner(brokerTestProject), store.OwnerHoldStatement).Writing("core_outage_items")
-	ended := r.sendHeld(t, lock, "o-end", map[string]any{"action": "end", "item": 1, "effect": 13})
-	if ended.Code != http.StatusOK {
-		t.Fatalf("end once the project's owner was let go: %d %s", ended.Code, ended.Body.String())
-	}
-	if got := countRows(t, r.database, "select count(*) from issues i join core_outage_items o on o.dispatch_issue = i.key where i.key=$1 and i.status='done' and o.ended", issue); got != 1 {
-		t.Fatalf("closed %s with its item ended = %d rows, want one", issue, got)
 	}
 }

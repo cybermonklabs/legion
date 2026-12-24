@@ -8,16 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// outboxKeyCreatedAt is a row's created_at as a key names it: in a zone other than UTC and with
-// nanoseconds Postgres would not keep, so the key is seen to hold the instant in microseconds
-// since the epoch and nothing of the zone.
 var outboxKeyCreatedAt = time.Date(2026, 12, 19, 8, 30, 0, 123456789, time.FixedZone("UTC+1", 3600))
 
-// The key a row goes out under names the row's id and its created_at, in integer microseconds
-// since the epoch (OutboxPublishKey), so a row of another store that counts its ids on from the
-// same number is another key. The key of a release before this one names the id alone (OutboxKey),
-// and reads as the row's id with no time. Anything else is no outbox key: only the one way of
-// writing each number reads, so one row has one key.
 func TestAnOutboxKeyNamesItsRowAndItsCreatedAt(t *testing.T) {
 	t.Parallel()
 	micros := outboxKeyCreatedAt.UnixMicro()
@@ -65,11 +57,6 @@ func TestAnOutboxKeyNamesItsRowAndItsCreatedAt(t *testing.T) {
 	}
 }
 
-// An update ask's key names the claim, the row and the row's created_at, so a row of another store
-// that counts its ids on from the same number asks under another key. The claim reads its own ask
-// in that form, in the form of a release before this one (the claim and the row alone), and in a
-// copy the listener forwarded under a prefix of its own; never another claim's ask, and nothing
-// that is not one.
 func TestAnUpdateAskKeyNamesItsClaimItsRowAndItsCreatedAt(t *testing.T) {
 	t.Parallel()
 	const own, other = claim.Token("legion-legion-legion-208-tester"), claim.Token("legion-legion-legion-208-implementer")

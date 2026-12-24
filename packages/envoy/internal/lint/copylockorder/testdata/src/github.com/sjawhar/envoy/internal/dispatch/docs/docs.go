@@ -93,32 +93,10 @@ type Pender struct{}
 
 func (Pender) Pend() error { return markSettlementPending() }
 
-// settlement is one settlement of a room; each of its attempts runs in a transaction of its own.
-type settlement struct{}
-
-func (settlement) inTransaction() error { return markSettlementPending() }
-
-func (settlement) claimRoom() error { return markSettlementPending() }
-
 // restoreDecidedWording restores one ask's wording in a transaction of its own.
 func (s *Service) restoreDecidedWording() error {
 	if err := lockProjectCopies(); err != nil {
 		return err
 	}
 	return markSettlementPending()
-}
-
-// settleAgain claims a room, settles it and restores its wordings, then takes the copy lock: each
-// of the three has committed what it took.
-func (s *Service) settleAgain() error {
-	if err := (settlement{}).claimRoom(); err != nil { // allowed: a function of OwnTransactionFunctions commits what it takes
-		return err
-	}
-	if err := (settlement{}).inTransaction(); err != nil { // allowed: a function of OwnTransactionFunctions commits what it takes
-		return err
-	}
-	if err := s.restoreDecidedWording(); err != nil { // allowed: a function of OwnTransactionFunctions commits what it takes
-		return err
-	}
-	return lockProjectCopies()
 }

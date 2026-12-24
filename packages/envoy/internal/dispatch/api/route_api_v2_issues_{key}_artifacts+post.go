@@ -16,17 +16,17 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.uploadIssueArtifactV2,
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
-		// An issue document whose issue advice could not be read carries the document half
-		// (storeArtifact, the withRawAdvice arm).
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: artifactUploadV2{}, Advice: writeAdvice{},
 			OtherAdvice: []any{documentWriteAdvice{}}, Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		WritesContent:      true,
 		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		RefusesClosedOwner: true,
 		Refusals: documentContentRefusals(
-			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal)...,
+			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal,
+				earlierPageRefusedRefusal, deletedSinceReadRefusal)...,
 		),
 	}
 })

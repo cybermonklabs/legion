@@ -802,8 +802,8 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		}
 		defer probe.Rollback(context.Background())
 		_, err = probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`)
-		if !IsLockNotAvailable(err) {
-			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE 55P03", why, err)
+		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE %s", why, err, pgerrcode.LockNotAvailable)
 		}
 	}
 

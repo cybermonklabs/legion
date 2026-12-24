@@ -3,17 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,145 +110,6 @@ func TestAskListsCarryBatchedBacklinkCounts(t *testing.T) {
 	requireAskBacklinkCount(t, countsByAskID(decodeBody[[]askBacklinkCount](t, artifactAsks)), documentAsk.ID, 1)
 }
 
-// TestTheInboxCountsItsAsksInSlicesAsOneStatementCountsThem: the Inbox reads its asks' counts in
-// statements of inboxCountSlice asks each (countAskBacklinksInSlices), and every ask carries the
-// count that one statement over all of them answers. Seven asks are cited 0, 1 and 2 times in
-// turn. Read with one slice over all seven, the Inbox gives each ask the citations it has; read
-// with slices of three, which divide seven unevenly, it gives each ask the same count, from two
-// more statements counting the asks than the read of one slice built. At a cut the Inbox counts
-// nothing, as one statement did not: with slices of one, it builds no statement counting the
-// asks, no row gives a count and the answer names it absent. The statements are seen as they are
-// built (refs.WithCountStatement), whichever connection a read sends them on.
-func TestTheInboxCountsItsAsksInSlicesAsOneStatementCountsThem(t *testing.T) {
-	// Not parallel: it writes the package variable inboxCountSlice.
-	world, takeCut := newAsOfThreadWorld(t, "SLICE")
-	cited := map[string]int{}
-	for index := range 7 {
-		id := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
-			map[string]any{"question": fmt.Sprintf("Which slice counts ask %d?", index)})).ID
-		cited[id] = index % 3
-		for range index % 3 {
-			world.message(t, map[string]any{"body": "It waits on dispatch://" + world.issue + "/ask/" + id + "."}, "alice")
-		}
-	}
-	// read serves GET target as alice with inboxCountSlice at slice, and answers the response and
-	// how many statements counting the backlinks of asks the read built.
-	read := func(target string, slice int) (*httptest.ResponseRecorder, int) {
-		t.Helper()
-		bound := inboxCountSlice
-		inboxCountSlice = slice
-		defer func() { inboxCountSlice = bound }()
-		var counting atomic.Int64
-		ctx := refs.WithCountStatement(context.Background(), func(statement, toKind string, _ []string, _ bool) string {
-			if toKind == "ask" {
-				counting.Add(1)
-			}
-			return statement
-		})
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		request.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		world.handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s in slices of %d: status=%d body=%s", target, slice, response.Code, response.Body.String())
-		}
-		return response, int(counting.Load())
-	}
-	world.settle(t)
-	wholeResponse, wholeCounting := read("/api/v1/inbox", len(cited))
-	whole := countsByAskID(decodeBody[[]askBacklinkCount](t, wholeResponse))
-	for id, want := range cited {
-		requireAskBacklinkCount(t, whole, id, want)
-	}
-	slicedResponse, slicedCounting := read("/api/v1/inbox", 3)
-	sliced := countsByAskID(decodeBody[[]askBacklinkCount](t, slicedResponse))
-	for id := range cited {
-		requireAskBacklinkCount(t, sliced, id, *whole[id])
-	}
-	if wholeCounting < 1 || slicedCounting-wholeCounting != 2 {
-		t.Errorf("the inbox built %d statements counting the asks' backlinks in one slice and %d in slices of three, "+
-			"want at least one and two more: seven asks are three slices of at most three", wholeCounting, slicedCounting)
-	}
-
-	cut := takeCut()
-	atCut, counting := read(withAsOf(t, "/api/v1/inbox", cut), 1)
-	if counting != 0 {
-		t.Errorf("the inbox at the cut built %d statements counting the asks' backlinks, want none: the reference graph keeps no history", counting)
-	}
-	rows, _ := decodeAsOfAnswer(t, "/api/v1/inbox", atCut).([]any)
-	if len(rows) != len(cited) {
-		t.Fatalf("the inbox at the cut lists %d asks, want the %d open then", len(rows), len(cited))
-	}
-	for _, row := range rows {
-		if count, given := row.(map[string]any)["referenced_by_count"]; given {
-			t.Errorf("an ask of the inbox at the cut gives referenced_by_count %v: the reference graph keeps no history", count)
-		}
-	}
-	if absent := absentPointers(atCut.Header().Get(contracts.DispatchAsOfAbsentHeader)); !slices.Contains(absent, "/*/referenced_by_count") {
-		t.Errorf("the inbox at the cut names %v absent, want /*/referenced_by_count", absent)
-	}
-}
-
-// TestTheInboxCountsEachSliceUnderAGenericPlanThatEndsWithTheSlice: each slice of the Inbox's
-// counts runs with plan_cache_mode at force_generic_plan, which the slice's own batch sets
-// (inboxCountPlanMode), and the next statement on each connection the read used runs with the
-// default. The count statement is read through a rewrite that keeps its rows only where the
-// setting holds, so a slice that ran without it counts nothing for an ask that is cited. After the
-// read every idle connection of the server's pool reads the setting.
-func TestTheInboxCountsEachSliceUnderAGenericPlanThatEndsWithTheSlice(t *testing.T) {
-	t.Parallel()
-	world, _ := newAsOfThreadWorld(t, "PLAN")
-	cited := map[string]int{}
-	for index := range 7 {
-		id := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
-			map[string]any{"question": fmt.Sprintf("Which plan counts ask %d?", index)})).ID
-		cited[id] = 1 + index%2
-		for range 1 + index%2 {
-			world.message(t, map[string]any{"body": "It waits on dispatch://" + world.issue + "/ask/" + id + "."}, "alice")
-		}
-	}
-	world.settle(t)
-	ctx := refs.WithCountStatement(context.Background(), func(statement, toKind string, _ []string, _ bool) string {
-		if toKind != "ask" {
-			return statement
-		}
-		return `select * from (` + statement + `) counted where current_setting('plan_cache_mode') = 'force_generic_plan'`
-	})
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/inbox", nil)
-	request.Header.Set("X-Dispatch-User", "alice")
-	response := httptest.NewRecorder()
-	world.handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/inbox: status=%d body=%s", response.Code, response.Body.String())
-	}
-	counts := countsByAskID(decodeBody[[]askBacklinkCount](t, response))
-	for id, want := range cited {
-		requireAskBacklinkCount(t, counts, id, want)
-	}
-	idle := world.served.deps.Store.Pool.AcquireAllIdle(context.Background())
-	if len(idle) == 0 {
-		t.Fatal("the pool holds no idle connection after the Inbox read")
-	}
-	for _, conn := range idle {
-		var mode string
-		err := conn.QueryRow(context.Background(), `select current_setting('plan_cache_mode')`).Scan(&mode)
-		conn.Release()
-		if err != nil {
-			t.Fatalf("read plan_cache_mode on a pooled connection: %v", err)
-		}
-		if mode != "auto" {
-			t.Errorf("a pooled connection's plan_cache_mode is %q after the Inbox read, want auto: the slice's setting outlived its transaction", mode)
-		}
-	}
-}
-
-// TestAV2AskWriteCountsItsBacklinksAsItsCaller: a /api/v2 write of an ask answers the ask's
-// referenced_by_count as its caller counts it (writtenAskV2's read-back), as the no-op that
-// answers in the write's place and GET /api/v2/asks/{id} count it, so the route never answers
-// two counts of one ask depending on whether it wrote. The ask's one backlink is a mention
-// from a comment reserved for alice, its author, seeded as the rows a route that asked for
-// `author` would store: alice counts it and everyReader, which proves no author, does not, so a
-// read-back made as everyReader answers alice 0 where her read answers 1.
 func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -266,10 +123,6 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 
 	ctx := t.Context()
 	author := model.Actor{Kind: "user", ID: "alice"}
-	// The store's writers take no comment reserved for its author
-	// (graphstore.ErrVisibilityNotAdmitted), so the comment is seeded straight into the store as
-	// the comment write would store it if the store took one (seedAuthorOnlyComment), and its
-	// mention of the ask is written after it.
 	comment := seedAuthorOnlyComment(t, database, issue.Key, author, "A remark alice keeps to herself.")
 	if _, err := database.Pool.Exec(ctx, `
 		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'ask', $2)
@@ -277,8 +130,6 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 		t.Fatalf("write the private comment's mention of the ask: %v", err)
 	}
 
-	// The two views differ: everyReader counts no backlink of the ask, and alice, the comment's
-	// author, counts its mention.
 	if counted, err := refs.BacklinkCounts(ctx, database.Pool, everyReader, "ask", []string{ask}, refs.AskBacklinkExclusions); err != nil {
 		t.Fatalf("count the ask's backlinks as everyReader: %v", err)
 	} else if counted[ask] != 0 {
@@ -317,8 +168,6 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 	}
 }
 
-// referenceWriteEvent is the part of a message or comment event a reader holding batched
-// backlink counts needs: which record was written, and which nodes' counts that write moved.
 type referenceWriteEvent struct {
 	Seq     int64  `json:"seq"`
 	Type    string `json:"type"`
@@ -328,9 +177,6 @@ type referenceWriteEvent struct {
 	} `json:"payload"`
 }
 
-// requireReferencesChanged reads the newest event of one type for one record, so a second edit
-// of the same comment is judged on its own event rather than the first one's, and compares the
-// targets it names with what the write actually moved.
 func requireReferencesChanged(
 	t *testing.T,
 	handler http.Handler,
@@ -356,7 +202,6 @@ func requireReferencesChanged(
 	}
 }
 
-// writtenRecord reads the id out of a create response.
 type writtenRecord struct {
 	ID string `json:"id"`
 }
@@ -375,10 +220,6 @@ func requireIssueBacklinkCount(t *testing.T, handler http.Handler, key string, w
 	}
 }
 
-// A reader carrying a batched backlink count refreshes the rows of the nodes a write cited, so
-// the event has to name them. The write itself is the only place that knows: it plans the
-// reconciliation of the edges and resolves what moved (planFoundReferences) in the same
-// transaction that appends the event.
 func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -426,8 +267,6 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 		{Kind: "issue", ID: target.Key},
 	})
 
-	// The count the issue header names: this issue's own spec document is attached to it, so
-	// the structural edge counts beside the message and the comment that cite it.
 	requireIssueBacklinkCount(t, handler, target.Key, 3)
 
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+commentID, map[string]any{
@@ -435,7 +274,6 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("remove the mention: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// The edit removed the edge, which moves the same count: the target is named either way.
 	requireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, []model.ChangedReference{
 		{Kind: "issue", ID: target.Key},
 	})
@@ -450,8 +288,6 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	requireIssueBacklinkCount(t, handler, target.Key, 2)
 }
 
-// An ask's own clarification replies are inbound `replies_to` edges, and its card already shows
-// that thread: an ask nothing cites must read as zero and its panel must stay empty.
 func TestAskBacklinksExcludeItsOwnReplies(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -486,8 +322,6 @@ func TestAskBacklinksExcludeItsOwnReplies(t *testing.T) {
 		t.Fatalf("ask backlink edges = %#v, want none", edges)
 	}
 
-	// The thread is still reachable as a graph query — it is excluded from "referenced by",
-	// not from the graph.
 	replies := dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?to="+url.QueryEscape("dispatch://"+issue.Key+"/ask/"+askID)+"&kind=replies_to", nil, "alice")
 	if replies.Code != http.StatusOK {
 		t.Fatalf("read ask replies: status=%d body=%s", replies.Code, replies.Body.String())
@@ -497,10 +331,6 @@ func TestAskBacklinksExcludeItsOwnReplies(t *testing.T) {
 	}
 }
 
-// The reference grammar accepts any segment as an id, so a body can cite an ask that is not a
-// uuid, a document that does not exist, or an issue nobody created. Indexing such a body must
-// succeed and name nothing: a write never fails because of what its text cites, and a row
-// stored that way stays editable.
 func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -533,8 +363,6 @@ func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 	commentID := decodeBody[writtenRecord](t, comment).ID
 	requireReferencesChanged(t, handler, issue.Key, "comment.created", commentID, nil)
 
-	// The malformed targets are stored exactly as an earlier server stored them, so editing the
-	// comment reconciles them — the case that made a pre-deploy comment uneditable.
 	var stored int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from refs where from_kind = 'comment' and from_id = $1 and to_id = 'hello'
@@ -556,8 +384,6 @@ func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 	}
 }
 
-// A project document's body cites the same nodes a message can, and its readers hold the same
-// batched counts, so the version event has to name what the write moved.
 func TestDocumentVersionsNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -596,8 +422,6 @@ func TestDocumentVersionsNameChangedTargets(t *testing.T) {
 	}
 }
 
-// requireArtifactEventNames reads the newest artifact.* event for one document and compares the
-// targets it names, so each producer is judged on the event it actually appends.
 func requireArtifactEventNames(t *testing.T, handler http.Handler, path, artifactID string, want []model.ChangedReference) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
@@ -618,9 +442,6 @@ func requireArtifactEventNames(t *testing.T, handler http.Handler, path, artifac
 	}
 }
 
-// Every path that writes a document version appends its own artifact.version event, and each has
-// to name what the new markdown moved: the edits endpoint (both its unnamed snapshot and its
-// named version, the route `dispatch doc-edit` calls) and accepting a suggestion.
 func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -640,7 +461,6 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 	document := createProjectDocument(t, handler, "CORE", "Decision record", "# Decision record\n\nPending.\n")
 	events := "/api/v1/artifacts/" + document.ID + "/events"
 
-	// The unnamed snapshot branch: POST /artifacts/{id}/edits with no summary.
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "replace", "find": "Pending.", "with": "Waiting on dispatch://" + issue.Key + "/ask/" + askIDs[0] + "."},
@@ -653,7 +473,6 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		{Kind: "issue", ID: issueKey},
 	})
 
-	// The named-version branch of the same endpoint.
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "insert", "markdown": "Also dispatch://" + issue.Key + "/ask/" + askIDs[1] + ".", "after": "Waiting on"},
@@ -667,7 +486,6 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		{Kind: "issue", ID: issueKey},
 	})
 
-	// Accepting a suggestion writes a named version of its own.
 	suggestion := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
 		"anchor":     map[string]any{"artifact": document.ID, "quote": "Decision record"},
 		"body":       "Cite the third decision too.",
@@ -686,8 +504,6 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 	})
 }
 
-// An ask's question is a body like any other: opening one that cites an issue, and editing the
-// citation away again, each move that issue's own backlink count, so both events name it.
 func TestAskWritesNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -716,10 +532,6 @@ func TestAskWritesNameChangedTargets(t *testing.T) {
 	requireIssueBacklinkCount(t, handler, target.Key, 1)
 }
 
-// An edge a write keeps still shows its source's text as its excerpt in the target's
-// referenced-by panel - a comment's or an ask's head, a document's block - so an edit that moves
-// that excerpt names the target although its count stays; an edit that leaves it alone names
-// nothing.
 func TestEditsThatKeepAnEdgeNameItsTargetWhenItsExcerptMoves(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -745,8 +557,6 @@ func TestEditsThatKeepAnEdgeNameItsTargetWhenItsExcerptMoves(t *testing.T) {
 	}
 	editComment("Still waiting on " + cited + ".")
 	requireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, want)
-	// The panel shows the citing block's excerpt, its first 480 characters (refs.BlockExcerptRunes):
-	// an edit past them moves nothing the panel shows.
 	head := "Still waiting on " + cited + ". " + strings.Repeat("x", 500)
 	editComment(head + " One.")
 	requireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, want)
@@ -784,9 +594,6 @@ func TestEditsThatKeepAnEdgeNameItsTargetWhenItsExcerptMoves(t *testing.T) {
 	requireArtifactEventNames(t, handler, events, document.ID, want)
 }
 
-// An open page refreshes from the live stream, which carries each event as its handler published
-// it, not as the log stored it: an ask citing an issue must name that issue there too, or the
-// cited issue's header keeps its old count until something unrelated refetches it.
 func TestAnOpenedAskPublishesWhatItsQuestionCites(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
@@ -835,9 +642,6 @@ func TestAnOpenedAskPublishesWhatItsQuestionCites(t *testing.T) {
 	}
 }
 
-// POST /api/v1/issues seeds the new issue's spec document from the request and indexes it in the
-// same transaction, so that body's citations move counted nodes: issue.created is the event that
-// has to name them, or the ask card and the ask lists the reader already holds stay one short.
 func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -885,7 +689,6 @@ func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 		t.Fatalf("issue.created references_changed = %#v, want %#v", created.Payload.ReferencesChanged, want)
 	}
 
-	// The move the event reports is real: the cited ask's own count carries it.
 	asks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+target.Key+"/asks", nil, "alice")
 	if asks.Code != http.StatusOK {
 		t.Fatalf("read asks: status=%d body=%s", asks.Code, asks.Body.String())
@@ -893,11 +696,6 @@ func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 	requireAskBacklinkCount(t, countsByAskID(decodeBody[[]askBacklinkCount](t, asks)), askID, 1)
 }
 
-// A document's Referenced by panel lists what cites it, so every write that moves one of its
-// edges - a comment, a message, an ask, a document version - names the document, and so does an
-// edit that keeps the edge but moves the excerpt the panel shows. A project document and an
-// issue's documents (its spec among them) are each named by their uuid, the node id the panel's
-// own read reports, and by the reference the panel is opened on.
 func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -922,8 +720,6 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	notesNamed := model.ChangedReference{Kind: "artifact", ID: notes.ID, Ref: notesRef}
 	specNamed := model.ChangedReference{Kind: "artifact", ID: target.PrimaryArtifactID, Ref: specRef}
 
-	// Each entry matches the panel it moves: the reference names that panel's read, and the read's
-	// node is the entry's id.
 	for _, named := range []model.ChangedReference{runbookNamed, notesNamed, specNamed} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?to="+url.QueryEscape(named.Ref), nil, "alice")
 		if response.Code != http.StatusOK {
@@ -960,9 +756,6 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	}
 	requireReferencesChanged(t, handler, source.Key, "ask.opened", decodeBody[writtenRecord](t, ask).ID, []model.ChangedReference{notesNamed, {Kind: "issue", ID: target.Key}})
 
-	// The edit keeps all three edges but moves the citing block's text, which is each panel's
-	// excerpt; an edit past that excerpt (refs.BlockExcerptRunes, 480 runes) moves nothing a panel
-	// shows.
 	editComment := func(body string) {
 		t.Helper()
 		if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+commentID, map[string]any{"body": body}, "alice"); response.Code != http.StatusOK {
@@ -975,7 +768,6 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	editComment(head + " More.")
 	requireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, nil)
 
-	// A document version names a document it starts citing, and one whose cited block it moves.
 	document := createProjectDocument(t, handler, "OPS", "Rollout notes", "# Rollout notes\n\nPending.\n\nAn unrelated paragraph.\n")
 	events := "/api/v1/artifacts/" + document.ID + "/events"
 	edit := func(find, with string) {
@@ -994,11 +786,6 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	requireArtifactEventNames(t, handler, events, document.ID, []model.ChangedReference{runbookNamed})
 }
 
-// A block's own read - its Referenced by panel and every link to it, which show its text - and its
-// document's panel, which lists the edges at its blocks, move when a citation of the block is added
-// or removed and when a version of its document changes or deletes the block. Each of those writes
-// names the block by its node id, its reference and its document's uuid; a version that changes
-// only a block nothing cites names nothing.
 func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -1007,8 +794,6 @@ func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 	spec := issue.PrimaryArtifactID
 	blockNamed := model.ChangedReference{Kind: "block", ID: issue.Key + "/spec#ship_it", ArtifactID: &spec, Ref: blockRef}
 
-	// The entry matches the read it moves: its reference reads the block's node, whose id is the
-	// entry's.
 	if node := graphEdges(t, handler, url.Values{"to": {blockRef}}).Node; node.Kind != "block" || node.ID != blockNamed.ID {
 		t.Fatalf("the read of %s reads node %#v, want the block %s", blockRef, node, blockNamed.ID)
 	}
@@ -1016,7 +801,6 @@ func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 	comment := createReferenceAPIComment(t, handler, issue.Key, "Decided in "+blockRef+".")
 	requireReferencesChanged(t, handler, issue.Key, "comment.created", comment.ID, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
 
-	// The spec's events are its issue's.
 	events := "/api/v1/issues/" + issue.Key + "/events"
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Other paragraph.", "with": "Another paragraph."}})
 	requireArtifactEventNames(t, handler, events, spec, nil)

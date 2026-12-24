@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "carry_test",
+    size = "small",  # keep
     srcs = [
         "audit_test.go",
         "carry_test.go",
@@ -34,12 +35,22 @@ go_test(
         "split_test.go",
         "typescript_test.go",
     ],
-    data = ["//tools/moves/cmd/legion-carry"],  # keep
-    deadline = 900,  # keep
-    env = {"LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},  # keep
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = [
+        "//tools/moves/cmd/legion-carry",
+        "//tools/moves/internal/splittest:programs",
+    ],  # keep
+    deadline = 60,  # keep
+    env = {
+        "LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)",
+        "SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)",
+    },  # keep
+    shards = 6,  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "git",
+        "go_stdlib",
+        "jj",
     ],  # keep
     deps = [
         ":carry",

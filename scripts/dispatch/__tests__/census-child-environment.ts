@@ -1,7 +1,4 @@
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { hostTool } from "@legion/test-fixtures/host-tools";
-
-export const censusBun = hostTool("bun") ?? process.execPath;
 
 const callerSettings: readonly string[] = [
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",

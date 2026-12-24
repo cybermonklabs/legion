@@ -228,7 +228,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 	}
 
 	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
-	// production's size; the smallest budget a process takes (MinBudget) scales every pool down.
+	// production's size.
 	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {
@@ -339,6 +339,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments",
 		"messages",
 		"message_deliveries",
+		"delivery_intents",
 		"refs",
 		"reference_excerpt_freshness",
 		"reference_excerpt_owed",
@@ -346,17 +347,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
 		"server_process_rank_lock_order",
-		"server_process_issue_spec_search",
-		"issue_spec_search",
-		"issue_spec_search_state",
-		"issue_search_owed",
-		"server_process_batched_flush",
-		"server_process_document_search_chunks",
-		"document_search_owed",
-		"document_search_builds",
-		"document_search_chunks",
-		"document_search_state",
-		"document_search_cutover",
 		"events",
 		"event_horizon",
 		"user_issue_state",
@@ -371,6 +361,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_forms_owed",
 		"refs_store_forms_owed",
 		"refs_result_forms_owed",
+		"refs_one_source_owed",
+		"refs_one_source_seed_owed",
+		"refs_one_source_seed_cursor",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -432,6 +425,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_forms_owed_enqueued",
 		"refs_store_forms_owed_enqueued",
 		"refs_result_forms_owed_enqueued",
+		"refs_one_source_owed_enqueued",
+		"refs_one_source_seed_owed_enqueued",
 		"refs_decisions_forms_owed_enqueued",
 		"refs_decisions_forms_seed_owed_enqueued",
 		"comment_blocks_node_id",
@@ -450,6 +445,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_post_text_changes",
 		"comment_deliveries_session",
 		"message_deliveries_session_taken",
+		"delivery_intents_attempt",
+		"delivery_intents_dedupe_id",
+		"delivery_intents_pending",
+		"delivery_intents_event_id",
 		"embeddings_window_owner",
 		"asks_issue_key",
 		"messages_issue_roots",
@@ -590,6 +589,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_deliveries_reply_id_fkey",
 		"message_deliveries_delivery_check",
 		"message_deliveries_state_check",
+		"delivery_intents_pkey",
+		"delivery_intents_post_kind_check",
+		"delivery_intents_reason_check",
+		"delivery_intents_state_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",
@@ -926,15 +929,9 @@ func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *S
 // database such a test would apply the whole history again through Migrate for setup alone.
 func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
-	return storeWithPool(t, latestTemplateCopy(t), configure)
-}
-
-// latestTemplateCopy is the URL of a new database copied from the newest template, which the test
-// owns.
-func latestTemplateCopy(t *testing.T) string {
-	t.Helper()
 	admin := adminDatabaseURL(t)
-	return copyOfTemplate(t, admin, migratedTemplates.template(t, admin, latestVersion))
+	template := migratedTemplates.template(t, admin, latestVersion)
+	return storeWithPool(t, copyOfTemplate(t, admin, template), configure)
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
@@ -1119,7 +1116,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // set that holds one, which the alter widens and gives the columns; and a bigint version, which
 // it gives the columns alone.
 //
-// The store runs under pgmigrate.LockTimeout, 5 s, on a fake clock. Under a shorter Timeout an
+// The store runs under production's Timeout, 5 s, on a fake clock. Under a shorter Timeout an
 // alter that gives up sooner passes - one under a shorter lock_timeout set after the pin, one
 // that locks NOWAIT, or one bounded by anything else short of 5 s - and no assertion that ends
 // sooner fails on each of those. So each row waits out the 5 s of each attempt that times out.
@@ -1160,7 +1157,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			ctx := context.Background()
 			store := openIsolatedStoreWithPool(t, poolOf(4))
 			store.locking = threeAttempts
-			fake := underLocking(store, pgmigrate.LockTimeout)
+			fake := underLocking(store, 0)
 			if _, err := store.Pool.Exec(ctx, "create table schema_migrations (version "+tc.versionType+" primary key, applied_at timestamptz not null default now())"); err != nil {
 				t.Fatalf("seed an earlier runner's schema_migrations: %v", err)
 			}
@@ -1308,16 +1305,10 @@ func migrateThrough(t *testing.T, store *Store, maxVersion int) {
 // (applyAbove).
 func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	t.Helper()
-	applyAbove(t, store, shippedMigrations(t), after, maxVersion, nil)
+	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
 }
 
-// applyAbove applies, in order, the migrations of the set numbered above after and up to
-// maxVersion, on a database the set's migrations up to after have already been applied to, and
-// runs before, when it is not nil, just before it applies each of them. The ones up to after are
-// not judged again: each would be a transaction of its own that only finds its version recorded
-// (applyMigrationOnce's RecheckRecorded), one per migration of the history every time a test moves
-// a database forward.
-func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int, before func(pgmigrate.Migration)) {
+func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int) {
 	t.Helper()
 	ctx := context.Background()
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
@@ -1333,9 +1324,6 @@ func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, af
 		if migration.Version > maxVersion {
 			break
 		}
-		if before != nil {
-			before(migration)
-		}
 		if err := store.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
@@ -1350,7 +1338,7 @@ var shipped struct {
 	err        error
 }
 
-func shippedMigrations(t *testing.T) []pgmigrate.Migration {
+func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	t.Helper()
 	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.Load(migrationFiles, "migrations") })
 	if shipped.err != nil {
@@ -1376,22 +1364,10 @@ const latestVersion = math.MaxInt
 // template already built waited 1.0 to 9.8 s behind builds of other versions, 49.6 s of 131 s of
 // test time blocked on that lock (a block profile in the pod).
 type templateLadder struct {
-	// migrations is the set the ladder applies: the shipped set for the package's ladder
-	// (migratedTemplates), a set of a test's own for a ladder that test builds.
-	migrations func(t *testing.T) []pgmigrate.Migration
-	// applying, when it is not nil, runs on the building test's goroutine just before a build
-	// applies each migration: a test's hook to hold a build open. The package's ladder has none.
-	applying func(t *testing.T, migration pgmigrate.Migration)
-	// atHead, when it is not nil, runs on the template of latestVersion once its migrations are
-	// applied, before it is published: the package's ladder builds the search indexes there, as a
-	// boot does after its migrations on a table this small (Store.BuildSearchIndexes), so a test
-	// at the head reads a database as a booted server left it. A template of an earlier version
-	// holds none, as that release's boot left it.
-	atHead func(t *testing.T, database *Store)
+	migrations  func(t *testing.T) []pgmigrate.Migration
+	migrateHead func(t *testing.T, database *Store)
 
-	// mu guards the fields below and nothing else.
-	mu sync.Mutex
-	// rungs holds each version's entry from the moment the version's first ask makes it.
+	mu    sync.Mutex
 	rungs map[int]*templateRung
 	// made names every template database the ladder created, published or not, for dropAll.
 	made []string
@@ -1417,13 +1393,17 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 	}
 }
 
-// migratedTemplates is the package's ladder, over the shipped set, whose head template holds the
-// search indexes (atHead). openMigratedTestStore clones one of its templates for each test that
-// starts from a migrated schema. TestMain drops its templates (dropAll).
+// migratedTemplates builds historical versions from the shipped migrations. For the current
+// version it uses Store.Migrate and builds the search indexes, as boot does.
 var migratedTemplates = func() *templateLadder {
-	ladder := newTemplateLadder(shippedMigrations)
-	ladder.atHead = func(t *testing.T, database *Store) {
+	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
+		return shippedMigrations(t)
+	})
+	ladder.migrateHead = func(t *testing.T, database *Store) {
 		t.Helper()
+		if err := database.Migrate(context.Background()); err != nil {
+			t.Fatalf("migrate the head template using the production baseline: %v", err)
+		}
 		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
 			t.Fatalf("build the search indexes on the head template: %v", err)
 		}
@@ -1479,9 +1459,11 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	rung := &templateRung{version: version, name: name, built: make(chan struct{})}
 	l.rungs[version] = rung
 	var base *templateRung
-	for _, other := range l.rungs {
-		if other.version < version && !other.failed && (base == nil || other.version > base.version) {
-			base = other
+	if version != latestVersion || l.migrateHead == nil {
+		for _, other := range l.rungs {
+			if other.version < version && !other.failed && (base == nil || other.version > base.version) {
+				base = other
+			}
 		}
 	}
 	l.mu.Unlock()
@@ -1520,13 +1502,10 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
-	applyAbove(t, database, l.migrations(t), from, rung.version, func(migration pgmigrate.Migration) {
-		if l.applying != nil {
-			l.applying(t, migration)
-		}
-	})
-	if l.atHead != nil && rung.version == latestVersion {
-		l.atHead(t, database)
+	if l.migrateHead != nil && rung.version == latestVersion {
+		l.migrateHead(t, database)
+	} else {
+		applyAbove(t, database, l.migrations(t), from, rung.version)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.

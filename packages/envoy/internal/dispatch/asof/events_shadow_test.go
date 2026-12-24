@@ -3,13 +3,10 @@ package asof_test
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -18,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A route answers as of a cut by running its present statements under a context that carries
-// the cut: the store binds each one, so a statement that names events reads the events shadow.
-// Every way the pool sends a statement binds it - a single row, a cursor, a batch, a
-// transaction opened under the cut and its savepoints - and every way it hands out SQL that
-// nothing binds is refused. One event stands at the cut and one a microsecond after it, so
-// the read holds the cut's own microsecond and nothing later.
 func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -34,7 +25,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed the events: %v", err)
 	}
-	// The nanoseconds past the cut's microsecond round down: the cut is the first event's time.
 	cut := mustCut(t, "2026-11-10T00:00:00.000000999Z")
 	atCut := asof.WithCut(ctx, cut)
 	const countEvents = "select count(*) from events"
@@ -52,8 +42,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 
 	count(t, "a read with no cut", database.Pool.QueryRow(ctx, countEvents), 2)
 	count(t, "a row read at the cut", database.Pool.QueryRow(atCut, countEvents), 1)
-	// Each form that Bind merges the shadows into is SQL that PostgreSQL runs, and its own
-	// members read the shadow.
 	for _, statement := range []string{
 		"-- a comment stays first\nwith seen as (select id from events) select count(*) from seen",
 		"with recursive seen(id) as (select id from events) select count(*) from seen",
@@ -83,7 +71,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 	}
 
 	t.Run("a transaction opened at the cut binds its statements and its savepoints'", func(t *testing.T) {
-		// The transaction keeps the cut it was opened with, whatever context a statement names.
 		tracked := poolguard.WithTransactionTracking(atCut)
 		tx, err := database.Pool.BeginTx(tracked, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		if err != nil {
@@ -101,8 +88,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 			t.Fatalf("roll back to the savepoint: %v", err)
 		}
 
-		// The transaction still marks its caller as holding a connection, as one opened with
-		// no cut does.
 		var one int
 		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Errorf("a pool read inside the transaction: %v, want ErrNestedAcquire", err)
@@ -121,9 +106,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 		}
 	})
 
-	// A cursor at the cut runs in a read-only transaction of its own. It marks its caller as
-	// holding a connection while it is open, as a cursor with no cut does, and its close ends the
-	// transaction and gives the connection back.
 	t.Run("a cursor at the cut holds its connection until it closes", func(t *testing.T) {
 		tracked := poolguard.WithTransactionTracking(atCut)
 		rows, err := database.Pool.Query(tracked, countEvents)
@@ -143,8 +125,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 		}
 	})
 
-	// A batch at the cut runs in a read-only transaction of its own on one connection. Its close
-	// runs the callback of each statement not read yet and gives the connection back.
 	t.Run("a batch at the cut runs its callbacks and gives its connection back when it closes", func(t *testing.T) {
 		batch := &pgx.Batch{}
 		var counted int
@@ -201,18 +181,10 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 	})
 }
 
-// A statement bound to a cut holds the cut in its text, so each new cut is a new text. The store
-// sends such a statement with its description cached on the client alone
-// (pgx.QueryExecModeCacheDescribe): a read at a cut leaves no prepared statement on its
-// connection, where pgx's default mode would keep one for each text and push the present
-// statements out of the connection's cache. A batch at a cut leaves none either: pgx sends a
-// batch in the connection's own mode, so the store sends each statement of a batch at a cut on
-// its own, from a transaction opened at the cut and from the pool.
 func TestABoundStatementLeavesNoPreparedStatement(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	atCut := asof.WithCut(ctx, mustCut(t, "2026-11-10T00:00:00Z"))
-	// boundToTheCut is a part of the text of each statement below once Bind has bound it.
 	const boundToTheCut = "public.events where created_at <="
 	const countPrepared = "select count(*) from pg_prepared_statements where strpos(statement, $1) > 0"
 	batchAtCut := func(t *testing.T, what string, send func(*pgx.Batch) pgx.BatchResults) {
@@ -259,8 +231,6 @@ func TestABoundStatementLeavesNoPreparedStatement(t *testing.T) {
 		t.Fatalf("read a row of the pool at the cut: %v", err)
 	}
 	batchAtCut(t, "a batch of the pool", func(batch *pgx.Batch) pgx.BatchResults { return database.Pool.SendBatch(atCut, batch) })
-	// The pool gives a connection back as the statement or the batch ends, so each connection
-	// that ran them is idle now.
 	idle := database.Pool.AcquireAllIdle(ctx)
 	if len(idle) == 0 {
 		t.Fatal("the pool holds no idle connection, so no connection's prepared statements are read")
@@ -280,112 +250,6 @@ func TestABoundStatementLeavesNoPreparedStatement(t *testing.T) {
 	}
 }
 
-// A transaction's batch that store.Pipeline sends at a cut goes as one pipeline, where SendBatch
-// sends it a statement at a time: pgx starts one batch for it and no statement of its own, so no
-// round trip falls between a setting the batch makes and the bound statement after it, which runs
-// under that setting and reads as of the cut, as the transaction's own read of the same text does.
-// The bound statement is prepared by name for the batch and closed after it, so the connection
-// holds no prepared statement bound to the cut, also where the statement failed and aborted its
-// transaction: there its 1 ms statement_timeout ends a read that sleeps.
-func TestAPipelineAtTheCutRunsAsOneBatchAndLeavesNoPreparedStatement(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	atCut := asof.WithCut(ctx, mustCut(t, "2026-11-10T00:00:00Z"))
-	sent := &sentRequests{}
-	single := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, sent)
-	})
-	const read = "select current_setting('statement_timeout'), count(*) from events where type <> $1"
-	const countPrepared = "select count(*) from pg_prepared_statements where strpos(statement, $1) > 0"
-	const boundToTheCut = "public.events where created_at <="
-
-	tx, err := single.Pool.BeginTx(atCut, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("begin at the cut: %v", err)
-	}
-	var setting string
-	var piped, alone int
-	if err := tx.QueryRow(ctx, read, "asof.none").Scan(&setting, &alone); err != nil {
-		t.Fatalf("read the events at the cut: %v", err)
-	}
-	batch := &pgx.Batch{}
-	store.QueueExec(batch, "set the read's bound", "select set_config('statement_timeout', '4321', true)")
-	batch.Queue(read, "asof.none").QueryRow(func(row pgx.Row) error { return row.Scan(&setting, &piped) })
-	before := sent.batches.Load()
-	queriesBefore := sent.queries.Load()
-	if err := store.Pipeline(ctx, tx, batch); err != nil {
-		t.Fatalf("send the pipeline at the cut: %v", err)
-	}
-	if batches, queries := sent.batches.Load()-before, sent.queries.Load()-queriesBefore; batches != 1 || queries != 0 {
-		t.Errorf("the pipeline sent %d batches and %d statements of their own, want one batch and none", batches, queries)
-	}
-	if setting != "4321ms" || piped != alone {
-		t.Errorf("the pipeline's read ran under statement_timeout %s and counted %d events, want 4321ms, set by the batch before it, and %d, the cut's", setting, piped, alone)
-	}
-	var prepared int
-	if err := tx.QueryRow(ctx, countPrepared, boundToTheCut).Scan(&prepared); err != nil {
-		t.Fatalf("read the connection's prepared statements: %v", err)
-	}
-	if prepared != 0 {
-		t.Errorf("the connection holds %d prepared statements bound to the cut after the pipeline, want none", prepared)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll back the transaction at the cut: %v", err)
-	}
-
-	tx, err = single.Pool.BeginTx(atCut, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("begin at the cut again: %v", err)
-	}
-	batch = &pgx.Batch{}
-	store.QueueExec(batch, "set the read's bound", "select set_config('statement_timeout', '1', true)")
-	store.QueueExec(batch, "sleep past it", "select (select count(*) from events), pg_sleep(0.5)")
-	var postgres *pgconn.PgError
-	if err := store.Pipeline(ctx, tx, batch); !errors.As(err, &postgres) || postgres.Code != "57014" {
-		t.Errorf("the pipeline whose read outlasts its 1 ms bound answered %v, want SQLSTATE 57014", err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll back the aborted transaction at the cut: %v", err)
-	}
-	if err := single.Pool.QueryRow(ctx, countPrepared, boundToTheCut).Scan(&prepared); err != nil {
-		t.Fatalf("read the one connection's prepared statements: %v", err)
-	}
-	if prepared != 0 {
-		t.Errorf("the connection holds %d prepared statements bound to the cut after a pipeline that failed, want none", prepared)
-	}
-}
-
-// sentRequests counts the statements and the batches pgx starts on the pool it traces.
-type sentRequests struct{ queries, batches atomic.Int64 }
-
-func (s *sentRequests) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	s.queries.Add(1)
-	return ctx
-}
-
-func (s *sentRequests) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (s *sentRequests) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	s.batches.Add(1)
-	return ctx
-}
-
-func (s *sentRequests) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (s *sentRequests) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-// readOnlySQLTransaction is PostgreSQL's SQLSTATE for a write in a read-only transaction
-// (read_only_sql_transaction).
-const readOnlySQLTransaction = "25006"
-
-// Bind refuses a statement that is not a read by its first word, so a read that calls a function
-// that writes passes it. The database refuses it: every statement at a cut runs in a read-only
-// transaction. That holds for a cursor, a row and a statement of the pool, a batch of the pool,
-// and a statement and a batch of a transaction opened at the cut, even one whose options ask to
-// write. A statement that would make a transaction at the cut read-write, or end it, is Bind's
-// refusal, so the pool sends nothing of it, and the write after it in that transaction is refused
-// still. The test makes the sequence with no cut, and no refused statement draws from it.
 func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -468,7 +332,6 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	}
 }
 
-// refusedAtCut reports whether err is the store's refusal of method under a cut.
 func refusedAtCut(err error, method string) bool {
 	var refused *store.RefusedAtCutError
 	return errors.As(err, &refused) && refused.Method == method

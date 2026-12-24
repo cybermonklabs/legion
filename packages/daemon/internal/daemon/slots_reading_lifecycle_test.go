@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// onItsWayMachine drives the real supervisor over the row's own Postgres store. All events and
-// collaborators here exist before the lifetime fix, so the rows also run against the earlier
-// reader: their negative control is a wrong served slot state or time, not a missing field.
-// Its clock starts an hour before the state read, and its pacer's burst is spent through the
-// public API, so a launch raised at T0 waits until T1 without a wall-clock wait.
 type onItsWayMachine struct {
 	r     *onItsWayRig
 	m     *supervise.Machine
@@ -29,8 +24,6 @@ type onItsWayMachine struct {
 	stop  context.CancelFunc
 }
 
-// onItsWayStore injects a refusal at the actual lifecycle or take-back write boundary. Every
-// successful call uses the row's real store; no read or write fabricates a slots-reading fact.
 type onItsWayStore struct {
 	supervise.Store
 	launchErr   error
@@ -135,8 +128,6 @@ func (h *onItsWayMachine) parked() {
 	}
 }
 
-// runWake advances only the held clock and fires the pacer's and the machine's timers at the
-// due moment. The pacer's let-out can bind a second timer at that same moment.
 func (h *onItsWayMachine) runWake() {
 	h.r.t.Helper()
 	w := h.m.View().WakeWaiting
@@ -167,10 +158,6 @@ func displacedObservation(o *runtime.Observation) { o.Displaced = true }
 
 func outsideObservation(o *runtime.Observation) { o.EndReading = runtime.PodEndNotOurs }
 
-// deathWithRefusedLaunch ends the process but raises no launch. CheckLaunch refuses before the
-// wake gate, leaving an unconfirmed task independently owed where the take-back succeeded.
-// That case uses displacement, which leaves operational turn times open, so the earlier reader
-// dates the holder by the dead turn rather than by the task's original queue time.
 func deathWithRefusedLaunch(state supervise.ClaimState, task bool) func(*onItsWayRig) (string, time.Time) {
 	return func(r *onItsWayRig) (string, time.Time) {
 		queued := r.before(150 * time.Minute)
@@ -258,8 +245,6 @@ func takeBackRefusedBeforeStart(r *onItsWayRig) (string, time.Time) {
 		c.Pending.ConfirmedAt = c.LastTurnStart
 	})
 	end := h.m.Claim().LastTurnEnd
-	// A delivery outage is owed, not RowRefused: the separate claim write can still record the
-	// observed end, while the failed take-back leaves the delivery confirmed and raises no start.
 	refusal := errors.New("the delivery store could not write the take-back")
 	h.st.deliveryErr = refusal
 	c := h.m.Claim()
@@ -405,8 +390,6 @@ func canceledLiveReplacementDoesNotDateLaterWork(r *onItsWayRig) (string, time.T
 	return "working", h.clock.Now()
 }
 
-// A backstop's parked replacement is lost at restart once the process has ended its turn.
-// Neither a later death nor an independent launch answers that forgotten start.
 func forgottenStallReplacementDoesNotDateLaterWork(verdict runtime.ObservationKind) func(*onItsWayRig) (string, time.Time) {
 	return func(r *onItsWayRig) (string, time.Time) {
 		h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)

@@ -3,12 +3,9 @@ package workflow
 import (
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -38,30 +35,10 @@ func TestStepTree(t *testing.T) {
 	}
 }
 
-// The words the tree's texts share with the daemon's other texts are the daemon's.
-func TestTheTreeWordsAreTheDaemons(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, got, want string
-	}{
-		{"the sentence on a status not taken yet", statusNotTakenYet, record.StatusNotTakenYet},
-		{"the rules for ending a child", endChildRule, record.EndChildRule},
-		{"what starts a held parent's retro", heldParentRetroStarts, intake.HeldParentRetroStarts},
-		{"what a parent held for its children waits before", heldBeforeRetro, intake.HeldParentWaitsBefore(phase.Retro)},
-		{"the phase of a parent's wait on its children", string(AwaitingChildren), string(phase.AwaitingChildren)},
-	} {
-		if c.got != c.want {
-			t.Errorf("%s: Step's words\n%q\nthe daemon's\n%q", c.name, c.got, c.want)
-		}
-	}
-}
-
 func openChildren(children ...OpenChild) func(*State) {
 	return func(s *State) { s.OpenChildren = children }
 }
 
-// awaitingWords is the awaiting-children notice of LEG-7 holding the start of held for cause, with
-// its open children named, the cycles among them, and where the return takes the start.
 func awaitingWords(held, cause, children, cycles, back string) string {
 	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
@@ -72,17 +49,6 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 		" A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
 }
 
-// heldNoticeWords is the retro-held notice of LEG-7 held while holding, with what the owner does
-// about it, and the rules for ending a child where they follow.
-func heldNoticeWords(holding, todo string, childRules bool) string {
-	words := "LEG-7 passed its last step, and Legion holds it before its retro while " + holding + ". " + todo + " " + intake.HeldParentRetroStarts
-	if childRules {
-		words += " " + record.StatusNotTakenYet + " " + record.EndChildRule
-	}
-	return words
-}
-
-// waited is s once its wait on LEG-7's open children began at at: every run it holds started before.
 func waited(s *State, start Phase, reason string, at core.Time, children ...string) {
 	for i := range s.Runs {
 		s.Runs[i].BeforeWait = true
@@ -130,10 +96,9 @@ func treeSequences() []sequence {
 		return Effect{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 4, Role: Architect,
 			Phase: Testing, Summary: "tests pass", Verdict: VerdictPass, Why: why}}
 	}
-	const backAsTesting = ", as testing unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)"
+	const backAsTesting = ", as testing unless its pull request merged meanwhile"
 
 	merged := with(testingOpen, func(s *State) { s.PullRequest.State = PullRequestMerged })
-	intoBase := with(merged, func(s *State) { s.PullRequest.MergedIntoIssueBase = true })
 	twoTasks := with(testingOpen, func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true}}})
 	})
@@ -149,47 +114,6 @@ func treeSequences() []sequence {
 
 	reviewingOpen := with(atReviewing(DecisionChangesRequested, "h2"), openChildren(leg8))
 
-	approvedBeneath := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Beneath = []string{"LEG-9"} })
-	// besideMerge is approvedBeneath on the line of the retro beside the merge: no retro place, the
-	// merge at place 5.
-	besideMerge := with(approvedBeneath, func(s *State) {
-		s.Tasks[0].Line = slices.Delete(slices.Clone(s.Tasks[0].Line), 4, 5)
-	})
-	heldBefore := func(start State, told string, last core.EffectID) State {
-		return with(start, func(s *State) {
-			s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-			s.Rows[3] = reviewedRow(DecisionApproved, "h2")
-			s.MovedAt = 200
-			s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldTold = 5, TaskHeldForChildren, []string{told}
-			s.LastEffect = last
-		})
-	}
-	reviewFinished := Effect{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePhaseFinished, Task: "a", Place: 4, Role: Reviewer,
-		Phase: Reviewing, Summary: "reviewed"}}
-	retroHeld := func(why string) Effect {
-		return Effect{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a", Place: 5, Role: Implementer, Phase: Retro, Why: why}}
-	}
-	toldBeneath := with(approvedBeneath, func(s *State) { s.Tasks[0].RetroHeldTold = []string{signOffChildInWorkflow} })
-	restingAndOpen := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
-		s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}, {Key: "LEG-21", Steps: []string{"criteria", "spec"}, Phase: Planning}}
-		s.OpenChildren = []OpenChild{leg8}
-	})
-	restingNoSteps := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
-		s.Resting = []RestingRoot{{Key: "LEG-20", Phase: Implementing}}
-	})
-	approvedOpen := with(atReviewing(DecisionApproved, "h2"), openChildren(leg8))
-	toldBefore := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Tasks[0].RetroHeldTold = []string{signOffChildOpen} })
-
-	heldParent := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
-		s.Tasks[0].At, s.Tasks[0].State = 5, TaskHeldForChildren
-	})
-	heldRecorded := with(heldParent, func(s *State) {
-		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-		s.Rows[3] = reviewedRow(DecisionApproved, "h2")
-		s.MovedAt = 200
-	})
-	implementerHeld := keyed(implementerReport(), "implementer-held")
-
 	leftBeforeWait := with(atReviewing("", ""), func(s *State) {
 		s.Tasks[0].At = 2
 		back := run(2, Implementer, cImplementer, 2)
@@ -201,6 +125,7 @@ func treeSequences() []sequence {
 		s.Rows = s.Rows[:3]
 		s.ChildrenWaitedAt = 150
 	})
+	implementerLeft := keyed(implementerReport(), "implementer-left")
 
 	auditedBy := with(atTesting(), func(s *State) {
 		s.OwnArchitect = ownArchitect
@@ -270,17 +195,6 @@ func treeSequences() []sequence {
 			steps:   []step{{NewReport(200, testerPass()), movedOn(merged), reviewerOwed(1)}},
 		},
 		{
-			name:    "an open Dispatch child holds the start after a merge into another issue's branch, which is no merge of the issue",
-			control: "a merge into another issue's branch reads as the issue's own merge",
-			start:   intoBase,
-			steps: []step{
-				{NewReport(200, testerPass()), reviewerWaits(intoBase,
-					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", "LEG-8"),
-					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo)", "", backAsTesting)),
-						testerEnd(3, 1, ResultPassed, 0)}},
-			},
-		},
-		{
 			name:    "an open Dispatch child, which binds no task, holds no start of a plan of two tasks",
 			control: "the wait reads no count of the plan's tasks",
 			start:   twoTasks,
@@ -314,120 +228,14 @@ func treeSequences() []sequence {
 			},
 		},
 		{
-			name:    "the approval of the last step, with an issue beneath still in the workflow, holds the task before its retro and tells the owner",
-			control: "the holds on the acceptance are never read before the retro, which starts; and the step's end goes untold where the retro is held",
-			start:   approvedBeneath,
+			name: "a task at its retro, which nothing holds, refuses its retro's role's report of its implementing step, a step the task left, " +
+				"naming that step and the step the task stands at",
+			control: "the report is read at the retro, the step its role works where the task stands, rather than at step 2, the step of its own " +
+				"run; or it is refused with the words of a phase its role does not run, though its role works the retro",
+			start: atRetro(),
 			steps: []step{
-				{NewReport(200, reviewerReport()), heldBefore(approvedBeneath, signOffChildInWorkflow, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
-						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)),
-					reviewerEnd(3, ResultPassed, 0)}},
-			},
-		},
-		{
-			name:    "a parent held before retro retains its implementation agent in the running snapshot",
-			control: "holding the retro loses the implementation agent reservation",
-			start: with(approvedBeneath, func(s *State) {
-				s.RunningAgentsKnown = true
-				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
-				s.Tasks[0].Line[1].Agent, s.Tasks[0].Line[1].ClaimAgent = "builder", "impl"
-			}),
-			steps: []step{{NewReport(200, reviewerReport()), with(heldBefore(with(approvedBeneath, func(s *State) {
-				s.RunningAgentsKnown = true
-				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
-				s.Tasks[0].Line[1].Agent, s.Tasks[0].Line[1].ClaimAgent = "builder", "impl"
-			}), signOffChildInWorkflow, 3), func(s *State) {
-				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 5, Agent: "builder", ClaimAgent: "impl"}}
-			}), []Effect{reviewFinished,
-				retroHeld(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
-					"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)),
-				reviewerEnd(3, ResultPassed, 0)}}},
-		},
-		{
-			name: "on the line of the retro beside the merge, the approval of the last step, with an issue beneath still in the workflow, " +
-				"holds the task before its merge and its retro and tells the owner",
-			control: "the holds on the acceptance are read only at a retro place",
-			start:   besideMerge,
-			steps: []step{
-				{NewReport(200, reviewerReport()), heldBefore(besideMerge, signOffChildInWorkflow, 3), []Effect{reviewFinished,
-					retroHeld(strings.Replace(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
-						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true),
-						"before its retro", "before its merge and its retro", 1)),
-					reviewerEnd(3, ResultPassed, 0)}},
-			},
-		},
-		{
-			name:    "a hold told already in this run of the retro is not told again",
-			control: "the hold is told at every move into it",
-			start:   toldBeneath,
-			steps: []step{{NewReport(200, reviewerReport()), heldBefore(toldBeneath, signOffChildInWorkflow, 2), []Effect{reviewFinished,
-				reviewerEnd(2, ResultPassed, 0)}}},
-		},
-		{
-			name:    "of the holds on the acceptance, the roots resting on it hold the retro before an open Dispatch child",
-			control: "open children are read before resting roots",
-			start:   restingAndOpen,
-			steps: []step{
-				{NewReport(200, reviewerReport()), heldBefore(restingAndOpen, signOffRestingRoot, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing), LEG-21 (its criteria and spec steps, in planning)",
-						"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
-					reviewerEnd(3, ResultPassed, 0)}},
-			},
-		},
-		{
-			name:    "a resting root that names no step still holds the retro, and its notice names the root and its phase",
-			control: "the steps of a root that names none are sliced to a negative length",
-			start:   restingNoSteps,
-			steps: []step{
-				{NewReport(200, reviewerReport()), heldBefore(restingNoSteps, signOffRestingRoot, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (in implementing)",
-						"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
-					reviewerEnd(3, ResultPassed, 0)}},
-			},
-		},
-		{
-			name:    "an open Dispatch child holds the retro, and its notice ends with the rules for ending a child",
-			control: "a hold of open children ends with no rules for ending a child",
-			start:   approvedOpen,
-			steps: []step{
-				{NewReport(200, reviewerReport()), heldBefore(approvedOpen, signOffChildOpen, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords("these Dispatch children of it are open: LEG-8 (todo)",
-						"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. "+
-							"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. "+
-							"A child that runs as a tree of its own is moved by its own architect or a person.", true)),
-					reviewerEnd(3, ResultPassed, 0)}},
-			},
-		},
-		{
-			name:    "a move into the retro that nothing holds starts a new run of it, of which no hold has been told",
-			control: "entering the retro keeps the holds told of an earlier run",
-			start:   toldBefore,
-			steps: []step{
-				{NewReport(200, reviewerReport()), with(atReviewing(DecisionApproved, "h2"), func(s *State) {
-					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows[3] = reviewedRow(DecisionApproved, "h2")
-					s.MovedAt = 200
-					s.Tasks[0].At = 5
-					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-					s.LastEffect = 4
-				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
-					Entry: 2, Report: reviewHandoff()}}, openStep(2, "LEG-7/a/5/implementer/2", 1), numbered(reviewFinished, 3),
-					reviewerEnd(4, ResultPassed, 0)}},
-			},
-		},
-		{
-			name: "a task held before its retro stands at its retro: the report of a step it left is recorded, and its retro's role reports no phase",
-			control: "a task held for its children is read at held rather than at its retro; the held retro's step works no role there; and, at the " +
-				"second event, a task held for its children stands nowhere held",
-			start: heldParent,
-			steps: []step{
-				{NewReport(200, reviewerReport()), with(heldRecorded, func(s *State) { s.LastEffect = 1 }), []Effect{{ID: 1, Kind: EffectReportStep,
-					Step: StepRecord{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-review"}}}},
-				{NewReport(300, implementerHeld), with(heldRecorded, func(s *State) {
-					s.Applied = []Applied{{Key: "implementer-held", Report: implBody}, {Key: "reviewer", Report: reviewBody}}
-					s.LastEffect = 2
-				}), []Effect{refuse(2, 409, notCurrent, "the implementer does not run phase held of LEG-7; this completion changed nothing")}},
+				{NewReport(200, implementerLeft), spent(atRetro(), 1, implementerLeft), []Effect{refuse(1, 409, notCurrent,
+					"the implementer's completion is of step 2 of task a of LEG-7, and the task stands at step 5; this completion changed nothing")}},
 			},
 		},
 		{
@@ -480,5 +288,37 @@ func treeSequences() []sequence {
 				{NewReport(300, retroBy(cImplementer, "retro-implementer")), refused(ownersRetroUnstarted, 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheOwner)}},
 			},
 		},
+	}
+}
+
+func TestTheHoldsOnTheAcceptanceHoldNoRetroOrMerge(t *testing.T) {
+	t.Parallel()
+	approvedBeneath := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Beneath = []string{"LEG-9"} })
+	besideMerge := with(approvedBeneath, func(s *State) {
+		s.Tasks[0].Line = slices.Delete(slices.Clone(s.Tasks[0].Line), 4, 5)
+	})
+	approvedOpen := with(atReviewing(DecisionApproved, "h2"), openChildren(OpenChild{Key: "LEG-8", Status: "todo"}))
+	retro := Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro, Entry: 2}
+	for _, tc := range []struct {
+		name    string
+		start   State
+		want    Owe
+		subject string
+	}{
+		{"an issue beneath still in the workflow", approvedBeneath, retro, "LEG-7/a/5/implementer/2"},
+		{"an issue beneath, on the line of the retro beside the merge", besideMerge,
+			Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 5, Phase: Merging, Entry: 1}, "LEG-7/a/5/merger/1"},
+		{"an open Dispatch child", approvedOpen, retro, "LEG-7/a/5/implementer/2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			next, effects := Step(tc.start, NewReport(200, reviewerReport()))
+			requireCoreHoldsStart(t, next, effects, tc.want, tc.subject)
+			if next.ChildrenWait.Start != "" || slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectAwaitChildren || e.Kind == EffectNotice && e.Notice.Kind == NoticeAwaitingChildren
+			}) {
+				t.Fatalf("the move past the last step was held for the children: wait %s, effects %s", encoded(next.ChildrenWait), encoded(effects))
+			}
+		})
 	}
 }

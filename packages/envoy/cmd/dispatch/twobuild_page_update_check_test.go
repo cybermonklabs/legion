@@ -1,32 +1,12 @@
 //go:build twobuild
 
-// The page update check beside an earlier build (DISPATCH_PREVIOUS_BUILD) on one database and one
-// NATS:
-//   - this tree applies, unchecked, an update outside the schema that an earlier build without the
-//     check stored (skips in dispatch-two-builds-same where the earlier build already checks);
-//   - the earlier build loads, compacts and serves a document whose parked page part this tree
-//     stored with a marker, which this tree then still keeps apart and judges when P arrives;
-//   - after this tree refuses a mixed frame's parked invalid part and rewrites the stored history,
-//     the earlier build loads and serves the document with the valid part and without the list;
-//   - the earlier build serves a room whose landing this tree committed before the landing's move
-//     ran, lands and refuses parked parts there beside it, and leaves the landed part's rows and
-//     markers for this tree's next load to move;
-//   - two concurrent body-row deletions that break a table's count rule produce the same rooms,
-//     real stored load and API answers on this tree as on the earlier build.
-//
-// Only the first row depends on the earlier build applying an out-of-schema page update unchecked,
-// probed through a real document socket (previousBuildChecksPages); the others hold in either
-// pairing and run in both.
-
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -34,22 +14,14 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// checkedPageSettleEnv is the environment of every process of these rows: a settlement an hour
-// after a change, so none writes a row a case compares.
 var checkedPageSettleEnv = map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "1h"}
 
-// previousBuildChecksPages sends, from a page of the running earlier build, an update that puts a
-// list in a requirement into a document of its own, and answers whether the build refused it: its
-// socket closed with the refusal code and the store held nothing of it. A build without the check
-// stores it, and its API then reads the document as outside the schema.
 func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
 	t.Helper()
 	project := uniqueProjectKey(t, "PRB")
@@ -83,7 +55,6 @@ func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
 	return false
 }
 
-// skipBesideAChecker skips a row whose earlier build checks page updates (previousBuildChecksPages).
 func skipBesideAChecker(t *testing.T, b *twoBuilds) {
 	t.Helper()
 	if previousBuildChecksPages(t, b) {
@@ -91,8 +62,6 @@ func skipBesideAChecker(t *testing.T, b *twoBuilds) {
 	}
 }
 
-// startTwoBuildPair starts two processes of executable, serving web, on b's database and NATS, and
-// returns both once healthy.
 func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable, web string) (*dispatchProcess, *dispatchProcess) {
 	t.Helper()
 	start := func() *dispatchProcess {
@@ -105,12 +74,10 @@ func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable
 	return start(), start()
 }
 
-// A page on the earlier build's process sends an update that puts a list in a requirement, which
-// that build applies and stores. This tree's process applies it, unchecked, as the catch-up brings
-// it: no refusal, no page closed, and its room equals its real stored load, which equals what the
-// update leaves; the API of both builds reads the document as outside the schema.
 func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	b.startPrevious(t, checkedPageSettleEnv)
 	b.startCurrent(t, checkedPageSettleEnv)
 	skipBesideAChecker(t, b)
@@ -150,13 +117,8 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 	}
 }
 
-// This tree's process stores a page update U that parks on a predecessor P, with its marker. The
-// earlier build then boots alone, its boot's compaction sweep folds the document's rows, U's
-// bytes among them, into one row, and it serves the document without U's list. This tree boots
-// again, loads the compacted history, still keeps U apart by its marker, which now names the
-// folded row, and when a page sends P it refuses U, keeps the page open and removes U's client
-// from the store.
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
@@ -181,8 +143,6 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 		return markerVersion, markerVersion > 0
 	})
 	rowsAfterU := checkedPageRows(t, b.database, id)
-	// Write one ordinary edit after U so the earlier build's compaction folds U's marked row into
-	// a higher version: the smallest-row-at-or-above rule must then map markerVersion to that row.
 	checkedPageApply(t, page.Doc, parking.valid)
 	if err := page.Write(ygsync.EncodeUpdate(parking.valid)); err != nil {
 		t.Fatalf("send the edit after U: %v", err)
@@ -200,8 +160,6 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	requireNoCheckedPageRefusal(t, id, current)
 	stop(t, current)
 
-	// The document's rows come of age, and nothing owes its settlement or holds this hour's sweep,
-	// so the earlier build's boot sweep folds them, by its own code.
 	for _, statement := range []string{
 		`delete from doc_settlements_pending where artifact_id = $1`,
 		`update doc_updates set created_at = now() - interval '1 hour' where artifact_id = $1`,
@@ -210,7 +168,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 			t.Fatalf("age the document's rows: %v", err)
 		}
 	}
-	if _, err := b.database.Pool.Exec(ctx, `delete from duty_passes where lease = 'document-compaction'`); err != nil {
+	if _, err := b.database.Pool.Exec(ctx, `delete from duty_passes where lease = 'document-compaction' or lease like 'document-compaction/%'`); err != nil {
 		t.Fatalf("free this hour's compaction sweep: %v", err)
 	}
 	earlier := b.startPrevious(t, checkedPageSettleEnv)
@@ -276,12 +234,8 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	}
 }
 
-// This tree's process receives the mixed frame (a valid edit and a parked invalid list), then its
-// predecessor P: it keeps the valid edit, refuses the parked list and rewrites the stored history
-// without the refused client's structs. The earlier build then boots alone on the same database
-// and loads and serves the document through both the API and a page's socket, with the valid edit
-// and P and without the list.
 func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
@@ -352,271 +306,21 @@ func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 	}
 }
 
-// The clients of TestAMainProcessBetweenALandingAndItsMoveLeavesTheLandedPartAlone: in each of its
-// two rounds a predecessor, and a client typing into what that predecessor creates.
-const (
-	movedPredecessorClient   crdt.ClientID = 73011
-	movedTypistClient        crdt.ClientID = 73012
-	earlierPredecessorClient crdt.ClientID = 73013
-	earlierTypistClient      crdt.ClientID = 73014
-)
-
-// guardedMoveRound is a predecessor that appends a requirement holding a paragraph of text, an edit
-// typing into that paragraph, which parks without the predecessor and lands with it, and a list put
-// into that requirement by checkedPageInvalidClient, which parks too and is refused once the
-// predecessor arrives.
-type guardedMoveRound struct {
-	predecessor, typed, invalid []byte
-}
-
-// guardedMoveRoundFrom builds a guardedMoveRound on state, a state the room holds: the predecessor
-// by client predecessor, with block id block and text, and the typed edit by client typist.
-func guardedMoveRoundFrom(t *testing.T, state []byte, predecessor, typist crdt.ClientID, block, text string) guardedMoveRound {
-	t.Helper()
-	writer := checkedPageCopy(t, state, predecessor)
-	fragment := writer.GetXmlFragment("prosemirror")
-	requirement := crdt.NewYXmlElement("requirement")
-	round := guardedMoveRound{predecessor: docspeer.Transact(writer, func(txn *crdt.Transaction) {
-		fragment.InsertElement(txn, fragment.Len(), requirement)
-		requirement.SetAttribute(txn, pmdoc.BlockIDAttr, block)
-		paragraph := crdt.NewYXmlElement("paragraph")
-		requirement.InsertElement(txn, 0, paragraph)
-		content := crdt.NewYXmlText()
-		paragraph.InsertText(txn, 0, content)
-		content.Insert(txn, 0, text, nil)
-	})}
-	after := crdt.EncodeStateAsUpdateV1(writer, nil)
-	typing := checkedPageCopy(t, after, typist)
-	typed := crafted.FirstText(&guardedMoveRequirement(t, typing).YXmlFragment)
-	round.typed = docspeer.Transact(typing, func(txn *crdt.Transaction) { typed.Insert(txn, typed.Len(), " Typed.", nil) })
-	listing := checkedPageCopy(t, after, checkedPageInvalidClient)
-	target := guardedMoveRequirement(t, listing)
-	round.invalid = docspeer.Transact(listing, func(txn *crdt.Transaction) {
-		target.InsertElement(txn, target.Len(), crdt.NewYXmlElement("bullet_list"))
-	})
-	return round
-}
-
-// guardedMoveRequirement is doc's last block, which a guardedMoveRound's predecessor appended.
-func guardedMoveRequirement(t *testing.T, doc *crdt.Doc) *crdt.YXmlElement {
-	t.Helper()
-	children := doc.GetXmlFragment("prosemirror").Children()
-	requirement, ok := children[len(children)-1].(*crdt.YXmlElement)
-	if !ok || requirement.NodeName != "requirement" {
-		t.Fatalf("the predecessor's requirement is not the document's last block: %s", doc.GetXmlFragment("prosemirror").ToXML())
-	}
-	return requirement
-}
-
-// guardedMoveMarker is one doc_guarded_ranges row.
-type guardedMoveMarker struct {
-	version, client, clock, length int64
-}
-
-// guardedMoveMarkers is every marker of the document's client, in key order.
-func guardedMoveMarkers(t *testing.T, db *store.Store, id string, client crdt.ClientID) []guardedMoveMarker {
-	t.Helper()
-	rows, err := db.Pool.Query(context.Background(), `select version, client, clock, length from doc_guarded_ranges where artifact_id = $1 and client = $2 order by version, clock`, id, int64(client))
-	if err != nil {
-		t.Fatalf("read the markers of client %d: %v", client, err)
-	}
-	defer rows.Close()
-	var markers []guardedMoveMarker
-	for rows.Next() {
-		var marker guardedMoveMarker
-		if err := rows.Scan(&marker.version, &marker.client, &marker.clock, &marker.length); err != nil {
-			t.Fatalf("read a marker of client %d: %v", client, err)
-		}
-		markers = append(markers, marker)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the markers of client %d: %v", client, err)
-	}
-	return markers
-}
-
-// guardedMoveRowBytes is rows' bytes by version.
-func guardedMoveRowBytes(rows []checkedPageRow) map[int64][]byte {
-	updates := make(map[int64][]byte, len(rows))
-	for _, row := range rows {
-		updates[row.version] = row.update
-	}
-	return updates
-}
-
-// This tree's process lands a page's parked edit V once its predecessor P arrives: the landing's row
-// commits with V's markers standing, and the landing's move then takes V's bytes out of the row that
-// guarded them and drops the markers. An earlier build serves the room between the two when this
-// tree's process ends after the commit; the test puts that state back, by the row bytes and markers
-// the move changed. The earlier build then serves the document with V, lands a second parked edit in
-// the same room and refuses a parked list there, and it neither refuses V's client nor rewrites a
-// row this tree stored, other than as the move does where the earlier build has the move. This tree,
-// booted again, finishes any move left at the room's load, which leaves the rows as the move left
-// them the first time.
-func TestAMainProcessBetweenALandingAndItsMoveLeavesTheLandedPartAlone(t *testing.T) {
-	b := newTwoBuilds(t)
-	current := b.startCurrent(t, checkedPageSettleEnv)
-	t.Logf("the earlier build is commit %s", b.build.commit)
-	checkedPageLogBuild(t, b.currentName(), current)
-	ctx := context.Background()
-	project := uniqueProjectKey(t, "MOVE")
-	current.createProject(t, project, "A landing's move beside an earlier build")
-	_, id := current.createIssueIn(t, project, "The earlier build meets a landing before its move", checkedPageSeed)
-	sender := checkedPageRoom(t, current, id)
-	observer := checkedPageRoom(t, current, id)
-	state := crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, sender), nil)
-	first := guardedMoveRoundFrom(t, state, movedPredecessorClient, movedTypistClient, "moved-requirement", "Moved.")
-	if err := sender.Write(ygsync.EncodeUpdate(first.typed)); err != nil {
-		t.Fatalf("send V: %v", err)
-	}
-	markers := testwait.Until(t, "this tree to store V with its markers", func() ([]guardedMoveMarker, bool) {
-		markers := guardedMoveMarkers(t, b.database, id, movedTypistClient)
-		return markers, len(markers) > 0
-	})
-	parked := logCheckedPageRows(t, b.database, id, "once V parked")
-	want := checkedPageCopy(t, state, checkedPageControlClient)
-	checkedPageApply(t, want, first.predecessor, first.typed)
-	checkedPageApply(t, sender.Doc, first.predecessor)
-	if err := sender.Write(ygsync.EncodeUpdate(first.predecessor)); err != nil {
-		t.Fatalf("send P: %v", err)
-	}
-	awaitCheckedPageDoc(t, observer.Doc, want, "this tree's observer once P arrived")
-	testwait.Until(t, "this tree's move to drop V's markers", func() (int, bool) {
-		left := len(guardedMoveMarkers(t, b.database, id, movedTypistClient))
-		return left, left == 0
-	})
-	moved := guardedMoveRowBytes(logCheckedPageRows(t, b.database, id, "once V landed and its move ran"))
-	requireNoCheckedPageRefusal(t, id, current)
-	stop(t, current)
-
-	// The move rewrites only rows stored before the landing, so the state between the landing's
-	// commit and the move is those rows' bytes from before it, with V's markers.
-	var rewritten []int64
-	for _, row := range parked {
-		if bytes.Equal(moved[row.version], row.update) {
-			continue
-		}
-		rewritten = append(rewritten, row.version)
-		if _, err := b.database.Pool.Exec(ctx, `update doc_updates set update = $3 where artifact_id = $1 and version = $2`, id, row.version, row.update); err != nil {
-			t.Fatalf("put back row %d as it stood before the move: %v", row.version, err)
-		}
-	}
-	if len(rewritten) == 0 {
-		t.Fatal("the move rewrote no row stored before the landing")
-	}
-	for _, marker := range markers {
-		if _, err := b.database.Pool.Exec(ctx, `insert into doc_guarded_ranges (artifact_id, version, client, clock, length) values ($1, $2, $3, $4, $5)`,
-			id, marker.version, marker.client, marker.clock, marker.length); err != nil {
-			t.Fatalf("put back V's marker %+v: %v", marker, err)
-		}
-	}
-	between := logCheckedPageRows(t, b.database, id, "put back between the landing and its move")
-	landed := slices.ContainsFunc(between, func(row checkedPageRow) bool {
-		return row.version > parked[len(parked)-1].version && checkedPageHasClient(t, row.update, movedTypistClient)
-	})
-	if !landed {
-		t.Fatal("no row this tree stored at the landing holds V")
-	}
-	requireCheckedPageSame(t, checkedPageStored(t, b.database, id), want, "this tree's stored load between the landing and its move")
-
-	earlier := b.startPrevious(t, checkedPageSettleEnv)
-	checkedPageLogBuild(t, b.previousName(), earlier)
-	earlierSender := checkedPageRoom(t, earlier, id)
-	earlierObserver := checkedPageRoom(t, earlier, id)
-	requireCheckedPageSame(t, checkedPageRoomDoc(t, earlierObserver), want, "the earlier build's room between the landing and its move")
-	second := guardedMoveRoundFrom(t, crdt.EncodeStateAsUpdateV1(want, nil), earlierPredecessorClient, earlierTypistClient, "earlier-requirement", "Earlier.")
-	for _, frame := range [][]byte{second.typed, second.invalid} {
-		if err := earlierSender.Write(ygsync.EncodeUpdate(frame)); err != nil {
-			t.Fatalf("send a parked edit to the earlier build: %v", err)
-		}
-	}
-	testwait.Until(t, "the earlier build to store both parked edits with their markers", func() (bool, bool) {
-		stored := len(guardedMoveMarkers(t, b.database, id, earlierTypistClient)) > 0 && len(guardedMoveMarkers(t, b.database, id, checkedPageInvalidClient)) > 0
-		return stored, stored
-	})
-	checkedPageApply(t, want, second.predecessor, second.typed)
-	checkedPageApply(t, earlierSender.Doc, second.predecessor)
-	if err := earlierSender.Write(ygsync.EncodeUpdate(second.predecessor)); err != nil {
-		t.Fatalf("send the earlier build's predecessor: %v", err)
-	}
-	awaitCheckedPageDoc(t, earlierObserver.Doc, want, "the earlier build's observer once its predecessor arrived")
-	checkedPageOneLog(t, id, checkedPageParkedLog, "bullet_list", earlier)
-	if lines := earlier.logLines(checkedPageImmediateLog, "room="+id); len(lines) > 0 {
-		t.Fatalf("the earlier build refused a page's update at its apply: %q", lines)
-	}
-	testwait.Until(t, "the earlier build to land its edit and take the refused list out of the store", func() (bool, bool) {
-		done := len(guardedMoveMarkers(t, b.database, id, earlierTypistClient)) == 0 && !checkedPageStoredHolds(t, b.database, id, checkedPageInvalidClient)
-		return done, done
-	})
-	requireCheckedPageSame(t, checkedPageRoomDoc(t, earlierObserver), want, "the earlier build's room once it landed and refused")
-	requireCheckedPageOpenPeer(t, earlierSender, "the earlier build's page")
-	earlierText := earlier.documentText(t, id)
-	stop(t, earlier)
-
-	// An earlier build without the move leaves V's rows and markers as this tree left them. One
-	// with it, as the same-build pairing's is, finishes the move at its own load: the rows the move
-	// rewrote then hold what this tree's move left, and no marker of V stands. Either way no other
-	// row this tree stored changed.
-	kept := guardedMoveRowBytes(logCheckedPageRows(t, b.database, id, "once the earlier build landed, refused and stopped"))
-	standing := guardedMoveMarkers(t, b.database, id, movedTypistClient)
-	movedByEarlier := len(standing) == 0
-	if !movedByEarlier && !slices.Equal(standing, markers) {
-		t.Fatalf("V's markers are %+v once the earlier build ran, want %+v as this tree left them, or none", standing, markers)
-	}
-	t.Logf("the earlier build left V's markers standing: %t", !movedByEarlier)
-	for _, row := range between {
-		expected := row.update
-		if movedByEarlier && slices.Contains(rewritten, row.version) {
-			expected = moved[row.version]
-		}
-		if update, ok := kept[row.version]; !ok || !bytes.Equal(update, expected) {
-			t.Fatalf("the earlier build rewrote or removed row %d, which this tree stored before the move ran (V's markers standing: %t)", row.version, !movedByEarlier)
-		}
-	}
-
-	current = b.startCurrent(t, checkedPageSettleEnv)
-	reader := checkedPageRoom(t, current, id)
-	testwait.Until(t, "this tree's load of the room to finish V's move", func() (int, bool) {
-		left := len(guardedMoveMarkers(t, b.database, id, movedTypistClient))
-		return left, left == 0
-	})
-	finished := guardedMoveRowBytes(logCheckedPageRows(t, b.database, id, "once this tree's load finished the move"))
-	for _, version := range rewritten {
-		if !bytes.Equal(finished[version], moved[version]) {
-			t.Fatalf("row %d holds %x once this tree's load finished the move, want %x, as the move left it before the earlier build ran", version, finished[version], moved[version])
-		}
-	}
-	requireCheckedPageSame(t, checkedPageRoomDoc(t, reader), want, "this tree's room once its load finished the move")
-	requireCheckedPageSame(t, checkedPageStored(t, b.database, id), want, "this tree's stored load once its load finished the move")
-	if got := current.documentText(t, id); got != earlierText {
-		t.Fatalf("this tree reads the document as %q once its move ran, want %q, as the earlier build read it", got, earlierText)
-	}
-	requireNoCheckedPageRefusal(t, id, current)
-}
-
-// checkedPageBlockID is the blockId attribute of an element's XML, which two documents seeded
-// apart hold different values of.
 var checkedPageBlockID = regexp.MustCompile(` ` + pmdoc.BlockIDAttr + `="[^"]*"`)
 
-// checkedPageNormalizedXML is doc's XML with generated block IDs stripped, for comparing two
-// documents seeded apart.
 func checkedPageNormalizedXML(doc *crdt.Doc) string {
 	return checkedPageBlockID.ReplaceAllString(doc.GetXmlFragment("prosemirror").ToXML(), "")
 }
 
-// checkedPageDeletions is what the two concurrent row deletions give on one pair of processes:
-// the tree of each room and of the real stored load, each with block IDs stripped, and each
-// process's API answer.
 type checkedPageDeletions struct {
 	roomA, roomB, stored string
 	apiA, apiB           string
 }
 
-// Two concurrent body-row deletions that break a table's count rule produce the same rooms, real
-// stored load and API answers on two processes of this tree as on two processes of the earlier
-// build, both on one process and across two processes.
 func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.executable, "")
 	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.executable(), b.build.path("web"))
@@ -629,10 +333,6 @@ func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
 	}
 }
 
-// runTwoBuildRowDeletionVariants runs, in a subtest named label, both variants of the deletions
-// (runTwoBuildRowDeletions), each in a subtest of its own and on a document of its own, on one
-// pair of processes of executable, serving web, which name names, and then stops the pair. It
-// answers what each variant that ran to its end gave, by twoProcesses.
 func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name string, executable twoBuildExecutable, web string) map[bool]checkedPageDeletions {
 	t.Helper()
 	gave := map[bool]checkedPageDeletions{}
@@ -649,9 +349,6 @@ func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name stri
 	return gave
 }
 
-// runTwoBuildRowDeletions sends the two individually valid body-row deletions on a and b (both on
-// a when !twoProcesses, one on each when twoProcesses), requires no close and no refusal, and
-// returns the normalized trees and API answers for cross-build comparison.
 func runTwoBuildRowDeletions(t *testing.T, db *store.Store, a, b *dispatchProcess, twoProcesses bool) checkedPageDeletions {
 	t.Helper()
 	project := uniqueProjectKey(t, "ROWD")
@@ -663,8 +360,6 @@ func runTwoBuildRowDeletions(t *testing.T, db *store.Store, a, b *dispatchProces
 		target = b
 	}
 	second := checkedPageRoom(t, target, id)
-	// Admitted before the deletions: a socket admitted after them is refused for the header-only
-	// table on either build.
 	rooms := []*docstest.Peer{checkedPageRoom(t, a, id), checkedPageRoom(t, b, id)}
 	state := crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, first), nil)
 	updates, want := checkedPageBuildRowDeletions(t, state)

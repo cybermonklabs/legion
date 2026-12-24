@@ -98,6 +98,7 @@ REPO.bazel     quality-class=config
 .bazelversion  quality-class=config
 *.bzl          quality-class=config
 
+.github/ci-tools/gh                               quality-class=shell
 tests/models/**/faults/*.patch                     quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
@@ -120,7 +121,6 @@ docs/plans/**                    quality-class=history
 docs/solutions/**                quality-class=history
 docs/superpowers/**              quality-class=history
 docs/research/**                 quality-class=research
-packages/proof-editor/copies/**   quality-class=vendored
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 tools/bazelci/cmd/ci-test-results/pinned/** quality-class=vendored
 packages/envoy/infra/frontdoor-tailscale/servetest/** quality-class=image-go-module

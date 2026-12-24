@@ -67,8 +67,6 @@ func TestAParkedLinkReadCostsNeitherSelectionAPlace(t *testing.T) {
 			}
 			markLinks(t, ctx, r.pool, r.attributor, parkedLinkURL,
 				"https://github.com/acme/widgets/pull/21", "https://github.com/acme/widgets/pull/22")
-			// #20 has an open head so a missing range bound cannot be hidden by the join.
-			// With fewer than windowHeadReads finite rows it would otherwise fit the batch.
 			if _, err := r.pool.Exec(ctx, `update pull_request_link_reads
 				set due_at = case number when 20 then 'infinity' when 22 then clock_timestamp() + interval '1 hour' else due_at end`); err != nil {
 				t.Fatal(err)
@@ -101,8 +99,6 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
 			}
 			if order != "park locks first" {
-				// Hold the head write after its unpark statement has taken its snapshot,
-				// but before COMMIT. In the late-link case the unpark saw no owed row.
 				pause := &pauseAfterQuery{sql: unparkLinkedRead, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				defer release()
@@ -113,9 +109,11 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				if order == "link commits during first head write" {
 					linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
 				}
+				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
+				r.pool = storetest.Traced(t, pool, backend, nil)
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
-				early := awaitParkingRace(t, pool, parked)
+				early := awaitParkingRace(t, pool, backend.pids, parked)
 				release()
 				if err := testwait.Receive(t, "the first head write", written); err != nil {
 					t.Fatal(err)
@@ -133,9 +131,11 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
 				testwait.Receive(t, "the park's advisory lock", pause.paused)
+				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
+				writer := storetest.Traced(t, pool, backend, nil)
 				written := make(chan error, 1)
-				go func() { written <- UpsertPullRequestHead(ctx, pool, nil, firstParkingTestHead()) }()
-				if awaitParkingRace(t, pool, written) {
+				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
+				if awaitParkingRace(t, pool, backend.pids, written) {
 					t.Fatal("the first head write finished before the park released its lock")
 				}
 				release()
@@ -158,14 +158,11 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 	}
 }
 
-// awaitParkingRace reports whether the racing call finished rather than waiting for the other
-// transaction's head link read lock: a backend whose statement names that lock's namespace waits
-// behind another, inside a transaction or, as the park and the head write wait for it, outside
-// one. The result in the database then shows whether either order lost the write.
-func awaitParkingRace(t *testing.T, pool *store.Pool, done <-chan error) bool {
+func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
 	t.Helper()
+	pid := testwait.Receive(t, "the racing backend", pids)
 	early := false
-	testwait.Until(t, "the racing call to wait for the head link read lock, or to finish", func() (bool, bool) {
+	testwait.Until(t, "the racing backend to wait or finish", func() (bool, bool) {
 		select {
 		case err := <-done:
 			if err != nil {
@@ -175,15 +172,11 @@ func awaitParkingRace(t *testing.T, pool *store.Pool, done <-chan error) bool {
 			return true, true
 		default:
 		}
-		var queued bool
-		if err := pool.QueryRow(t.Context(), `
-			select exists (select 1 from pg_stat_activity
-				where datname = current_database() and pid <> pg_backend_pid()
-				  and query like '%pull-request-link-read:%' and cardinality(pg_blocking_pids(pid)) > 0)
-		`).Scan(&queued); err != nil {
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
-		return queued, queued
+		return waiting, waiting
 	})
 	return early
 }

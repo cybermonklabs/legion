@@ -3,7 +3,6 @@ package legion
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -14,32 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt: the intake applies each project's
-// messages on that project's own runner, so the writers of two projects insert into
-// legion_observations at once. A write of BRAVO that comes while a write of ALPHA holds its
-// transaction open after its insert waits on the observations' lock (ObservationsLockKey) until
-// ALPHA commits, so it cannot commit an id above ALPHA's while ALPHA's row is still open: a reader
-// that pages the table by id (legionfacts' readObservationPage) never passes ALPHA's row before
-// that row lands. ALPHA writes as a batch of state events does (recordEvents) and BRAVO as a whole
-// read's record does (recordWhole), the intake's two writers. BRAVO's record meets the lock held,
-// rolls back and waits for it outside its transaction (writeObservations), which the count of
-// waits on the lock sees as it sees a wait inside one.
-//
-// Without the lock BRAVO commits at once while ALPHA's row is open: a reader at that moment reads
-// BRAVO's row alone, and its cursor passes ALPHA's id, which commits after it.
 func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
 	seedProject(t, database, "ALPHA")
-	const bravoURL = "http://bravo.internal.example"
-	seedLegionProject(t, database, "BRAVO", bravoURL)
+	seedProject(t, database, "BRAVO")
 	var before int64
 	if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from legion_observations`).Scan(&before); err != nil {
 		t.Fatalf("read the newest observation: %v", err)
 	}
-	// written is the project of each observation committed after before, in id order: what a
-	// reader that pages the table by id reads.
 	written := func() []string {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `select project from legion_observations where id > $1 order by id`, before)
@@ -69,18 +52,18 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	bravoDone := make(chan error, 1)
 	go func() {
 		bravoDone <- func() error {
-			read := &wholeRead{stateURL: bravoURL, observed: true, observations: phase("BRAVO-1", "testing"), started: at, at: at,
-				failure: ErrNoStateSeq}
-			recorded, _, err := recordWhole(ctx, database.Pool, readOf(Settings{Project: "BRAVO", StateURL: bravoURL}, ReadReasonStart), read)
-			if err == nil && !recorded {
-				return errors.New("BRAVO's read was not recorded")
+			bravo, err := database.Pool.Begin(ctx)
+			if err != nil {
+				return err
 			}
-			return err
+			defer func() { _ = bravo.Rollback(context.Background()) }()
+			if _, err := recordObservations(ctx, bravo, "BRAVO", at, phase("BRAVO-1", "testing")); err != nil {
+				return err
+			}
+			return bravo.Commit(ctx)
 		}()
 	}()
 
-	// BRAVO's write either waits on the observations' lock while ALPHA's transaction is open, or
-	// has committed past it.
 	type moment struct {
 		committed bool
 		err       error

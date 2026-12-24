@@ -11,26 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The clause a root waiting in the line for its tree to be opened reads where the operator holds
-// that tree, written out here rather than read from operatorHoldsItsTree, so a changed clause
-// fails this test.
 const operatorHoldClause = " The operator holds its tree: an operator spawn opened that tree under this root's key and its cleanup has not confirmed, so the promotion passes over it until the operator's close of that tree confirms its cleanup."
 
-// A root waiting in the line whose tree the operator opened under its key (an operator spawn of a
-// tree architect, api's spawn) is passed over by every admission pass until the operator's close
-// of that tree confirms its cleanup (treelifecycle.ErrAuthorityHeld, record.PassedOperatorTree),
-// so its served `waitingLine.reason`, the daemon's reason on the record of a waiting issue that
-// the controller reads, names that hold after the sentence of its place. The same holds while the
-// operator's close has reserved that tree's cleanup and it
-// has not confirmed: the operator holds the tree still (treelifecycle.Lifecycle.HeldByOperator),
-// though admission then records the reservation (record.PassedTreeCleanup). The three controls
-// stand in the same line, each read word for word: a root whose workflow tree's cleanup is
-// reserved, which the promotion passes over for that cleanup, a root whose operator tree's cleanup
-// confirmed, which nothing holds, and a plain root waiting for room, each of which reads its place
-// sentence alone. Each root keeps its place and its kind in the line.
-// The reason is read off the served state under each of the renderers its fill picks (Project): a
-// line Dispatch's decision ranks (waitingLineReason) and a line whose Dispatch serves no
-// delivery-rank route (fallbackLineReason).
 func TestARootTheOperatorHoldsNamesTheOperatorsHoldInItsWaitingReason(t *testing.T) {
 	const operatorRoot, closingRoot, reservedRoot, confirmedRoot, plainRoot = "LEGION-500", "LEGION-505", "LEGION-510", "LEGION-515", "LEGION-520"
 	line := []string{operatorRoot, closingRoot, reservedRoot, confirmedRoot, plainRoot}
@@ -65,11 +47,6 @@ func TestARootTheOperatorHoldsNamesTheOperatorsHoldInItsWaitingReason(t *testing
 			}
 			store := projectionStore{
 				issues: issues,
-				// The operator's tree stands open; the closing one's close reserved its cleanup,
-				// which has not confirmed, so the operator holds it still (HeldByOperator) while
-				// admission meets the reservation first and records tree_cleanup; the reserved
-				// tree is the workflow's, whose cleanup is reserved; and the confirmed one is the
-				// operator's tree whose cleanup confirmed, which holds nothing.
 				heldLifecycles: map[string]treelifecycle.Lifecycle{
 					operatorRoot:  {Epoch: 1, Authority: treelifecycle.AuthorityOperator},
 					closingRoot:   {Epoch: 1, Authority: treelifecycle.AuthorityOperator, CleanupStarted: true},

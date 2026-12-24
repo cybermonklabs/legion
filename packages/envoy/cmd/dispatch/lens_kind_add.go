@@ -9,14 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lensKindAddUsage is what `envoy-dispatch lens-kind-add` prints for -h, a usage error and a
-// refusal alike, so the one place its flags are explained is the command itself.
 const lensKindAddUsage = `usage: envoy-dispatch lens-kind-add --id <slug> --words <text> --source <text> --reference <text>
 
 Adds one kind to the lens catalogue, in the database DATABASE_URL names: the lens_kind node
@@ -38,11 +34,6 @@ holds no lens_kind or constraint type), naming why and adding nothing; 2 when it
 (a flag it does not take, no DATABASE_URL, a database it could not reach).
 `
 
-// lensKindAdd is `envoy-dispatch lens-kind-add`, the one writer of a lens kind after the seed
-// (spec requirement r-lens-catalogue): adding a kind is one node, its source and one
-// tuple, and never a code change or a schema bump. It writes through graphstore.AddLensKind, the
-// function the catalogue's own test calls, and migrates nothing: the schema it writes into is the
-// deployment's own, read from DATABASE_URL as every other database subcommand reads it.
 func lensKindAdd(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("lens-kind-add", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -67,7 +58,7 @@ func lensKindAdd(ctx context.Context, args []string, databaseURL string, out, er
 		fmt.Fprintln(errOut, "lens-kind-add: DATABASE_URL is required")
 		return 2
 	}
-	database, err := store.OpenServer(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(errOut, "lens-kind-add: open the database: %v\n", err)
 		return 2
@@ -88,13 +79,8 @@ func lensKindAdd(ctx context.Context, args []string, databaseURL string, out, er
 	return 0
 }
 
-// addLensKind adds kind to the catalogue of database in one transaction of its own
-// (graphstore.AddLensKind), answering its source's constraint id: what the command runs once its
-// flags are read. The id's lock is the transaction's first, so the command waits for it before the
-// transaction begins (graphstore.LensKindKey), in tries of store.SessionLockTry outside any
-// transaction, and AddLensKind's own lock is granted at once.
 func addLensKind(ctx context.Context, database *store.Store, kind graphstore.LensKind) (string, error) {
-	tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(graphstore.LensKindKey(kind.ID)))
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return "", fmt.Errorf("begin the write: %w", err)
 	}

@@ -15,13 +15,13 @@ import (
 )
 
 // PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
-// the same size: the health probe's pool and retirement allowance, the transaction observer's and
-// the registry's pools of one connection each, the HNSW freeze's direct connection and the listener
-// connections (listenerConnections). A pool added to the sum and not here would open at
-// production's size in a test process whatever its budget.
+// the same size: the health probe's pool and retirement allowance, the registry's pool of one
+// connection, the HNSW freeze's direct connection and the listener connections
+// (ListenerConnections). A pool added to the sum and not here would open at production's size in a
+// test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + observerPoolSize + registryPoolSize + listenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + observerPoolSize + registryPoolSize + ListenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
@@ -56,7 +56,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolSizes{
-		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
@@ -70,8 +70,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 // WithPoolBudget opens each pool PoolSizes names at the size its budget gives, keeps the URL's
 // nondefault idle time and health-check period when WithMaxConnIdleTime is omitted, and still
 // holds the lease pool's callers to LeasePoolSize, the wiring a deployment runs, whatever
-// connections the budget left them. On a serving process's store (OpenServer), the transaction
-// observer's pool holds its one connection whatever the budget.
+// connections the budget left them.
 func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
 	budget := MinBudget()
@@ -84,21 +83,21 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 			t.Errorf("Open with WithPoolBudget(%d): %v, want the refusal naming store.MinBudget", bad, err)
 		}
 	}
-	watchedURL := watchedDatabase(t)
-	parsed, err := url.Parse(watchedURL)
+	testURL := testDatabaseURL(t)
+	parsed, err := url.Parse(testURL)
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
 	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
 	// so it is given the one pgx connects to, which such a pair names over the path.
-	connConfig, err := pgx.ParseConfig(watchedURL)
+	connConfig, err := pgx.ParseConfig(testURL)
 	if err != nil {
 		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
 		t.Fatal("pgx does not parse the test database URL")
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
-	database, err := OpenServer(context.Background(), databaseURL, WithPoolBudget(budget))
+	database, err := Open(context.Background(), databaseURL, WithPoolBudget(budget))
 	if err != nil {
 		t.Fatalf("open with budget %d: %v", budget, err)
 	}
@@ -106,9 +105,6 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	pool := database.Pool
 	if pool.Sizes() != want {
 		t.Errorf("Sizes = %+v, want %+v", pool.Sizes(), want)
-	}
-	if got := pool.observer.Config().MaxConns; got != observerPoolSize {
-		t.Errorf("the observer's pool holds at most %d connections, want %d", got, observerPoolSize)
 	}
 
 	rooms, err := pool.Rooms()
@@ -127,6 +123,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := pool.OpenRelay(); err != nil {
+		t.Fatal(err)
+	}
+	relay := pool.relay.Load()
 	compaction, err := pool.Compaction()
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +156,7 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		"room appends":            {appends.Config().MaxConns, want.RoomAppends},
 		"leases":                  {callers.pool.pool.Config().MaxConns, want.Leases},
 		"outbox":                  {outbox.Config().MaxConns, want.Outbox},
+		"relay":                   {relay.Config().MaxConns, want.Relay},
 		"compaction":              {compaction.Config().MaxConns, want.Compaction},
 		"text trees":              {textTrees.Config().MaxConns, want.TextTrees},
 		"horizon":                 {horizon.Config().MaxConns, want.Horizon},
@@ -295,8 +296,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	}
 
 	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
-	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s, at the
-	// smallest budget a process takes (MinBudget).
+	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
 	budget := MinBudget()
 	const shortIdle = 100 * time.Millisecond
 	wantScaled, err := ScaledPoolSizes(budget)

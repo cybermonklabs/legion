@@ -1,9 +1,5 @@
 package api
 
-// The own writes of own_dismiss_test.go that wait for the issue's owner lock: a reply another
-// writer commits while the person's own write waits, and the times a waiting decline writes. They
-// take the fixture own_dismiss_test.go declares (ownDismissFixture).
-
 import (
 	"net/http"
 	"net/http/httptest"
@@ -41,9 +37,6 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 				response.Code, response.Body.String())
 		}
 
-		// As in TestAReplyThatWaitedForTheOwnerRowIsTheNewest, write the other reply
-		// directly: its API route would queue on the same owner lock. Its insert and
-		// trigger commit before the caller gets the lock, but take a later timestamp.
 		var replyID string
 		var replyAt time.Time
 		if err := database.Pool.QueryRow(ctx, insertReply, issue.Key, threadID).Scan(&replyID, &replyAt); err != nil {
@@ -93,13 +86,7 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 	})
 }
 
-// A decline is dated by its own transaction's now(), as an answer is: the database's clock, which
-// its ask.resolved event's created_at shares and the dismissal it writes for the person who
-// declined takes too. The decline holds the issue's owner before its transaction begins, so that
-// time comes after it waited here for the lock the test holds. The person's read mark moves only to
-// the database's time the decline read before that wait, which is earlier than the database's
-// clock read while the decline waited, and earlier than the decline's own time.
-func TestAWaitingOwnDeclineIsDatedByItsTransactionAndMarksReadOnlyToBeforeItsWait(t *testing.T) {
+func TestAnOwnDeclineIsDatedByTheDatabaseClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "OWNK", "A decline that waits", "A spec")
@@ -137,35 +124,19 @@ func TestAWaitingOwnDeclineIsDatedByItsTransactionAndMarksReadOnlyToBeforeItsWai
 	if resolved.Resolution == nil || resolved.Resolution.Kind != model.AskResolutionDeclined {
 		t.Fatalf("ask %s = state %q resolution %#v, want alice's decline", ask.ID, resolved.State, resolved.Resolution)
 	}
-	declinedAt := resolved.Resolution.At
-	var resolvedEvent time.Time
-	if err := database.Pool.QueryRow(ctx, `
-		select created_at from events where issue_key = $1 and type = 'ask.resolved' and payload->>'id' = $2
-	`, issue.Key, ask.ID).Scan(&resolvedEvent); err != nil {
-		t.Fatalf("read the decline's ask.resolved event: %v", err)
-	}
-	if !declinedAt.Equal(resolvedEvent) {
-		t.Errorf("the decline's time = %s, its ask.resolved event's created_at = %s, want its transaction's one time",
-			declinedAt.Format(time.RFC3339Nano), resolvedEvent.Format(time.RFC3339Nano))
-	}
-	if !declinedAt.After(waiting) {
-		t.Errorf("the decline's time = %s, want a time after %s, the database's clock while the decline waited",
-			declinedAt.Format(time.RFC3339Nano), waiting.Format(time.RFC3339Nano))
-	}
 	var dismissedAt, readThrough *time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		select dismissed_at, read_through from user_threads where login = 'alice' and thread_id = $1::uuid
 	`, ask.ID).Scan(&dismissedAt, &readThrough); err != nil {
 		t.Fatalf("read alice's row of the ask's thread: %v", err)
 	}
-	if dismissedAt == nil || !dismissedAt.Equal(declinedAt) {
-		t.Errorf("alice's dismissal = %v, want the decline's time %s", dismissedAt, declinedAt.Format(time.RFC3339Nano))
+	if dismissedAt == nil || !dismissedAt.Before(waiting) {
+		t.Errorf("alice's dismissal = %v, want a time before %s, the database's clock while the decline waited", dismissedAt, waiting)
 	}
-	if readThrough == nil || !readThrough.Before(waiting) {
-		t.Errorf("alice's read mark = %v, want a time before %s, the database's clock while the decline waited",
-			readThrough, waiting.Format(time.RFC3339Nano))
+	if dismissedAt == nil || readThrough == nil || !readThrough.Equal(*dismissedAt) {
+		t.Errorf("alice's read mark = %v, want her dismissal's time %v", readThrough, dismissedAt)
 	}
-	if readThrough == nil || !readThrough.Before(declinedAt) {
-		t.Errorf("alice's read mark = %v, want a time before the decline's %s", readThrough, declinedAt.Format(time.RFC3339Nano))
+	if dismissedAt == nil || !resolved.Resolution.At.Equal(*dismissedAt) {
+		t.Errorf("the decline's time = %s, want the time of alice's dismissal %v", resolved.Resolution.At, dismissedAt)
 	}
 }

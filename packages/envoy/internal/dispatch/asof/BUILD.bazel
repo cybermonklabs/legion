@@ -34,7 +34,6 @@ go_test(
         "indexes_test.go",
         "issue_needs_test.go",
         "payload_shapes_test.go",
-        "reads_test.go",
         "send_request_keys_test.go",
         "shadows_seed_test.go",
         "shadows_test.go",
@@ -43,7 +42,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         ":asof",
@@ -53,16 +51,14 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//multitracer",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     ["testdata/absent-fields.json"],

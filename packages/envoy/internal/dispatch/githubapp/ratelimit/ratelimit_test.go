@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,7 +41,7 @@ func quiet(t *testing.T, store *Store, age time.Duration) {
 // doubling alone.
 func strikeNow(t *testing.T, store *Store) Limit {
 	t.Helper()
-	limit, err := store.Strike(t.Context(), scope, 0)
+	limit, err := store.Strike(t.Context(), scope, 0, githubrate.CauseOwnBackoff)
 	if err != nil {
 		t.Fatalf("strike %s: %v", scope, err)
 	}
@@ -67,7 +68,7 @@ func TestStrikesDoubleTheWaitWhileTheyKeepComing(t *testing.T) {
 func TestTheLedgerDoesNotWrapTheLargestWait(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	const largest = time.Duration(1<<63 - 1)
-	limit, err := store.Strike(t.Context(), scope, largest)
+	limit, err := store.Strike(t.Context(), scope, largest, githubrate.CauseOwnBackoff)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 	quiet(t, store, StrikeReset+time.Minute)
 	// An ordinary REST limit of that scope, recorded an hour after the strike and a moment
 	// before the next one.
-	if err := store.Record(t.Context(), scope, time.Minute); err != nil {
+	if _, err := store.Record(t.Context(), scope, time.Minute, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a limit of %s: %v", scope, err)
 	}
 
@@ -155,7 +156,7 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	// A limit of two hours, which is longer than the quiet hour that follows it.
-	if _, err := store.Strike(t.Context(), scope, 2*time.Hour); err != nil {
+	if _, err := store.Strike(t.Context(), scope, 2*time.Hour, githubrate.CauseOwnBackoff); err != nil {
 		t.Fatalf("strike %s: %v", scope, err)
 	}
 	quiet(t, store, StrikeReset+time.Minute)
@@ -177,7 +178,7 @@ func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
 	strikeNow(t, store)
 	quiet(t, store, StrikeReset+time.Minute)
 
-	preview, err := store.PreviewStrike(t.Context(), scope, 0)
+	preview, err := store.PreviewStrike(t.Context(), scope, 0, githubrate.CauseOwnBackoff)
 	if err != nil {
 		t.Fatalf("preview a strike of %s: %v", scope, err)
 	}
@@ -193,6 +194,142 @@ func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
 	}
 }
 
+// rowHeldBy reads the cause and the process the row of scope names.
+func rowHeldBy(t *testing.T, store *Store) (cause, setBy string) {
+	t.Helper()
+	var c, s *string
+	if err := store.pool.QueryRow(t.Context(), `select cause, set_by from github_rate_limits where scope = $1`, scope).Scan(&c, &s); err != nil {
+		t.Fatalf("read the cause and the process of %s: %v", scope, err)
+	}
+	if c == nil || s == nil {
+		return "<null>", "<null>"
+	}
+	return *c, *s
+}
+
+// The row names the hold in force and the process that set it: a write whose end is the one the
+// row holds after it, Record's or Strike's, writes its cause and its process, and a write that
+// leaves an end already recorded later leaves both as they were. A row an older build wrote, which
+// names neither, takes the first write's however short its end.
+func TestTheRowNamesTheCauseAndTheProcessOfTheHoldInForce(t *testing.T) {
+	database := storetest.Open(t)
+	a := New(database.Pool, SetBy("dispatch-a/1"))
+	b := New(database.Pool, SetBy("dispatch-b/1"))
+	if _, err := a.Record(t.Context(), scope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
+		t.Fatalf("A's record: %v", err)
+	}
+	if _, err := b.Strike(t.Context(), scope, 0, githubrate.CauseSecondaryLimit); err != nil {
+		t.Fatalf("B's strike: %v", err)
+	}
+	if cause, setBy := rowHeldBy(t, a); cause != string(githubrate.CausePrimaryLimit) || setBy != "dispatch-a/1" {
+		t.Fatalf("after a strike that leaves A's later end the row names %s set by %s, want A's primary_limit", cause, setBy)
+	}
+	if _, err := b.Strike(t.Context(), scope, 2*time.Hour, githubrate.CauseSecondaryLimit); err != nil {
+		t.Fatalf("B's longer strike: %v", err)
+	}
+	if cause, setBy := rowHeldBy(t, a); cause != string(githubrate.CauseSecondaryLimit) || setBy != "dispatch-b/1" {
+		t.Fatalf("after a strike that sets the row's end the row names %s set by %s, want B's secondary_limit", cause, setBy)
+	}
+	if _, err := a.Record(t.Context(), scope, time.Minute, githubrate.CausePrimaryLimit); err != nil {
+		t.Fatalf("A's shorter record: %v", err)
+	}
+	if cause, setBy := rowHeldBy(t, a); cause != string(githubrate.CauseSecondaryLimit) || setBy != "dispatch-b/1" {
+		t.Fatalf("after a record that leaves B's later end the row names %s set by %s, want B's secondary_limit", cause, setBy)
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `update github_rate_limits set cause = null, set_by = null where scope = $1`, scope); err != nil {
+		t.Fatalf("make the row an older build's: %v", err)
+	}
+	if _, err := a.Record(t.Context(), scope, time.Minute, githubrate.CausePrimaryLimit); err != nil {
+		t.Fatalf("A's record on an older build's row: %v", err)
+	}
+	if cause, setBy := rowHeldBy(t, a); cause != string(githubrate.CausePrimaryLimit) || setBy != "dispatch-a/1" {
+		t.Fatalf("an older build's row after A's shorter record names %s set by %s, want A's primary_limit", cause, setBy)
+	}
+}
+
+// A hold keeps its start while it lasts, so one continuous hold has one id (githubrate.HoldID)
+// whichever process extends it: A's record sets the row's start, and B's later end of the same
+// cause, and A's shorter one, keep it, each write answering the same start. A write of another
+// cause that sets the end starts a new hold, as does a write on a row whose hold has ended; a row
+// an older build wrote, with no start, takes the start of the first write of this build.
+func TestALiveHoldKeepsItsStartWhileItsCauseExtendsIt(t *testing.T) {
+	database := storetest.Open(t)
+	a := New(database.Pool, SetBy("dispatch-a/1"))
+	b := New(database.Pool, SetBy("dispatch-b/1"))
+	record := func(store *Store, wait time.Duration) Limit {
+		t.Helper()
+		if _, err := store.Record(t.Context(), scope, wait, githubrate.CausePrimaryLimit); err != nil {
+			t.Fatalf("record %s: %v", wait, err)
+		}
+		limit, found, err := store.Get(t.Context(), scope)
+		if err != nil || !found {
+			t.Fatalf("read %s after the record: found %t, %v", scope, found, err)
+		}
+		return limit
+	}
+	first := record(a, time.Hour)
+	if first.StartedAt.IsZero() {
+		t.Fatal("A's record left the row no start")
+	}
+	for _, write := range []struct {
+		name  string
+		store *Store
+		wait  time.Duration
+	}{{"B's later end of the same cause", b, 2 * time.Hour}, {"A's shorter end of the same cause", a, time.Minute}} {
+		if got := record(write.store, write.wait); !got.StartedAt.Equal(first.StartedAt) {
+			t.Fatalf("after %s the row starts at %s, want the hold's first start %s", write.name, got.StartedAt, first.StartedAt)
+		}
+	}
+
+	struck, err := b.Strike(t.Context(), scope, 3*time.Hour, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's strike of another cause: %v", err)
+	}
+	if !struck.StartedAt.After(first.StartedAt) {
+		t.Fatalf("a write of another cause that sets the end starts at %s, want a new start after %s", struck.StartedAt, first.StartedAt)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update github_rate_limits set until = now() - interval '1 second' where scope = $1`, scope); err != nil {
+		t.Fatalf("end the hold: %v", err)
+	}
+	if _, err := b.Strike(t.Context(), scope, time.Hour, githubrate.CauseSecondaryLimit); err != nil {
+		t.Fatalf("B's strike after the hold ended: %v", err)
+	}
+	again, found, err := b.Get(t.Context(), scope)
+	if err != nil || !found || !again.StartedAt.After(struck.StartedAt) {
+		t.Fatalf("a write of the same cause after the hold ended starts at %s (found %t, %v), want a new start after %s", again.StartedAt, found, err, struck.StartedAt)
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `update github_rate_limits set cause = null, set_by = null, started_at = null where scope = $1`, scope); err != nil {
+		t.Fatalf("make the row an older build's: %v", err)
+	}
+	if older := record(a, time.Minute); !older.StartedAt.After(again.StartedAt) {
+		t.Fatalf("an older build's row after A's record starts at %s, want the record's own start after %s", older.StartedAt, again.StartedAt)
+	}
+}
+
+// The hold a write left is named by its row's scope and start and runs to the row's end, with the
+// row's cause and what its writer says it stops (HoldOf), and a strike's detail names its run of
+// strikes. A previewed strike writes no row, so its writer has no hold of it to report.
+func TestTheHoldAWriteLeftIsNamedByItsRowsScopeAndStart(t *testing.T) {
+	store := New(storetest.Open(t).Pool)
+	backoff := Held{Key: githubrate.AppKey("4242"), Kind: githubrate.ScopeApp, ID: "4242", Stops: githubrate.StopsCaller, StopsName: "webhook_redelivery"}
+	if _, err := store.PreviewStrike(t.Context(), scope, 0, githubrate.CauseOwnBackoff); err != nil {
+		t.Fatalf("preview a strike of %s: %v", scope, err)
+	}
+	if _, found, err := store.Get(t.Context(), scope); err != nil || found {
+		t.Fatalf("a previewed strike of %s left a row (%t, %v), want none", scope, found, err)
+	}
+	struck := strikeNow(t, store)
+	hold := HoldOf(struck, backoff, struck.Strikes)
+	if hold.HoldID != githubrate.HoldID(scope, struck.StartedAt) || !hold.StartedAt.Equal(struck.StartedAt) || !hold.Until.Equal(struck.Until) ||
+		hold.Cause != githubrate.CauseOwnBackoff || hold.ScopeKind != githubrate.ScopeApp || hold.ScopeID != "4242" ||
+		hold.Stops != githubrate.StopsCaller || hold.StopsName != "webhook_redelivery" || hold.Detail != detail(githubrate.CauseOwnBackoff, struck.Strikes) {
+		t.Fatalf("the hold of the strike of %s is %+v; want id %s from %s until %s, own_backoff on App 4242's webhook_redelivery calls",
+			scope, hold, githubrate.HoldID(scope, struck.StartedAt), struck.StartedAt, struck.Until)
+	}
+}
+
 // A GraphQL query waits for the part of a scope's hold that holds every transport (SharedWait),
 // and a REST call for the whole of it (Wait). A REST primary limit, which GitHub counts apart from
 // GraphQL points, is the only part a query does not wait for: a secondary limit holds a query for
@@ -203,17 +340,17 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 	const installation = "installation:7"
 	type write = func(*testing.T, *Store, *store.Store)
 	primary := func(t *testing.T, limits *Store, _ *store.Store) {
-		if err := limits.RecordRESTPrimary(t.Context(), installation, time.Hour); err != nil {
+		if _, err := limits.RecordRESTPrimary(t.Context(), installation, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 			t.Fatalf("record a REST primary limit of %s: %v", installation, err)
 		}
 	}
 	recorded := func(t *testing.T, limits *Store, _ *store.Store) {
-		if err := limits.Record(t.Context(), installation, 10*time.Minute); err != nil {
+		if _, err := limits.Record(t.Context(), installation, 10*time.Minute, githubrate.CauseSecondaryLimit); err != nil {
 			t.Fatalf("record a limit of %s: %v", installation, err)
 		}
 	}
 	struck := func(t *testing.T, limits *Store, _ *store.Store) {
-		if _, err := limits.Strike(t.Context(), installation, 10*time.Minute); err != nil {
+		if _, err := limits.Strike(t.Context(), installation, 10*time.Minute, githubrate.CauseSecondaryLimit); err != nil {
 			t.Fatalf("strike %s: %v", installation, err)
 		}
 	}
@@ -224,12 +361,12 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 		ratelimittest.StrikeAsTheEarlierRelease(t, database.Pool, installation, 10*time.Minute)
 	}
 	recordedLonger := func(t *testing.T, limits *Store, _ *store.Store) {
-		if err := limits.Record(t.Context(), installation, 2*time.Hour); err != nil {
+		if _, err := limits.Record(t.Context(), installation, 2*time.Hour, githubrate.CauseSecondaryLimit); err != nil {
 			t.Fatalf("record a limit of %s: %v", installation, err)
 		}
 	}
 	struckLonger := func(t *testing.T, limits *Store, _ *store.Store) {
-		if _, err := limits.Strike(t.Context(), installation, 2*time.Hour); err != nil {
+		if _, err := limits.Strike(t.Context(), installation, 2*time.Hour, githubrate.CauseSecondaryLimit); err != nil {
 			t.Fatalf("strike %s: %v", installation, err)
 		}
 	}
@@ -303,6 +440,106 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 	}
 }
 
+// Each of a row's two holds keeps its own cause and start: the hold a REST call's primary limit
+// set, which holds the scope's REST calls alone (until), and the hold that holds every transport
+// (shared_until). A's REST primary limit of an hour, then B's secondary strike of a minute and B's
+// secondary record of three minutes: the strike and the record each answer the hold they set or
+// extend, B's secondary limit from the strike's own start to its own end, and the row's REST hold
+// stays A's primary limit, set by A, from A's start to A's end. A record that then holds past the
+// REST hold makes the row one hold, which keeps the secondary limit's start: one continuous hold
+// has one id (githubrate.HoldID).
+func TestEachHoldOfARowKeepsItsOwnCauseAndStart(t *testing.T) {
+	const installation = "installation:7"
+	database := storetest.Open(t)
+	a := New(database.Pool, SetBy("dispatch-a/1"))
+	b := New(database.Pool, SetBy("dispatch-b/1"))
+	rest, err := a.RecordRESTPrimary(t.Context(), installation, time.Hour, githubrate.CausePrimaryLimit)
+	if err != nil {
+		t.Fatalf("A's REST primary limit: %v", err)
+	}
+	struck, err := b.Strike(t.Context(), installation, time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's strike: %v", err)
+	}
+	if struck.Cause != githubrate.CauseSecondaryLimit || !struck.StartedAt.After(rest.StartedAt) || !within(struck.Wait, time.Minute) {
+		t.Errorf("B's strike under A's REST primary limit answers %s from %s, waiting %s; want its own secondary_limit from a start after A's %s, waiting about a minute",
+			struck.Cause, struck.StartedAt, struck.Wait, rest.StartedAt)
+	}
+	recorded, err := b.Record(t.Context(), installation, 3*time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's record: %v", err)
+	}
+	if recorded.Cause != githubrate.CauseSecondaryLimit || !recorded.StartedAt.Equal(struck.StartedAt) || !within(recorded.Wait, 3*time.Minute) {
+		t.Errorf("B's record of the same secondary limit answers %s from %s, waiting %s; want secondary_limit from the strike's start %s, waiting about three minutes",
+			recorded.Cause, recorded.StartedAt, recorded.Wait, struck.StartedAt)
+	}
+	held, found, err := a.Get(t.Context(), installation)
+	if err != nil || !found {
+		t.Fatalf("read %s: found %t, %v", installation, found, err)
+	}
+	if held.Cause != githubrate.CausePrimaryLimit || !held.StartedAt.Equal(rest.StartedAt) || !within(held.Wait, time.Hour) {
+		t.Errorf("the REST hold of %s reads %s from %s, waiting %s; want A's primary_limit from %s, waiting about an hour",
+			installation, held.Cause, held.StartedAt, held.Wait, rest.StartedAt)
+	}
+	var restBy string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(set_by, '<null>') from github_rate_limits where scope = $1`, installation).Scan(&restBy); err != nil {
+		t.Fatalf("read the process of %s: %v", installation, err)
+	}
+	if restBy != "dispatch-a/1" {
+		t.Errorf("the row of %s names %s as the process of its REST hold, want dispatch-a/1", installation, restBy)
+	}
+	longer, err := b.Record(t.Context(), installation, 2*time.Hour, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's longer record: %v", err)
+	}
+	if longer.Cause != githubrate.CauseSecondaryLimit || !longer.StartedAt.Equal(struck.StartedAt) || !within(longer.Wait, 2*time.Hour) {
+		t.Errorf("B's record past A's REST hold answers %s from %s, waiting %s; want the same secondary_limit from %s, waiting about two hours",
+			longer.Cause, longer.StartedAt, longer.Wait, struck.StartedAt)
+	}
+	if one, _, err := a.Get(t.Context(), installation); err != nil || one.Cause != githubrate.CauseSecondaryLimit || !one.StartedAt.Equal(struck.StartedAt) {
+		t.Errorf("after B's record past A's REST hold the row reads %+v, %v; want one secondary_limit hold from %s", one, err, struck.StartedAt)
+	}
+}
+
+// A shared hold that a build before shared_started_at started inside a REST-only hold has no start
+// of its own: that build moves shared_until and counts the write (shared_until_writes), as its
+// strike of a secondary limit shorter than the REST hold does, and writes no start. The next write
+// of this build that extends it starts a hold of its own at that write's time, rather than take
+// the REST hold's start, which names A's primary limit; the write after it keeps that start.
+func TestASharedHoldWithNoStartOfItsOwnStartsAtTheNextWrite(t *testing.T) {
+	const installation = "installation:7"
+	database := storetest.Open(t)
+	a := New(database.Pool, SetBy("dispatch-a/1"))
+	b := New(database.Pool, SetBy("dispatch-b/1"))
+	rest, err := a.RecordRESTPrimary(t.Context(), installation, time.Hour, githubrate.CausePrimaryLimit)
+	if err != nil {
+		t.Fatalf("A's REST primary limit: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		update github_rate_limits
+		set shared_until = now() + interval '1 minute', shared_until_writes = shared_until_writes + 1,
+			strikes = 1, struck_at = now(), updated_at = now()
+		where scope = $1
+	`, installation); err != nil {
+		t.Fatalf("strike %s as the build before shared_started_at: %v", installation, err)
+	}
+	recorded, err := b.Record(t.Context(), installation, 3*time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's record: %v", err)
+	}
+	if recorded.Cause != githubrate.CauseSecondaryLimit || !recorded.StartedAt.After(rest.StartedAt) || !within(recorded.Wait, 3*time.Minute) {
+		t.Errorf("B's record of the shared hold with no start answers %s from %s, waiting %s; want secondary_limit from its own start after A's %s, waiting about three minutes",
+			recorded.Cause, recorded.StartedAt, recorded.Wait, rest.StartedAt)
+	}
+	again, err := b.Record(t.Context(), installation, 4*time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's second record: %v", err)
+	}
+	if !again.StartedAt.Equal(recorded.StartedAt) {
+		t.Errorf("B's second record of the same secondary limit starts at %s, want the start its first record gave it, %s", again.StartedAt, recorded.StartedAt)
+	}
+}
+
 // Clear deletes a row only as it was read. Two writes in one transaction share its now(), and so
 // one updated_at, which is how each row here makes the write after the read land in the read's
 // microsecond: a strike of this release, a strike of the release before, which counts no writes,
@@ -315,7 +552,7 @@ func TestClearLeavesAWriteMadeAfterItsReadInTheSameMicrosecond(t *testing.T) {
 	}{{
 		name: "a strike of this release",
 		after: func(t *testing.T, tx pgx.Tx) {
-			if _, err := tx.Exec(t.Context(), strike, scope, 0, StrikeReset.Seconds()); err != nil {
+			if _, err := tx.Exec(t.Context(), strike, scope, 0, StrikeReset.Seconds(), githubrate.CauseOwnBackoff, githubrate.ProcessName()); err != nil {
 				t.Fatalf("strike %s again: %v", scope, err)
 			}
 		},
@@ -330,7 +567,7 @@ func TestClearLeavesAWriteMadeAfterItsReadInTheSameMicrosecond(t *testing.T) {
 			if _, err := tx.Exec(t.Context(), `delete from github_rate_limits where scope = $1`, scope); err != nil {
 				t.Fatalf("delete %s: %v", scope, err)
 			}
-			if _, err := tx.Exec(t.Context(), strike, scope, 0, StrikeReset.Seconds()); err != nil {
+			if _, err := tx.Exec(t.Context(), strike, scope, 0, StrikeReset.Seconds(), githubrate.CauseOwnBackoff, githubrate.ProcessName()); err != nil {
 				t.Fatalf("strike %s again: %v", scope, err)
 			}
 		},
@@ -342,7 +579,7 @@ func TestClearLeavesAWriteMadeAfterItsReadInTheSameMicrosecond(t *testing.T) {
 				t.Fatalf("begin: %v", err)
 			}
 			defer tx.Rollback(t.Context())
-			read, err := scan(tx.QueryRow(t.Context(), strike, scope, 0, StrikeReset.Seconds()))
+			read, err := scan(tx.QueryRow(t.Context(), strike, scope, 0, StrikeReset.Seconds(), githubrate.CauseOwnBackoff, store.setBy))
 			if err != nil {
 				t.Fatalf("strike %s: %v", scope, err)
 			}

@@ -183,4 +183,3 @@ test("the repository guides hold no raw HTML block, which the checker skips", ()
   }
   expect(found).toEqual([]);
 }, 60_000);
-

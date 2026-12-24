@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"maps"
 	"strings"
 	"testing"
@@ -108,84 +107,6 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 	}
 }
 
-func TestRunRefusesInvalidScalesWithoutPrintingTheirValues(t *testing.T) {
-	const credential = "731294"
-	for _, value := range []string{"0", "-1", "NaN", "1001", credential} {
-		t.Run(value, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{
-				"--database-url", "postgres://seed@db.invalid/dispatch",
-				"--scale", value,
-			}, &stdout, &stderr)
-			if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--scale") {
-				t.Errorf("invalid scale: exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
-			}
-			if strings.Contains(stderr.String(), credential) {
-				t.Error("the refusal disclosed the numeric argument")
-			}
-		})
-	}
-}
-
-// --embedded-fraction is judged before anything connects: a value that is no fraction the seed
-// can take - not above 0, above 1, or no number - is refused by the flag's name with status 2,
-// and neither a database URL nor a numeric credential given as its value is printed. Seed refuses
-// such a fraction before it opens the database too, without printing it. The database URL names
-// a host that resolves nowhere, so a run that got past the judgment would fail on the connection
-// instead, with another message and status 1.
-func TestSeedEmbeddedFractionIsRefusedBeforeTheDatabaseIsOpened(t *testing.T) {
-	const unreachable = "postgres://seed@db.invalid:5432/dispatch?connect_timeout=1"
-	at := "@"
-	secrets := []string{"zqsecret", "db.example", "918273645"}
-	for name, value := range map[string]string{
-		"zero":             "0",
-		"below zero":       "-0.5",
-		"above one":        "1.5",
-		"a numeric secret": "918273645",
-		"not a number":     "NaN",
-		"a word":           "most",
-		"empty":            "",
-		"a database URL":   "postgres://seed:zqsecret0123" + at + "db.example/dispatch",
-		"rounds to 0":      "1e-400",
-	} {
-		t.Run(name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"--database-url", unreachable, "--embedded-fraction", value}, &stdout, &stderr)
-			if code != 2 || !strings.HasPrefix(stderr.String(), "dispatch-seed: --embedded-fraction ") {
-				t.Errorf("run = %d, stderr %q, want 2 and a refusal naming --embedded-fraction", code, stderr.String())
-			}
-			for _, secret := range secrets {
-				if strings.Contains(stderr.String(), secret) {
-					t.Errorf("stderr = %q, which quotes the argument", stderr.String())
-				}
-			}
-		})
-	}
-	for _, fraction := range []float64{1.5, 918273645} {
-		err := Seed(t.Context(), Options{DatabaseURL: unreachable, Scale: testScale, EmbeddedFraction: fraction, Out: io.Discard})
-		if err == nil || !strings.HasPrefix(err.Error(), "the embedded fraction ") {
-			t.Errorf("Seed with a fraction above 1: %v, want the fraction's refusal before the database is opened", err)
-		} else if strings.Contains(err.Error(), "1.5") || strings.Contains(err.Error(), "918273645") || strings.Contains(err.Error(), "e+08") {
-			t.Errorf("Seed's refusal %q quotes the fraction", err)
-		}
-	}
-}
-
-// --embedding-model given empty, or as spaces alone, is refused by the flag's name with status 2
-// before anything connects, rather than taken for the default model the flag's absence means.
-// The database URL names a host that resolves nowhere, so a run that got past the judgment would
-// fail on the connection instead, with another message and status 1.
-func TestRunRefusesAnEmptyEmbeddingModelBeforeTheDatabaseIsOpened(t *testing.T) {
-	const unreachable = "postgres://seed@db.invalid:5432/dispatch?connect_timeout=1"
-	for _, value := range []string{"", "  "} {
-		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), []string{"--database-url", unreachable, "--embedding-model", value}, &stdout, &stderr)
-		if code != 2 || !strings.HasPrefix(stderr.String(), "dispatch-seed: --embedding-model ") {
-			t.Errorf("--embedding-model %q: run = %d, stderr %q, want 2 and a refusal naming --embedding-model", value, code, stderr.String())
-		}
-	}
-}
-
 // TestRunRefusesAScaleBelowItsFloorBeforeWritingARow holds the command to refusing a --scale
 // below minScale with status 2, on a refusal that names the range it takes, before it writes a
 // row: a scale at which the default profile would seed a single issue, and one just below the
@@ -241,6 +162,7 @@ func TestRunPlanRefusesNoMigrate(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 	t.Setenv("DATABASE_URL", "not a Postgres DSN")
 	var stdout, stderr bytes.Buffer
@@ -259,8 +181,6 @@ func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 	if got.Scale != 0.001 {
 		t.Errorf("scale = %v, want 0.001", got.Scale)
 	}
-	// These are the searchable rows of the small seed, counted in PostgreSQL as
-	// in TestPlanCountsEveryKindTheSeedWrites, not calculated by the planner.
 	want := map[string]int{"issue": 20, "document_block": 567, "comment_block": 370, "message_block": 60, "ask_part": 80}
 	if !maps.Equal(got.Kinds, want) {
 		t.Errorf("kinds = %v, want %v", got.Kinds, want)

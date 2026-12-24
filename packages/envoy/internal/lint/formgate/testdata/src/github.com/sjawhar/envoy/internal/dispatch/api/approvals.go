@@ -6,14 +6,21 @@ import "github.com/sjawhar/envoy/internal/dispatch/docs"
 
 type server struct{}
 
-// requestApprovalOnce opens or hands back an approval request, beside the form's judgment.
-func (s *server) requestApprovalOnce(exec func(string, ...any)) error {
+// requestApproval opens or hands back an approval request, beside the form's judgment.
+func (s *server) requestApproval(exec func(string, ...any)) error {
 	if err := s.refuseSpecForm(); err != nil { // allowed: a call formgate.ApprovalCallers names
 		return err
 	}
 	s.openApprovalAsk(exec)
 	s.renewApprovalAsk()
 	return nil
+}
+
+func (s *server) takeParentApproval() error {
+	if err := s.refuseSpecForm(); err != nil {
+		return err
+	}
+	return docs.QueueReview(docs.ReviewKindParentOwner)
 }
 
 // queueApprovalReviews writes a person's review, beside its judgment of the documents.

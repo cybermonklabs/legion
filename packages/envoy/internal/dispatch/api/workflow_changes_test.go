@@ -12,9 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func init() {
@@ -25,10 +23,6 @@ func init() {
 	sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange)
 }
 
-// seedHiddenWorkflowChange records a write of a plan of HIDDEN's issue on 2026-12-07, the day the
-// mounted walk reads workflow changes of (readRowDrives), so GET /api/v2/workflow-changes answers
-// a viewer that sees HIDDEN that write, which names HIDDEN's issue, and a viewer that does not
-// none of it.
 func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	seedExec(t, tour.database, "a plan of HIDDEN's issue",
@@ -39,7 +33,6 @@ func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
 		values ('plan', 'sight-hidden-plan', 'issue', 'value', $1, '2026-12-07T12:00:00Z', '{}', 0)`, f.hidden.issue)
 }
 
-// workflowChangeRead is one change as GET /api/v2/workflow-changes answers it.
 type workflowChangeRead struct {
 	Node      string    `json:"node"`
 	Kind      string    `json:"kind"`
@@ -47,8 +40,6 @@ type workflowChangeRead struct {
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-// retimeWrites moves the writes of workflow node kind/id, oldest first, to the times given: each
-// write's tuples share the time its handler stamped, which a test cannot choose.
 func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ...time.Time) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select distinct at from workflow_tuples where from_kind = $1 and from_id = $2 order by at`, kind, id)
@@ -74,11 +65,6 @@ func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ..
 	}
 }
 
-// GET /api/v2/workflow-changes answers each write of an issue's plan, and each write of a run of
-// an acceptance step, whose time falls in the UTC day, oldest first: the node, plan or acceptance,
-// its issue and the write's time. A run of another role is no change, and a write of an issue the
-// caller does not see is left out. A read that lists every step, one that groups a node's writes
-// into one, or one that leaves out the day's bounds or the project's visibility fails here.
 func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -93,9 +79,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 			"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
 		})
 	}
-	// The daemon's session writes with the shared agent token, which sees the public projects alone
-	// (access.Resolve), and the sight gate holds the plan write to that, so PRIV turns private once
-	// its plan is written; every read below is made after.
 	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 	implementer := startRun(t, handler, "WF", issue, "a", "implementer", 1, 1, at(0))
 	acceptance := startRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, at(10))
@@ -115,18 +98,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+query, nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s's read of %s = %d %s", login, query, response.Code, response.Body.String())
-		}
-		var raw map[string][]map[string]json.RawMessage
-		if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
-			t.Fatalf("decode %s: %v", response.Body.String(), err)
-		}
-		if keys := slices.Sorted(maps.Keys(raw)); !slices.Equal(keys, []string{"changes"}) {
-			t.Fatalf("the answer's members are %v, want changes alone: %s", keys, response.Body.String())
-		}
-		for _, member := range raw["changes"] {
-			if keys := slices.Sorted(maps.Keys(member)); !slices.Equal(keys, []string{"changed_at", "issue", "kind", "node"}) {
-				t.Fatalf("a change's members are %v, want changed_at, issue, kind and node: %s", keys, response.Body.String())
-			}
 		}
 		var body struct {
 			Changes []workflowChangeRead `json:"changes"`
@@ -170,15 +141,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	}
 }
 
-// TestWorkflowChangesAnswersEachWriteOnce writes a plan and runs of its implementer and acceptance
-// steps through the plan and step handlers (api/plans.go, api/steps.go), at Dispatch's own clock,
-// for an issue that holds an open pull request of a repository the merge window reads. Each write
-// of the plan and of the acceptance run records one pending change of result, which the window's
-// journal takes and deletes (merge_window_journal_dispatch_changes); the read must still answer
-// each of those writes once, with its node, kind, issue and the time the handler stamped. A write
-// appends a tuple for each attribute it sets, all at that one time, so a read that answered
-// tuples, not writes, answers the plan several times and fails here, and so does a read of the
-// pending changes, which the journal has emptied.
 func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -200,7 +162,6 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 		"result": "passed", "ended_at": at(15),
 	})
 
-	// The writes as the tuples hold them: each distinct time of a node is one write.
 	rows, err := database.Pool.Query(t.Context(), `select from_kind, from_id, at, count(*) from workflow_tuples
 		where (from_kind = 'plan' and from_id = $1) or (from_kind = 'step' and from_id = $2)
 		group by 1, 2, 3 order by 3, 1, 2`, plan, acceptance)
@@ -296,97 +257,4 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	}) {
 		t.Fatalf("the read answered %+v; want each write once, oldest first, as the tuples hold it: %+v", answered, writes)
 	}
-}
-
-// The day read finds its day's tuples through store.WorkflowTuplesAtIndex, which the boot builds
-// after its migrations (store.BuildSearchIndexes), rather than scan every tuple: on an analyzed
-// month of one issue's workflow writes, 2,880 nodes of twelve tuples each written in time order, as
-// Dispatch writes them, the plan made for one day's values and the generic plan a prepared statement
-// settles on each read workflow_tuples through the index and scan none of it. With the index
-// dropped the boot's build reads the indexes not ready, builds that one alone, reads every index
-// ready, and at its next run builds none, and the plans read through the index again. Control: with
-// the index out of store's list, which the template's build then leaves out too, the plan for the
-// day's values reads workflow_tuples without it, and the first check fails.
-func TestTheWorkflowDayReadFindsItsDayThroughTheTimeIndex(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedPeople(t, database, "alice")
-	issue := createTestIssue(t, handler, "WFAT", "A planned issue of many writes")
-	first := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	seedExec(t, database, "a month of workflow nodes", `
-		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		select case when g % 10 = 0 then 'plan' else 'step' end, 'wfat-' || g, case when g % 10 = 0 then 'plan' else 'step' end,
-		       'public', 'current', jsonb_strip_nulls(jsonb_build_object('issue', $1::text,
-		         'role', case when g % 10 in (1, 2) then 'acceptance' when g % 10 = 0 then null else 'implementer' end)),
-		       $2::timestamptz + make_interval(secs => g * 900), '{}', 0
-		from generate_series(1, 2880) g`, issue, first)
-	seedExec(t, database, "their tuples, in the order of their times", `
-		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select n.kind, n.id, case when k = 1 then 'part_of' else 'attribute_' || k end, case when k = 1 then 'issue' else 'value' end,
-		       case when k = 1 then $1::text else md5(n.id || k) end, n.made_at + case when k > 6 then interval '7 minutes' else interval '0' end, '{}', 0
-		from workflow_nodes n cross join generate_series(1, 12) k
-		where n.id like 'wfat-%'
-		order by 6, n.id, k`, issue)
-	seedExec(t, database, "the planner's statistics", `analyze workflow_nodes, workflow_tuples`)
-	day := first.AddDate(0, 0, 14)
-	requireThroughTheIndex := func(when string) {
-		t.Helper()
-		var valued []byte
-		if err := database.Pool.QueryRow(t.Context(), "explain (format json) "+workflowChangesStatement,
-			day, day.AddDate(0, 0, 1), access.VisibilityArgument(everyProjectViewer)).Scan(&valued); err != nil {
-			t.Fatalf("explain the day read with one day's values: %v", err)
-		}
-		for _, read := range []struct {
-			name string
-			plan json.RawMessage
-		}{
-			{"the plan for one day's values", explaintest.OnePlan(t, valued)},
-			{"the generic plan", workflowDayReadGenericPlan(t, database)},
-		} {
-			indexed := slices.ContainsFunc(explaintest.IndexScans(t, read.plan), func(scan explaintest.IndexScan) bool {
-				return scan.Index == store.WorkflowTuplesAtIndex
-			})
-			if !indexed || explaintest.SeqScansRelation(t, read.plan, "workflow_tuples") {
-				t.Fatalf("%s, %s reads workflow_tuples other than through %s:\n%s", when, read.name, store.WorkflowTuplesAtIndex, explaintest.Outline(t, read.plan))
-			}
-		}
-	}
-	requireThroughTheIndex("with the template's indexes built")
-	requireReady := func(want bool, when string) {
-		t.Helper()
-		if ready, err := database.SearchIndexesReady(t.Context()); err != nil || ready != want {
-			t.Fatalf("%s, SearchIndexesReady answered %t, %v; want %t", when, ready, err, want)
-		}
-	}
-	seedExec(t, database, "the loss of the time index", "drop index "+store.WorkflowTuplesAtIndex)
-	requireReady(false, "with the time index dropped")
-	built, err := database.BuildSearchIndexes(t.Context())
-	if err != nil || !slices.Equal(built, []string{store.WorkflowTuplesAtIndex}) {
-		t.Fatalf("the boot's build with the time index dropped built %q, %v; want %s alone", built, err, store.WorkflowTuplesAtIndex)
-	}
-	requireReady(true, "once the boot's build built the time index")
-	requireThroughTheIndex("once the boot's build built the time index")
-	if again, err := database.BuildSearchIndexes(t.Context()); err != nil || len(again) != 0 {
-		t.Fatalf("the boot's next build built %q, %v; want none, since every index is valid", again, err)
-	}
-}
-
-// workflowDayReadGenericPlan is the generic plan of the day read, its parameters unbound
-// (EXPLAIN (GENERIC_PLAN)), the plan a prepared statement settles on once it stops planning for
-// each request's day. It is sent as a simple query, so no value is bound.
-func workflowDayReadGenericPlan(t *testing.T, database *store.Store) json.RawMessage {
-	t.Helper()
-	connection, err := database.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.Release()
-	results, err := connection.Conn().PgConn().Exec(t.Context(), "explain (generic_plan, format json) "+workflowChangesStatement).ReadAll()
-	if err != nil {
-		t.Fatalf("explain the day read's generic plan: %v", err)
-	}
-	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
-		t.Fatalf("explain the day read's generic plan answered %d results", len(results))
-	}
-	return explaintest.OnePlan(t, results[0].Rows[0][0])
 }

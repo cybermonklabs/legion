@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
@@ -97,31 +96,24 @@ const statementTimeout = 3 * time.Second
 // defaultPublishTimeout bounds one publish: its context, which the bus client gives the reconnect
 // wait, the flush and the acknowledgement alike, and once it ends sends nothing. The bus client
 // bounds its own publish too, but a client that is still dialling or reconnecting must not hold the
-// publish lock (announceLock), and with it every other process's publish, for longer than this:
-// the next pass tries again.
+// publishing transaction, and with it every other process's publish, for longer than this: the
+// next pass tries again.
 const defaultPublishTimeout = 10 * time.Second
 
-// publishPassTimeout bounds a pass's publishing as a whole, its statements and its publishes
-// together, so a database link that stalls mid-pass ends the pass rather than the loop.
+// publishPassTimeout bounds a pass's publishing transaction as a whole, its statements and its
+// publishes together, so a database link that stalls mid-pass ends the pass rather than the loop.
 const publishPassTimeout = 30 * time.Second
 
-// announceLock is the advisory lock a pass takes before it announces and again before it
-// publishes, so one process at a time does either: two processes finding the fleet agreeing at
-// once insert one row, and two with a connected bus publish it once. The announce takes it inside
-// its transaction (pg_try_advisory_xact_lock), and the publish on the connection it holds for its
-// pass, session-level and outside any transaction (pg_try_advisory_lock), since its publishes
-// wait on the bus for up to publishPassTimeout and no transaction may stay open that long. The two
-// forms of one key exclude each other, so a publish in flight still keeps another process's
-// announce from inserting, as a build that holds the transaction form across its publishes does.
-// A pass that finds the lock held, when it would announce or when it would publish, does neither
-// and retries (announceRetry): the holder decides only for the commit it serves itself, and a
-// holder that is announcing publishes nothing in that transaction, and nothing at all where its
-// bus is down. It is a single 64-bit key ("DANNOUNC"), apart from every other single-key advisory
-// lock of the server for the reason processes' registryLock gives, and apart from that one.
+// announceLock is the transaction advisory lock a pass takes, with pg_try_advisory_xact_lock,
+// before it announces and again before it publishes, so one process at a time does either: two
+// processes finding the fleet agreeing at once insert one row, and two with a connected bus
+// publish it once. A pass that finds the lock held, when it would announce or when it would
+// publish, does neither and retries (announceRetry): the holder decides only for the commit it
+// serves itself, and a holder that is announcing publishes nothing in that transaction, and
+// nothing at all where its bus is down. It is a single 64-bit key ("DANNOUNC"), apart from every
+// other single-key advisory lock of the server for the reason processes' registryLock gives, and
+// apart from that one.
 const announceLock int64 = 0x44414E4E4F554E43
-
-// unlockAnnouncement gives back the publish's session-level hold of announceLock.
-const unlockAnnouncement = `select pg_advisory_unlock($1)`
 
 // Publisher is what an Announcer publishes through: the bus client.
 type Publisher interface {
@@ -172,13 +164,12 @@ type Deps struct {
 	// the announcement such a pass inserts, and whether or not it inserts one: at the moment the
 	// fleet first agrees on this build, and again at each later pass while it still does. What it
 	// writes in tx commits with the agreement the pass read, or not at all: an error rolls the
-	// whole transaction back, the announcement with it. An error that names a lock it found held
-	// (heldOutside) is waited for outside any transaction, and the pass announces again, up to
-	// agreedAttempts times; after any other error the next pass tries again. It answers
+	// whole transaction back, the announcement with it, and the next pass tries again. It answers
 	// what to run once the transaction has committed (nil for nothing), such as handing the events
 	// it appended to the broker. cmd/dispatch sets it to the delivery-rank cutover
 	// (api.DeliveryRankCutover), so this package imports no part of the API server.
-	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
+	Agreed                   func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
+	TestCutoverHoldDirectory string
 }
 
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
@@ -252,17 +243,6 @@ func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLo
 	}}
 }
 
-// agreedAttempts is how many times a pass announces where Deps.Agreed found a lock held, waiting
-// for that lock outside any transaction between attempts (heldOutside).
-const agreedAttempts = 3
-
-// heldOutside is an error of Deps.Agreed that names a lock another transaction held where the hook
-// tried it: the hook waits for nothing inside the announcing transaction, and WaitOutside waits for
-// that lock with no transaction of the pass open.
-type heldOutside interface {
-	WaitOutside(ctx context.Context) error
-}
-
 // pass is one whole pass of Run, and answers when Run passes again with no wake: announceRetry
 // from now where its announce failed, where its announce or its publish found another process
 // holding announceLock, or where an announcement this process could publish is still unpublished
@@ -272,16 +252,6 @@ type heldOutside interface {
 // bus answers publishes it.
 func (a *Announcer) pass(ctx context.Context) time.Time {
 	read, err := a.announce(ctx)
-	for attempt := 1; attempt < agreedAttempts && err != nil && ctx.Err() == nil; attempt++ {
-		var held heldOutside
-		if !errors.As(err, &held) {
-			break
-		}
-		if err = a.waitOutside(ctx, held); err != nil {
-			break
-		}
-		read, err = a.announce(ctx)
-	}
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("dispatch: announce the server fleet's build; the pass retries", "error", err)
 	}
@@ -311,17 +281,6 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 		}
 	}
 	return next
-}
-
-// waitOutside waits for the lock held names, for at most statementTimeout, as one announcing
-// transaction would have.
-func (a *Announcer) waitOutside(ctx context.Context, held heldOutside) error {
-	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
-	defer cancel()
-	if err := held.WaitOutside(ctx); err != nil {
-		return fmt.Errorf("wait outside the announcing transaction for a lock the fleet's agreement found held: %w", err)
-	}
-	return nil
 }
 
 // lapseRead is the one statement of a pass at a lapse: whether a heartbeat later than the cutoff
@@ -387,7 +346,7 @@ type announced struct {
 // answers once the transaction has committed. FleetCommit is updated, and a pass that decided logs
 // fleetRead, once the transaction has committed.
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
-	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
+	ctx, cancel := context.WithTimeout(ctx, announcementTimeout(a.deps.TestCutoverHoldDirectory))
 	defer cancel()
 	tx, err := a.deps.Pool.Begin(ctx)
 	if err != nil {
@@ -429,6 +388,11 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 				slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
 				latest, read.unpublished = &commit, true
 			}
+		}
+	}
+	if CutoverTestHooks && committed != nil && a.deps.TestCutoverHoldDirectory != "" {
+		if err := holdRankCutover(ctx, a.deps.TestCutoverHoldDirectory); err != nil {
+			return announced{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -488,41 +452,23 @@ type pending struct {
 // are kept. A publish that landed but whose acknowledgement or whose published_at was lost is
 // published again by a later pass, and the stream, which keys a Dispatch envelope by its dedupe
 // key, stores it once.
-//
-// It holds one connection of the shared pool for the pass and the lock on that connection's
-// session, and opens no transaction across a publish: the read of the unpublished announcements
-// and each published_at are statements of their own, each its own implicit transaction, so a
-// publish that waits out its bound holds the connection and the lock but no transaction. The lock
-// is given back through duty.FreeSessionLock, which closes the connection out of the pool where
-// Postgres does not answer that the unlock freed it; a try that fails may have been granted
-// before its error arrived, so it is given back the same way.
-func (a *Announcer) publish(ctx context.Context) (held bool, err error) {
+func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, publishPassTimeout)
 	defer cancel()
-	conn, err := a.deps.Pool.Acquire(ctx)
+	tx, err := a.deps.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
-	// The pass holds this connection until it returns, so the pool refuses it a second one
-	// (poolguard.ErrNestedAcquire).
-	ctx, unmark := poolguard.HoldsConnection(ctx)
-	defer unmark()
-	giveBack := func() error {
-		if err := duty.FreeSessionLock(conn, unlockAnnouncement, announceLock); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
-			return fmt.Errorf("give back the announcement lock: %w", err)
-		}
-		return nil
-	}
+	// A no-op once the transaction has committed.
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	var locked bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, announceLock).Scan(&locked); err != nil {
-		return false, errors.Join(err, giveBack())
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&locked); err != nil {
+		return false, err
 	}
 	if !locked {
-		conn.Release()
 		return false, nil
 	}
-	defer func() { err = errors.Join(err, giveBack()) }()
-	rows, err := conn.Query(ctx, `
+	rows, err := tx.Query(ctx, `
 		select seq, commit, announced_at, emits, emits_fields from server_build_announcements
 		where published_at is null
 		order by seq`)
@@ -537,23 +483,30 @@ func (a *Announcer) publish(ctx context.Context) (held bool, err error) {
 	if err != nil {
 		return true, fmt.Errorf("read the unpublished announcements: %w", err)
 	}
+	var failed error
 	for _, p := range unpublished {
 		item, err := Envelope(p.commit, p.seq, p.announcedAt, p.lists)
 		if err != nil {
-			return true, err
+			failed = err
+			break
 		}
 		publishCtx, cancelPublish := a.clock.WithTimeout(ctx, defaultPublishTimeout)
 		duplicate, err := a.deps.Publisher.PublishReportingDuplicateWithin(publishCtx, item)
 		cancelPublish()
 		if err != nil {
-			return true, fmt.Errorf("publish %s: %w", item.EventID, err)
+			failed = fmt.Errorf("publish %s: %w", item.EventID, err)
+			break
 		}
-		if _, err := conn.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
-			return true, fmt.Errorf("record %s published: %w", item.EventID, err)
+		if _, err := tx.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
+			failed = fmt.Errorf("record %s published: %w", item.EventID, err)
+			break
 		}
 		slog.Info("dispatch: published the server fleet's build", "commit", p.commit, "seq", p.seq, "event_id", item.EventID, "duplicate", duplicate)
 	}
-	return true, nil
+	if err := tx.Commit(ctx); err != nil {
+		return true, errors.Join(failed, err)
+	}
+	return true, failed
 }
 
 // Envelope is the server.started envelope of announcement seq, which found every live process

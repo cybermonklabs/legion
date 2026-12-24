@@ -83,8 +83,7 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 			if err := owner.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			// The copy's older transaction prevents repair, even though the move committed.
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
 			}
 			var pending int
@@ -102,11 +101,10 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 			if rawOld != 1 || safeOld != 0 {
 				t.Fatalf("before repair: raw old rows=%d, checked old rows=%d; want 1,0", rawOld, safeOld)
 			}
-			// Without the repair call the raw wrong-partition row above remains.
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
 			}
 			var oldRows, newRows, safeNew int
@@ -122,7 +120,6 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 	}
 }
 
-// An issue's title update enqueues its embedding while holding the issue row.
 func TestMeaningVectorIssueEditDoesNotDeadlockEmbeddingWrite(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

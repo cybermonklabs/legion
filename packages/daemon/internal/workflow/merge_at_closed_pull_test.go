@@ -17,21 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// M merges and waits at its merge's gate for X; X's report moves M into its merge, the outbox runs
-// its merger's start, and the merger calls handoff_complete at the head of M's own pull request #45,
-// as its role does before it merges (prompts/roles/merger.md, step 2): M stands at its merge, its
-// merger's row completed, its run open. Then GitHub's close of #45 arrives.
-//
-//   - A close made before the run began: a person closed #45 on GitHub
-//     before this run started, the daemon missed that event, and a new generation's clear kept the
-//     row, which is open (record.Postgres.clearGeneration deletes only the rows that are not open).
-//     The run starting after the close is seeded: the issue's run starts at stepClock and the close
-//     is dated an hour before. The guard on the own pull request of a task at its merge
-//     (earlierRunChange) keeps the row and handles the close as a close.
-//   - A timely close: the close is dated after the run's start, and the daemon sees it then.
-//
-// Either way the close is a close: the record keeps #45, closed, and the architect is told
-// (pr-closed-others-open, since X's #44 is still open), with no merger start.
 func TestAMergeTaskWhoseOwnPullRequestClosesHasANextMove(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -84,16 +69,6 @@ func TestAMergeTaskWhoseOwnPullRequestClosesHasANextMove(t *testing.T) {
 	}
 }
 
-// The same M at its merge, its merger's row completed, and then GitHub's merge of #45 into the
-// issue's base arrives:
-//
-//   - A merge made before the run began, seen late: GitHub merged #45 an hour before the run's start
-//     and the daemon missed that event, so the row stayed open. The guard on the own pull request of
-//     a task at its merge (earlierRunChange) keeps the row and takes the merge.
-//   - A timely merge, dated after the run's start.
-//
-// Either way the merge is a merge: the record holds #45 merged and M's merge is taken, so M no
-// longer stands at its merge.
 func TestAMergeTaskWhoseOwnPullRequestMergesTakesTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -126,9 +101,6 @@ func TestAMergeTaskWhoseOwnPullRequestMergesTakesTheMerge(t *testing.T) {
 	}
 }
 
-// A read of the issue's link to the own pull request of a task at its merge finds it closed an hour
-// before the run began, while the record holds it open: the row stays closed, one branch read is
-// queued, and the read's end tells the architect pr-closed-unmerged (earlierRunCause's atMerge).
 func TestALinkReadOfACloseBeforeTheRunAtTheMergeIsTheTasksClose(t *testing.T) {
 	t.Parallel()
 	const child, root = "LEGION-209", "LEGION-208"
@@ -161,10 +133,6 @@ func TestALinkReadOfACloseBeforeTheRunAtTheMergeIsTheTasksClose(t *testing.T) {
 	stillOpen(t, r.pool, child, phase.Merging, "the branch read's end")
 }
 
-// A late merge of the own pull request of a task at its merge is taken, and it opens its own
-// production check alongside the check of a linked pull request that merged in the run: the merges
-// of the run count the own row where it merged as its task's own (mergesOfRun's MergedAsOwn),
-// whatever its date. Control: the same own merge made in the run opens both checks too.
 func TestALateOwnMergeAndALinkedMergeEachOpenAProductionCheck(t *testing.T) {
 	t.Parallel()
 	const child, root = "LEGION-209", "LEGION-208"
@@ -211,10 +179,6 @@ func TestALateOwnMergeAndALinkedMergeEachOpenAProductionCheck(t *testing.T) {
 	}
 }
 
-// A late merge of the own pull request of a task at its merge, with no other merge of the set,
-// moves the member to verifying and opens exactly one check, of the own merge: a merged own row
-// whose merged_at is before the run's start is the run's one merge, as the snapshot's merge is on
-// main (heldSnapshotMerge).
 func TestALateOwnMergeWithNoOtherMergeOpensOneCheck(t *testing.T) {
 	t.Parallel()
 	const child, root = "LEGION-209", "LEGION-208"
@@ -238,11 +202,6 @@ func TestALateOwnMergeWithNoOtherMergeOpensOneCheck(t *testing.T) {
 		record.Merge{Repo: own.Repo, Number: own.Number, SHA: "merge-43"})
 }
 
-// A merged own row as a release before this one wrote it and the migration flagged it
-// merged_as_own, its merge made before the run began and the issue's merge snapshot naming it: the
-// row heldSnapshotMerge reads. The leave reads it as the run's one merge where no other merge of
-// the set counts, as on main (heldSnapshotMerge), and beside a linked merge made in the run where
-// one does, each the merge of a check of its own (mergesOfRun's MergedAsOwn).
 func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
 	t.Parallel()
 	const child, root = "LEGION-209", "LEGION-208"
@@ -317,13 +276,6 @@ func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
 	}
 }
 
-// The door of an architect's done on a child (mergedThisGeneration) counts the child's own merge by
-// the leave's rule: a merged own row merged as its task's own (merged_as_own) before the run began,
-// while the issue's merge snapshot names another merge, an earlier generation's, which the clear of
-// that generation's rows left behind. The leave takes that row (mergesOfRun's MergedAsOwn), so the
-// door does too: the owning architect's done is set back, the architect is told, and the child
-// stays in reviewing. The fault it catches: a door that counts the own merge by madeInRun alone,
-// under which the done stands on a child whose merge the leave takes.
 func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -368,9 +320,6 @@ func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsI
 	}
 }
 
-// closedPullMergerReported is closedPullMergeTask with the merger's start delivered and its
-// handoff_complete taken at the head of M's own pull request: M at its merge, its merger's row
-// completed. It answers the fixture, M's own pull request and the fixture's apply.
 func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullRequest, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	f := closedPullMergeTask(t)
@@ -392,8 +341,6 @@ func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullReq
 	return f, own, apply
 }
 
-// closedPullMergeTask is M in its merge with its merger's start queued: M merges and waits at its
-// merge's gate for X, its owner's sign-off standing, and X's implementer report moves it in.
 func closedPullMergeTask(t *testing.T) *attestationFixture {
 	t.Helper()
 	f := newAttestationFixture(t,
@@ -439,10 +386,6 @@ func closedPullMergeTask(t *testing.T) *attestationFixture {
 	return f
 }
 
-// closedPullMergerCompleted says whether the merger's phases row of task m on key is completed:
-// its completed_at is above the zero time. The column is never null; its default, Go's zero time,
-// is a row with no completion (migration 0026_phase_completed_at), so `completed_at is not null`
-// would hold for every row.
 func closedPullMergerCompleted(t *testing.T, pool *pgxpool.Pool, key string) bool {
 	t.Helper()
 	var completed bool
@@ -453,7 +396,6 @@ func closedPullMergerCompleted(t *testing.T, pool *pgxpool.Pool, key string) boo
 	return completed
 }
 
-// closedPullOutboxTop is the id of key's newest outbox row, 0 for none.
 func closedPullOutboxTop(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 	t.Helper()
 	var top int64
@@ -465,8 +407,6 @@ func closedPullOutboxTop(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 
 type closedPullOutboxRow struct{ kind, payload string }
 
-// closedPullOutboxSince is each outbox row of key queued after the row of id since, oldest first,
-// state rows left out.
 func closedPullOutboxSince(t *testing.T, pool *pgxpool.Pool, key string, since int64) []closedPullOutboxRow {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select kind, payload::text from outbox where issue = $1 and id > $2 order by id", key, since)

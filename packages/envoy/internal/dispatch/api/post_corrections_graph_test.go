@@ -1,7 +1,3 @@
-// post_corrections_graph_test.go is what the reference graph says about a post its author
-// withdrew. A node of a deleted comment, read on its own or as the other end of an edge, carries
-// the delete mark that every other read of that post carries: the graph read gives its text to
-// nobody, and an edge row with no text and no mark is a row a reader cannot account for.
 package api
 
 import (
@@ -10,8 +6,6 @@ import (
 	"testing"
 )
 
-// graphBody reads GET /api/v1/references as alice and gives the answer as it stands on the wire,
-// so a field the typed model does not carry is still read here.
 func graphBody(t *testing.T, handler http.Handler, query url.Values) map[string]any {
 	t.Helper()
 	response := graphRequest(t, handler, query)
@@ -21,17 +15,11 @@ func graphBody(t *testing.T, handler http.Handler, query url.Values) map[string]
 	return decodeBody[map[string]any](t, response)
 }
 
-// deletedMarkOf is the delete mark of one node of that answer, and ok reports whether the node
-// carries one at all.
 func deletedMarkOf(node map[string]any) (at any, ok bool) {
 	at, present := node["deleted_at"]
 	return at, present && at != nil
 }
 
-// The graph read of a deleted comment says that it is deleted, both when the comment is the node
-// the query names and when it is the other end of an edge of a post that still stands. The reply
-// keeps its own text and its own edge; what the delete takes is the root's words, and a reader
-// of that edge is told why the row carries none.
 func TestTheGraphNodeOfADeletedPostSaysItIsDeleted(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -42,8 +30,6 @@ func TestTheGraphNodeOfADeletedPostSaysItIsDeleted(t *testing.T) {
 		"body": "A reply under that root.", "reply_to": root.ID,
 	}, "alice")
 
-	// The control, before the delete: the edge row carries the root's own words, so a row with
-	// no text is the delete's doing and not the graph's shape.
 	outgoing := graphEdges(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + reply.ID}})
 	if len(outgoing.Edges) != 1 || outgoing.Edges[0].Excerpt == nil ||
 		outgoing.Edges[0].Excerpt.Text != "A root comment whose edge row a reader meets." {

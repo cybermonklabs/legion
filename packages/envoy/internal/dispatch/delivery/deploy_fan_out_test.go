@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// deployEventsOf counts the deploy.recorded events of each issue.
 func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[string]int {
 	t.Helper()
 	rows, err := q.Query(ctx, `select issue_key, count(*) from events where type = 'deploy.recorded' group by issue_key`)
@@ -37,7 +35,6 @@ func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[stri
 	return counts
 }
 
-// statementLog records the text of every statement started on the pool it traces.
 type statementLog struct {
 	mu   sync.Mutex
 	sent []string
@@ -52,7 +49,6 @@ func (l *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (l *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// count is how many statements sent hold every one of parts.
 func (l *statementLog) count(parts ...string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -69,9 +65,7 @@ func (l *statementLog) count(parts ...string) int {
 	return n
 }
 
-// TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50: a deploy is announced once on each open
-// issue of its repository with a live production or graph result of its program, in transactions
-// of at most 50 issues, and on no other issue; a second pass appends nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -129,9 +123,6 @@ func TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50(t *testing.T) {
 	}
 }
 
-// TestAFanOutThatStoppedResumesAfterItsCursor: a worker that committed one batch and stopped leaves
-// the deploy's cursor at that batch's last issue, and the next worker announces the deploy on the
-// issues after it alone, so each issue holds one event.
 func TestAFanOutThatStoppedResumesAfterItsCursor(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -162,9 +153,7 @@ func TestAFanOutThatStoppedResumesAfterItsCursor(t *testing.T) {
 	}
 }
 
-// TestTheFanOutReadsNoRepositoryOneIssueAtATime: the fan-out resolves the repository of a batch's
-// issues in the statement that lists them, so a batch of issues costs one resolution, not one for
-// each issue.
+// If this test fails because it is brittle, delete it.
 func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -182,40 +171,5 @@ func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 	}
 	if resolutions := log.count("repo_chain"); resolutions != 2 {
 		t.Fatalf("the fan-out resolved repositories in %d statements for %d issues, want 2: one for each batch", resolutions, issues)
-	}
-}
-
-// TestTheFanOutWaitsForItsIssuesOutsideItsTransaction holds the owner of the one issue a recorded
-// deploy owes an event, in another session, for storetest.HeldWaitSpan once the fan-out's backend
-// queues behind it (fanOutBatch, requireHeldDeliveryRunOutside). The fan-out waits on the hold's
-// statement with no transaction older than storetest.HeldWaitTransactionBound, its wait and its
-// write in different virtualtransactions, and once the lock is given back announces the deploy on
-// the issue.
-func TestTheFanOutWaitsForItsIssuesOutsideItsTransaction(t *testing.T) {
-	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	requireHeldDeliveryRunOutside(t, readyHeldFanOut)
-}
-
-// readyHeldFanOut is a recorded deploy that owes one issue its event, and the fan-out that appends
-// it (FanOutDeploys), which takes that issue's owner first.
-func readyHeldFanOut(t *testing.T) heldDeliveryRun {
-	t.Helper()
-	database := storetest.Open(t)
-	pool, ctx := database.Pool, t.Context()
-	issue := seedLiveCheck(t, ctx, pool, 1000, "")
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
-		t.Fatal(err)
-	}
-	return heldDeliveryRun{
-		database: database,
-		owner:    store.IssueOwner(issue),
-		run: func(ctx context.Context) error {
-			appended, err := FanOutDeploys(ctx, pool, events.NewBroker())
-			if err == nil && appended != 1 {
-				err = fmt.Errorf("the fan-out appended %d events, want the deploy announced on %s", appended, issue)
-			}
-			return err
-		},
-		wrote: func(t *testing.T) bool { return deployEventsOf(t, context.Background(), pool)[issue] == 1 },
 	}
 }

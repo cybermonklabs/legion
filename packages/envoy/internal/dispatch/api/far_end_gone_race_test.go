@@ -8,22 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound holds open, in a transaction, a person's gone
-// of a lens (holdGone), posts meanwhile a lens triggered by it through POST .../lenses, and then
-// commits the gone; and the same for a triggered_by at a lens out of a lens invoked after it, and
-// for a requirement's constrained_by at a constraint, each through POST .../nodes/{id}/pointers.
-// Each post waits for the issue's owner lock the gone holds, before its transaction begins
-// (store.Pool.BeginHolding), so it reads its far end once the gone has committed, under that
-// lock, where the write reads it again (refuseGoneFarEnds), and answers the 404 NOT_FOUND an
-// address nobody holds answers, naming the far end as the post did, and no tuple points at the
-// gone node: no lens is triggered by the gone lens, and no requirement is constrained by the gone
-// constraint. A write that read its far end before that lock and not again under it would wait
-// there and then point at the gone node.
+// lock, so it reads the far end again once the gone has committed (refuseGoneFarEnds) and answers
 func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
-	// requireNothingAt fails unless no tuple of kind points at the node the store keys by toKind
-	// and toID.
 	requireNothingAt := func(kind, toKind, toID string) {
 		t.Helper()
 		if pointed := countRows(t, rig.database, `select count(*) from graph_tuples where kind = $1 and to_kind = $2 and to_id = $3`,

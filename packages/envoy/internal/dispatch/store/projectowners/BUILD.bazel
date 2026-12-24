@@ -14,24 +14,16 @@ go_library(
 go_test(
     name = "projectowners_test",
     srcs = [
-        "held_project_owners_test.go",
         "main_test.go",
         "project_owners_test.go",
     ],
     embed = [":projectowners"],
     race = "on",  # keep
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/poolguard",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

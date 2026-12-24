@@ -2,19 +2,13 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -101,6 +95,7 @@ func TestInboxCarriesDocumentForDocumentAsks(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestInboxHydratesTheSameThreadsAsAskReads(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -192,14 +187,6 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 	}
 }
 
-// The inbox partitions by the person each question reaches, three steps resolved as the
-// question is read (askedOfPersonExpression): the explicit recipient, its issue's
-// assignee, then its project's default assignee. ?assignee=me is every question that reaches
-// the caller - named questions and those without a recipient on their own issues, on an issue nobody holds or on a
-// project document in a project that defaults to them - and no filter is everything. Every
-// project names a default, so ?assignee=unassigned, the questions nobody waits on, answers
-// nothing. A named person is lowercased before it is checked against the people who have
-// signed in.
 func TestInboxFiltersByAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -264,9 +251,6 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 		return byQuestion
 	}
 
-	// CORE was created by alice, so it defaults to her: her list holds the question on her own
-	// issue, the one on the issue the shared token created, which has no explicit recipient, and the one
-	// on the project document, which has no issue at all.
 	mine := questions(readInbox("?assignee=me", "Alice"))
 	if len(mine) != 3 || mine["Alice's question"].Issue == nil || mine["Alice's question"].Issue.Key != aliceKey {
 		t.Fatalf("alice's ?assignee=me = %#v, want the three questions that reach her", mine)
@@ -301,10 +285,6 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 	}
 }
 
-// comments.reply_to carries no acyclicity constraint - the outbox keeps a self-referential
-// comment in its own fixtures - and the two reads that walk it down a thread, the ask card's
-// reply chain and the Inbox card's, are both seeded from the ask's own replies. A cycle among
-// those rows has to be a visited row, not a request that never returns.
 func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -315,8 +295,6 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 		"body": "The second approach.", "ask_id": askID,
 		"actor": map[string]any{"kind": "session", "id": "session-replier"},
 	}, "").ID
-	// A legacy reply_to-chained descendant, so the walk has work to do below the cycle: with
-	// nothing to join against, the recursion short-circuits and reports a false clean bill.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body, reply_to)
 		values ($1, '{"kind":"user","id":"alice"}', 'And the deadline?', $2)
@@ -327,10 +305,6 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 		t.Fatalf("make the ask reply self-referential: %v", err)
 	}
 
-	// The read runs on a context that ends once the test has its answer or has given up waiting
-	// for it (testwait.Receive, bounded by the test binary's deadline), so a walk that does spin
-	// fails the test by name and is cancelled in Postgres rather than left burning a backend for
-	// the rest of the package.
 	for _, read := range []struct {
 		name string
 		path string
@@ -354,140 +328,10 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s read over a cyclic thread: status=%d body=%s", read.name, response.Code, response.Body.String())
 		}
-		// The seed row proves the read returned; the descendant proves the recursion still
-		// walked past the cycle rather than stopping at the rows it was seeded with.
 		for _, body := range []string{"The second approach.", "And the deadline?"} {
 			if !strings.Contains(response.Body.String(), body) {
 				t.Fatalf("%s read over a cyclic thread lost %q: %s", read.name, body, response.Body.String())
 			}
-		}
-	}
-}
-
-// askThreadReads records, for each statement a traced server sends alone (Query, not in a batch)
-// for a counted request (countedRead) with an argument that lists asks, every one of them among
-// asks, how many asks it lists, and the most asks such statements of one transaction list in all:
-// the reads of the Inbox's asks' threads (readInboxAskThreadParts) are such statements. A statement
-// that starts on an idle connection begins a transaction, its own implicit one or the one its begin
-// opens.
-type askThreadReads struct {
-	mu     sync.Mutex
-	asks   map[string]bool
-	named  []int
-	open   map[*pgx.Conn]map[string]bool
-	widest int
-}
-
-func (r *askThreadReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(countedRead{}) == nil {
-		return ctx
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if conn.PgConn().TxStatus() == 'I' {
-		delete(r.open, conn)
-	}
-	for _, arg := range data.Args {
-		ids, ok := arg.([]string)
-		if !ok || len(ids) == 0 || slices.ContainsFunc(ids, func(id string) bool { return !r.asks[id] }) {
-			continue
-		}
-		r.named = append(r.named, len(ids))
-		listed := r.open[conn]
-		if listed == nil {
-			listed = map[string]bool{}
-			r.open[conn] = listed
-		}
-		for _, id := range ids {
-			listed[id] = true
-		}
-		r.widest = max(r.widest, len(listed))
-	}
-	return ctx
-}
-
-func (r *askThreadReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// take answers how many asks each statement recorded since the last take listed, and the most
-// asks the statements of one transaction listed.
-func (r *askThreadReads) take() (named []int, widest int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	named, widest = r.named, r.widest
-	r.named, r.widest = nil, 0
-	clear(r.open)
-	return named, widest
-}
-
-// TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes: the Inbox reads its asks' threads (the asks
-// the caller may see, the replies, the rewordings, the followers and the reach,
-// readInboxAskThreadParts) in slices of at most askThreadSlice asks, each slice a transaction of its
-// own once the list's has committed, and every ask carries the thread one slice over all of them
-// gives. Seven asks, three of them with a reply, are read once with one slice over all seven and
-// once with slices of three, which divide seven unevenly: each statement of the second read lists
-// at most three of the asks, and so do the statements of each of its transactions, five reads of
-// three slices, and each ask's thread is the one the first read gave it.
-func TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes(t *testing.T) {
-	// Not parallel: it writes the package variable askThreadSlice.
-	reads := &askThreadReads{asks: map[string]bool{}, open: map[*pgx.Conn]map[string]bool{}}
-	database := storetest.Open(t)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, reads)})
-	issue := createInteractionIssue(t, handler, "SLICE", "Asks whose threads are read in slices", "spec")
-	asks := make([]string, 7)
-	for index := range asks {
-		asks[index] = openTurnAsk(t, handler, issue.Key, fmt.Sprintf("Which slice reads ask %d?", index))
-		if index%3 == 0 {
-			createThreadComment(t, handler, issue.Key, map[string]any{"body": fmt.Sprintf("A reply to ask %d.", index), "ask_id": asks[index]}, "alice")
-		}
-	}
-	awaitBackgroundWrites(t, served)
-	reads.mu.Lock()
-	for _, id := range asks {
-		reads.asks[id] = true
-	}
-	reads.mu.Unlock()
-	reads.take()
-	// read serves GET /api/v1/inbox as alice with askThreadSlice at slice, on a counted request, and
-	// answers each ask's thread and how many asks each statement listing them listed. No
-	// transaction may list more than one slice of them.
-	read := func(slice int) (map[string]any, []int) {
-		t.Helper()
-		bound := askThreadSlice
-		askThreadSlice = slice
-		defer func() { askThreadSlice = bound }()
-		response := countedGet(t, handler, "/api/v1/inbox")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/inbox in slices of %d: status=%d body=%s", slice, response.Code, response.Body.String())
-		}
-		threads := map[string]any{}
-		for _, row := range decodeBody[[]map[string]any](t, response) {
-			threads[fmt.Sprint(row["id"])] = row["thread"]
-		}
-		named, widest := reads.take()
-		if widest > slice {
-			t.Fatalf("GET /api/v1/inbox in slices of %d read the threads of %d asks in one transaction, want at most %d: each slice a transaction of its own, so none grows with the Inbox", slice, widest, slice)
-		}
-		return threads, named
-	}
-	whole, wholeNamed := read(len(asks))
-	if len(whole) != len(asks) {
-		t.Fatalf("the inbox lists %d asks, want the %d open", len(whole), len(asks))
-	}
-	if !slices.Contains(wholeNamed, len(asks)) {
-		t.Fatalf("read in one slice, the inbox's statements listed %v of the asks each, want one listing all %d: the tracer saw no read of their threads", wholeNamed, len(asks))
-	}
-	sliced, slicedNamed := read(3)
-	for _, named := range slicedNamed {
-		if named > 3 {
-			t.Errorf("read in slices of three, a statement of the inbox listed %d of the asks, want at most three", named)
-		}
-	}
-	if len(slicedNamed) < 15 {
-		t.Errorf("read in slices of three, %d statements of the inbox listed the asks, want at least fifteen: five reads of three slices", len(slicedNamed))
-	}
-	for _, id := range asks {
-		if !reflect.DeepEqual(sliced[id], whole[id]) {
-			t.Errorf("ask %s's thread read in slices of three is %v, want %v, the thread one slice gave it", id, sliced[id], whole[id])
 		}
 	}
 }

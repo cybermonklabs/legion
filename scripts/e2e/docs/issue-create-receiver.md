@@ -50,6 +50,10 @@ BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROK
 
 `--baseline-only` runs the matrix without source controls and explicitly does not report the whole approved check.
 
+`--scope` runs the receiver part of the [issue-create scope proof](issue-create-scope.md).
+It builds one Go driver, runs the source controls, then uses that driver to repeat their assertions on the unmodified receiver and to run the person, agent-token and unnamed-pod cases.
+It uses the loopback PostgreSQL service and does not start kind or build a pre-migration producer.
+
 ## Credentials and operations
 
 `TestIssueCreateReceiverLive` uses `storetest.Empty` and `startDispatchProcessWith`, the same socket-holding process helper the two-build suite uses.
@@ -130,7 +134,7 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 `pod-name` is a broker control: the broker grants `issue-create` to every pod of an account `BROKER_EXCHANGE_ISSUE_CREATE_PODS` lists, whatever the pod's name, so the issue pod holds the scope and creates.
 The second part of those two rows is the control's cause: it keeps a create that fails for another reason from counting.
 
-The v1-only patch is literal: it moves the refusal into the v1 handler, with no invented external bypass.
+The v1-only patch moves the ordinary create refusal into the v1 handler and leaves the outage check in the common handler.
 The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.
 The evidence retains the actual CLI refusals rather than manufacturing a second bypass.
 The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v1/issues`.

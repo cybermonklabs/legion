@@ -4,7 +4,10 @@ go_library(
     name = "indexwriters",
     srcs = ["indexwriters.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/indexwriters",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/lint/internal/report",

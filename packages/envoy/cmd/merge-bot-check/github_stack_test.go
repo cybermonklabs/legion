@@ -11,22 +11,17 @@ import (
 	"testing"
 )
 
-// GitHub's answers the probe recorded (stack-layers-merged-probe.md and stack-merge-async-probe.md).
 const (
 	probeRefusal       = `Required status check "merge-bot" was not set by the expected GitHub app.`
 	mergeCommitRefusal = "Merge commits are not allowed on this repository."
 	headModified       = "Head branch was modified. Review and try the merge again."
 )
 
-// GitHub's answers the probe did not record, as the stand-in gives them: a merge with no approval
-// counted, and an approval by the pull request's author.
 const (
 	approvalRefusal = "At least 1 approving review is required by reviewers with write access."
 	ownApproval     = "Can not approve your own pull request"
 )
 
-// The tokens the stand-in tells apart, and the logins GitHub answers for them: the author's token
-// is an agent profile's, and the approver's and the bot's are both App 5341240's.
 const (
 	standToken       = "test-installation-token"
 	standReviewToken = "test-review-token"
@@ -35,15 +30,12 @@ const (
 	standAuthor      = "sjawhar-agent[bot]"
 )
 
-// standLogin answers the login GitHub names for an Authorization header, or "".
 func standLogin(auth string) string {
 	return map[string]string{"Bearer " + standToken: standBot, "Bearer " + standReviewToken: standBot, "Bearer " + standAuthorToken: standAuthor}[auth]
 }
 
-// Every fixture is a run on the probe's two-layer stacks.
 var stackReplayFlags = []string{"--layers", "2"}
 
-// checkStackReplay replays path with flags and needs the exit code and each of names in the output.
 func checkStackReplay(t *testing.T, path string, flags []string, code int, names ...string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -125,7 +117,6 @@ func TestGithubStackFromFile(t *testing.T) {
 	}
 }
 
-// stackValue answers the value at path in a decoded record: map keys and list indexes.
 func stackValue(v any, path ...any) any {
 	for _, step := range path {
 		switch key := step.(type) {
@@ -148,12 +139,10 @@ func stackSet(r map[string]any, value any, path ...any) {
 	}
 }
 
-// stackDrop removes entry i of the list at path.
 func stackDrop(r map[string]any, i int, path ...any) {
 	stackSet(r, slices.Delete(slices.Clone(stackValue(r, path...).([]any)), i, i+1), path...)
 }
 
-// stackSetAll sets each field of the object at path.
 func stackSetAll(r map[string]any, fields map[string]any, path ...any) {
 	for key, value := range fields {
 		stackSet(r, value, append(slices.Clone(path), key)...)
@@ -482,8 +471,6 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 				map[string]any{"method": "PATCH", "path": "/repos/cybermonklabs/merge-queue-spike/issues/45", "at": "2026-12-18T03:50:59Z", "http_status": 200},
 			), "writes")
 		}, nil, 1, []string{"PATCH /repos/cybermonklabs/merge-queue-spike/issues/45"}},
-		// A fault run plants its fault in the group and opens no negative case. A record that names a
-		// fault it does not show, or one no run plants, did not test what it names.
 		{"a fault no run plants", func(r map[string]any) {
 			stackSet(r, "early-merge", "fault")
 			stackSet(r, []any{}, "negatives")
@@ -535,6 +522,7 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "record.json")

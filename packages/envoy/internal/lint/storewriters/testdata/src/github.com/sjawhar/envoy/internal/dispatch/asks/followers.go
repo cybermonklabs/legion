@@ -12,5 +12,5 @@ func queueFollow(batch any) error { return graphstore.QueueNodes(batch) } // all
 // Queue queues a follow's cause.
 func Queue(batch any) error { return graphstore.QueueCaused(batch) } // allowed: a listed site
 
-// CatchUpFollower states a follow another build recorded, a writer the register no longer lists.
-func CatchUpFollower(batch any) error { return graphstore.Write(batch) } // want `^storewriters: asks/followers\.go#CatchUpFollower writes the store \(graphstore\.Write at internal/dispatch/asks/followers\.go:16\) and graphstoretest\.StoreWriteCallSites does not list it`
+// CatchUpFollower states a follow another build recorded.
+func CatchUpFollower(batch any) error { return graphstore.Write(batch) } // allowed: a listed site

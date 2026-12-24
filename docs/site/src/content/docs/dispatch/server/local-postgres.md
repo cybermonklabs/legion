@@ -17,9 +17,8 @@ The script preloads `pg_stat_statements` and `pg_textsearch` with `-c shared_pre
 The priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where that module is not preloaded.
 The script also starts the server with `-c max_prepared_transactions=10`, since four tests prepare transactions, which PostgreSQL allows none of by default: `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` and `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `internal/dispatch/events`, and `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `internal/dispatch/store`.
 The first fails without them; the other three skip.
-The migrations also need `btree_gin` and `pg_prewarm`, contrib extensions that PostgreSQL includes.
-A migration creates each of the four extensions.
-`pg_prewarm` provides the function the cache replay loads the hot relations with after the database's postmaster starts ([the cache replay](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)); it needs no preloaded library, and Cloud SQL supports it.
+The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
+A migration creates each of the three extensions.
 `pg_textsearch` provides the BM25 index access method that a [search of the present](/legion/dispatch/server/search/) ranks its keyword half by.
 A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.

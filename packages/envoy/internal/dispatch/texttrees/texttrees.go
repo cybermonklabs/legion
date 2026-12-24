@@ -21,13 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -182,8 +178,7 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 // runs through store.InsertTextTrees, which makes the version's partition before the pool's first
 // store at it - in production envoy-dispatch migrate or a step-off boot has made it, so that is one
 // catalog read per database - and makes it again and inserts once more where retention dropped it
-// since. Where making it would wait for a lock another session holds, the store is skipped
-// (store.ErrTextTreeStoreSkipped).
+// since.
 func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	if t.pool == nil {
 		return errNoPool
@@ -259,10 +254,9 @@ const ReadStatement = `
 		where requested.sum = candidate.sum and requested.mode = candidate.mode
 	)`
 
-// ReadKeys reads the stored trees for the exact keys, each distinct (sum, mode) pair at the current
-// display parser version, in statements of at most readKeysSlice keys (readSlice). A key with no
-// matching row is absent from the result, so the caller reads that text for display itself. A
-// statement that fails ends the read with its error, and the caller reads every text itself.
+// ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
+// distinct (sum, mode) pair at the current display parser version. A key with no matching
+// row is absent from the result, so the caller reads that text for display itself.
 func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessage, error) {
 	if t.pool == nil {
 		return nil, errNoPool
@@ -287,82 +281,12 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	stored := make(map[Key]json.RawMessage, len(seen))
-	for start := 0; start < len(sums); start += readKeysSlice {
-		end := min(start+readKeysSlice, len(sums))
-		if err := t.readSlice(ctx, sums[start:end], modes[start:end], stored); err != nil {
-			return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-		}
+	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	if err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
-	return stored, nil
-}
-
-// readKeysSlice is the most keys one statement of ReadKeys looks up. Each key is a probe of the
-// primary key's index and a fetch of its row, and of the row's TOAST chunks where its tree has any,
-// each on a page of its own wherever the text was stored, so a statement's cost on a cold cache
-// follows its keys, not the table's size: about two pages a key. A comment list's warm-up read the
-// 2,481 trees of one issue in one statement, which ran 5.5 s cold until the 5 s transaction rule
-// ended it. On the recipe's fixture with the shared buffers emptied, one statement over the 2,114
-// comments of its largest issue read 3,940 pages, 2.7 s at the 0.687 ms Cloud SQL took in
-// production for each page read, and a statement of 1,000 of them 1,963 to 2,028 pages, 1.4 s.
-const readKeysSlice = 1000
-
-// The bound of each statement of ReadKeys (readSlice), a read-only transaction of its own under the
-// 5 s rule: readKeysBound is its statement_timeout, which PostgreSQL ends it at (SQLSTATE 57014),
-// and readKeysDeadline the client's deadline, past it, so PostgreSQL's answer comes first.
-const (
-	readKeysBound    = 4 * time.Second
-	readKeysDeadline = readKeysBound + 500*time.Millisecond
-)
-
-// readKeysBegin begins a statement's transaction at the present (pgx.TxOptions.BeginQuery) with
-// its bound, in the one message pgx sends for a statement with no argument, so the bound is in
-// force before PostgreSQL parses the statement: on a connection that has not prepared it, pgx
-// sends that parse, which waits for text_trees' lock, in a round trip before the one that runs it,
-// outside the implicit transaction of a batch that would carry the bound with the statement.
-var readKeysBegin = "begin isolation level read committed read only; " + store.StatementTimeoutSetting(readKeysBound)
-
-// readKeysBoundSetting is what a statement at a cut sends before it, in one batch: its
-// statement_timeout, local to the batch's transaction. Under a cut the pool refuses a begin query,
-// and it sends a batch's statements one at a time in a read-only transaction of its own, so the
-// bound has run before the statement is parsed.
-const readKeysBoundSetting = `select set_config('statement_timeout', $1, true)`
-
-// readSlice reads the trees of the pairs sums[i] with modes[i] into stored, in one statement under
-// its bound (readKeysBound): at the present in the transaction readKeysBegin opens, which costs
-// the begin and the rollback beside the statement, and at a cut after readKeysBoundSetting.
-func (t Table) readSlice(ctx context.Context, sums [][]byte, modes []int16, stored map[Key]json.RawMessage) error {
-	ctx, cancel := context.WithTimeout(ctx, readKeysDeadline)
-	defer cancel()
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return t.pool.RunReadOnly(ctx, pgx.TxOptions{BeginQuery: readKeysBegin}, func(tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
-			if err != nil {
-				return err
-			}
-			return scanTrees(rows, stored)
-		})
-	}
-	batch := &pgx.Batch{}
-	batch.Queue(readKeysBoundSetting, strconv.FormatInt(store.StatementTimeout(readKeysBound).Milliseconds(), 10))
-	batch.Queue(ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
-	results := t.pool.SendBatch(ctx, batch)
-	_, err := results.Exec()
-	if err == nil {
-		var rows pgx.Rows
-		if rows, err = results.Query(); err == nil {
-			err = scanTrees(rows, stored)
-		}
-	}
-	if closed := results.Close(); err == nil {
-		err = closed
-	}
-	return err
-}
-
-// scanTrees reads the rows of ReadStatement into stored, and closes them.
-func scanTrees(rows pgx.Rows, stored map[Key]json.RawMessage) error {
 	defer rows.Close()
+	stored := make(map[Key]json.RawMessage, len(seen))
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
@@ -373,11 +297,14 @@ func scanTrees(rows pgx.Rows, stored map[Key]json.RawMessage) error {
 		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
-			return fmt.Errorf("read a stored display tree: %w", err)
+			return nil, fmt.Errorf("read a stored display tree: %w", err)
 		}
 		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	return stored, nil
 }

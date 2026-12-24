@@ -136,33 +136,13 @@ func readAskBatch(ctx context.Context, database *store.Store, read string, args 
 // (events.LockOwnerRows), the one order over owner rows, which lockBlockDocuments takes a block
 // batch's owners in: a batch over the asks of two issues takes the two issues' rows in key order
 // whatever order its asks' ids put them in. An owner gone since the batch was read locks nothing,
-// and the read under the locks leaves out its rows, which went with it. The batch is read on the
-// pool (readAskBatch), so its transaction holds those owners before it begins (askOwners' Hold),
-// and this lock, its first, is granted at once.
+// and the read under the locks leaves out its rows, which went with it.
 func lockAskOwners(ctx context.Context, tx pgx.Tx, batch []askBatchRow) error {
-	return events.LockOwnerRows(ctx, tx, askOwners(batch))
-}
-
-// askOwners is the owner of every ask of batch, each once: its issue, or the document an ask on no
-// issue belongs to.
-func askOwners(batch []askBatchRow) events.OwnerRows {
 	owners := events.OwnerRows{}
 	for _, row := range batch {
 		owners.Add(row.issue, row.document)
 	}
-	return owners
-}
-
-// beginAskBatch retries only after its transaction has given back every lock when a legacy
-// owner row is busy. Busy rounds do not consume beginHeldBatch's stale-input attempts.
-func beginAskBatch(ctx context.Context, database *store.Store, batch []askBatchRow) (pgx.Tx, error) {
-	return beginHeldBatch(ctx, database,
-		func(context.Context, store.Queryer) (events.OwnerRows, error) {
-			return askOwners(batch), nil
-		},
-		func(ctx context.Context, tx pgx.Tx, _ events.OwnerRows) error {
-			return lockAskOwners(ctx, tx, batch)
-		})
+	return events.LockOwnerRows(ctx, tx, owners)
 }
 
 // backfillAsks states each asks row that names no node on the ask's node and marks the row: the
@@ -214,17 +194,20 @@ func backfillAsks(ctx context.Context, database *store.Store) (KindBackfill, err
 // writeCommentBatch orders its write. The ask nodes themselves are not written again: the object
 // pass wrote each, and this states only the facts the row projects.
 func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchRow) (int64, int64, int64, error) {
-	tx, err := beginAskBatch(ctx, database, batch)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("begin an ask batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := lockAskOwners(ctx, tx, batch); err != nil {
+		return 0, 0, 0, err
+	}
 	read := make([]string, len(batch))
 	for index, row := range batch {
 		read[index] = row.askID
 	}
-	if _, err := tx.Exec(ctx, askRowsLock, read); err != nil {
-		return 0, 0, 0, fmt.Errorf("lock the asks naming no node: %w", err)
+	if err := lockOwedAsks(ctx, tx, read); err != nil {
+		return 0, 0, 0, err
 	}
 	rows, err := tx.Query(ctx, askRowsRead, read, graphstore.NoEvent)
 	if err != nil {
@@ -323,6 +306,13 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 	return int64(len(ids)), int64(len(nodes)), int64(len(tuples)) + 2*int64(len(nodes)), nil
 }
 
+func lockOwedAsks(ctx context.Context, tx pgx.Tx, ids []string) error {
+	if err := store.ExecLockWait(ctx, tx, askRowsLock, ids); err != nil {
+		return fmt.Errorf("lock the asks naming no node: %w", err)
+	}
+	return nil
+}
+
 // askFollowerRowsOwed is the ask_followers rows the follower pass states (writeAskFollowerBatch):
 // each row that names no node, of an ask whose node the store holds and a session the store can
 // key. It is the from and the where every read of those rows shares, as askRowsOwed is the asks
@@ -394,11 +384,14 @@ func backfillAskFollowers(ctx context.Context, database *store.Store) (KindBackf
 // transaction - the sessions' nodes, then each followed_by, then the marks - and answers how many
 // rows it marked and the nodes and the tuples it stated as the upper bound the report states.
 func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []askBatchRow) (int64, int64, int64, error) {
-	tx, err := beginAskBatch(ctx, database, batch)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("begin an ask follower batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := lockAskOwners(ctx, tx, batch); err != nil {
+		return 0, 0, 0, err
+	}
 	readAsks := make([]string, len(batch))
 	readSessions := make([]string, len(batch))
 	for index, row := range batch {

@@ -95,9 +95,8 @@
 // [EnsureIdentityColumns] reads the existing columns before adding any missing ones in
 // one ALTER TABLE. The columns are nullable text with no default, so adding them changes
 // only the catalog. Older runners name their columns and can still insert rows without
-// the new ones. The ALTER TABLE needs ACCESS EXCLUSIVE; the runner's lock timeout bounds each
-// wait for it ([LockTimeout], or its [Locking]'s Timeout: store.MigrationLockTimeout, 500 ms, in
-// Dispatch). [RetryVersionTableLockTimeouts] rolls back and retries preparation on lock
+// the new ones. The ALTER TABLE needs ACCESS EXCLUSIVE; [LockTimeout] bounds each wait
+// for it. [RetryVersionTableLockTimeouts] rolls back and retries preparation on lock
 // timeout (for example, behind pg_dump); exhaustion is a lock error, not an
 // identity refusal. Dispatch does this in prepareVersionTable. The broker first tries to
 // add the columns in a separate, short transaction, then checks again in each transactional
@@ -165,12 +164,13 @@
 // # Checking edits before merge
 //
 // The Bazel test //packages/envoy:edited_migrations runs the Bazel-built
-// ./internal/pgmigrate/cmd/edited-migrations with --base <commit>. [CheckEdits] compares the base
-// and head files of each version in both stores. It refuses a removed version or a changed file
-// whose replaces lines do not begin with the base's lines in order followed by the base file's own
-// name and checksum. This includes a comment edit or its revert: a database may already have
-// applied the edited text. The built command exits 2 if it could not check; go run reports that
-// as exit 1.
+// ./internal/pgmigrate/cmd/edited-migrations with --base-state, the change-base repository that
+// holds each store's files at the base commit (bazel/change_base.bzl). [CheckEdits] compares the
+// base and head files of each version in each store. It refuses a removed version or a changed
+// file whose replaces lines do not begin with the base's lines in order followed by the base
+// file's own name and checksum. This includes a comment edit or its revert: a database may already
+// have applied the edited text. The built command exits 2 if it could not check; go run reports
+// that as exit 1.
 //
 // Dispatch's store is held to the statement rule there ([StatementRule]): a head file that
 // changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted
@@ -195,11 +195,11 @@
 // fails the check; on a dispatch of another branch that names none, the base is the branch's merge
 // base with main.
 //
-// CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
+// CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
-// not existing edits or .down.sql files. It selects the transaction mode from the
-// first-line marker and refuses control characters in added file names before invoking
-// Squawk. The repository's .squawk.toml owns the rules and disabled-rule reasons.
+// not existing edits or .down.sql files. The first line selects the transaction mode
+// or marks a baseline dump to skip. The script refuses control characters in added
+// file names before invoking Squawk. The repository's .squawk.toml owns the lint rules.
 //
 // # Limits of identity checking and the versions command
 //
@@ -281,15 +281,9 @@
 // # Lock waits and retries
 //
 // Once the advisory lock is held, [Exec] sets [LockTimeout] for each transactional statement's
-// lock waits, or [Locking.Exec] its [Locking]'s Timeout where that is set: Dispatch's runner sets
-// store.MigrationLockTimeout, 500 ms, and the broker's keeps LockTimeout's 5 s. A read or write
-// that queues behind a migration's lock request waits, inside its own transaction, for as long as
-// that request waits and then for the migration's hold, so a 5 s wait alone would use up the 5 s
-// each of Dispatch's transactions keeps; half a second leaves the request the rest.
-// [ExecNonTransactional] sets [IndexBuildLockTimeout] for every wait of a concurrent build or
-// drop, including the drop of a build's leftover. The transactional bound is transaction-local;
-// the concurrent one is a session setting restored on return. Concurrent operations take no
-// first lock.
+// lock waits, and [ExecNonTransactional] sets [IndexBuildLockTimeout] for every wait of a
+// concurrent build or drop, including the drop of a build's leftover. The former is transaction-local;
+// the latter is a session setting restored on return. Concurrent operations take no first lock.
 // A concurrent build waits for older snapshots, and a concurrent drop for transactions holding
 // locks on the table, as ShareLock waits on virtual transaction IDs. These waits do not bound whole
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
@@ -301,10 +295,12 @@
 // a different set of older snapshots.
 //
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
-// eligible existing table that the migration may lock against autovacuum. The runner orders
-// the tables, including partitions, and takes each lock under [FirstLockTimeout], then restores
-// [LockTimeout]. [FirstLockTables] covers DDL targets (including REFERENCES), the tables of
-// dropped or altered indexes, and the tables referenced by foreign keys of a dropped table.
+// eligible existing table that the migration may lock against autovacuum. It locks the tables
+// in sorted name order and normally includes their descendants. A table touched only by
+// standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
+// The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
+// [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
+// indexes, and the tables referenced by foreign keys of a dropped table.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
 // first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.
@@ -312,12 +308,9 @@
 // The first lock conflicts with vacuum, ANALYZE (including Dispatch's graphcensus backfill),
 // index builds and some DDL, not plain reads or writes. If [FirstLockTimeout] exceeds
 // deadlock_timeout, PostgreSQL can cancel routine autovacuum for the first lock, even if the
-// migration's own statements use a shorter bound. The first lock keeps [FirstLockTimeout] whatever
-// the Locking's Timeout: under Dispatch's 500 ms it would give up before PostgreSQL cancels the
-// autovacuum, and a boot could spend its whole retry budget behind one, while the first lock
-// queues no plain read or write, so its two seconds hold up no request. Routine autovacuum skips a
-// table already first-locked; anti-wraparound autovacuum waits and cannot be cancelled this way. A
-// stronger lock from the migration can go ahead of a waiter blocked by the first lock. A first lock
+// migration's own statements use a shorter bound. Routine autovacuum skips a table already
+// first-locked; anti-wraparound autovacuum waits and cannot be cancelled this way. A stronger
+// lock from the migration can go ahead of a waiter blocked by the first lock. A first lock
 // times out if a non-cancellable holder outlasts it. A migration's own SET LOCAL lock_timeout
 // changes the bound for its statements, not the first lock.
 //
@@ -356,11 +349,16 @@
 //
 // [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
 // bounding each statement, not the whole migration or boot. A migration can override
-// it with SET LOCAL statement_timeout. [PinSession] leaves the session's statement_timeout
-// unchanged, and so does [ExecNonTransactional] for a concurrent drop. For a concurrent build,
-// [ExecNonTransactional] sets the session's statement_timeout to 0 and, on a server that has it,
-// transaction_timeout to 0 (indexBuildSettings in lock.go), restoring the earlier values on return.
-// transaction_timeout alone is optional because PostgreSQL 16 has no such setting.
+// it with SET LOCAL statement_timeout, or declare its own bound on a line of its own before its
+// first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
+// which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
+// session's statement_timeout unchanged. For a concurrent drop, [ExecNonTransactional] sets the
+// session's statement_timeout to the migration's declared bound, or [IndexBuildStatementTimeout]
+// where it declares none. For a concurrent build, it sets the session's statement_timeout to 0
+// and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
+// [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
+// earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
+// such setting.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].

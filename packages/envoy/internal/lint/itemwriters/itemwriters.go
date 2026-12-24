@@ -105,17 +105,16 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-four entries take no owner lock - nine exceptions, since cmd/dispatch-seed's five loaders
+// Twenty-six entries take no owner lock - ten exceptions, since cmd/dispatch-seed's five loaders
 // share one, going/eval's three writers share another, the migration runners' five writers of
-// their version tables share a third, the broker's hold store's five writers share a fourth and
-// the baseline cut's two writers share a fifth - and each says why. Everything else on the list
-// holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
-// those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
-// opened rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any of
-// them still takes or holds it is read off no entry here.
+// their version tables share a third, the broker's hold store's five writers share a fourth,
+// the baseline cut's two writers share a fifth, and the relay's two claims share a sixth.
+// Everything else on the list holds the item's owner, which is what makes the advisory lock at
+// refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
+// table, which proves it by holding it (item_row_owner_lock_test.go). Those that write inside
+// a transaction their caller opened rest on the lock that caller took, which no test here or
+// there drives; the gap map (itemRowLockNoRow, item_writer_census_test.go) names each with why.
+// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two.
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
@@ -147,8 +146,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
 	"internal/dispatch/api/asks.go": {
-		"openAskPrepared": "the owner's lock, held before its transaction begins (beginHolding) " +
-			"and taken again inside it (requireOpenOwnerStatus)",
+		"openAsk": "the owner's lock (requireOpenOwnerStatus)",
 		"writeAskEdit": "the ask's owner lock, which every caller takes before it reads the ask it " +
 			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
 			"person's Rewrite as it applies or refines (writeRunRewrite, rewriteDecisionBlock)",
@@ -159,20 +157,17 @@ var ItemRowWriters = map[string]map[string]string{
 			"body: only an issue message is edited or deleted",
 	},
 	"internal/dispatch/api/comment_actions.go": {
-		"commentActionIn": "the comment's owner lock, held before its transaction begins " +
-			"(beginCommentHolding) and taken again inside it (lockedComment, lockOwnerOfComment)",
-		"editCommentPrepared": "the comment's owner lock, held before its transaction begins " +
-			"(beginCommentHolding) and taken again inside it (lockedCommentForCorrection, lockOwnerOfComment)",
+		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
 		"recordOrphanedCommentAnchor": "the comment's owner lock, which both its callers hold " +
-			"(commentActionIn's lockedComment, deleteCommentPrepared's lockedCommentForCorrection)",
-		"reopenCommentPrepared": "the comment's owner lock, held before its transaction begins " +
-			"(beginCommentHolding) and taken again inside it (lockedComment, lockOwnerOfComment)",
+			"(commentActionAs's lockedComment, deleteCommentAs's lockedCommentForCorrection)",
+		"reopenCommentAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
 	},
 	"internal/dispatch/api/comment_create.go": {
-		"writeCommentPrepared": "the owner's lock, held before the comment's transaction begins " +
-			"and taken again inside it (beginCommentWrite, lockCommentOwner)",
+		"writeComment": "the owner's lock, taken inside the comment's transaction " +
+			"(lockCommentOwner)",
 		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
-			"taken inside its transaction (writeCommentPrepared, lockCommentOwner), and the issue " +
+			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
 			"write's that leaves a comment (writeIssue, lockIssueOwners)",
 	},
 	"internal/dispatch/api/comment_delivery.go": {
@@ -187,7 +182,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"(replyMessage's lockIssue); a direct message has no owner and needs none",
 	},
 	"internal/dispatch/api/messages.go": {
-		"storeMessage": "the issue's owner lock where the message names an issue " +
+		"createStoredMessage": "the issue's owner lock where the message names an issue " +
 			"(lockIssue); a direct message has no owner and needs none",
 	},
 	"internal/dispatch/api/post_history.go": {
@@ -196,6 +191,9 @@ var ItemRowWriters = map[string]map[string]string{
 			"lockedMessageForCorrection)",
 		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
 			"are comment_deliveries and message_deliveries, no item row",
+	},
+	"internal/dispatch/api/relay_intent.go": {
+		"intentClaimMirrorSQL": relayClaimException,
 	},
 	"internal/dispatch/api/reviews.go": {
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
@@ -210,7 +208,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"batch (cmd/dispatch-seed's writeDeliveries, store.LockOwners)",
 	},
 	"internal/dispatch/docs/anchor_blocks.go": {
-		"backfillAnchorBlockOnce": "the row's owner lock, taken in the row's own transaction before " +
+		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
 			"the row is read (refs.LockItemOwner)",
 	},
 	"internal/dispatch/docs/anchor_refresh.go": {
@@ -238,13 +236,8 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
-	"internal/dispatch/refs/blocks.go": {
-		"windowsStatement": "the item's owner lock, where the item has one, which every writer of an " +
-			"item's windows holds (LockItemOwner, taken by WriteItemWindows and by the window arm " +
-			"before its window-row try and WriteItemWindowSet) and the post delete that queues TombstoneItem " +
-			"holds (api's clearDeletedPostBody); a direct message has none, and the window arm's " +
-			"statement fences on its state row's version instead. A document's windows stamp " +
-			"document_block_versions, no item row",
+	"internal/dispatch/outbox/intents_adoption.go": {
+		"adoptAttempt": relayClaimException,
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
@@ -253,7 +246,9 @@ var ItemRowWriters = map[string]map[string]string{
 			"(docs' readEventsAfterCursor)",
 	},
 	"internal/dispatch/refs/item_blocks.go": {
-		"MarkItemBlocksOwed": "the item's owner lock, which the window arm takes (LockItemOwner)",
+		"clearItemWindowsOwed": "the item's owner lock, which the window arm takes (LockItemOwner) " +
+			"and the post delete that queues TombstoneItem holds (api's clearDeletedPostBody)",
+		"markItemBlocksOwed": "the item's owner lock, which the window arm takes (LockItemOwner)",
 		"queueBlockRefs": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
 			"and block-ref tables, no item row",
@@ -339,6 +334,11 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
+
+const relayClaimException = "none, and none to take: these build a claim statement from the " +
+	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +
+	"delivery_intents, never an item row; the publisher hold and the attempt row's own lock " +
+	"are what serialise them (dispatch://INFRA-7343, Decision 1)"
 
 const baselineCutException = "none, and none to take: it writes a replay-varying cell of a " +
 	"scratch database the baseline cut made, or the baseline's statement that computes it again, " +

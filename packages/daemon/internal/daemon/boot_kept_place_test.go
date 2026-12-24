@@ -6,14 +6,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// The pacer can let a pooled place out after sorting, with nothing bound to it: its turn is spent.
-// The claim owed longest takes the next waiting place, and the claim after it the place after that,
-// rather than joining afresh behind the claim owed less (handPlace).
 func TestTheBootHandsTheClaimOwedLongestTheNextWaitingPlacePastASpentOne(t *testing.T) {
 	t.Parallel()
 	pacer := wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), newWaveClock()).Pacer
-	// The fresh pacer lets its first place out at its join, with nothing bound to it, so the
-	// pool starts with a spent turn followed by two places still waiting.
 	spent := pacer.Join(wakepace.Second)
 	if _, out := spent.Let(); !out {
 		t.Fatal("the fresh pacer's first place waits, want it let out at its join")

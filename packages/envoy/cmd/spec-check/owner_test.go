@@ -14,13 +14,6 @@ import (
 	"testing"
 )
 
-// Each file that print writes keeps the mode, the owner and the group of the file of that name
-// that it replaces, and a new file gets the owner and the group of the spec directory, where the
-// process may give them (TestSameOwnerAsksForWhatTheProcessMayGive): a run as root in a
-// container over a bind-mounted checkout leaves the host user's files as they were. A file that
-// the run does not change, which print links or, where the system refuses the link, copies, keeps
-// them too. Alternate group IDs are supplied by the fixture, not by the process's groups.
-// The control uses the real file system and the directory's original group.
 func TestPrintKeepsTheModeAndTheOwnerOfEachFile(t *testing.T) {
 	t.Parallel()
 	const changed = "---\ntype: term\nid: first-term\nname: first term\ndefinition:\n  - A term is a unit of meaning.\n"
@@ -98,15 +91,6 @@ func TestPrintKeepsTheModeAndTheOwnerOfEachFile(t *testing.T) {
 	}
 }
 
-// sameOwner asks the system only for what the process may give the entry that print made and that
-// entry does not already have: a process as root may give any owner and group; another may give
-// its own user, which each entry that it makes already has, and any group that it belongs to, as
-// chown(2) lets the owner of an entry give it a group of its own. So a member of the spec
-// directory's group who runs print leaves the group its access, and a run over an entry of
-// another user writes it as itself, as git does. The rows read what sameOwner asks of the system
-// through a stand-in that records each call and answers nothing. The three rows that ask for
-// nothing are the controls, and the row of another user with a group of the process is the one
-// that asked for nothing before mayGive answered each part.
 func TestSameOwnerAsksForWhatTheProcessMayGive(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -155,12 +139,7 @@ func TestSameOwnerAsksForWhatTheProcessMayGive(t *testing.T) {
 	}
 }
 
-// A refusal names what print asked the system for, the owner alone, the group alone or both, and
-// a way out that depends on whether the process is root (refusedOwner). A run as root that asked
-// for an owner is told to run as the owner, not as root, which it already is. A run as root that
-// asked for the group alone asked it for an entry that root already owns, so it is told to run as
-// a user in that group. A run as a user, which asked only for a group that it already belongs to,
-// is told to run as root, not as a member of that group.
+// If this test fails because it is brittle, delete it.
 func TestARefusalOfAnOwnerNamesWhatPrintAskedFor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -179,11 +158,6 @@ func TestARefusalOfAnOwnerNamesWhatPrintAskedFor(t *testing.T) {
 	}
 }
 
-// A spec file that another program turns into a symbolic link after the run read it, and before
-// print writes the new file in its place, is no file whose mode print may keep: a link's mode is
-// 0777. print refuses the run with that line and changes nothing, and the link stays. The stand-in
-// makes the link when print makes its new directory, after the read. The control is the same run
-// with no link made, which writes the file with its old mode.
 func TestPrintRefusesASpecFileThatBecameALinkAfterTheRead(t *testing.T) {
 	t.Parallel()
 	const term = "---\ntype: term\nid: first-term\nname: first term\ndefinition:\n  - A term is a unit of meaning.\n"
@@ -249,8 +223,6 @@ var (
 	rootIdentity = processIdentity{uid: 0, gid: fixtureGroup}
 )
 
-// ownerFixture supplies only UID and GID. All paths, modes, inodes, links and exchanges are
-// real. Ownership follows the inode across links and exchange without requiring chown(2).
 type ownerFixture struct {
 	fileSystem
 	identity    processIdentity

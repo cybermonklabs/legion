@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -18,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // fallbackClaim is how long one fallback pass's claim keeps a comment_fallback_copies row out of
@@ -839,45 +840,6 @@ const (
 	copyWaitsForAnUnnamedMention
 )
 
-// leftToMention is the one rule every copy of a new comment bound for a session's own topic
-// applies (destinations.addSession): it reports whether that copy, on that session's own topic,
-// is left to the comment's mention of the session (destinations.leftTo).
-//
-// The comment's attempt rows decide it, never the payload's mentions. An unanswered @role:
-// mention names no session in the payload - its listener lookup went unanswered within the
-// 250 ms window - and its sender pins the session on the comment_deliveries row after the
-// comment commits (coalesce(session_id, $6), internal/dispatch/api/comment_delivery.go), so a
-// rule read from the payload alone leaves that session's route, claimant, author and follower
-// copies in the event's list beside the mention, under the event's own key, and its host is
-// shown the comment twice. The attempts name it either way (model.MentionSessionSQL), and they
-// are what the keys of the copies that do go out are read from already
-// (mentionDeliveries.fallbackKeys, settledKeys).
-//
-// A session no attempt of the comment names reads mentionFailed, the state of a key with no
-// attempt at all, so it is published to as if it had not been mentioned - unless an attempt of
-// the comment that names no session yet resolves to it, which names that session where the
-// attempts cannot (mentionHolds, unpinnedRoleMentions): its copy then follows that attempt as a
-// copy of a session the attempts do name follows its own. A live one holds the copy back, for
-// that attempt's own lease and no longer; one past that lease leaves the copy to the fallback
-// pass, which reads the comment's attempts as they stand when it publishes the copy, by then
-// naming the session the sender pinned.
-//
-// What a role no holder could be named for holds back while its send is live is asked by the
-// copies of the sessions the owner's own work names alone (destinations.workingSessionHold):
-// this one asks nothing of it, so a session the comment reaches by its thread - an author, a
-// follower, a document's author - is published to in the pass that reads it, under the event's
-// own key. Past that attempt's lease it asks the same question every copy asks, that attempt's
-// state being every session's by then (unpinnedRoleMentions.resendingUnnamed): the copy is the
-// fallback row's, so no copy of the comment goes out under the event's own key while a send of
-// that mention is still owed.
-func (d *destinations) leftToMention(sessionID string) bool {
-	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), false) != copyGoes
-}
-
-func (d *destinations) workingSessionHold(sessionID string) copyHold {
-	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), true)
-}
-
 type mentionAction struct {
 	outcomes    mentionOutcomes
 	key         string
@@ -1098,111 +1060,85 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // claim takes it as settled and sends nothing. The receipts reach the event log in the same
 // commit, so a reader sees the attempt fail, and the outbox publishes them like any event.
 //
-// It waits for that owner lock before its transaction begins (store.Pool.BeginHolding), in
-// session-level tries on the connection that then runs the transaction, so a settle behind a
-// sender's claim holds no transaction open while it queues; the transaction's own LockOwners then
-// returns at once. The hold is the owner of the comment's event (store.OwnerOf, the owner
-// events.Broker.LockOwners takes for it), which nothing can move, so there is nothing for it to
-// check again before the transaction begins.
-//
-// The settle runs inside the statement gate the batches of one scan share (lanes.statement), its
-// wait for the owner's lock included: it waits for as long as whoever holds that lock takes,
-// holding a connection of the pool under the scan's one tracked context throughout, and a batch
-// beside it reading or recording meanwhile on that context would be refused a second connection
-// (poolguard.ErrNestedAcquire), which fails that batch and the scan with it - or, the other way
-// round, fails this settle and backs its event off. The gate is a no-op for a batch run by itself
-// and for the fallback pass, neither of which has lanes. The receipts are published once the
-// transaction has committed, outside the gate.
+// The transaction runs inside the statement gate the batches of one scan share (lanes.statement):
+// it waits on the owner's lock for as long as whoever holds that lock takes, and a batch beside it
+// reading or recording meanwhile on the scan's one tracked context would be refused a second
+// connection (poolguard.ErrNestedAcquire), which fails that batch and the scan with it - or, the other
+// way round, fails this settle and backs its event off. The gate is a no-op for a batch run by
+// itself and for the fallback pass, neither of which has lanes. The receipts are published once
+// the transaction has committed, outside the gate.
 func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state mentionState, err error) {
-	deps, event, commentID := c.deps, c.event, c.id
+	ctx, deps, event, commentID := c.ctx, c.deps, c.event, c.id
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("settle the abandoned mention attempts of comment %q for %q: %w", commentID, key, err)
 		}
 	}()
-	hold := store.HoldOwners()
-	if locked := store.OwnerOf(event.IssueKey, event.ArtifactID); locked != nil {
-		hold = store.HoldOwners(*locked)
-	}
-	var settled abandonedSettle
+	var receipts []model.Event
 	if err := deps.lanes.statement(func() error {
-		var err error
-		settled, err = c.settleAbandonedOnce(hold, kind, key)
-		return err
-	}); err != nil {
-		return 0, err
-	}
-	for _, receipt := range settled.receipts {
-		deps.Broker.Publish(receipt)
-	}
-	return settled.state, nil
-}
-
-// abandonedSettle is what one attempt of settleAbandoned committed: the receipts it appended and
-// the state the mention's attempts were left in.
-type abandonedSettle struct {
-	receipts []model.Event
-	state    mentionState
-}
-
-// settleAbandonedOnce is one attempt of settleAbandoned, under hold, in a transaction of its own.
-func (c mentionComment) settleAbandonedOnce(hold store.HoldStep, kind mentionKind, key string) (abandonedSettle, error) {
-	ctx, deps, event, commentID := c.ctx, c.deps, c.event, c.id
-	tx, err := deps.Store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold)
-	if err != nil {
-		return abandonedSettle{}, err
-	}
-	defer tx.Rollback(ctx)
-	owner := model.Event{IssueKey: event.IssueKey, ArtifactID: event.ArtifactID}
-	if err := deps.Broker.LockOwners(ctx, tx, owner); err != nil {
-		return abandonedSettle{}, err
-	}
-	rows, err := tx.Query(ctx, `
+		tx, err := deps.Store.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		owner := model.Event{IssueKey: event.IssueKey, ArtifactID: event.ArtifactID}
+		if err := deps.Broker.LockOwners(ctx, tx, owner); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
 		update comment_deliveries set state = 'failed', error = $3
 		where comment_id = $1 and `+kind.attemptKey()+` = $2 and state = 'pending' and `+model.MentionAbandonedSQL("comment_deliveries")+`
 		returning target, attempt, delivery, session_id, reply_id::text
 	`, commentID, key, mentionAbandonedError)
-	if err != nil {
-		return abandonedSettle{}, err
-	}
-	var askID *string
-	if id := payloadString(event.Payload, "ask_id"); id != "" {
-		askID = &id
-	}
-	settled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDeliveryEventPayload, error) {
-		receipt := model.CommentDeliveryEventPayload{
-			CommentID: commentID, AskID: askID, State: "failed", Error: mentionAbandonedError,
-		}
-		err := row.Scan(&receipt.Target, &receipt.Attempt, &receipt.Delivery, &receipt.SessionID, &receipt.ReplyID)
-		return receipt, err
-	})
-	if err != nil {
-		return abandonedSettle{}, err
-	}
-	receipts := make([]model.Event, 0, len(settled))
-	for _, payload := range settled {
-		receipt := owner
-		receipt.Type, receipt.Actor, receipt.Payload = "comment.delivery", event.Actor, payload
-		appended, err := deps.Broker.Append(ctx, tx, receipt)
 		if err != nil {
-			return abandonedSettle{}, err
+			return err
 		}
-		receipts = append(receipts, appended)
-	}
-	var sent, resending, pending bool
-	if err := tx.QueryRow(ctx, `
+		var askID *string
+		if id := payloadString(event.Payload, "ask_id"); id != "" {
+			askID = &id
+		}
+		settled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDeliveryEventPayload, error) {
+			receipt := model.CommentDeliveryEventPayload{
+				CommentID: commentID, AskID: askID, State: "failed", Error: mentionAbandonedError,
+			}
+			err := row.Scan(&receipt.Target, &receipt.Attempt, &receipt.Delivery, &receipt.SessionID, &receipt.ReplyID)
+			return receipt, err
+		})
+		if err != nil {
+			return err
+		}
+		receipts = make([]model.Event, 0, len(settled))
+		for _, payload := range settled {
+			receipt := owner
+			receipt.Type, receipt.Actor, receipt.Payload = "comment.delivery", event.Actor, payload
+			appended, err := deps.Broker.Append(ctx, tx, receipt)
+			if err != nil {
+				return err
+			}
+			receipts = append(receipts, appended)
+		}
+		var sent, resending, pending bool
+		if err := tx.QueryRow(ctx, `
 		select coalesce(bool_or(state in `+model.DeliveryTakenStatesSQL+`), false),
 		       coalesce(bool_or(state = 'pending' and `+model.MentionResumedSQL("comment_deliveries")+`), false),
 		       coalesce(bool_or(state = 'pending'), false)
 		from comment_deliveries
 		where comment_id = $1 and `+kind.attemptKey()+` = $2
 	`, commentID, key).Scan(&sent, &resending, &pending); err != nil {
-		return abandonedSettle{}, err
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		state = mentionStateOf(sent, resending, pending, false)
+		return nil
+	}); err != nil {
+		return 0, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return abandonedSettle{}, err
+	for _, receipt := range receipts {
+		deps.Broker.Publish(receipt)
 	}
-	return abandonedSettle{receipts: receipts, state: mentionStateOf(sent, resending, pending, false)}, nil
+	return state, nil
 }
 
 // fallbackCopy is one comment_fallback_copies row a fallback pass claimed: the copy of the comment
@@ -1249,19 +1185,21 @@ type fallbackEvent struct {
 // unreachable, and none at all when the publisher hold's deadline fenced the send or the process
 // is stopping, where whatever pass runs next takes the row at once.
 type fallbackRecord struct {
-	held      fallbackCopy
-	settled   bool
-	published bool
-	failed    bool
-	delay     time.Duration
+	held           fallbackCopy
+	settled        bool
+	published      bool
+	invalidSubject bool
+	failed         bool
+	delay          time.Duration
 }
 
 // publishFallbackCopies is the fallback pass. This is the one description of how a mentioned
 // session gets a new comment once - by its mention, or by the outbox's copy - however the
 // mention's send ends; every other description points here.
 //
-// A comment's mention is sent by the API after the comment commits (mentionSender in
-// internal/dispatch/api), and every destination of the comment.created event that would reach a
+// A comment's mention is sent by the outbox's relay of its delivery intent after the comment
+// commits (relayIntent in internal/dispatch/api), and every destination of the
+// comment.created event that would reach a
 // mentioned session - the route, the claimant, an author, a follower - leaves that session's copy
 // to the mention by the rule destinations.leftTo applies to the attempts the session counts under
 // (model.MentionSession). A sent attempt delivered the comment, so the copy is skipped; a live
@@ -1274,8 +1212,9 @@ type fallbackRecord struct {
 // the attempt and the other finds it taken.
 //
 // A mention attempt past that lease (model.MentionResumedSQL) is a send the outbox waits no
-// longer on: the delivery sweep resends it (resumeOwedDeliveries in internal/dispatch/api) under
-// the attempt's own idempotency key once no sender holds it - the process that queued it died
+// longer on: the relay sends it again (the intent its write committed, or the one
+// adoptOldBuildAttempts writes for an older build's attempt) under the attempt's own idempotency
+// key once no sender holds it - the process that queued it died
 // with the send in flight, or never started it, perhaps after the listener took it, and the
 // listener drops the resend as a repeat when it did - or a live sender holds it, queued behind a
 // lane its recipient has held longer than a lease, and sends it when that lane reaches it, or
@@ -1482,6 +1421,11 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	for _, held := range copies {
 		if ctx.Err() != nil {
 			release(held, 0)
+			continue
+		}
+		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct && !native.ValidSubjectToken(sessionID) {
+			deps.held.forget(held)
+			records = append(records, fallbackRecord{held: held, settled: true, invalidSubject: true})
 			continue
 		}
 		event, ok := events[held.eventID]
@@ -1775,8 +1719,8 @@ func fallbackCopyKey(subject string, forward *roleForward) string {
 // failed, to any session; or a role route whose holder is session, the session key names
 // (copyWaitsForRole) - and nil while it waits for none: copyrule.Holder, which reads the rule in
 // one snapshot (model.MentionCopyRuleSQL). A key that names no session, a role topic for a copy
-// kept for the role's next holder, asks no role's holder, and no role route holds it. The API's
-// send of a mention asks copyrule.Holder too (mentionCopyHolderFor in internal/dispatch/api), so
+// kept for the role's next holder, asks no role's holder, and no role route holds it. The relay's
+// lane of delivery intents asks copyrule.Holder too (relayIntentLane), so
 // both roads a mention's copy takes outside the owner's chains keep the order planChains keeps
 // inside them.
 func copyHolder(ctx context.Context, deps Deps, eventID int64, key, session string) (*model.MentionCopyHolder, error) {
@@ -1915,7 +1859,7 @@ const fallbackRecordWrites = `
 			) as mine
 		), outcome as (
 			select * from unnest($1::uuid[], $2::text[], $3::timestamptz[], $4::bool[], $5::bool[], $6::interval[], $7::bool[])
-				as o(comment_id, destination, claim, settled, published, retry_after, counted)
+				with ordinality as o(comment_id, destination, claim, settled, published, retry_after, counted, position)
 		), recorded as (
 			update comment_fallback_copies c set
 				settled_at = case when o.settled then now() end,
@@ -1926,10 +1870,11 @@ const fallbackRecordWrites = `
 			cross join hold h
 			where c.comment_id = o.comment_id and c.destination = o.destination and c.settled_at is null
 				and c.next_attempt_at = o.claim and h.mine
+			returning case when o.position = any($10::bigint[]) then c.event_id end as warning_id
 		)`
 
 const fallbackRecordAnswer = `
-		select mine from hold
+		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from hold
 	`
 
 // recordFallbackCopies writes what a fallback pass came to, in one statement: each row settled is
@@ -1973,13 +1918,17 @@ func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, re
 	published := make([]bool, 0, len(records))
 	counted := make([]bool, 0, len(records))
 	retryAfter := make([]*time.Duration, 0, len(records))
-	for _, record := range records {
+	var invalidRows []int64
+	for index, record := range records {
 		commentIDs = append(commentIDs, record.held.commentID)
 		destinations = append(destinations, record.held.destination)
 		claims = append(claims, record.held.claim)
 		settled = append(settled, record.settled)
 		published = append(published, record.published)
 		counted = append(counted, record.failed)
+		if record.invalidSubject {
+			invalidRows = append(invalidRows, int64(index)+1)
+		}
 		switch {
 		case record.failed:
 			retryAfter = append(retryAfter, new(retry.Delay(record.held.attempts+1)))
@@ -1991,7 +1940,7 @@ func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, re
 	}
 	// The store's arms are numbered after this statement's own parameters, as recordBatch numbers
 	// its own, and a pass that published no copy adds neither text nor parameter.
-	args := []any{commentIDs, destinations, claims, settled, published, retryAfter, counted, instance, publisherHold}
+	args := []any{commentIDs, destinations, claims, settled, published, retryAfter, counted, instance, publisherHold, invalidRows}
 	reached := fallbackDelivered(records, time.Now())
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, nil)
 	if err != nil {
@@ -2002,8 +1951,12 @@ func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, re
 	}
 	args = append(args, stored...)
 	var holds bool
-	if err := deps.Store.Pool.QueryRow(ctx, fallbackRecordWrites+arms+fallbackRecordAnswer, args...).Scan(&holds); err != nil {
+	var recordedWarnings []int64
+	if err := deps.Store.Pool.QueryRow(ctx, fallbackRecordWrites+arms+fallbackRecordAnswer, args...).Scan(&holds, &recordedWarnings); err != nil {
 		return false, err
+	}
+	for _, id := range recordedWarnings {
+		deps.log().Warn("dispatch outbox: invalid direct session fallback", "event_id", id)
 	}
 	return holds, nil
 }

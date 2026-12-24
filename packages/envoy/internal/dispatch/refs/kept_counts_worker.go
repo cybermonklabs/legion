@@ -27,15 +27,13 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// after keptCountRetry. Every transaction it opens begins with keptCountBegin, and its idle poll
-// runs under keptCountBounds, so none outlasts the 5 s every transaction of the server
-// keeps or holds a migration's concurrent index build, which waits for every older snapshot, for
-// long: a unit its bounds end rolls back, the pending rows and marks it read stay for a later unit,
-// and a batch of asks to fill, taken off the list before its unit began, waits for the next read of
-// that list. From the first unit a bound ends, each unit counts one ask (countBatchSize), and a
-// recount that cannot count its one ask within the bounds leaves it marked and goes on with the
-// marked asks after it (recountAfter), so an ask that cannot be counted within the bounds holds
-// back no other.
+// at a wake or after keptCountRetry. Every transaction it opens begins with keptCountBegin, so none
+// holds a migration's concurrent index build, which waits for every older snapshot, for long: a
+// unit its bounds end rolls back, the pending rows and marks it read stay for a later unit, and a
+// batch of asks to fill, taken off the list before its unit began, waits for the next read of that
+// list. From the first unit a bound ends, each unit counts one ask (countBatchSize), and a recount
+// that cannot count its one ask within the bounds leaves it marked and goes on with the marked asks
+// after it (recountAfter), so an ask that cannot be counted within the bounds holds back no other.
 type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
@@ -74,11 +72,6 @@ const (
 	// transaction's commit, which waits as long as it took where that is longer, and the wait after
 	// one that stored nothing because the storage was not trusted.
 	keptCountRetry = 5 * time.Second
-	// keptCountPoll is how often an idle worker reads whether a pending row or a mark stands
-	// (keptCountOwedSQL): a second, as the document search build loop looks for an owed build, so a
-	// write's count is stored about a second after its commit plus its units. The marking triggers
-	// send no notification, whose commit-time lock every notifying commit of the database queues on.
-	keptCountPoll = time.Second
 	// keptCountStatementBound is the statement_timeout of each statement of the worker's
 	// transactions, and keptCountTransactionBound their transaction_timeout. A migration's
 	// concurrent index build waits for every snapshot older than it, up to its 5-minute
@@ -106,22 +99,6 @@ var keptCountBegin = `begin isolation level repeatable read; set local transacti
 	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
 	`set local dispatch.backlink_counts_worker = on`
 
-// keptCountBounds is the first statement of the idle poll's batch (wait): it ends the implicit
-// transaction the batch runs in at keptCountTransactionBound ($1, in milliseconds), whatever holds
-// it, and its later statement at keptCountStatementBound ($2). The poll's read takes its snapshot
-// after these bounds hold, in a statement of its own, so the snapshot this statement takes at its
-// parse ends with it. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a
-// session default armed at the begin when a positive value replaces it, and arms one anew only
-// from 0.
-const keptCountBounds = `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true),
-	set_config('statement_timeout', $2, true)`
-
-// keptCountBoundArguments are keptCountBounds' arguments.
-var keptCountBoundArguments = []any{
-	strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10),
-	strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10),
-}
-
 // errUnstored is a unit that found the storage identity empty, a marking trigger or a guard
 // missing or not in mode A, or the triggers and functions not this build's (keptCountManifest):
 // no count it stored could be relied on, and it stores none.
@@ -146,10 +123,11 @@ func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (strin
 
 // Run runs the worker until ctx ends: a unit at once, then the next one when the last has waited
 // as long as it took, or, after a unit that failed, keptCountRetry where that is longer; once no
-// unit has work it waits (wait) until a pending row or a mark stands, or until the next read of
-// what is left to fill, or, after a unit that stored nothing because the storage was not trusted,
-// for keptCountRetry.
-func (w *KeptCounts) Run(ctx context.Context) {
+// unit has work it waits for wake, which the marking triggers' channel (KeptCountsChannel) signals
+// at each writer's commit and after each LISTEN of the process's hub, or for the next read of what
+// is left to fill, or, after a unit that stored nothing because the storage was not trusted, for
+// keptCountRetry.
+func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 	clk := w.clock()
 	for ctx.Err() == nil {
 		started := clk.Now()
@@ -170,50 +148,31 @@ func (w *KeptCounts) Run(ctx context.Context) {
 			}
 			continue
 		}
-		w.wait(ctx, clk)
+		w.wait(ctx, clk, wake)
 	}
 }
 
-// wait holds the worker until the end of ctx or until a unit is due. After a unit that stored
-// nothing because the storage was not trusted it waits keptCountRetry: such a unit reaches no read
-// of what is left to fill, and so would otherwise find that read due at once and run unit after
-// unit. Else it reads, every keptCountPoll, whether a pending row or a mark stands, and returns once
-// one does, once that read fails (the unit that follows reports why), or once the next read of what
-// is left to fill is due.
-func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock) {
-	if w.unstored {
-		_ = clk.Sleep(ctx, keptCountRetry)
-		return
+// wait holds the worker until a wake, the end of ctx, or its timer: keptCountRetry after a unit
+// that stored nothing because the storage was not trusted, which reaches no read of what is left
+// to fill and so would otherwise find that read due at once and run unit after unit; else the
+// next read of what is left to fill.
+func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock, wake <-chan struct{}) {
+	after, timed := keptCountRetry, w.unstored
+	if !timed && !w.fillAfter.IsZero() {
+		after, timed = max(w.fillAfter.Sub(clk.Now()), 0), true
 	}
-	for {
-		after := keptCountPoll
-		if !w.fillAfter.IsZero() {
-			due := w.fillAfter.Sub(clk.Now())
-			if due <= 0 {
-				return
-			}
-			after = min(after, due)
-		}
-		if clk.Sleep(ctx, after) != nil {
-			return
-		}
-		var owed bool
-		// The bounds and the read go in one batch, one implicit transaction, so the bounds hold the
-		// read and cost no round trip of their own.
-		batch := &pgx.Batch{}
-		batch.Queue(keptCountBounds, keptCountBoundArguments...)
-		batch.Queue(keptCountOwedSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&owed) })
-		if err := w.Pool.SendBatch(ctx, batch).Close(); err != nil || owed {
-			return
-		}
+	var timeout <-chan time.Time
+	if timed {
+		timer := clk.NewTimer(after)
+		defer timer.Stop()
+		timeout = timer.C()
+	}
+	select {
+	case <-ctx.Done():
+	case <-wake:
+	case <-timeout:
 	}
 }
-
-// keptCountOwedSQL reads whether a pending row or a mark stands: the first row of each table by its
-// primary key, so each poll is two probes of an index, whatever dead rows the worker's deletes
-// leave in the heap until a vacuum.
-const keptCountOwedSQL = `select (select id from backlink_pending order by id limit 1) is not null
-	or (select id from backlink_marks order by id limit 1) is not null`
 
 // Pass runs one unit: the pending rows if any, else the marked asks if any, else the next asks
 // to fill. worked says it did one; a unit another transaction's commit refused worked too, since
@@ -307,6 +266,9 @@ func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 	}
 	if _, err := tx.Exec(ctx, `delete from backlink_pending where id = any($1)`, ids); err != nil {
 		return false, fmt.Errorf("delete the pending backlink marks: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, KeptCountsChannel); err != nil {
+		return false, err
 	}
 	return true, tx.Commit(ctx)
 }

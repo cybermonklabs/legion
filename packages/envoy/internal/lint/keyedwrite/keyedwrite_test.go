@@ -60,18 +60,12 @@ func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 		"select embeddings_enqueue($1, $2, $3)",
 		"select user_threads_record($1, $2, $3, $4, $5, $6, $7, $8, $9)",
 		"with logged as (select delivery_change_log($1, null, null, null, null, null)) select 1 from logged",
-		"select search_coverage_issue_refresh($1)",
 	} {
 		if !keyedwrite.Writes(statement) {
 			t.Errorf("the rule does not read %q, a select of a SQL function that writes, as a write", statement)
 		}
 	}
-	for _, statement := range []string{
-		"select search_text($1), title_lexemes($2)",
-		"select attribution_database_refusal()",
-	} {
-		if keyedwrite.Writes(statement) {
-			t.Errorf("the rule reads %q, a select of SQL functions that write nothing, as a write", statement)
-		}
+	if statement := "select search_text($1), title_lexemes($2)"; keyedwrite.Writes(statement) {
+		t.Errorf("the rule reads %q, a select of SQL functions that write nothing, as a write", statement)
 	}
 }

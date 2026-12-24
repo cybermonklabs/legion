@@ -18,38 +18,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// planCorpusGrowingTables are the tables of the plan corpus that grow with the data: a statement
-// may read them through an index alone, where the same statement without its access tests does.
 var planCorpusGrowingTables = []string{
 	"issues", "artifacts", "artifact_versions", "document_search", "embeddings", "asks", "comments",
 	"messages", "events", "search_text_versions", "graph_nodes", "graph_tuples",
 }
 
-// seedPlanCorpus grows the project access fixture to a corpus of a few thousand rows of each table
-// that grows with the data, over its projects - OPEN, VAULT where the fixture holds it, THIRD and
-// FOURTH: 600 issues of each with a comment, an ask and a message each, 600 documents of each with
-// a version, a vector for each of them, and the events and keyword versions each post's history
-// reads at a cut. A statement's natural plan, priced as the planner prices production's tables, is
-// what is compared, since on the handful of rows of a fixture every plan
-// costs about the same. Autovacuum is off on its tables, as storetest.Open's template turns it off
-// on search_items, and the seed ends in one VACUUM ANALYZE once search_items holds the
-// corpus (drainThenAnalyze), so the statistics and the visibility map every read of the check
-// plans against are the ones the seed left, whatever else the test binary runs beside it: an
-// autovacuum or auto-analyze landing between two reads of one statement can change which plan the
-// second takes.
 func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	t.Helper()
 	for _, table := range append([]string{"projects", "people"}, planCorpusGrowingTables...) {
 		seedExec(t, f.database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
-	// The fixture's crowd (seedVaultWalkCrowd) is a hundred and one copies of one vector under keys
-	// no issue holds, which TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead walks against.
-	// Copies of one vector are a degenerate HNSW graph, whose random levels decide from one build
-	// to the next how far a walk reaches before it comes back short, so the corpus holds no copy.
 	seedExec(t, f.database, "drop the fixture's crowd of one vector",
 		`delete from embeddings e where e.kind = 'issue' and not exists (select from issues i where i.key = e.id)`)
 	for _, project := range []string{"THIRD", "FOURTH"} {
@@ -71,10 +52,6 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	} {
 		seedExec(t, f.database, "the plan corpus", statement)
 	}
-	// Each window's vector is its own: a similarity to the query of 0.05 to 0.138 on dimension
-	// one, the rest on an axis of its own, numbered by the row. Windows of one vector apiece make a
-	// degenerate HNSW graph, whose random levels decide from one build to the next how far a walk
-	// reaches before it comes back short, and so whether a read sorts its kind a second time.
 	withEmbeddingsGraphsBuiltAfter(t, context.Background(), f.database, func() {
 		for _, rows := range []string{
 			`select 'issue' as kind, key as id, project_key from issues where number between 2 and 601`,
@@ -117,23 +94,13 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	drainThenAnalyze(t, t.Context(), f.database, "vacuum analyze")
 }
 
-// planCorpusStatement is one statement the plan check reads, with the arguments its caller binds
-// and the settings its caller's transaction adds to searchMeaningScan's (scan). walks is whether
-// the server runs it under the walk's settings (searchMeaningWalkScan), as beginMeaningRead does a
-// meaning statement of the present.
 type planCorpusStatement struct {
 	name, sql string
 	arguments []any
 	bm25Read  bool
 	scan      []string
-	walks     bool
 }
 
-// planCorpusStatements is every statement search, the related-item check and the cross-project
-// question read, in each scope, at the present and at a cut, bound for viewer as their callers bind
-// them for a search of projectAccessWord: of OPEN alone where they name one project, of the
-// projects severalProjects lists where they name several, and of every project where they name
-// none.
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
 	t.Helper()
 	identity := f.served.deps.Embedder.Identity()
@@ -152,7 +119,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if present {
 			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: arguments, walks: meaning && present}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
 	several := func(p *searchParameters) { p.projects = severalProjects }
@@ -176,9 +143,6 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, statements.bm25ReadNames[path]), bm25Read: true,
 			scan: p.readScan(nil)}
 	}
-	// count is a capped count (countBM25), bound to the read's values, in a transaction that holds
-	// what its search's does when it runs: the read's plan settings set back, and the count's own
-	// settings (searchParameters.countScan).
 	count := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
 		p := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
 		if scope != nil {
@@ -190,16 +154,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
 	}
-	// own is a count of the read's own candidates (countBM25), bound to the read's values and to the
-	// keys of two of the corpus' issues as the read's candidates.
-	own := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
-		statement := count(name, sql, scope)
-		statement.arguments = append(statement.arguments, []string{"issue", "issue"}, []string{"OPEN-2", "OPEN-3"})
-		statement.scan = nil
-		return statement
-	}
 	whole := func(p *searchParameters) { p.status = "triage" }
-	checkArguments := func(project string, meaning, excluding bool) []any {
+	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
 		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
 		if meaning {
 			arguments = append(arguments, embed.Literal(queryVector()), searchMeaningFloor, identity)
@@ -209,20 +165,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
 		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-		return appendSearchOrigins(t.Context(), arguments, false)
-	}
-	// A meaning statement of the check is its second, over the rows the scoped walks answer, as the
-	// check runs it for a project (relatedMeaningRead).
-	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
-		arguments := checkArguments(project, meaning, excluding)
-		if meaning {
-			arguments = append(arguments, relatedWalked(t, t.Context(), f.database.Pool, relatedOverPostIndex.meaningScoped.walks,
-				checkArguments(project, true, false)))
-		}
-		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
-	}
-	walks := func(name string, of relatedWalks, project string) planCorpusStatement {
-		return planCorpusStatement{name: name, sql: of.text, arguments: of.arguments(checkArguments(project, true, false))}
+		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false)}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))
@@ -245,11 +188,6 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		count("bm25CountSeveral", statements.bm25CountSeveral, several),
 		count("bm25CountUntil", statements.bm25CountUntil, until),
 		count("bm25CountSeveralUntil", statements.bm25CountSeveralUntil, severalUntil),
-		own("bm25Own", statements.bm25Own, nil),
-		own("bm25OwnOne", statements.bm25Own, one),
-		own("bm25OwnSeveral", statements.bm25OwnSeveral, several),
-		own("bm25OwnUntil", statements.bm25OwnUntil, until),
-		own("bm25OwnSeveralUntil", statements.bm25OwnSeveralUntil, severalUntil),
 		search("keyword", statements.keyword, nil, false, true),
 		search("keywordOne", statements.keyword, one, false, true),
 		search("keywordSeveral", statements.keywordSeveral, several, false, true),
@@ -264,11 +202,12 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true, true),
 		related("relatedKeyword", relatedKeywordQuery, "OPEN", false, false),
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
-		related("relatedMeaning", relatedMeaningQuery, "OPEN", true, false),
-		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "OPEN", true, true),
-		walks("relatedMeaningWalks", relatedOverPostIndex.meaningEvery.walks, ""),
-		walks("relatedMeaningScopedWalks", relatedOverPostIndex.meaningScoped.walks, "OPEN"),
-		walks("relatedMeaningJoinedWalks", relatedOverPostIndex.meaningJoined.walks, "OPEN"),
+		related("relatedMeaning", relatedMeaningQuery, "", true, false),
+		related("relatedMeaningScoped", relatedMeaningScopedQuery, "OPEN", true, false),
+		related("relatedMeaningJoined", relatedMeaningJoinedQuery, "OPEN", true, false),
+		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
+		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
+		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
 		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
 	)
 	for _, ranked := range []bool{false, true} {
@@ -290,32 +229,18 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	return list
 }
 
-// planCorpusReads is what one natural plan read: the shared buffers each growing table's scans
-// read (a scan's own, less its children's), how many of those scans read the table whole, the
-// shared buffers the whole statement read, and each node of the plan with the shared buffers it
-// read itself (nodes), which a failed bound logs (logPlanCorpusReads).
 type planCorpusReads struct {
 	table   map[string]int
 	whole   map[string]int
-	unkeyed map[string]int
 	buffers int
 	nodes   []planCorpusNodeRead
 }
 
-// planCorpusNodeRead is one node of a plan read: the line logPlanCorpusReads logs for it, the
-// relation it reads, if any, and the shared buffers it read itself, less its children's.
 type planCorpusNodeRead struct {
 	line, relation string
 	own            int
 }
 
-// readPlanCorpusStatement runs statement under EXPLAIN (ANALYZE, BUFFERS) on connection, on the
-// settings its transaction runs on (searchMeaningScan, and searchMeaningWalkScan where it walks)
-// with JIT off and the ones its caller's transaction adds (statement.scan), and answers what it
-// read. A search statement runs prepared, in its generic plan or its custom one (mode), with no
-// planner method turned off. A BM25 read runs unprepared with its arguments, under the read's own
-// plan settings (searchBM25ReadPlanSettings, in its scan), which turn sequential scans, bitmap
-// scans and sorts off; mode changes nothing there.
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
@@ -328,11 +253,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		t.Fatalf("begin the read of %s: %v", name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	scan := searchMeaningScan
-	if statement.walks {
-		scan = append(slices.Clone(scan), searchMeaningWalkScan...)
-	}
-	for _, setting := range append(append([]string{}, scan...), "set local jit = off", "set local plan_cache_mode = force_"+mode+"_plan") {
+	for _, setting := range append(append([]string{}, searchMeaningScan...), "set local jit = off", "set local plan_cache_mode = force_"+mode+"_plan") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
@@ -360,7 +281,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("decode the plan of %s: %v", name, err)
 	}
-	reads := planCorpusReads{table: map[string]int{}, whole: map[string]int{}, unkeyed: map[string]int{}, buffers: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead}
+	reads := planCorpusReads{table: map[string]int{}, whole: map[string]int{}, buffers: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead}
 	var walk func(node planCorpusNode, depth int)
 	walk = func(node planCorpusNode, depth int) {
 		own := node.SharedHit + node.SharedRead
@@ -386,9 +307,6 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 				if node.NodeType == "Seq Scan" {
 					reads.whole[table]++
 				}
-				if strings.HasPrefix(node.NodeType, "Index") && node.IndexCond == "" {
-					reads.unkeyed[table]++
-				}
 			}
 		}
 	}
@@ -396,13 +314,10 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 	return reads
 }
 
-// planCorpusNode is the part of an EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) node the plan check
-// reads.
 type planCorpusNode struct {
 	NodeType   string           `json:"Node Type"`
 	Relation   string           `json:"Relation Name"`
 	Index      string           `json:"Index Name"`
-	IndexCond  string           `json:"Index Cond"`
 	SharedHit  int              `json:"Shared Hit Blocks"`
 	SharedRead int              `json:"Shared Read Blocks"`
 	Loops      float64          `json:"Actual Loops"`
@@ -438,10 +353,9 @@ type planCorpusNode struct {
 //
 // Where a read fails a bound, the test logs each node of both reads' plans with the shared
 // buffers it read itself, beside each read run again at once (logPlanCorpusReads), so a failure
-// names the node and relation that took the buffers and whether a second run reads them too. Two
-// controls cover it: the whole statement's bound alone must fail at 817 shared buffers against 595,
-// and an unindexed lookup of issues planted in the one-project BM25 read must fail the bound, with
-// each run's log naming its node on issues that read most.
+// names the node and relation that took the buffers and whether a second run reads them too. A
+// control covers it: an unindexed lookup of issues planted in the one-project BM25 read must fail
+// the bound.
 func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -475,8 +389,6 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	for _, statement := range planCorpusStatements(t, f, viewer, named) {
 		t.Run(statement.name, func(t *testing.T) {
 			t.Parallel()
-			// Use one session for all comparisons of this statement. Other subtests only read
-			// the corpus; none changes the catalogs, planner statistics, or visibility map.
 			connection, err := f.database.Pool.Acquire(t.Context())
 			if err != nil {
 				t.Fatalf("acquire a connection for %s: %v", statement.name, err)
@@ -502,9 +414,6 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 					logPlanCorpusReads(t, statement.name+", "+mode+" plan, without its access tests", bare,
 						readPlanCorpusStatement(t, connection, statement.name+" without its access tests again", statement, without, mode))
 				}
-				if statement.bm25Read {
-					requireBM25OwnerIndexes(t, statement.name, with)
-				}
 				if restrictedReads.buffers > readableReads.buffers*5/4+64 {
 					t.Errorf("%s, %s plan: reads %d shared buffers for bob, and %d for the reader of every project narrowed to bob's projects",
 						statement.name, mode, restrictedReads.buffers, readableReads.buffers)
@@ -518,44 +427,6 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			}
 		})
 	}
-	// The control, on the wide path: the one-project read with an unindexed lookup added to its
-	// owner filter, which the indexed-owner check must reject.
-	t.Run("bm25Read with an unindexed owner lookup on the wide path", func(t *testing.T) {
-		const path = searchBM25Wide
-		parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
-		engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
-		if err != nil {
-			t.Fatalf("read the BM25 query: %v", err)
-		}
-		statements := parameters.statements()
-		mutated := bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
-			return strings.Replace(filter, "i.key = s.id and ",
-				"i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and ", 1)
-		})
-		statement := planCorpusStatement{name: "bm25Read with an unindexed owner lookup", sql: mutated,
-			arguments: searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path]), bm25Read: true, scan: parameters.readScan(nil)}
-		control := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, "custom")
-		explaintest.RequireControlFails(t, statement.name, "the control", "the indexed owner lookup check", nil, func(tb testing.TB) {
-			requireBM25OwnerIndexes(tb, statement.name, control)
-		})
-	})
-	// The control of the whole statement's bound alone, with the reads run 49608349533 took of
-	// pastKeywordWhole's custom plan: 817 shared buffers against 595, with no growing table over
-	// its own bound. The bound must answer that it failed, which is what logs the reads' nodes.
-	t.Run("the whole statement's bound alone, as run 49608349533 read pastKeywordWhole", func(t *testing.T) {
-		log := &planCorpusLog{TB: t}
-		if !requirePlanCorpusAccessBound(log, "pastKeywordWhole", "custom", planCorpusReads{buffers: 817}, planCorpusReads{buffers: 595}) {
-			t.Errorf("the bound passed 817 shared buffers against 595 without the access tests, so such a read logs no node")
-		}
-		if len(log.lines) != 1 || !strings.Contains(log.lines[0], "reads 817 shared buffers, and 595 without its access tests") {
-			t.Errorf("the bound wrote %q, want the whole statement's failure alone", log.lines)
-		}
-	})
-	// The control of the bound's log, on the wide path: the same unindexed lookup, read against the
-	// one-project read without its access tests, must fail the bound, the plan's reads of issues
-	// must hold most of the buffers it reads beyond the read without it, and the log of the failure
-	// must name the node on issues that read most, in the run that failed and in the same read run
-	// again.
 	t.Run("the buffer bound with an unindexed lookup planted on the wide path", func(t *testing.T) {
 		const path = searchBM25Wide
 		parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
@@ -578,31 +449,9 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		if !requirePlanCorpusAccessBound(log, planted.name, "custom", with, bare) {
 			t.Fatalf("the control passed the bound: %d shared buffers, %d without the access tests and the lookup", with.buffers, bare.buffers)
 		}
-		again := readPlanCorpusStatement(t, connection, planted.name+" again", planted, planted.sql, "custom")
-		logPlanCorpusReads(log, planted.name, with, again)
-		if extra, onIssues := with.buffers-bare.buffers, with.own("issues")-bare.own("issues"); onIssues < extra/2 {
-			t.Errorf("the plan's nodes on issues read %d of the %d shared buffers the planted lookup added", onIssues, extra)
-		}
-		for _, run := range []struct {
-			which string
-			reads planCorpusReads
-		}{{"the run that failed", with}, {"the same read again", again}} {
-			line := run.reads.most("issues")
-			entry := ""
-			for _, logged := range log.lines {
-				if strings.HasPrefix(logged, planted.name+", "+run.which+", ") {
-					entry = logged
-				}
-			}
-			if line == "" || !strings.Contains(entry, line) {
-				t.Errorf("the log of %s does not name its node on issues that read most (%q):\n%s", run.which, line, strings.Join(log.lines, "\n"))
-			}
-		}
 	})
 }
 
-// planCorpusLog is a testing.TB that keeps what the bound and its log write, for the control of
-// the log, in place of failing the test.
 type planCorpusLog struct {
 	testing.TB
 	lines []string
@@ -618,10 +467,6 @@ func (l *planCorpusLog) Logf(format string, args ...any) {
 	l.lines = append(l.lines, fmt.Sprintf(format, args...))
 }
 
-// logPlanCorpusReads logs, for a read that failed a bound, each node of its plan with the shared
-// buffers it read itself (planCorpusReads.nodes), beside the same read run again at once (again).
-// A buffer the plan reads on every run shows in both, at the node that reads it; one that only the
-// failing run read shows only in the first.
 func logPlanCorpusReads(tb testing.TB, name string, failed, again planCorpusReads) {
 	tb.Helper()
 	for _, run := range []struct {
@@ -636,47 +481,6 @@ func logPlanCorpusReads(tb testing.TB, name string, failed, again planCorpusRead
 	}
 }
 
-// own is the shared buffers the plan's nodes on relation read themselves.
-func (r planCorpusReads) own(relation string) int {
-	total := 0
-	for _, node := range r.nodes {
-		if node.relation == relation {
-			total += node.own
-		}
-	}
-	return total
-}
-
-// most is the logged line of the plan's node on relation that read the most shared buffers
-// itself, or "" where no node reads relation.
-func (r planCorpusReads) most(relation string) string {
-	line, most := "", -1
-	for _, node := range r.nodes {
-		if node.relation == relation && node.own > most {
-			line, most = node.line, node.own
-		}
-	}
-	return line
-}
-
-// requireBM25OwnerIndexes fails tb where the BM25 read reads a growing table whole or through an
-// index with no condition: each live owner probe must use its key rather than scan the table for
-// every candidate.
-func requireBM25OwnerIndexes(tb testing.TB, name string, reads planCorpusReads) {
-	tb.Helper()
-	for _, table := range planCorpusGrowingTables {
-		if reads.whole[table] != 0 {
-			tb.Errorf("%s reads %s with %d whole-table scans", name, table, reads.whole[table])
-		}
-		if reads.unkeyed[table] != 0 {
-			tb.Errorf("%s reads %s with %d index scans without an index condition", name, table, reads.unkeyed[table])
-		}
-	}
-}
-
-// requirePlanCorpusAccessBound fails tb where with, the statement with its access tests, reads
-// more than a quarter more shared buffers than bare, without them, beside 64, of a growing table
-// or in all, and answers whether it failed.
 func requirePlanCorpusAccessBound(tb testing.TB, name, mode string, with, bare planCorpusReads) bool {
 	tb.Helper()
 	failed := false

@@ -136,43 +136,17 @@ A post deleted after the cut gives no hit and no snippet.
 If a wording restore [left no event](#fields-left-out-at-a-cut), the keyword leg finds the ask by the wording of its newest event at the cut.
 Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
 The meaning leg keeps the window of an ask only where the ask's text at the cut is its present text, so it does not find such an ask while its present text is the wording that the restore gave back.
-Its keyword statement has the keyword half's 4.5 s bound, as a search of the present's has, and its meaning statement the same 4.5 s.
-A meaning statement that runs out falls back to the keyword statement at the cut under 4.5 s of its own (`searchBoundsAtACut`, `search.go`), each statement in a transaction that ends within 5 s, so the two together run within 9 s.
+Its keyword statement has the same 15 s bound as a search of the present, and its meaning statement 9 s of it.
+A meaning statement that runs out falls back to the keyword statement at the cut under the other 6 s (`searchBoundsAtACut`, `search.go`), so its two statements together run within the 15 s.
 It keeps that split whatever `DISPATCH_SEARCH_HEDGE_AFTER` is: the keyword statement that setting starts beside a running meaning statement is a search of the present's alone (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)).
 The keyword statement at a cut reads the keyword table of past text and took 2.9 s on production's data, where a search of the present gives its fallback 1 s.
 While the meaning statement at a cut held the whole 15 s, such a search on production answered `503 SEARCH_TIMEOUT` and found nothing, and a fallback of 1 s after it cannot hold a keyword statement of 2.9 s.
 As at the present, a nonempty fallback page is answered with `degraded: "meaning_timeout"`, and an empty or failed one with `503 SEARCH_TIMEOUT` (`GET /api/v1/search` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-That 503's message names the bound that ran out, 4.5 s for the meaning statement at a cut.
+That 503's message names the bound that ran out, 9 s for the meaning statement at a cut.
 Before the fill of the keyword table reaches the cut, a search at that cut is `409 AS_OF_SEARCH_NOT_FILLED`, and it reads no row.
 Where the fill has reached a time, its message names that time, and so does the `Dispatch-As-Of-Filled-Through` header (`contracts.DispatchAsOfFilledThroughHeader`).
 Where the fill has reached no time yet, its message says so, and the answer carries no such header.
 While the fill's cursor row records rules older than `store.TextVersionsRules` (2), the fill has reached no time: the fill first reads again the `message.edited`, `comment.deleted` and `message.deleted` events that the first rules passed.
-
-**A search at a cut whose exact statement runs out answers a capped read, newest versions first.**
-A search by keywords at a cut, with `keywords_only` or by words alone, runs its exact statement (`searchAsOfQuery`, `searchAsOfKeywordQuery`) under the keyword half's 4.5 s (`exactReadBound`); where Postgres ends it at that bound while the caller still waits, the search runs the capped read in a transaction of its own, begun after the first ended, under 4.5 s again (`runCappedAtACut`), so each transaction ends within 5 s.
-The capped page shows whenever the exact statement misses its bound: cold, after a restart or a failover, for any word, and warm for a common word, every day: on a copy of the keyword table at production's size (`SEED1`'s versions copied until its commonest word, `brab`, matched 68,639 of them), that word's exact statement took 4.5 s by words alone and 5.1 s by keywords alone at the median warm, and 72 to 92 s cold.
-The capped read takes each arm's newest versions first (`readAsOfWindows`): for issues, comments, asks and messages the versions of the kind that started newest at or before the cut, of the project the search names or of every project, and for documents those made newest at or before the cut, in windows of 1,000 that grow four times at each step, until the arm holds 20 matches (`searchAsOfCappedDepth`), its window holds every version, or what is left of the bound no longer holds the next step and then the page statement's 1 s (`searchAsOfPageReserve`).
-A step is taken to cost the longest step so far, and at least 1 s (`searchAsOfStepReserve`): nine round trips and two descriptions of statements the connection has not described, which run outside the bound the step's statements run under, so a step begun with little more than the page statement's 1 s left would leave that statement's own round trips running past the transaction's end (`TestACappedPassAtACutStartsNoWindowStepItsPageStatementCouldNotFollow`).
-A window's statement reads the window through a bitmap of a newest-first btree, `search_text_versions_kind_started`, `search_text_versions_project_kind_started` or `document_search_created_at`, ANDed with the GIN index where the words are rare enough, with plain index scans and sequential scans off for that statement alone (`searchAsOfWindowSettings`): left alone, the planner read a common word's window of 16,000 versions on that copy with no index, testing the words on every version's vector, 42,638 TOAST blocks and 18 s cold; `work_mem` stays the server's, at whose 4 MB no window's bitmap went lossy.
-Each step rolls back to its savepoint after its read, so the page statement plans under the transaction's own settings (`TestTheCappedReadsWindowStepLeavesTheTransactionsSettingsAsItFoundThem`).
-The page statement (`searchAsOfCappedQuery`) then reads the matches found by key, ranks them among themselves as the exact statement ranks every match, and its `total` is the visible rows among them, always marked as a lower bound: `total_capped` is true, which `dispatch search` and the web show as `N+`.
-That mark is the only sign a page is capped: the answer carries no `degraded` marker.
-While one of the three btrees is missing or not valid, the page statement alone keeps each arm's first 20 matches in the order of the GIN indexes the exact statement reads, `search_text_versions_search` and `document_search_vector` (`asOfCappedIndexesReady`).
-The depth is 20 matches an arm because the page statement's reads of each match's owner, visibility and text grow with it: on that copy, with every cache emptied and reads at 0.70 ms, the whole capped read with no bound took 1.2 to 2.1 s at depth 20 over the twelve searches measured (the common, a middling and a rare word, by keywords alone and by words alone, in one project and in every project), and 2.4 to 5.3 s at depth 100; warm it took 107 to 158 ms.
-The capped page is the best-ranked of each arm's 20 newest matches at the cut, not an approximation of the exact statement's best-ranked page, which ranks every match.
-Of the exact statement's first ten, run to completion, the capped page's first ten held none at the median over those twelve searches, at depth 20 and at depth 100 alike, since the exact page draws its best from up to 214,055 matches:
-
-| Word (its matches by keywords alone, one project / every project) | Kept by keywords alone, one project / every project: depth 20, depth 100 | Kept by words alone, one project / every project: depth 20, depth 100 |
-| --- | --- | --- |
-| `brab` (80,727 / 214,055) | 0, 0 / 0, 0 | 0, 0 / 0, 0 |
-| `tyog` (3,420 / 8,671) | 0, 1 / 0, 1 | 0, 0 / 0, 0 |
-| `vierm` (447 / 1,025) | 3, 4 / 1, 4 | 1, 0 / 1, 1 |
-
-Reading the exact statement in slices does not keep a common word within the bound, so the capped page stays.
-On that copy, warm, the exact statement itself took 11 to 12 s for `brab` in every project, past its 4.5 s.
-Cut by time into 2 to 8 slices, each in a transaction of its own, run back to back, it took as long as whole: 4.9 to 5.7 s in one project and 7.9 to 9.5 s in every project.
-Run at once, only the one-project search fit 5.2 s (2.0 s at 4 slices), holding 4 of the shared pool's 63 connections (`sharedPoolSize`) for the whole read, and every project took 4.4 to 15 s; cold, one slice alone took 12 to 23 s at 8 slices.
-So whenever the exact statement misses its bound, cold for any word and warm for a common word, the answer is the capped page: the best-ranked of each arm's 20 newest matches at the cut, its total marked `N+`.
 
 **Windows count from the cut.**
 At a cut, `GET /api/v1/agents/{session_id}/answers` takes `since` as 72 hours before the cut when the request sends none.

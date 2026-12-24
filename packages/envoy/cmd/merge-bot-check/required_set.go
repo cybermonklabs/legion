@@ -22,17 +22,15 @@ const (
 	cutoverRulesetID   int64 = 12331919
 	githubActionsAppID int64 = 15368
 	legionAppID        int64 = 5341240
-	dispatchAppID      int64 = 5341305 // DISPATCH_APP_ID in production.
+	dispatchAppID      int64 = 5341305
 	ciWorkflowPath           = ".github/workflows/ci.yaml"
 )
 
-// cutoverCheck identifies the App that must post a check and whether the ruleset must require it.
 type cutoverCheck struct {
 	app      int64
 	required bool
 }
 
-// The split workflow's separate jobs must not let another check replace the aggregate verdict.
 var cutoverChecks = map[string]cutoverCheck{
 	mergebot.CIOKCheck:                   {app: githubActionsAppID, required: true},
 	"pr-title":                           {app: githubActionsAppID, required: true},
@@ -52,8 +50,6 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, cutoverRulesetID), &r.Ruleset); err != nil {
 		return err
 	}
-	// Every active rule of every ruleset, at any level, that applies to main: a second ruleset,
-	// or 12331919 not targeting main, shows here and nowhere in the ruleset's own read.
 	rules, err := pageList[branchRule](ctx, c, "/repos/"+o.repo+"/rules/branches/main", "")
 	if err != nil {
 		return err
@@ -90,9 +86,6 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 	return nil
 }
 
-// readMainProtection records GitHub's answer for main's classic branch protection. An answer
-// outside 2xx is a fact for the check, not a failed read: GitHub answers 404 both for a branch
-// with no protection ("Branch not protected") and for a token it hides the protection from.
 func readMainProtection(ctx context.Context, c *apiClient, repo string) (branchProtection, error) {
 	var protection branchProtection
 	var answer *statusError
@@ -106,7 +99,6 @@ func readMainProtection(ctx context.Context, c *apiClient, repo string) (branchP
 	return protection, nil
 }
 
-// gitBlobSHA is the name git gives text as a blob, which GitHub sends as a file's sha.
 func gitBlobSHA(text string) string {
 	h := sha1.New()
 	_, _ = fmt.Fprintf(h, "blob %d\x00", len(text))
@@ -208,8 +200,6 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-// GitHub applies the branch rules to main. The ruleset read alone cannot show that GitHub
-// requires the Dispatch check there.
 func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool) {
 	linear, pullRequest := false, false
 	var reviews *int
@@ -282,8 +272,6 @@ func checkMainRules(out *result, rules *[]branchRule, want map[string]cutoverChe
 	return checkCutoverSet(out, "main", checks, want)
 }
 
-// checkMainProtection requires that main's classic branch protection, if any, requires no status
-// check: the cutover requires its checks through ruleset 12331919 only.
 func checkMainProtection(out *result, protection *branchProtection) {
 	switch {
 	case protection == nil:
@@ -312,7 +300,6 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck, wants m
 		if check.Context == checknames.DispatchVerificationCheck && check.IntegrationID != nil && *check.IntegrationID == dispatchAppID {
 			requiresVerification = true
 		}
-		// A missing layout does not change the approval rule, but it cannot tell us which CI checks to expect.
 		if wants == nil {
 			continue
 		}
@@ -343,7 +330,6 @@ func readWorkflow(text string) (mapping, error) {
 	if err := decoder.Decode(&doc); err != nil {
 		return mapping{}, fmt.Errorf("not YAML: %w", err)
 	}
-	// GitHub reads one document; this check must not read part of what GitHub would refuse.
 	if err := decoder.Decode(&next); !errors.Is(err, io.EOF) {
 		if err != nil {
 			return mapping{}, fmt.Errorf("not YAML: %w", err)
@@ -413,8 +399,6 @@ type mapping struct {
 	values map[string]*yaml.Node
 }
 
-// mappingPairs reads a mapping with its aliases resolved. A repeated key or a merge key would let
-// GitHub and this check read different values for one key, so either is refused.
 func mappingPairs(node *yaml.Node) (mapping, error) {
 	node = resolved(node)
 	if node.Kind != yaml.MappingNode {
@@ -438,8 +422,6 @@ func mappingPairs(node *yaml.Node) (mapping, error) {
 	return m, nil
 }
 
-// resolved is the node an alias names, or a document's one node. An alias always names an anchored
-// node, which is never itself an alias, so one step resolves it.
 func resolved(node *yaml.Node) *yaml.Node {
 	switch {
 	case node.Kind == yaml.AliasNode:

@@ -272,11 +272,7 @@ var kinds = map[string]Kind{
 
 // Line is one record as Read found it. A field a record of its kind does not carry is zero.
 type Line struct {
-	// Time is when the record was written: its own time= attribute, or the log entry's timestamp
-	// where the record carries none.
-	Time time.Time
-	// Source is the process's host: the Kubernetes pod of a Cloud Logging entry, or the source
-	// Read was given.
+	Time          time.Time
 	Source        string
 	Kind          Kind
 	Process       string
@@ -332,8 +328,6 @@ func Read(r io.Reader, source string, from, to time.Time) ([]Line, error) {
 	return found, err
 }
 
-// read is Read for the records in [from, to], which also answers each source that wrote any line
-// in [seenFrom, seenTo], a record or not.
 func read(r io.Reader, source string, from, to, seenFrom, seenTo time.Time) ([]Line, map[string]bool, error) {
 	s := span{source: source, from: from, to: to, seenFrom: seenFrom, seenTo: seenTo, sources: map[string]bool{}}
 	if err := s.read(r); err != nil {
@@ -361,7 +355,6 @@ func Each(r io.Reader, source string, fn func(Entry)) error {
 	return s.read(r)
 }
 
-// read reads the log r holds, in whichever of Read's forms it starts with.
 func (s *span) read(r io.Reader) error {
 	reader := bufio.NewReader(r)
 	first, err := firstNonSpace(reader)
@@ -382,8 +375,6 @@ func (s *span) read(r io.Reader) error {
 	}
 }
 
-// firstNonSpace skips the white space reader starts with and answers the first byte after it,
-// which it leaves unread.
 func firstNonSpace(reader *bufio.Reader) (byte, error) {
 	for {
 		b, err := reader.ReadByte()
@@ -398,8 +389,6 @@ func firstNonSpace(reader *bufio.Reader) (byte, error) {
 	}
 }
 
-// span is one read: the source and the span it reads records for, the records it found, each
-// source that wrote a line in [seenFrom, seenTo], and, for Each, what it calls with every line.
 type span struct {
 	source           string
 	from, to         time.Time
@@ -467,7 +456,6 @@ func invalidJSON(err error) error {
 	return fmt.Errorf("the log starts as JSON and is not valid JSON: %w", err)
 }
 
-// entry is what Read reads of a Cloud Logging LogEntry.
 type entry struct {
 	TextPayload string          `json:"textPayload"`
 	JSONPayload json.RawMessage `json:"jsonPayload"`
@@ -479,8 +467,6 @@ type entry struct {
 	} `json:"resource"`
 }
 
-// readEntry adds the record of e, one LogEntry, when it is one and falls in the span. A timestamp
-// that does not parse is skipped, which leaves the record its own time alone.
 func (s *span) readEntry(e entry) {
 	source := cmp.Or(e.Resource.Labels.PodName, s.source)
 	var stamped time.Time
@@ -505,7 +491,6 @@ func (s *span) readEntry(e entry) {
 	}
 }
 
-// readText reads slog's TextHandler records one line at a time.
 func (s *span) readText(reader *bufio.Reader) error {
 	for {
 		line, err := reader.ReadString('\n')
@@ -523,15 +508,12 @@ func (s *span) readText(reader *bufio.Reader) error {
 	}
 }
 
-// saw records that source wrote a line at at, when at is in [seenFrom, seenTo].
 func (s *span) saw(at time.Time, source string) {
 	if !at.IsZero() && !at.Before(s.seenFrom) && !at.After(s.seenTo) {
 		s.sources[source] = true
 	}
 }
 
-// unparsed is saw for an entry whose payload reads as no line of attributes: Each still gets its
-// time and its source.
 func (s *span) unparsed(at time.Time, source string) {
 	s.saw(at, source)
 	if s.each != nil && !at.IsZero() {
@@ -539,9 +521,6 @@ func (s *span) unparsed(at time.Time, source string) {
 	}
 }
 
-// add adds the record of attributes and message, at its own time or at stamped where it carries
-// none, when it is one, parses and falls in the span. Any line with a time marks its source as one
-// that wrote then (saw), and is Each's.
 func (s *span) add(attributes map[string]string, message string, stamped time.Time, source string) {
 	line := Line{Source: source, Time: stamped}
 	if written, ok := attributes["time"]; ok {
@@ -565,8 +544,6 @@ func (s *span) add(attributes map[string]string, message string, stamped time.Ti
 	}
 }
 
-// parseLine reads attributes into line by its kind, and answers false for a record that does not
-// parse.
 func parseLine(attributes map[string]string, line Line) (Line, bool) {
 	line.Process = attributes[ProcessKey]
 	if line.Process == "" {
@@ -638,9 +615,6 @@ func parseLine(attributes map[string]string, line Line) (Line, bool) {
 	return line, true
 }
 
-// textAttributes reads line as slog's TextHandler writes a record: key=value pairs apart by
-// spaces, each key and value either bare or a quoted Go string (strconv.Quote). It answers false
-// for a line that does not read so.
 func textAttributes(line string) (map[string]string, bool) {
 	attributes := map[string]string{}
 	for {
@@ -661,9 +635,6 @@ func textAttributes(line string) (map[string]string, bool) {
 	}
 }
 
-// textToken reads the key or the value line starts with: a quoted Go string, or bare text up to a
-// space, for a key up to its "=" too, or to the line's end. It answers the token and the text
-// after it.
 func textToken(line string, key bool) (string, string, bool) {
 	if !strings.HasPrefix(line, `"`) {
 		for i := range len(line) {
@@ -688,8 +659,6 @@ func textToken(line string, key bool) (string, string, bool) {
 	return "", "", false
 }
 
-// jsonAttributes reads a jsonPayload: each key whose value is a string, a number or a boolean, as
-// text. It answers false for a payload that is no JSON object.
 func jsonAttributes(payload json.RawMessage) (map[string]string, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()
@@ -717,19 +686,13 @@ type Transaction struct {
 	Source, Process, Tx, Path, Application string
 	PID                                    int
 	VXID                                   string
-	// Opened bounds the transaction's start from below on the serving process's clock. Older
-	// records without EarliestStart retain the estimate from their log time less their supported age.
-	Opened time.Time
-	// First and Last are its first and last records' times.
-	First, Last time.Time
-	// AgeMs is the largest supported age its records carry.
-	AgeMs int64
-	// Ended is whether the log holds its end record, which End, Seen, LengthMs, LengthMinMs and
-	// Closed are read from.
-	Ended                 bool
-	End, Seen             string
-	LengthMs, LengthMinMs int64
-	Closed                bool
+	Opened                                 time.Time
+	First, Last                            time.Time
+	AgeMs                                  int64
+	Ended                                  bool
+	End, Seen                              string
+	LengthMs, LengthMinMs                  int64
+	Closed                                 bool
 }
 
 // Gap is a stretch of the span in which a process's observation is not proven.
@@ -737,9 +700,7 @@ type Gap struct {
 	Source, Process string
 	From, To        time.Time
 	Reason          string
-	// Candidates is, on a GapIncomplete gap, the incomplete candidates its acknowledgement names
-	// (CandidatesKey), empty where it names none.
-	Candidates string
+	Candidates      string
 }
 
 // The values of Gap.Reason.
@@ -766,33 +727,21 @@ const (
 
 // ProcessCoverage is one process's lifecycle records as Judge read them.
 type ProcessCoverage struct {
-	Source, Process string
-	// Started and Stopped are the times of its start and stop records, zero where the log holds
-	// none.
+	Source, Process  string
 	Started, Stopped time.Time
-	// Covered is how many covered records it wrote in the span.
-	Covered int
+	Covered          int
 }
 
 // Verdict is Judge's reading of a log for one span.
 type Verdict struct {
-	From, To time.Time
-	// Records is every record in the span, in time order.
-	Records []Line
-	// Transactions is each long transaction open at some moment of the span, by first record.
-	Transactions []Transaction
-	// Coverage is each coverage record whose time, or the time it covers, meets the span.
-	Coverage []Line
-	// Gaps is each stretch of the span whose observation the log does not prove.
-	Gaps []Gap
-	// Processes is each process whose lifecycle records the log holds.
-	Processes []ProcessCoverage
-	// Acknowledgements is how many covered records are in the span, those that count failures
-	// among them.
+	From, To         time.Time
+	Records          []Line
+	Transactions     []Transaction
+	Coverage         []Line
+	Gaps             []Gap
+	Processes        []ProcessCoverage
 	Acknowledgements int
-	// Pass is whether the span is proven: the processes' coverage holds the whole of it, no gap,
-	// no long transaction and no coverage record.
-	Pass bool
+	Pass             bool
 }
 
 // Judge reads one or more logs and judges [from, to] (Verdict). Each log is read whole, since a
@@ -859,11 +808,8 @@ type Log struct {
 	Reader io.Reader
 }
 
-// endOfTime is past every record a log holds.
 var endOfTime = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// transactionsIn is each long transaction of lines possibly open at some moment of [from, to]:
-// from its earliest supported start to its end record, or with no end record to the end of time.
 func transactionsIn(lines []Line, from, to time.Time) []Transaction {
 	byTx := map[string]*Transaction{}
 	var order []string
@@ -911,15 +857,11 @@ func transactionsIn(lines []Line, from, to time.Time) []Transaction {
 	return found
 }
 
-// coverageOf reads each process's lifecycle records of lines and answers them, with each gap in
-// its observation of [from, to], and each stretch of [from, to] that no process's coverage holds.
 func coverageOf(lines []Line, from, to time.Time) ([]ProcessCoverage, []Gap) {
 	type history struct {
-		coverage ProcessCoverage
-		// spans is each [start, end] its covered and stopped records cover.
-		spans [][2]time.Time
-		last  time.Time
-		// unresolved is the time of a stop record that names unclassified transactions.
+		coverage   ProcessCoverage
+		spans      [][2]time.Time
+		last       time.Time
 		unresolved time.Time
 	}
 	byProcess := map[string]*history{}
@@ -984,9 +926,6 @@ func coverageOf(lines []Line, from, to time.Time) ([]ProcessCoverage, []Gap) {
 		h := byProcess[key]
 		processes = append(processes, h.coverage)
 		union = append(union, h.spans...)
-		// The stretch of the span the process lived in: from its start record, or the span's
-		// start where the log holds none, to its stop record, or the span's end where it holds
-		// none.
 		need := [2]time.Time{from, to}
 		if !h.coverage.Started.IsZero() && h.coverage.Started.After(need[0]) {
 			need[0] = h.coverage.Started
@@ -1014,7 +953,6 @@ func coverageOf(lines []Line, from, to time.Time) ([]ProcessCoverage, []Gap) {
 	return processes, gaps
 }
 
-// uncovered is each stretch of need that no interval of spans holds.
 func uncovered(spans [][2]time.Time, need [2]time.Time) [][2]time.Time {
 	if need[0].Equal(need[1]) {
 		if slices.ContainsFunc(spans, func(span [2]time.Time) bool {

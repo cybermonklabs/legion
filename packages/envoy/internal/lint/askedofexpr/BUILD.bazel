@@ -4,7 +4,10 @@ go_library(
     name = "askedofexpr",
     srcs = ["askedofexpr.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/askedofexpr",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",

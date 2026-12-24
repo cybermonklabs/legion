@@ -5,8 +5,8 @@ import { z } from "zod";
 import type { RouteEntry } from "../src/route-data";
 import { mapSources, readManifest, repoPath, routeClosures, routePageChunks } from "./route-chunks";
 
-export const UNMAPPED = "[no source: bundler helpers and glue]";
-export const NO_MAP = "[no source map]";
+const UNMAPPED = "[no source: bundler helpers and glue]";
+const NO_MAP = "[no source map]";
 
 const B64_INDEX = new Int8Array(128).fill(-1);
 for (const [i, ch] of [
@@ -15,7 +15,7 @@ for (const [i, ch] of [
   B64_INDEX[ch.charCodeAt(0)] = i;
 }
 
-export function decodeLines(mappings: string): Array<Array<[number, number]>> {
+function decodeLines(mappings: string): Array<Array<[number, number]>> {
   const lines: Array<Array<[number, number]>> = [];
   let segments: Array<[number, number]> = [];
   let column = 0;

@@ -5,15 +5,8 @@ import (
 	"testing"
 )
 
-// holdsDecisionVersion is 20261202073007_answer_questions_holds_decision, the migration that adds
-// answer_questions.holds_decision and answer_questions.decision_relayed.
 const holdsDecisionVersion = 20261202073007
 
-// A question records, where it is received, whether it holds a person's decision for its agent's
-// wake (AnswerQuestion.HoldsDecision) and whether the parked-decision relay carries that decision
-// (AnswerQuestion.DecisionRelayed), and no later write changes either: a move of the question,
-// which writes its state, its reply and its wake, leaves both as they were received. A question
-// recorded before the columns existed reads neither, and so does one received without a decision.
 func TestAQuestionHoldsTheDecisionItWasReceivedWith(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
