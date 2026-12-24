@@ -4,6 +4,7 @@ go_library(
     name = "issuetree",
     srcs = [
         "page.go",
+        "plan.go",
         "source.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",

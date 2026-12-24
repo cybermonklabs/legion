@@ -26,17 +26,20 @@ type issueTreeQuery struct {
 	Kind           string `query:"kind" enum:"issue"`
 	Cursor         string `query:"cursor"`
 	CommentsBefore string `query:"comments_before"`
+	View           string `query:"view" enum:"plan"`
 }
 
 type treeQuery struct {
-	branch, kind, reader string
-	before               *treeCommentPosition
-	cursor               *treeCursor
+	branch, kind, view, reader string
+	before                     *treeCommentPosition
+	cursor                     *treeCursor
 }
 
 type treeCursor struct {
 	Issue, Branch, Kind, Reader, Source, Before string
 	Window                                      *issuetree.CommentWindow `json:",omitempty"`
+	View, Snapshot                              string                   `json:",omitempty"`
+	Offset                                      int                      `json:",omitempty"`
 }
 
 func (c treeCursor) encode() *string {
@@ -46,7 +49,7 @@ func (c treeCursor) encode() *string {
 }
 
 func parseIssueTreeQuery(values url.Values, who model.Actor, projectScope string) (treeQuery, error) {
-	asked := treeQuery{branch: values.Get("branch"), kind: values.Get("kind")}
+	asked := treeQuery{branch: values.Get("branch"), kind: values.Get("kind"), view: values.Get("view")}
 	identity, err := json.Marshal(refs.VisibilityArg(who))
 	if err != nil {
 		return treeQuery{}, err
@@ -55,18 +58,21 @@ func parseIssueTreeQuery(values url.Values, who model.Actor, projectScope string
 	asked.reader = hex.EncodeToString(digest[:16])
 	for name := range values {
 		switch name {
-		case "branch", "kind", "cursor", "comments_before":
+		case "branch", "kind", "cursor", "comments_before", "view":
 		default:
 			return treeQuery{}, errorf(apicode.InvalidQuery, "unknown issue tree query parameter %q", name)
 		}
 	}
-	for _, name := range []string{"branch", "kind", "cursor", "comments_before"} {
+	for _, name := range []string{"branch", "kind", "cursor", "comments_before", "view"} {
 		if values.Has(name) && (len(values[name]) != 1 || values.Get(name) == "") {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "%s is a nonempty value given once", name)
 		}
 	}
 	if asked.kind != "" && asked.kind != "issue" {
 		return treeQuery{}, errorf(apicode.InvalidQuery, "unknown kind")
+	}
+	if asked.view != "" && (asked.view != "plan" || asked.branch != "" || asked.kind != "" || values.Has("comments_before")) {
+		return treeQuery{}, errorf(apicode.InvalidQuery, "view=plan does not go beside branch, kind or comments_before")
 	}
 	if before := values.Get("comments_before"); before != "" {
 		if asked.branch != "" || asked.kind != "" {
@@ -86,7 +92,7 @@ func parseIssueTreeQuery(values url.Values, who model.Actor, projectScope string
 		}
 		data, err := base64.RawURLEncoding.DecodeString(text)
 		var cursor treeCursor
-		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.Before != values.Get("comments_before") {
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.View != asked.view || cursor.Before != values.Get("comments_before") {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		asked.cursor = &cursor
@@ -146,6 +152,10 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
+	if asked.view == "plan" {
+		s.writeIssuePlan(w, r, key, source, asked)
+		return
+	}
 	position := issuetree.Position{Kind: "issue", ID: key}
 	if asked.branch != "" && asked.branch != key {
 		position, err = source.ResolveBranch(ctx, asked.branch)
