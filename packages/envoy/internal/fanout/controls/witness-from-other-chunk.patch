@@ -5,7 +5,7 @@ It must fail TestOneChunkCannotBorrowAnotherChunksWitness:
 
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -279,7 +279,8 @@
+@@ -297,7 +297,8 @@
  		size := len(subject) + valueBytes + 4096
  		if len(chunk) == 1024 || responseBytes+size >= 64<<20 || requestBytes+len(encoded)+1 > 1<<20 {
  			chunks = append(chunks, chunk)
@@ -15,7 +15,7 @@ It must fail TestOneChunkCannotBorrowAnotherChunksWitness:
  			responseBytes = len(checkpoint.Subject) + listenerwire.FanoutCheckpointMaxBytes + 4096
  			requestBytes = len(checkpoint.Subject) + 128
  		}
-@@ -293,7 +294,7 @@
+@@ -311,7 +312,7 @@
  	for i, chunk := range chunks {
  		wg.Go(func() {
  			values, err := client.DirectMultiLast(ctx, stateStream, chunk, checkpoint.Sequence, 64<<20)
@@ -24,7 +24,8 @@ It must fail TestOneChunkCannotBorrowAnotherChunksWitness:
  				actual := values[checkpoint.Subject]
  				if actual.Sequence != checkpoint.Sequence || !bytes.Equal(actual.Data, checkpoint.Data) ||
  					nats.Header(actual.Header).Get(witnessedSeqHeader) != nats.Header(checkpoint.Header).Get(witnessedSeqHeader) ||
-@@ -303,7 +304,7 @@
+@@ -320,8 +321,8 @@
+ 				}
  			}
  			if err != nil {
 -				keys := make([]string, 0, len(chunk)-1)
@@ -33,4 +34,4 @@ It must fail TestOneChunkCannotBorrowAnotherChunksWitness:
 +				for _, subject := range chunk {
  					keys = append(keys, strings.TrimPrefix(subject, stateSubject("")))
  				}
- 				log.Error("a witnessed state chunk is unavailable; the takeover lists and reads it again",
+ 				if errors.Is(err, bus.ErrDirectLoadFailed) {
