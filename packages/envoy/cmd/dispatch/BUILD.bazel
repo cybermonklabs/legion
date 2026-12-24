@@ -823,14 +823,9 @@ go_tagged_test(
             "-test.run",
             anchored(cases),
         ],
-        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
     )
     for name, cases in [
-        (
-            "dispatch_full_margin_memory_test",
-            _FULL_MARGIN_MEMORY[:1],
-        ),
         ("dispatch_memory_history_test", _MEMORY_HISTORY),
         ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
         ("dispatch_memory_write_limits_test", _MEMORY_WRITE_LIMITS),
@@ -838,8 +833,21 @@ go_tagged_test(
 ]
 
 # keep
+_FULL_MARGIN_CASES = [
+    ("dispatch_full_margin_memory_test", 8, 6),
+    ("dispatch_full_margin_memory_other_test", 4, 2),
+    ("dispatch_full_margin_memory_other_test_shard_2", 3, 2),
+]
+
+# keep
+_FULL_MARGIN_ENV = {
+    "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+    "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+}
+
+# keep
 go_test_part(
-    name = "dispatch_full_margin_memory_other_test",
+    name = _FULL_MARGIN_CASES[1][0],
     size = "small",
     timeout = "short",
     of = "dispatch_memory_test",
@@ -848,26 +856,40 @@ go_test_part(
         anchored(_FULL_MARGIN_MEMORY[1:2]),
     ],
     deadline = 60,
-    env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    env = _FULL_MARGIN_ENV | {
+        "DISPATCH_TEST_FULL_MARGIN_CASE": "%d/%d" % (
+            _FULL_MARGIN_CASES[1][2],
+            _FULL_MARGIN_CASES[1][1],
+        ),
     },
     shared_inner = True,
 )
 
 # keep
-go_test_part(
-    name = "dispatch_full_margin_memory_other_test_shard_2",
-    size = "small",
-    timeout = "short",
-    of = "dispatch_full_margin_memory_other_test",
-    args = [
-        "-test.run",
-        anchored(_FULL_MARGIN_MEMORY[2:]),
-    ],
-    deadline = 60,
-    shared = True,
-)
+[
+    go_test_part(
+        name = label if case == primary else "dispatch_full_margin_memory_case_%d_%d_test" % (
+            group + 1,
+            case + 1,
+        ),
+        size = "small",
+        timeout = "short",
+        of = _FULL_MARGIN_CASES[1][0],
+        args = [
+            "-test.run",
+            anchored(_FULL_MARGIN_MEMORY[group:group + 1]),
+        ],
+        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if group == 0 and case == primary else None,
+        deadline = 60,
+        env = _FULL_MARGIN_ENV | {
+            "DISPATCH_TEST_FULL_MARGIN_CASE": "%d/%d" % (case, count),
+        },
+        shared = True,
+    )
+    for group, (label, count, primary) in enumerate(_FULL_MARGIN_CASES)
+    for case in range(count)
+    if group != 1 or case != primary
+]
 
 # keep
 go_tagged_test(

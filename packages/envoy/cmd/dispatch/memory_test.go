@@ -10,8 +10,10 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -770,6 +772,16 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 	}
 	if last && len(builds) != len(fullMarginLastBuilds) {
 		t.Fatalf("part %d of heaviestAdmittedBuilds holds %d of %q", part, len(builds), fullMarginLastBuilds)
+	}
+	if selection, limited := os.LookupEnv("DISPATCH_TEST_FULL_MARGIN_CASE"); limited {
+		indexText, countText, _ := strings.Cut(selection, "/")
+		index, indexErr := strconv.Atoi(indexText)
+		count, countErr := strconv.Atoi(countText)
+		// A new shape must change the target inventory, not disappear beyond its last ordinal.
+		if indexErr != nil || countErr != nil || count != len(builds) || index < 0 || index >= count {
+			t.Fatalf("full-margin case selection %q does not select one of %d shapes", selection, len(builds))
+		}
+		builds = builds[index : index+1]
 	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
