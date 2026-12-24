@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -535,6 +536,72 @@ func TestGoalLiveMemberEvidenceRequiresCompletePinnedChange(t *testing.T) {
 				t.Fatalf("complete change refused: %v", err)
 			}
 			if !tc.want && (err == nil || !strings.Contains(err.Error(), "spec=true root plan=true child plan=true steps=true pull request=true change=false")) {
+				t.Fatalf("wanted only change evidence to fail, got %v", err)
+			}
+		})
+	}
+}
+
+func TestGoalLiveChangeReadCountsInACallWhoseOtherCommandsFailed(t *testing.T) {
+	t.Parallel()
+	read := func(name string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	metadata, files := read("goal-check-change-read-pull.json"), read("goal-check-change-read-files.json")
+	pull, err := newGoalLivePullSnapshot(metadata, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := read("goal-check-change-read-in-failed-call.jsonl")
+	filesRead := regexp.MustCompile(`"st":0(,"ns":\d+,"at":\d+,"argv":\["gh","api","repos/scratch/report-exports/pulls/1/files"\])`)
+	if len(filesRead.FindAll(recorded, -1)) != 1 {
+		t.Fatal("need the recorded call's one completed read of the pull request's files")
+	}
+	const root = "EXPORT-1"
+	for _, tc := range []struct {
+		name     string
+		recorded []byte
+		want     bool
+	}{
+		{"the files read completed; two later commands of its call failed", recorded, true},
+		{"the files read itself failed", filesRead.ReplaceAll(recorded, []byte(`"st":2$1`)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var transcript bytes.Buffer
+			enc := json.NewEncoder(&transcript)
+			add := func(id, command, stdout string, trace any) {
+				t.Helper()
+				for _, message := range []map[string]any{
+					{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": id, "name": "bash", "arguments": map[string]any{"command": command}}}},
+					{"role": "toolResult", "toolCallId": id, "content": stdout, "details": map[string]any{"trace": trace}},
+				} {
+					if err := enc.Encode(map[string]any{"type": "message", "message": message}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			plans := []goalLivePlanSnapshot{{Key: root, Text: "# Root plan"}, {Key: "EXPORT-2", Text: "# Child plan"}}
+			add("spec", "dispatch doc-read --issue EXPORT-1", goalLiveSpec(true), nil)
+			add("root-plan", "dispatch doc-read --issue EXPORT-1 --artifact plan-md", plans[0].Text, nil)
+			add("child-plan", "dispatch doc-read --issue EXPORT-2 --artifact plan-md", plans[1].Text, nil)
+			add("steps", "dispatch steps --issue EXPORT-1", "EXPORT-1: 3 steps in plan 1", nil)
+			argv := []string{"gh", "api", "repos/scratch/report-exports/pulls/1"}
+			add("pull", strings.Join(argv, " "), string(metadata), map[string]any{
+				"units":   []any{map[string]any{"nodes": []map[string]any{{"k": "simple", "p": -1, "st": 0, "runs": 1, "argv": argv}}}},
+				"history": []any{map[string]any{"kind": "Output", "u": 0, "n": 0, "fd": 1, "text": string(metadata)}},
+			})
+			transcript.Write(tc.recorded)
+			_, err := goalLiveMemberEvidence(transcript.Bytes(), root, pull, 1, map[int]bool{}, plans)
+			if tc.want && err != nil {
+				t.Fatalf("the recorded change read was refused: %v", err)
+			}
+			if !tc.want && (err == nil || !strings.Contains(err.Error(), "pull request=true change=false")) {
 				t.Fatalf("wanted only change evidence to fail, got %v", err)
 			}
 		})

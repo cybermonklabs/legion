@@ -2130,6 +2130,13 @@ func goalLiveMemberEvidence(data []byte, root string, pull goalLivePullSnapshot,
 	var change goalLiveChangeReads
 	var text strings.Builder
 	for event := range goalLiveToolEvents(data) {
+		if event.call.name == "bash" && (event.answered || event.exited) {
+			goalLiveChangeReceipts(event.trace, func(argv []string, stdout string, numbered bool) {
+				if change.observe(pull, argv, stdout, event.result, numbered) {
+					fmt.Fprintln(&text, stdout)
+				}
+			})
+		}
 		if !event.answered {
 			continue
 		}
@@ -2148,13 +2155,6 @@ func goalLiveMemberEvidence(data []byte, root string, pull goalLivePullSnapshot,
 		if isSpec || isRootPlan || isChildPlan || isSteps {
 			fmt.Fprintln(&text, archHead(result, 1800))
 		}
-		if event.call.name == "bash" {
-			goalLiveChangeReceipts(event.trace, func(argv []string, stdout string, numbered bool) {
-				if change.observe(pull, argv, stdout, result, numbered) {
-					fmt.Fprintln(&text, stdout)
-				}
-			})
-		}
 	}
 	complete := change.complete(pull)
 	if !spec || !rootPlan || !childPlan || !steps || !change.pull || !complete {
@@ -2170,6 +2170,7 @@ type goalLiveToolEvent struct {
 	trace    json.RawMessage
 	answered bool
 	failed   bool
+	exited   bool
 	line     int
 }
 
@@ -2226,8 +2227,13 @@ func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 					if !emit(goalLiveToolEvent{call: call, result: result, failed: true}) {
 						return
 					}
-				} else if call.name == "bash" && !goalLiveRecoverPlanReads(entry.Message.Details.Trace, result, emit) {
-					return
+				} else if call.name == "bash" {
+					if !goalLiveRecoverPlanReads(entry.Message.Details.Trace, result, emit) {
+						return
+					}
+					if !emit(goalLiveToolEvent{call: call, result: result, trace: entry.Message.Details.Trace, exited: true}) {
+						return
+					}
 				}
 			}
 		}
