@@ -294,7 +294,6 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	if refusal == "" {
 		vary := callerVary{w: w, mount: mount, kind: kind, built: built, sent: &callerSent{}}
 		if entry, check, listed := mount.valueCheck(want); listed {
-			run.reach(entry)
 			if credential.hidden && !w.server.public && !mount.hook {
 				run.count(passGate, "a check of a request value, varied where the caller sees the ask its path names")
 				return
@@ -326,6 +325,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 					where, want, check.check, check.value, moved, answer)
 				return
 			}
+			run.reach(entry)
 			run.count(passGate, maker+" check of a request value, answered "+answer+" once its value changes, "+check.check)
 			return
 		}
@@ -501,13 +501,13 @@ func (run *callerRun) reach(entry string) {
 func callerListedChecksReached(run *callerRun) {
 	for at, check := range callerValueChecks {
 		if !run.reached[callerValueEntry(at)] {
-			run.fail(passGate, "%s lists %s, %s (%s), on %v, and it answered no request of the run",
+			run.fail(passGate, "%s lists %s, %s (%s), on %v, and it held no request of the run to its kind",
 				callerValueEntry(at), check.code.Name(), check.check, check.value, check.mounts)
 		}
 	}
 	for at, check := range callerHandlerChecks {
 		if !run.reached[callerHandlerEntry(at)] {
-			run.fail(passGate, "%s lists %s, %s, on %v, and it answered no request of the run", callerHandlerEntry(at), check.code.Name(), check.check, check.mounts)
+			run.fail(passGate, "%s lists %s, %s, on %v, and it held no request of the run to its kind", callerHandlerEntry(at), check.code.Name(), check.check, check.mounts)
 		}
 	}
 }
