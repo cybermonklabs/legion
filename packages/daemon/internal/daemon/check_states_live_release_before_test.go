@@ -58,6 +58,20 @@ func (r *statesProof) buildReleaseBefore() rankDaemonBuild {
 	return build
 }
 
+// A release that runs its daemon as legiond (#10869) links the boot's refusal of the shared bearer
+// into legiond, not into legion, so the probe reads both binaries.
+func releaseBeforeRefusesTheSharedBearer(t *testing.T, legion string) bool {
+	t.Helper()
+	if archivedRefusesTheSharedBearer(t, legion) {
+		return true
+	}
+	legiond := filepath.Join(filepath.Dir(legion), "legiond")
+	if _, err := os.Stat(legiond); err != nil {
+		return false
+	}
+	return archivedRefusesTheSharedBearer(t, legiond)
+}
+
 func (r *statesProof) startReleaseBefore(build rankDaemonBuild, branched ...*statesIssue) (func(), *syncBuffer) {
 	t := r.t
 	t.Helper()
@@ -116,7 +130,7 @@ func (r *statesProof) startReleaseBefore(build rankDaemonBuild, branched ...*sta
 		return `printf '%s\n' ` + shellQuote(release)
 	}
 	broker := ""
-	if archivedRefusesTheSharedBearer(t, build.legion) {
+	if releaseBeforeRefusesTheSharedBearer(t, build.legion) {
 		broker = "dispatch_token_broker: true\n"
 	}
 	var nats []string
