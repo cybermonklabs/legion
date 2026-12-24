@@ -38,12 +38,6 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-declare global {
-  interface Window {
-    readonly navigation?: Navigation;
-  }
-}
-
 async function deploymentChanged(): Promise<boolean> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
@@ -209,7 +203,7 @@ declare global {
 }
 
 export function installChunkFailureRecovery(): () => void {
-  const navigation = window.navigation;
+  const { navigation }: Window & { readonly navigation?: Navigation } = window;
   window.addEventListener("beforeunload", markPageLeaving);
   navigation?.addEventListener("navigate", markPageLeavingForAnotherDocument);
   window.addEventListener("pagehide", spendAskedChunkReload);
