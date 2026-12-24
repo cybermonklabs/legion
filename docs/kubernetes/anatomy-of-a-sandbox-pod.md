@@ -247,11 +247,11 @@ Which repository the issue names decides that default and nothing else.
 The one directory minted on another owner's installation is the one a configured rename adds: it holds the lease of the owner whose installation serves the moved repository.
 Each mint asks for what the App's installation on that owner is granted of the set it names, so a permission the account has not approved — such as one added to the App after the account installed it, until the account approves it — is left out of the request and said once in a warn record of the daemon's log, naming the App, the owner, the permission and the access asked and granted, rather than costing the role the whole bundle.
 
-The `roles` container has one read-only `role-secrets` projection at `/var/run/legion/roles/.credentials`.
+An issue pod that starts with its role credentials projected mounts the read-only `role-secrets` volume at `/var/run/legion/roles/.credentials` in the `roles` container.
 It holds each slot's launcher token and GitHub files under that slot's name, and the launcher copies them into the slot's directory on the `role-runtime` memory volume before it starts the role launchers.
 Each slot's private and state directories also live on `role-runtime`.
 Enrolled issue pods mount one memory volume for broker keys, `role-broker-keys`, at `/var/run/legion/roles/.broker-keys`. Its capacity is 1 MiB per slot, pooled across the pod rather than reserved per slot. A role can reach only its own directory, and the directory stays until the pod is replaced.
-On each credential refresh, the daemon sends only the slot's current GitHub files over its authenticated worker stream. The launcher replaces those files in the directory for the slot that owns that stream.
+Credential refresh sends only the current GitHub files over each slot's authenticated worker stream in a pod with this projection. The launcher replaces those files in the directory for the slot that owns that stream.
 The role's read-only mount keeps the same directory while its files change.
 One disk `emptyDir`, `role-homes`, is at `/var/run/legion/roles/.homes`.
 A microVM issue pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` also mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
@@ -555,7 +555,7 @@ It uses a valid launch record unless the stored claim is newer.
 Otherwise it uses the claim's stored role, or the slot's own name if no stored claim holds it.
 It skips a slot whose role has no GitHub App and a slot with a start in flight.
 It updates the directories whose `hosts.yml` changed and logs `sandbox runtime: github credential refreshed`.
-The kubelet rewrites the projection in place so the next `gh` reads the new token.
+In a pod with the shared projection, the launcher writes only the refreshed GitHub files. A warm pod has no credential projection: when the Secrets change after adoption, the daemon sends the full adoption again and the launcher rewrites the launcher tokens as well as the GitHub files. Pods with the earlier per-slot Secret mounts receive updated GitHub files from the kubelet.
 The `appauth` lease re-mints 20 minutes before its token expires, so a new token lands at least 15 minutes before the old one lapses, and GitHub keeps the old token valid until its own expiry.
 `gh config set`, `gh alias set` and `gh auth login` cannot write the read-only directory, and `gh auth status` reports the account as `x-access-token`.
 A `task` subagent inherits its agent's environment, so its `gh` acts as the same App.
