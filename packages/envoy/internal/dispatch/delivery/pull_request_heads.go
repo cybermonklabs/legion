@@ -378,7 +378,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		moved = dropped
 	}
 	head.Repo = repo
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	left, stateBefore, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -397,7 +397,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
-			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
 		}
@@ -414,10 +414,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		} else {
 			head.AttributionReason = again.reason
 		}
-	}
-	stateBefore, err := headStateBefore(ctx, tx, head.Repo, head.Number)
-	if err != nil {
-		return headWritten{}, markHeadNotStored(err)
 	}
 	applied, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
@@ -641,18 +637,19 @@ var followHeadIssue = `
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
 		and pr.issue_key is distinct from $3::text`
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, string, bool, error) {
 	var issue *string
+	var state string
 	err := tx.QueryRow(ctx, `
-		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
-	`, repoFull, number).Scan(&issue)
+		select issue_key, state from pull_request_heads where repo = $1 and number = $2 for no key update
+	`, repoFull, number).Scan(&issue, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
+		return nil, "", false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
 	}
-	return issue, true, nil
+	return issue, state, true, nil
 }
 
 type creditBefore struct {

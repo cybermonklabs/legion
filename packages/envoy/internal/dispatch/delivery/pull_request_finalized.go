@@ -23,15 +23,6 @@ func leftTheQueue(payload map[string]string) bool {
 	return payload["action"] == "dequeued" && payload["reason"] != "MERGE" && payload["reason"] != "ALREADY_MERGED"
 }
 
-func headStateBefore(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
-	var state string
-	err := tx.QueryRow(ctx, `select state from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return state, err
-}
-
 func finalizedOutcome(head PullRequestHead, before string) string {
 	switch {
 	case head.State == "merged" && before != "merged":
@@ -45,14 +36,15 @@ func finalizedOutcome(head PullRequestHead, before string) string {
 }
 
 func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, outcome string) ([]model.Event, error) {
-	var key *string
-	if err := tx.QueryRow(ctx, `select issue_key from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number).Scan(&key); err != nil {
-		return nil, err
-	}
-	if key == nil || broker == nil {
+	if broker == nil {
 		return nil, nil
 	}
-	issue, err := workrecord.ReadIssue(ctx, tx, *key)
+	issue, err := workrecord.ScanIssue(tx.QueryRow(ctx, `select `+workrecord.IssueColumns+`
+		from pull_request_heads h join issues i on i.key = h.issue_key`+workrecord.IssueJoin+`
+		where h.repo = $1 and h.number = $2 and s.mode = 'a2'`, head.Repo, head.Number))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -71,25 +63,18 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 		head.Repo, head.BaseRef, issue.Key, head.Number).Scan(&payload.ProtectedBase, &payload.InDeliverySet); err != nil {
 		return nil, err
 	}
-	var written []model.Event
-	if issue.Mode == workrecord.ModeA2 {
-		source := fmt.Sprintf("%s#%d:%s:%s", head.Repo, head.Number, outcome, commit)
-		if outcome == finalizedLeftQueue {
-			source = fmt.Sprintf("%s:%d", source, receivedAt(ctx).UnixMilli())
-		}
-		id, opened, err := workrecord.OpenObligation(ctx, tx, broker, issue, workrecord.ObligationPullRequestFinalized, workrecord.SourcePullRequest, source)
-		if err != nil {
-			return nil, err
-		}
-		if opened == nil {
-			return nil, nil
-		}
-		payload.ObligationID = &id
-		written = append(written, *opened)
+	source := fmt.Sprintf("%s#%d:%s:%s", head.Repo, head.Number, outcome, commit)
+	if outcome == finalizedLeftQueue {
+		source = fmt.Sprintf("%s:%d", source, receivedAt(ctx).UnixMilli())
 	}
+	id, opened, err := workrecord.OpenObligation(ctx, tx, broker, issue, workrecord.ObligationPullRequestFinalized, workrecord.SourcePullRequest, source)
+	if err != nil || opened == nil {
+		return nil, err
+	}
+	payload.ObligationID = &id
 	event, err := workrecord.AppendEvent(ctx, tx, broker, issue, workrecord.Actor, engineevent.EventPullRequestFinalized, payload)
 	if err != nil {
 		return nil, err
 	}
-	return append(written, event), nil
+	return []model.Event{*opened, event}, nil
 }

@@ -62,11 +62,24 @@ func closeApproval(ctx context.Context, q queryer, artifactID string) (*int64, e
 		return nil, nil
 	}
 	version, err := approvedVerificationVersion(ctx, q, artifactID)
-	if err != nil || version == 0 {
+	if err != nil {
 		return nil, err
 	}
-	approved := int64(version)
-	return &approved, nil
+	if version == 0 {
+		var applies bool
+		var latest int
+		if err := q.QueryRow(ctx, `select `+verificationApprovalApplies+`, coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)
+			from artifacts a join issues i on i.key = a.issue_key join projects p on p.key = i.project_key
+			where a.id = $1`, artifactID).Scan(&applies, &latest); err != nil {
+			return nil, err
+		}
+		if applies || latest == 0 {
+			return nil, nil
+		}
+		version = latest
+	}
+	standing := int64(version)
+	return &standing, nil
 }
 
 func closeInputs(ctx context.Context, q store.Queryer, key, artifactID string) (string, error) {
