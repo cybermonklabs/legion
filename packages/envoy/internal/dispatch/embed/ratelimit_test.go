@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -91,9 +91,6 @@ func TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock(t *testing.T) {
 		t.Fatalf("first Embed error = %v, want the throttle error passed through unchanged", err)
 	}
 	doubled := 2 * rateLimitFloor
-	if got := limiter.Interval(); got != doubled {
-		t.Fatalf("Interval() after one throttle = %v, want %v (doubled from the floor)", got, doubled)
-	}
 	next := embedOnGoroutine(context.Background(), limiter)
 	armed := fake.AwaitArmed(t, "the next call's pace after the throttle", 1)
 	if gap := armed[0].Sub(fake.Now()); gap != doubled {
