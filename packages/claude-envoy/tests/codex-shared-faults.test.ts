@@ -474,7 +474,11 @@ describe("a shared owner's standby startup failures", () => {
     warnings: z.array(z.string()),
   })
 
-  async function ownerFixture(name: string, initialMode: Mode) {
+  async function ownerFixture(
+    name: string,
+    initialMode: Mode,
+    { freezeShutdownClock = false } = {},
+  ) {
     const directory = join(root, name)
     const stateDirectory = join(directory, "state")
     const bundle = join(directory, "dist", "envoy-channel.js")
@@ -576,6 +580,7 @@ describe("a shared owner's standby startup failures", () => {
       bundle,
       `
         import { spyOn } from "bun:test"
+        import { AsyncLocalStorage } from "node:async_hooks"
         import { ChildProcess } from "node:child_process"
         import { once } from "node:events"
         import * as fs from "node:fs"
@@ -611,6 +616,13 @@ describe("a shared owner's standby startup failures", () => {
           const warnings = []
           const children = []
           spyOn(performance, "now").mockImplementation(() => now)
+          const shutdownClock = new AsyncLocalStorage()
+          const wallNow = Date.now
+          if (${freezeShutdownClock}) {
+            spyOn(Date, "now").mockImplementation(() => shutdownClock.getStore() ?? wallNow())
+          }
+          const requestShutdown = () =>
+            shutdownClock.run(wallNow(), () => process.emit("SIGTERM"))
           const write = process.stderr.write.bind(process.stderr)
           spyOn(process.stderr, "write").mockImplementation((chunk, ...args) => {
             const text = String(chunk)
@@ -626,7 +638,7 @@ describe("a shared owner's standby startup failures", () => {
               const original = result
               result = held.promise
               releaseProvision = () => held.resolve(original)
-              void original.then(() => process.emit("SIGTERM"))
+              void original.then(requestShutdown)
             }
             looked = result.then((seen) => { published = seen })
             return result
@@ -671,7 +683,6 @@ describe("a shared owner's standby startup failures", () => {
           spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
             if (ms !== 250 || options?.signal === undefined) return delay(ms, value, options)
             // Pause only the owner's record polls, after its asynchronous standby check.
-            // Thread registration and the shutdown handoff keep their real clocks and I/O.
             await looked
             await Promise.resolve()
             const waiting = Promise.withResolvers()
@@ -695,7 +706,7 @@ describe("a shared owner's standby startup failures", () => {
                 holdProvision = true
                 resume()
               } else {
-                process.emit("SIGTERM")
+                requestShutdown()
               }
               return
             }
@@ -909,7 +920,9 @@ describe("a shared owner's standby startup failures", () => {
   for (const inFlight of [false, true]) {
     test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable`, async () => {
       useRowGuard(30_000)
-      const run = await ownerFixture(`shutdown-backoff-${inFlight}`, "throw")
+      const run = await ownerFixture(`shutdown-backoff-${inFlight}`, "throw", {
+        freezeShutdownClock: true,
+      })
       expect(run.first.attempts).toEqual([0])
       expect(run.registrations).toEqual([run.thread])
       await waitFor(

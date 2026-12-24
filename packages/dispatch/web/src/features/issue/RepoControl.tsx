@@ -119,18 +119,12 @@ export function RepoControl({
   sayFailure,
 }: {
   disabled?: boolean;
-  /** Whether the control is the value of a row of the new issue page's Details. It acts inside
-   *  `NoTooltips` alone. */
   inRow?: boolean;
   issueKey: string;
   project: string;
-  /** The options of the read of the project list, in place of the app's defaults
-   *  (`RepositoryBox`). It acts inside `NoTooltips` alone. */
   projectsFreshness?: typeof EVENT_FRESH;
   repo: string | null;
   resolvedRepo: string | null;
-  /** Says a failed write in the host's own line, in place of `QueryError` (`RepositoryBox`). It
-   *  acts inside `NoTooltips` alone. */
   sayFailure?: (failure: RepoControlFailure) => ReactNode;
 }): ReactNode {
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
@@ -278,26 +272,12 @@ function RepositoryBox({
   sayFailure,
 }: {
   disabled?: boolean;
-  /** Whether the control is the value of a row of the new issue page's Details. It acts inside
-   *  `NoTooltips` alone. */
   inRow?: boolean;
   issueKey: string;
   project: string;
-  /** The options of the read of the project list the suggestion comes from (`projectsQuery`), in
-   *  place of the app's defaults. A host whose reads events keep fresh passes their options,
-   *  since a project's event reads the list again (`api/event-refresh.ts`), and a window focus
-   *  30 s after the read, the app's staleness, would read it again for nothing. Without it the
-   *  read keeps the app's defaults. The host passes the options rather than this file importing
-   *  them because the new page's browser tests load this file in Node
-   *  (`e2e/issue-page-h.e2e.ts`), and `EVENT_FRESH`'s module reaches the document schema's JSON
-   *  (`refs/markdown-engine.ts`, `doc/schema.ts`), which stops that test file from loading. Only
-   *  its type is imported, which the build removes. */
   projectsFreshness?: typeof EVENT_FRESH;
   repo: string | null;
   resolvedRepo: string | null;
-  /** Says a failed write in the host's own line, in place of `QueryError`, while it stands
-   *  refused. The host draws the line, so the control imports nothing of the new issue page that
-   *  passes it, and the page's word list loads with that page alone (`components/tooltips.tsx`). */
   sayFailure?: (failure: RepoControlFailure) => ReactNode;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -369,18 +349,7 @@ function RepositoryBox({
   const noneControl = useRef<HTMLButtonElement>(null);
   const textControl = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLInputElement>(null);
-  /** The place the row's text or the box is drawn in, the box's clear control with it. */
   const place = useRef<HTMLSpanElement>(null);
-  // Whether the focus is on the row's text or in the box, its clear control included. Whichever
-  // of them takes the other's place takes the focus the other held, which the one leaving the
-  // page drops to the document: a press of the text leaves it in the box; Escape, or a write that
-  // lands, on the text, which then says what the issue resolves to. "None" and the repository's
-  // text, drawn in each other's place as the issue's repository changes under them, hand nothing
-  // on, since that change is no press of the reader's: where the row drew text in its last commit
-  // (`wasText`) and draws text again, the focus the one leaving held stays on the page's body, as
-  // for every change the reader did not make, and the row no longer counts it as held. Between
-  // the text and the box, only a focus still on the document is taken (`focusOnDocument`):
-  // anywhere else, the reader put it there.
   const focusHeld = useRef(false);
   const wasText = useRef(showsText);
   useEffect(() => {
@@ -533,9 +502,6 @@ function RepositoryBox({
                           focusHeld.current = true;
                         }
                   }
-                  // A press here must not take focus from the box. The box writes what was typed
-                  // when it is left, so the press would write a repository the reader is throwing
-                  // away and the click after it would write the clear: two writes for one action.
                   onMouseDown={(event) => event.preventDefault()}
                   title={tooltips ? CLEAR_EXPLAINS : undefined}
                   type="button"
