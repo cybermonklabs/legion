@@ -1872,11 +1872,11 @@ check "exits 0" "$(is "$status" 0)"
 
 echo "case: the release planner in a credentialed job"
 root=$(fixture publish-plan-notes)
-add_publish_step "$root" $'      - name: Render notes\n        run: "$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/n" -- packages/pi-envoy\n'
+add_publish_step "$root" $'      - name: Render notes\n        run: |\n          "$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/n" -- packages/pi-envoy\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job, the step and the planner at the step's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Render notes$'): job 'pi_envoy_publish' holds a credential, but step 'Render notes' runs '.*release-plan.sh' \(it runs changie\); dependency code runs only in a job that holds none$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Render notes$'): job 'pi_envoy_publish' holds a credential, but step 'Render notes' runs '.*release-plan.sh' (it runs changie); dependency code runs only in a job that holds none$")"
 
 echo "case: the planner with no path, behind bash, in a credentialed job"
 root=$(fixture publish-bare-plan)
