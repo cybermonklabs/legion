@@ -7,7 +7,6 @@
 package protocol_test
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"

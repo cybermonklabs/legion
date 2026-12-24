@@ -62,10 +62,10 @@ It must fail TestAProjectsVisibilityIsThePassLineInForceAtTheSource, its row of 
  
  import (
 +	"context"
- 	"errors"
  	"fmt"
  	"maps"
-@@ -78,9 +79,21 @@
+ 	"slices"
+@@ -77,9 +78,21 @@
  	if cfg.ScopePermits == nil {
  		cfg.ScopePermits = native.ScopePermits
  	}
