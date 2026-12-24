@@ -89,54 +89,114 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 
 func gitBranchPushEnvironment(ctx context.Context, git string, args []string, sub int, env []string) []string {
 	credential := ghconfig.BranchCredentialIn(ghRoutedDir(env))
-	if credential.Branch == "" || credential.Token == "" {
+	if credential.Branch == "" || credential.Token == "" || !gitBranchPushGlobals(args[:sub]) {
 		return env
 	}
-	var remote, branch string
-	for i := sub + 1; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--all" || arg == "--branches" || arg == "--tags" || arg == "--mirror" || arg == "--delete" || arg == "-d" || arg == "--dry-run" || arg == "-n":
-			return env
-		case arg == "--repo" && i+1 < len(args):
-			i++
-			remote = args[i]
-		case strings.HasPrefix(arg, "--repo="):
-			remote = strings.TrimPrefix(arg, "--repo=")
-		case (arg == "--receive-pack" || arg == "--exec" || arg == "--push-option" || arg == "-o") && i+1 < len(args):
-			i++
-		case strings.HasPrefix(arg, "-"):
-		case remote == "":
-			remote = arg
-		case branch != "":
-			return env
-		default:
-			arg = strings.TrimPrefix(arg, "+")
-			src, to, explicit := strings.Cut(arg, ":")
-			if !explicit && (src == "HEAD" || src == "@") {
-				branch = "HEAD"
-				continue
-			}
-			if explicit {
-				arg = to
-			}
-			if arg != credential.Branch && arg != "refs/heads/"+credential.Branch {
+	refspec, ok := gitBranchPushRefspec(args[sub+1:])
+	if !ok {
+		return env
+	}
+	if refspec == "" {
+		refspec = "HEAD"
+	}
+	src, dst, explicit := strings.Cut(strings.TrimPrefix(refspec, "+"), ":")
+	if src == "" {
+		return env
+	}
+	if !explicit {
+		dst = src
+		if src == "HEAD" || src == "@" {
+			cmd := exec.CommandContext(ctx, git, slices.Concat(args[:sub], []string{"symbolic-ref", "--short", "HEAD"})...)
+			cmd.Env = env
+			out, err := cmd.Output()
+			if err != nil {
 				return env
 			}
-			branch = credential.Branch
+			dst = strings.TrimSpace(string(out))
 		}
 	}
-	if branch == "" || branch == "HEAD" {
-		cmd := exec.CommandContext(ctx, git, append(slices.Clone(args[:sub]), "symbolic-ref", "--short", "HEAD")...)
-		cmd.Env = env
-		if out, err := cmd.Output(); err == nil {
-			branch = strings.TrimSpace(string(out))
-		}
-	}
-	if branch != credential.Branch {
+	if dst != credential.Branch && dst != "refs/heads/"+credential.Branch {
 		return env
 	}
-	return withVariable(env, ghconfig.GitPushCredentialEnv, branch)
+	return withVariable(env, ghconfig.GitPushCredentialEnv, credential.Branch)
+}
+
+func gitBranchPushGlobals(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-C" || arg == "--git-dir":
+			i++
+			if i == len(args) {
+				return false
+			}
+		case strings.HasPrefix(arg, "--git-dir="):
+		case arg == "-c":
+			i++
+			if i == len(args) {
+				return false
+			}
+			key, val, set := strings.Cut(args[i], "=")
+			switch {
+			case set && strings.EqualFold(key, "core.hooksPath"):
+			case val == "false" && (strings.EqualFold(key, "core.fsmonitor") || strings.EqualFold(key, "submodule.recurse")):
+			case set && strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".fetch"):
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func gitBranchPushRefspec(args []string) (string, bool) {
+	options, hasRepoOption := true, false
+	var remote, refspec string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if options && strings.HasPrefix(arg, "-") {
+			switch arg {
+			case "--":
+				options = false
+			case "-u", "--set-upstream", "-f", "--force", "--force-with-lease", "--force-if-includes",
+				"-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress", "--porcelain", "--atomic",
+				"--verify", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", "--signed", "--no-signed",
+				"-4", "-6", "--ipv4", "--ipv6":
+			case "-o", "--push-option", "--repo", "--receive-pack", "--exec":
+				hasRepoOption = hasRepoOption || arg == "--repo"
+				i++
+				if i == len(args) {
+					return "", false
+				}
+			default:
+				key, _, set := strings.Cut(arg, "=")
+				if !set {
+					return "", false
+				}
+				switch key {
+				case "--force-with-lease", "--signed", "--push-option", "--repo", "--receive-pack", "--exec":
+					hasRepoOption = hasRepoOption || key == "--repo"
+				default:
+					return "", false
+				}
+			}
+			continue
+		}
+		if arg == "" || refspec != "" {
+			return "", false
+		}
+		if remote == "" {
+			remote = arg
+		} else {
+			refspec = arg
+		}
+	}
+	if hasRepoOption && remote != "" && refspec == "" {
+		return "", false
+	}
+	return refspec, true
 }
 
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {

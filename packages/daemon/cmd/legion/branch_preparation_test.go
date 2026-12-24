@@ -106,18 +106,45 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 	mustRun(dir, git, "remote", "add", "origin", "https://github.com/acme/widgets")
 	mustRun(dir, git, "config", "credential.helper", workspace.GitHubCredentialHelper)
 	mustRun(dir, git, "config", "credential.useHttpPath", "true")
-	for _, tc := range []struct{ refspec, want string }{
-		{"HEAD", branch},
-		{"+HEAD", branch},
-		{"@", branch},
-		{"HEAD:HEAD", ""},
-		{"HEAD:" + branch, branch},
-		{"HEAD:refs/heads/main", ""},
+	oldHead, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	gitDir := filepath.Join(dir, ".git")
+	for _, tc := range []struct {
+		globals, push []string
+		want          string
+	}{
+		{nil, []string{"origin", branch}, branch},
+		{nil, []string{"origin", "HEAD"}, branch},
+		{nil, []string{"origin", "+HEAD"}, branch},
+		{nil, []string{"origin", "@"}, branch},
+		{nil, []string{"origin", "HEAD:HEAD"}, ""},
+		{nil, []string{"origin", "HEAD:" + branch}, branch},
+		{nil, []string{"origin", "HEAD:refs/heads/main"}, ""},
+		{nil, []string{"--tag", "origin"}, ""},
+		{nil, []string{"--del", "origin", branch}, ""},
+		{nil, []string{"--mirr", "origin"}, ""},
+		{nil, []string{"--al", "origin"}, ""},
+		{nil, []string{"--follow-tags", "origin", "HEAD"}, ""},
+		{nil, []string{"--prune", "origin", branch}, ""},
+		{nil, []string{"origin", ":" + branch}, ""},
+		{nil, []string{"origin", "+:" + branch}, ""},
+		{nil, []string{"origin"}, branch},
+		{nil, nil, branch},
+		{nil, []string{"--repo", "origin", branch}, ""},
+		{nil, []string{"-u", "origin", branch}, branch},
+		{[]string{"-C", dir, "-c", "push.followTags=true"}, []string{"origin", "HEAD"}, ""},
+		{[]string{"--git-dir=" + gitDir}, []string{"--no-follow-tags", "--recurse-submodules=no", "--force-with-lease=" + joinRef + ":" + oldHead, "origin", newHead + ":" + joinRef}, branch},
+		{[]string{"-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "--git-dir", gitDir,
+			"-c", "remote.origin.fetch=refs/jj/dummy/*:refs/*", "-c", "remote.origin.fetch=^refs/*", "-c", "core.hooksPath=" + hooks},
+			[]string{"--porcelain", "--no-verify", "--progress", "--push-option=option", "--force-with-lease=" + joinRef + ":" + oldHead, "--", "origin", newHead + ":" + joinRef}, branch},
 	} {
-		args := []string{"-C", dir, "push", "origin", tc.refspec}
-		envForPush := gitBranchPushEnvironment(testwait.Context(t), git, args, 2, env)
+		globals := tc.globals
+		if globals == nil {
+			globals = []string{"-C", dir}
+		}
+		args := slices.Concat(globals, []string{"push"}, tc.push)
+		envForPush := gitBranchPushEnvironment(testwait.Context(t), git, args, len(globals), env)
 		if got := envValue(envForPush, ghconfig.GitPushCredentialEnv); got != tc.want {
-			t.Errorf("push refspec %q selects %q, want %q", tc.refspec, got, tc.want)
+			t.Errorf("git %q selects %q, want %q", args, got, tc.want)
 		}
 	}
 	commit := func(text string) string {
