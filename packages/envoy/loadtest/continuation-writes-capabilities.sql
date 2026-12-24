@@ -5,8 +5,13 @@
 -- copy_preflight can run it in a read-only transaction. Before that boot the head's migrations have
 -- not run, so copy_preflight sets continuation.preflight to before-boot: a missing table then counts
 -- as held where the login may create in public, since a migration creates it, and a missing
--- pg_walinspect where the login is a superuser, since the write phases' setup creates it and it is
--- no trusted extension; after the boot each must exist.
+-- pg_walinspect, with its functions, where the login is a superuser, since the write phases' setup
+-- creates it and it is no trusted extension; after the boot each must exist.
+-- functions holds each function the write phases' statements call, by the name and argument types
+-- (oidvectortypes) PostgreSQL resolves the call to: pg_catalog's, or pg_walinspect's in the schema
+-- that holds it. An installed pg_walinspect must hold each of its own, whatever its version. They
+-- are found in pg_proc, not by to_regprocedure, which raises an error rather than answering where
+-- the login lacks USAGE on the schema, a need of its own below.
 with pending as (
   select coalesce(current_setting('continuation.preflight', true), '') = 'before-boot' as before_boot
 ), creatable as (
@@ -29,24 +34,61 @@ with pending as (
                  ('issue_list_times', 'INSERT'), ('issue_list_times', 'UPDATE')) as n (name, privilege)
     join tables t using (name)
     cross join creatable p
+), functions as (
+  select f.source, f.name, f.arguments, f.source = 'pg_walinspect' and w.extnamespace is null as uninstalled,
+         (select p.oid from pg_proc p
+           where p.pronamespace = case f.source when 'pg_catalog' then 'pg_catalog'::regnamespace else w.extnamespace end
+             and p.proname = f.name and oidvectortypes(p.proargtypes) = f.arguments) as proc
+    from (values
+      ('pg_catalog', 'clock_timestamp', ''),
+      ('pg_catalog', 'count', ''),
+      ('pg_catalog', 'current_database', ''),
+      ('pg_catalog', 'current_setting', 'text'),
+      ('pg_catalog', 'extract', 'text, timestamp with time zone'),
+      ('pg_catalog', 'format_type', 'oid, integer'),
+      ('pg_catalog', 'int8', 'integer'),
+      ('pg_catalog', 'int8', 'numeric'),
+      ('pg_catalog', 'json_agg', 'anyelement'),
+      ('pg_catalog', 'json_build_object', '"any"'),
+      ('pg_catalog', 'json_object_agg', '"any", "any"'),
+      ('pg_catalog', 'max', 'integer'),
+      ('pg_catalog', 'name', 'text'),
+      ('pg_catalog', 'pg_create_physical_replication_slot', 'name, boolean, boolean'),
+      ('pg_catalog', 'pg_current_wal_lsn', ''),
+      ('pg_catalog', 'pg_filenode_relation', 'oid, oid'),
+      ('pg_catalog', 'pg_get_indexdef', 'oid'),
+      ('pg_catalog', 'pg_get_triggerdef', 'oid'),
+      ('pg_catalog', 'pg_stat_clear_snapshot', ''),
+      ('pg_catalog', 'pg_stat_force_next_flush', ''),
+      ('pg_catalog', 'row_to_json', 'record'),
+      ('pg_catalog', 'sum', 'bigint'),
+      ('pg_catalog', 'sum', 'integer'),
+      ('pg_catalog', 'to_json', 'anyelement'),
+      ('pg_catalog', 'to_jsonb', 'anyelement'),
+      ('pg_catalog', 'to_regclass', 'text'),
+      ('pg_walinspect', 'pg_get_wal_block_info', 'pg_lsn, pg_lsn, boolean'),
+      ('pg_walinspect', 'pg_get_wal_records_info', 'pg_lsn, pg_lsn')
+    ) as f (source, name, arguments)
+    left join pg_extension w on w.extname = 'pg_walinspect' and f.source = 'pg_walinspect'
 )
 select capability from (
   select capability, held from table_needs
   union all
+  select 'EXECUTE on ' || f.name || '(' || f.arguments || ') of ' || f.source,
+         case when f.proc is not null then has_function_privilege(f.proc, 'EXECUTE')
+              when f.uninstalled then (select walinspect_held from creatable)
+              else false end
+    from functions f
+  union all
   select capability, held from (values
     ('physical replication slot (superuser or REPLICATION)',
       (select rolsuper or rolreplication from pg_roles where rolname = current_user)),
-    ('physical replication slot EXECUTE',
-      has_function_privilege('pg_catalog.pg_create_physical_replication_slot(name,boolean,boolean)', 'EXECUTE')),
     ('physical replication slot capacity (max_replication_slots)',
       current_setting('max_replication_slots')::integer > (select count(*) from pg_replication_slots)),
     ('physical replication slot WAL (wal_level replica or logical)', current_setting('wal_level') in ('replica', 'logical')),
     ('writable primary database', not pg_is_in_recovery() and current_setting('default_transaction_read_only') = 'off'),
     ('CHECKPOINT (superuser or pg_checkpoint)', pg_has_role(current_user, 'pg_checkpoint', 'USAGE')),
     ('pg_read_all_stats', pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')),
-    ('pg_current_wal_lsn EXECUTE', has_function_privilege('pg_catalog.pg_current_wal_lsn()', 'EXECUTE')),
-    ('pg_stat_force_next_flush EXECUTE', has_function_privilege('pg_catalog.pg_stat_force_next_flush()', 'EXECUTE')),
-    ('pg_stat_clear_snapshot EXECUTE', has_function_privilege('pg_catalog.pg_stat_clear_snapshot()', 'EXECUTE')),
     ('USAGE on the pg_walinspect schema',
       coalesce((select has_schema_privilege(e.extnamespace, 'USAGE') from pg_extension e where e.extname = 'pg_walinspect'),
                (select walinspect_held from creatable)))

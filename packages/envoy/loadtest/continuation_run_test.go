@@ -550,11 +550,10 @@ grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
 		}
 		// A second unencoded @ before the URL's path, a ? or # before its @, a / in a password (which
 		// can leave a port that is no number), an encoded : in a user, or a query's user=, host= or
-		// hostaddr= can put part of a credential into another field of libpq's or Go's net/url's
-		// reading, whose failed connection would print it. The parser refuses each form below before
-		// psql runs, with a status and a line of its own. Each URL's userinfo stays apart from its
-		// scheme, so no source line holds a URL with a password; an empty userinfo is a URL without
-		// one.
+		// hostaddr= can put part of a credential into another field of libpq's reading, whose failed
+		// connection would print it. The parser refuses each form below before psql runs, with a
+		// status and a line of its own. Each URL's userinfo stays apart from its scheme, so no source
+		// line holds a URL with a password; an empty userinfo is a URL without one.
 		port := parsed.Port()
 		copyURL := func(userinfo, rest string) string {
 			if userinfo == "" {
@@ -711,7 +710,7 @@ grant insert on index_builds to copy_probe;`)
 		for _, tc := range []struct{ name, deny, restore string }{
 			{"CHECKPOINT", "revoke pg_checkpoint from copy_probe", "grant pg_checkpoint to copy_probe"},
 			{"physical replication slot (superuser or REPLICATION)", "alter role copy_probe noreplication", "alter role copy_probe replication"},
-			{"physical replication slot EXECUTE", "revoke execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) from copy_probe", "grant execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) to copy_probe"},
+			{"EXECUTE on pg_create_physical_replication_slot(name, boolean, boolean) of pg_catalog", "revoke execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) from copy_probe", "grant execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) to copy_probe"},
 			{"writable primary database", "alter role copy_probe set default_transaction_read_only = on", "alter role copy_probe reset default_transaction_read_only"},
 			{"ownership of public.issues", "alter table issues owner to postgres; grant select on issues to copy_probe", "alter table issues owner to copy_probe"},
 			{"ownership of public.issue_list_times", "alter table issue_list_times owner to postgres; grant select, insert, update on issue_list_times to copy_probe", "alter table issue_list_times owner to copy_probe"},
@@ -719,9 +718,11 @@ grant insert on index_builds to copy_probe;`)
 			{"INSERT on public.issue_list_times", "revoke insert on issue_list_times from copy_probe", "grant insert on issue_list_times to copy_probe"},
 			{"UPDATE on public.issue_list_times", "revoke update on issue_list_times from copy_probe", "grant update on issue_list_times to copy_probe"},
 			{"pg_read_all_stats", "revoke pg_read_all_stats from copy_probe", "grant pg_read_all_stats to copy_probe"},
-			{"pg_current_wal_lsn EXECUTE", "revoke execute on function pg_catalog.pg_current_wal_lsn() from copy_probe", "grant execute on function pg_catalog.pg_current_wal_lsn() to copy_probe"},
-			{"pg_stat_force_next_flush EXECUTE", "revoke execute on function pg_catalog.pg_stat_force_next_flush() from copy_probe", "grant execute on function pg_catalog.pg_stat_force_next_flush() to copy_probe"},
-			{"pg_stat_clear_snapshot EXECUTE", "revoke execute on function pg_catalog.pg_stat_clear_snapshot() from copy_probe", "grant execute on function pg_catalog.pg_stat_clear_snapshot() to copy_probe"},
+			{"EXECUTE on pg_current_wal_lsn() of pg_catalog", "revoke execute on function pg_catalog.pg_current_wal_lsn() from copy_probe", "grant execute on function pg_catalog.pg_current_wal_lsn() to copy_probe"},
+			{"EXECUTE on pg_stat_force_next_flush() of pg_catalog", "revoke execute on function pg_catalog.pg_stat_force_next_flush() from copy_probe", "grant execute on function pg_catalog.pg_stat_force_next_flush() to copy_probe"},
+			{"EXECUTE on pg_stat_clear_snapshot() of pg_catalog", "revoke execute on function pg_catalog.pg_stat_clear_snapshot() from copy_probe", "grant execute on function pg_catalog.pg_stat_clear_snapshot() to copy_probe"},
+			{"EXECUTE on pg_get_wal_records_info(pg_lsn, pg_lsn) of pg_walinspect", "revoke execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn) from copy_probe", "grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn) to copy_probe"},
+			{"EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect", "revoke execute on function walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) from copy_probe", "grant execute on function walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe"},
 			{"USAGE on the pg_walinspect schema", "revoke usage on schema walinspect from copy_probe", "grant usage on schema walinspect to copy_probe"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -765,21 +766,35 @@ grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
 		if err != nil {
 			t.Fatalf("a superuser on a copy that has no issue_list_times or pg_walinspect yet: %v\n%s", err, out)
 		}
-		for _, want := range []string{"ownership of public.issue_list_times", "SELECT on public.issue_list_times", "INSERT on public.issue_list_times", "UPDATE on public.issue_list_times", "USAGE on the pg_walinspect schema"} {
+		for _, want := range []string{"ownership of public.issue_list_times", "SELECT on public.issue_list_times", "INSERT on public.issue_list_times", "UPDATE on public.issue_list_times", "USAGE on the pg_walinspect schema", "EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect"} {
 			if !slices.Contains(strict, want) {
 				t.Errorf("after the boot, the list named %q on a database without issue_list_times or pg_walinspect, want %q among them", strict, want)
 			}
 		}
 		// pg_walinspect is no trusted extension, so CREATE in public lets a login make the tables a
 		// migration makes, but not the extension.
-		if !slices.Equal(probeBeforeBoot, []string{"USAGE on the pg_walinspect schema"}) {
-			t.Errorf("before the boot, the list named %q for a login that may create in public but is no superuser, want the pg_walinspect schema alone", probeBeforeBoot)
+		walinspectNeeds := []string{"EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect", "EXECUTE on pg_get_wal_records_info(pg_lsn, pg_lsn) of pg_walinspect", "USAGE on the pg_walinspect schema"}
+		if got := slices.Sorted(slices.Values(probeBeforeBoot)); !slices.Equal(got, walinspectNeeds) {
+			t.Errorf("before the boot, the list named %q for a login that may create in public but is no superuser, want pg_walinspect's needs alone, %q", got, walinspectNeeds)
 		}
 		execute(`alter role postgres set default_transaction_read_only = on`)
 		out, err, _ = runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
 		execute(`alter role postgres reset default_transaction_read_only`)
 		if err == nil || !strings.Contains(out, "writable primary database") {
 			t.Fatalf("a superuser whose sessions start read-only: err=%v output=%q, want the write phases' need named", err, out)
+		}
+		assertServing()
+	})
+
+	t.Run("copy mode refuses an installed pg_walinspect that lacks a function the write phases call", func(t *testing.T) {
+		execute(`drop extension pg_walinspect; create extension pg_walinspect schema walinspect version '1.0'`)
+		out, err, _ := runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
+		execute(`drop extension pg_walinspect; create extension pg_walinspect schema walinspect;
+grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
+  walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe`)
+		want := "copy is missing capability: EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect"
+		if err == nil || !strings.Contains(out, want) || strings.Count(out, "copy is missing capability") != 1 {
+			t.Fatalf("a superuser on a copy whose pg_walinspect is version 1.0: err=%v output=%q, want the one refusal %q", err, out, want)
 		}
 		assertServing()
 	})

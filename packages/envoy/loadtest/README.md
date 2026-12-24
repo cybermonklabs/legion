@@ -5349,7 +5349,13 @@ db="pgcap_$(date +%s)" && createdb -h 127.0.0.1 -p 5433 -U legion_test "$db" &&
   dropdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
 ```
 
-The write phases check the capabilities `continuation-writes-capabilities.sql` names before changing the database.
+The write phases check the capabilities `continuation-writes-capabilities.sql` names before
+changing the database: the tables, roles and server settings they need, and each function their
+statements call, by the name and argument types PostgreSQL resolves the call to, in `pg_catalog`
+or in the schema that holds `pg_walinspect`, so an installed `pg_walinspect` that lacks one
+(version 1.0 has no `pg_get_wal_block_info`) is refused by that function's name.
+`TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall` holds the list to the
+functions the statements' parse trees name.
 A temporary physical replication slot belongs to the measurement connection, so closing that
 session releases retained WAL even if the process cannot run cleanup.
 TERM and INT cancel measurements; cleanup uses fresh connections under a 25-second total bound.

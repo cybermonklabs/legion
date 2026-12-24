@@ -115,12 +115,7 @@ select json_build_object(
   'triggers', (select coalesce(json_object_agg(tgname, tgenabled), '{}'::json) from pg_trigger
                 where tgrelid = 'public.issues'::regclass
                   and tgname in ('issues_issue_list_times_insert', 'issues_issue_list_times_update')),
-  'walinspect', (select json_build_object('version', e.extversion, 'schema', n.nspname,
-                   'functions', (select json_agg(json_build_object('name', p.proname, 'arguments', oidvectortypes(p.proargtypes),
-                                                                   'allowed', has_function_privilege(p.oid, 'EXECUTE')))
-                                   from pg_proc p
-                                  where p.pronamespace = e.extnamespace
-                                    and p.proname in ('pg_get_wal_records_info', 'pg_get_wal_block_info')))
+  'walinspect', (select json_build_object('version', e.extversion, 'schema', n.nspname)
                    from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'pg_walinspect'))`
 
 const writesSnapshotStatement = `
@@ -594,12 +589,7 @@ type writesMetaIndex struct {
 }
 
 type writesWalinspect struct {
-	Schema    string `json:"schema"`
-	Functions []struct {
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-		Allowed   bool   `json:"allowed"`
-	} `json:"functions"`
+	Schema string `json:"schema"`
 }
 
 func (s *writesMetaSide) options() map[string]string {
@@ -611,8 +601,8 @@ func (s *writesMetaSide) options() map[string]string {
 	return options
 }
 
-// refusal is the first reason the database cannot be measured: the side table, its triggers and
-// pg_walinspect must be those the report reads.
+// refusal is the first reason the database cannot be measured: the side table and its triggers
+// must be those the report reads.
 func (m *writesMeta) refusal() error {
 	if !writesProductionLocale(m.LCCollate) || !writesProductionLocale(m.LCCtype) || m.LocaleProvider != "c" {
 		return errors.New("measurement requires libc en_US.UTF-8 collation and character classification")
@@ -631,17 +621,6 @@ func (m *writesMeta) refusal() error {
 	}
 	if len(m.Triggers) != len(writesTriggers) || m.Triggers[writesTriggers[0]] != "O" || m.Triggers[writesTriggers[1]] != "O" {
 		return fmt.Errorf("issues must carry both enabled triggers of migration 20261220171500: %v", m.Triggers)
-	}
-	needed := map[string]string{"pg_get_wal_records_info": "pg_lsn, pg_lsn", "pg_get_wal_block_info": "pg_lsn, pg_lsn, boolean"}
-	if m.Walinspect != nil {
-		for _, f := range m.Walinspect.Functions {
-			if f.Allowed && needed[f.Name] == f.Arguments {
-				delete(needed, f.Name)
-			}
-		}
-	}
-	if m.Walinspect == nil || len(needed) > 0 {
-		return errors.New("pg_walinspect must be installed in the database with pg_get_wal_records_info(pg_lsn, pg_lsn) and pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) executable: the report reads issue_list_times's WAL from them")
 	}
 	return nil
 }
