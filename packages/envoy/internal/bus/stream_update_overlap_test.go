@@ -46,7 +46,7 @@ func TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream(t *testi
 			js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, answers: test.answers, landed: test.landed, otherWrite: test.otherWrite}
 			update := nats.StreamConfig{Name: Stream, Replicas: 3}
 
-			_, err := updateStream(countedReads(rowWait(t)), slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
+			_, err := updateStream(readsUntilTheGiveUp(t, countedReads(rowWait(t))), slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 
 			if !errors.Is(err, test.want) {
 				t.Fatalf("updateStream = %v, want %v", err, test.want)

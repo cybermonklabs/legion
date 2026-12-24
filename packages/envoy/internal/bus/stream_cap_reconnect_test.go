@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
@@ -45,7 +46,7 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 		t.Fatalf("a reconnecting connection reports %q (caps an unset stream: %t), want \"\" read as an older server: this test needs the reading a reconnect leaves", version, serverDefaultsAnUnsetCap(version))
 	}
 
-	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), requestWait: testwait.UntilGiveUp(t), startGuard: testwait.UntilGiveUp(t)}
+	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), requestWait: setWait{end: clock.DeadlineAt(testwait.GiveUpAt(t))}, startGuard: setWait{end: clock.DeadlineAt(testwait.GiveUpAt(t))}}
 	ensured := make(chan error, 1)
 	go func() { ensured <- client.ensureStreamOn(context.Background(), conn) }()
 	time.Sleep(300 * time.Millisecond)

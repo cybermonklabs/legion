@@ -19,11 +19,7 @@ import (
 )
 
 func countedReads(ctx context.Context) context.Context {
-	first := RequestTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		first = time.Until(deadline)
-	}
-	return context.WithValue(ctx, firstReadLimitKey{}, first)
+	return context.WithValue(ctx, firstReadLimitKey{}, RequestTimeout)
 }
 
 func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Conn, nats.JetStreamContext) {

@@ -21,11 +21,7 @@ func serverJetStream(t *testing.T, uri string) (*nats.Conn, nats.JetStreamContex
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream on %s: %v", uri, err)
-	}
-	return conn, js
+	return conn, rowJetStream(t, conn)
 }
 
 func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testing.T) {

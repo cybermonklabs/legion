@@ -250,17 +250,11 @@ func readLimitOf(ctx context.Context) *readLimit {
 }
 
 func (r *readLimit) lost() {
-	r.limit = min(2*r.limit, r.ceiling())
+	r.limit = min(2*r.limit, RequestTimeout)
 }
 
 func (r *readLimit) answered(took time.Duration) {
-	r.limit = min(max(r.first, 3*took), r.ceiling())
-}
-
-// Only tests can raise the first read limit past RequestTimeout; later reads must keep that
-// limit too, or a late answer changes a test's request count.
-func (r *readLimit) ceiling() time.Duration {
-	return max(RequestTimeout, r.first)
+	r.limit = min(max(r.first, 3*took), RequestTimeout)
 }
 
 func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, error)) (value T, wait time.Duration, answered bool, err error) {

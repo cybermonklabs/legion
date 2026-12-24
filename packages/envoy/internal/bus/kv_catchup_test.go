@@ -242,7 +242,7 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	}
 	const unlimited = 1 << 30
 	watcher := newRaiseWatcher(js, 3, unlimited, nil)
-	ctx := countedReads(testwait.Context(t))
+	ctx := readsUntilTheGiveUp(t, countedReads(testwait.Context(t)))
 	if _, err := ensureKeyValue(ctx, slog.Default(), testwait.UntilGiveUp(t), conn, watcher, config); err != nil {
 		t.Fatalf("ensure the bucket a start raises nothing on: %v", err)
 	}
