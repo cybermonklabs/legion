@@ -392,6 +392,10 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if note != "" {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: note})
 	}
+	if rec.OutputIncomplete {
+		result.Result.Content = append(result.Result.Content, event.Content{Type: "text",
+			Text: "Tool output is incomplete: the executor stopped reading the output pipe before the end."})
+	}
 	if o.unreadable != nil {
 		lost := "none of it is in the log"
 		if o.sent > 0 {

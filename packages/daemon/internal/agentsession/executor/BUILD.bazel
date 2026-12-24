@@ -90,6 +90,7 @@ go_test(
         "identity_test.go",
         "main_test.go",
         "pglog_test.go",
+        "toolmask_test.go",
     ],
     args = [
         "-test.skip",

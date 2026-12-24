@@ -32,19 +32,20 @@ type Identity struct {
 // Spec is what the executor hands `legion-toolwrap` as the first line of its standard input: the
 // call, the files of its record and output, and exactly one of Argv and File to run.
 type Spec struct {
-	Session  uuid.UUID `json:"session"`
-	Call     string    `json:"call"`
-	Epoch    int64     `json:"epoch"`
-	Record   string    `json:"record"`
-	Output   string    `json:"output"`
-	Stdin    string    `json:"stdin,omitempty"`
-	Argv     []string  `json:"argv"`
-	File     string    `json:"file,omitempty"`
-	Env      []string  `json:"env"`
-	Dir      string    `json:"dir,omitempty"`
-	User     *Identity `json:"user,omitempty"`
-	Deadline int64     `json:"deadline_ms,omitempty"`
-	Grace    int64     `json:"grace_ms"`
+	Session   uuid.UUID `json:"session"`
+	Call      string    `json:"call"`
+	Epoch     int64     `json:"epoch"`
+	Record    string    `json:"record"`
+	Output    string    `json:"output"`
+	Stdin     string    `json:"stdin,omitempty"`
+	Argv      []string  `json:"argv"`
+	File      string    `json:"file,omitempty"`
+	Env       []string  `json:"env"`
+	SecretEnv []string  `json:"secret_env,omitempty"`
+	Dir       string    `json:"dir,omitempty"`
+	User      *Identity `json:"user,omitempty"`
+	Deadline  int64     `json:"deadline_ms,omitempty"`
+	Grace     int64     `json:"grace_ms"`
 }
 
 // Ready is a line of toolwrap's on its standard output: first the held tool's pid, which is also
@@ -146,6 +147,7 @@ type wrapped struct {
 	gate       *os.File
 	rec        Record
 	releasedAt time.Time
+	capture    *outputCapture
 }
 
 // startHeld starts the held child and writes the starting record that names its process group.
@@ -157,7 +159,11 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	if err != nil {
 		return nil, fmt.Errorf("toolwrap: output: %w", err)
 	}
-	defer output.Close()
+	defer func() {
+		if output != nil {
+			_ = output.Close()
+		}
+	}()
 	var stdin *os.File
 	if spec.Stdin != "" {
 		if stdin, err = os.Open(spec.Stdin); err != nil {
@@ -199,22 +205,39 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	if spec.User != nil {
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: spec.User.UID, Gid: spec.User.GID, Groups: spec.User.Groups}
 	}
+	var capture *outputCapture
+	if forms := maskForms(spec.Env, spec.SecretEnv); len(forms) != 0 {
+		capture, err = captureOutput(output, forms)
+		if err != nil {
+			_ = gate.Close()
+			return nil, fmt.Errorf("toolwrap: create masked output pipe: %w", err)
+		}
+		cmd.Stdout, cmd.Stderr = capture.write, capture.write
+	}
 	err = startDroppingAmbient(cmd)
 	_ = report.Close()
 	if err != nil {
 		_ = gate.Close()
+		if capture != nil {
+			capture.abort()
+		}
 		return nil, fmt.Errorf("toolwrap: start: %w", err)
 	}
+	if capture != nil {
+		capture.start()
+		output = nil // capture owns the spool until it finishes draining
+	}
+	w := &wrapped{spec: spec, cmd: cmd, gate: gate, capture: capture}
 	answer, err := bufio.NewReader(ready).ReadString('\n')
 	if err != nil || answer != "\n" {
 		_ = gate.Close()
 		_ = cmd.Wait()
+		w.finishCapture()
 		if err != nil {
 			return nil, fmt.Errorf("toolwrap: enter directory %q: %w", spec.Dir, err)
 		}
 		return nil, fmt.Errorf("toolwrap: enter directory %s", strings.TrimSuffix(answer, "\n"))
 	}
-	w := &wrapped{spec: spec, cmd: cmd, gate: gate}
 	self, _ := StartTime(os.Getpid())
 	start, _ := StartTime(cmd.Process.Pid)
 	w.rec = Record{
@@ -235,6 +258,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 func (w *wrapped) abort() {
 	_ = w.gate.Close()
 	_ = w.cmd.Wait()
+	w.finishCapture()
 	w.rec.State, w.rec.Ended = StateExited, EndedNotStarted
 	if err := WriteRecord(w.spec.Record, &w.rec); err != nil {
 		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", err)
@@ -315,6 +339,7 @@ wait:
 		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", stopErr)
 		w.rec.Ended = EndedLost
 	}
+	w.finishCapture()
 	w.rec.State = StateExited
 	if state := w.cmd.ProcessState; state != nil {
 		code := state.ExitCode()

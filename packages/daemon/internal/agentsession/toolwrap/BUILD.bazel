@@ -1,12 +1,14 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "toolwrap",
     srcs = [
         "ambient_linux.go",
         "ambient_other.go",
+        "capture.go",
         "gate.go",
         "group_linux.go",
+        "mask.go",
         "record.go",
         "toolwrap.go",
     ],
@@ -17,4 +19,11 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sys//unix",
     ],
+)
+
+go_test(
+    name = "toolwrap_test",
+    size = "small",
+    srcs = ["mask_test.go"],
+    embed = [":toolwrap"],
 )

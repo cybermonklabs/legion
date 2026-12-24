@@ -33,6 +33,7 @@ type harnessConfig struct {
 		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
 	} `yaml:"driver"`
 	ToolEnv       map[string]string `yaml:"tool_env"`
+	ToolSecretEnv []string          `yaml:"tool_secret_env"`
 	CompactAt     *int              `yaml:"compact_at"`
 	OutputTokens  *int              `yaml:"output_tokens"`
 	MaxModelSteps yaml.Node         `yaml:"max_model_steps"`
@@ -129,6 +130,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"stop", cfgDuration(cfg.Stop)},
 		{"executor-call-timeout", cfgDuration(cfg.Driver.ExecutorCallTimeout)},
 		{"tool-env", cfgEnv(cfg.ToolEnv)},
+		{"tool-secret-env", cfg.ToolSecretEnv},
 		{"compact-at", cfgInt(cfg.CompactAt)},
 		{"output-tokens", cfgInt(cfg.OutputTokens)},
 		{"max-model-steps", cfgInt(cfg.maxModelSteps)},

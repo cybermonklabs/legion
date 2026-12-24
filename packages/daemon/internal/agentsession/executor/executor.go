@@ -114,14 +114,15 @@ type Config struct {
 // Run is the driver's command to run one planned call under the epoch of its lease. Deadline 0
 // sets none; Env is the tool process's whole environment.
 type Run struct {
-	Session  uuid.UUID         `json:"session"`
-	Call     string            `json:"call"`
-	Epoch    int64             `json:"epoch"`
-	Name     string            `json:"name"`
-	Args     json.RawMessage   `json:"args,omitempty"`
-	Dir      string            `json:"dir"`
-	Deadline time.Duration     `json:"deadline"`
-	Env      map[string]string `json:"env,omitempty"`
+	Session   uuid.UUID         `json:"session"`
+	Call      string            `json:"call"`
+	Epoch     int64             `json:"epoch"`
+	Name      string            `json:"name"`
+	Args      json.RawMessage   `json:"args,omitempty"`
+	Dir       string            `json:"dir"`
+	Deadline  time.Duration     `json:"deadline"`
+	Env       map[string]string `json:"env,omitempty"`
+	SecretEnv []string          `json:"secret_env,omitempty"`
 }
 
 // Kill is the driver's command to end a call's process group, for a cancel.
@@ -519,6 +520,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		Session: r.Session, Call: r.Call, Epoch: r.Epoch, Record: path,
 		Output: outputPath(e.cfg.OutputDir, r.Session, r.Call), Argv: prog.Argv, File: prog.File, Env: environ(r.Env),
 		Dir: r.Dir, User: e.cfg.User, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
+		SecretEnv: r.SecretEnv,
 	}
 	if err := os.MkdirAll(sessionDir(e.cfg.Dir, r.Session), 0o700); err != nil {
 		return fmt.Errorf("executor: %w", err)

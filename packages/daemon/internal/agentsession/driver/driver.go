@@ -100,6 +100,8 @@ type Config struct {
 	// ToolEnv is the environment of every tool process, under the session's own Env. The
 	// driver's own environment never reaches a tool.
 	ToolEnv map[string]string
+	// ToolSecrets are injected only into workspace calls, outside durable session configuration.
+	ToolSecrets map[string]string
 	// Depth is the recursion limit of a root session whose row holds none; DefaultDepth when 0.
 	Depth int
 	// Renew is how often a held lease is renewed, and Stop how long without a renewal the driver

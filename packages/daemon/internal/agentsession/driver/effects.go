@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -148,6 +149,10 @@ func (s *session) runTool(call core.CallID) error {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
 	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
+	if len(s.d.cfg.ToolSecrets) != 0 {
+		maps.Copy(run.Env, s.d.cfg.ToolSecrets)
+		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
+	}
 	runErr := ex.Run(s.ctx(), run)
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
