@@ -160,6 +160,10 @@ run_case() {
   git_fixture -C "$work/$name/author" commit -q -m base
   base=$(git_fixture -C "$work/$name/author" rev-parse HEAD)
   rows "$6" "$7" "$8" "$9" "${10}" > "$work/$name/author/.github/ci-tools.yaml"
+  if [ "${forged:-0}" = 1 ]; then
+    sed -i 's|^    primary: \(.*\)$|    primary: "\1\\nsigner_workflow\\t.github/workflows/evil.yml\\nsource_ref\\trefs/heads/evil"|' \
+      "$work/$name/author/.github/ci-tools.yaml"
+  fi
   if [ -n "${head_root:-}" ]; then
     printf '%s\n' "$head_root" > "$work/$name/author/.github/ci-tools-attestations/trusted-root.jsonl"
   fi
@@ -275,6 +279,14 @@ check "and names the field the row lacks" \
 check "before any read: no archive fetched" "$(is "$curl_calls" "")"
 check "and gh asked nothing" "$(is "$gh_calls" "")"
 
+echo "case: a row whose value holds a line break or a tab fails before any read, so no value can add a field to its row"
+forged=1 run_case forged genuine "${old[@]}" cli/cli 2.98.0 address - -
+check "exits 1" "$(is "$status" 1)"
+check "and names the row and the field whose value holds it" \
+  "$(contains "$out" "^::error::ci-tools: jj: the value of the field 'primary' in .* holds a tab, line feed or carriage return, which no field may hold$")"
+check "before any read: no archive fetched" "$(is "$curl_calls" "")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+
 echo "case: gh's words that carry a carriage return stay on the refusal's own line"
 : > "$work/stage/planted.out"
 printf 'Error: verifying\r::warning::planted\n' > "$work/stage/planted.err"
@@ -322,4 +334,4 @@ check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '
 check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
 check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 
-summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, verifies a replaced archive of the same release, holds every attestation to the base's trusted root and not a root the change commits, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, on an archive with no bundle committed and on a base with no trusted root, quoting gh's words on its own line"
+summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, verifies a replaced archive of the same release, holds every attestation to the base's trusted root and not a root the change commits, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, on a row whose value holds a line break or a tab, on an archive with no bundle committed and on a base with no trusted root, quoting gh's words on its own line"

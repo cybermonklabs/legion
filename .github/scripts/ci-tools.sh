@@ -335,14 +335,27 @@ if row is None:
     )
     raise SystemExit(1)
 registry = document.get("registry") or ""
-print(f"registry\t{registry}")
+
+
+def plain(field, value):
+    text = "" if value is None else str(value)
+    for name, shown in ((str(field), "name"), (text, "value")):
+        if any(character in name for character in "\t\n\r"):
+            sys.stderr.write(
+                f"::error::ci-tools: {want}: the {shown} of the field {str(field)!r} in {path} holds a tab, line feed or carriage return, which no field may hold\n"
+            )
+            raise SystemExit(1)
+    return text
+
+
+print(f"registry\t{plain('registry', registry)}")
 # A field the manifest leaves null reads as an empty string, which is the reading
 # .github/scripts/check-ci-tools.sh already has of `primary:` with no value and the reading
 # every caller here is written for. Python's own `None` would reach a caller as the word None:
 # an install would fetch the URL `None` through the whole retry ladder before it read the
 # second source, and the filler would ask tar for the member `None`.
 for field, value in row.items():
-    print(f"{field}\t{'' if value is None else value}")
+    print(f"{plain(field, field)}\t{plain(field, value)}")
 PY
   ) || return 1
   ci_tools__row_cache[$key]=$ci_tools__row_fields
