@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -182,6 +183,7 @@ _HOST_TESTS = [
             "tests/mod-socket-scratch.ts",
             "tests/real-answers-harness.ts",
             "tests/recorded-takes.ts",
+            "//packages/contracts:reads_claude_envoy",
             "//packages/pi-shared:test_support",
         ],
     ),
@@ -218,6 +220,7 @@ _HOST_TESTS = [
             "tests/real-answers-harness.ts",
             "tests/real-answers-process.ts",
             "tests/recorded-takes.ts",
+            "//packages/contracts:reads_claude_envoy",
             "//packages/pi-shared:test_support",
         ],
     )
@@ -232,6 +235,12 @@ _CODEX_DAEMON_RECORDS = "tests/codex-daemon-records.test.ts"
 _CODEX_DISPATCH_TOOL = "tests/codex-dispatch-tool.test.ts"
 
 _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
+
+_ANSWER_HOOK_GROUPS = {
+    "credentials": "^(a (quick|slow) .* token command|a token command|a read with the device login|a reader whose outcome|with a slow token command|a refresher started|hooks started together|with envoy.json unreadable|a list read for the Dispatch)",
+    "reads": "^(puts the list|with Dispatch hanging|a list past the cap|adds nothing|a Dispatch with no answers route|a 200 that is no answers list|a refresher that met a Dispatch|a hook input|a hook whose start-up)",
+    "snapshots": "^((claude|codex) answers|unreadable or unset take state|the detached answers refresher|an earlier release)",
+}
 
 _ARTIFACT_TESTS = [
     "tests/build-out.test.ts",
@@ -289,25 +298,36 @@ bun_test(
     ],
 )
 
-bun_test(
+[
+    bun_test(
+        name = "bun_test_answers_" + lane,
+        size = "small",
+        srcs = _ANSWERS_TESTS,
+        before = _UNPACK_DIST_FILE % "dist/session-hook.js",
+        bun_args = _TEST_ARGS + [
+            "--test-name-pattern",
+            shell.quote(pattern),
+        ] + _ANSWERS_TESTS,
+        data = _RUNTIME_DATA + [
+            "scripts/build.ts",
+            "tests/await-detached-reader.ts",
+            "tests/channel-session-harness.ts",
+            "tests/device-login-hooks.ts",
+            ":built",
+            "//packages/envoy-client:test_support",
+            "//scripts:third-party-notices.ts",
+        ],
+        env = _BUILT_ENV,
+        script = None,
+        tmpdir_left_empty = True,
+        tools = ["tar"],
+    )
+    for lane, pattern in _ANSWER_HOOK_GROUPS.items()
+]
+
+test_suite(
     name = "bun_test_answers",
-    size = "small",
-    srcs = _ANSWERS_TESTS,
-    before = _UNPACK_DIST_FILE % "dist/session-hook.js",
-    bun_args = _TEST_ARGS + _ANSWERS_TESTS,
-    data = _RUNTIME_DATA + [
-        "scripts/build.ts",
-        "tests/await-detached-reader.ts",
-        "tests/channel-session-harness.ts",
-        "tests/device-login-hooks.ts",
-        ":built",
-        "//packages/envoy-client:test_support",
-        "//scripts:third-party-notices.ts",
-    ],
-    env = _BUILT_ENV,
-    script = None,
-    tmpdir_left_empty = True,
-    tools = ["tar"],
+    tests = [":bun_test_answers_" + lane for lane in _ANSWER_HOOK_GROUPS],
 )
 
 bun_test(
