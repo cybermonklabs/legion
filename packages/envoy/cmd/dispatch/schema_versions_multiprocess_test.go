@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -70,6 +71,7 @@ func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *st
 	removeSchemaWriters(t, ctx, tx, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
+	hideLaterSchema(t, ctx, tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +117,21 @@ func restoreSchemaMigrations(t *testing.T, ctx context.Context, tx pgx.Tx, versi
 		if _, err := tx.Exec(ctx, text); err != nil {
 			t.Fatalf("restore schema migration %d: %v", version, err)
 		}
+	}
+}
+
+// hideLaterSchema leaves the stored block schema at the version the replayed migrations gave
+// plan_task: each block type and attribute that a later version declares is gone, so a schema
+// bump after the rewind's target does not raise the version the rewind serves.
+func hideLaterSchema(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, `
+		update graph_nodes set state = $1
+		where kind in ($2, $3) and state <> $1
+		  and coalesce((attributes->>'since')::int, 0) > (
+		      select (attributes->>'version')::int from graph_nodes where kind = $2 and id = 'plan_task')`,
+		graphstore.StateGone, schemanodes.KindSupertag, schemanodes.KindAttribute); err != nil {
+		t.Fatalf("hide the block schema declared after the replayed version: %v", err)
 	}
 }
 
@@ -197,6 +214,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
+	hideLaterSchema(t, ctx, tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
