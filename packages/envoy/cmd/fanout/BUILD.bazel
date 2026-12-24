@@ -28,8 +28,10 @@ go_test(
     srcs = [
         "fault_live_test.go",
         "main_live_test.go",
+        "served_series_live_test.go",
         "settings_live_test.go",
     ],
+    data = ["testdata/served-series.txt"],  # keep
     deadline = 600,  # keep
     embed = [":fanout_lib"],
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
@@ -59,4 +61,10 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
 )

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -158,7 +157,7 @@ type Recovery struct {
 	held      map[string]uint64
 	sourceGap int
 	open      *listenerwire.FanoutOpenRebuild
-	readAt    time.Time
+	waitSince time.Time
 }
 
 // OpenRebuild is the rebuild the recovery decided from a restore, as the partition's checkpoint
@@ -226,7 +225,10 @@ func (w *CopyWriter) StoreOpenRebuild(ctx context.Context, checkpoint listenerwi
 // does not name. Where the stored rebuild has settled sources past its start (progress), the
 // rebuild starts after them and owes no gap marker, since it stored each one before its first
 // copy; it never starts after the checkpoint's position, which a commit during a rebuild in place
-// sets to the source the owner had reached, above the rebuild's own reach.
+// sets to the source the owner had reached, above the rebuild's own reach. The boundary's wait
+// counts from the stored rebuild's wait_since while its boundary is unread, whether the recovery
+// keeps that rebuild or a later restore replaces it, so no change of owner restarts it; otherwise
+// from this recovery's read (RebuildArm.BoundaryWait).
 func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	if err := w.owner.Err(); err != nil {
 		return nil, err
@@ -316,7 +318,7 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 	}
 	floor := max(tail.FirstSequence, 1) - 1
 	source := streams.notifications
-	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}, readAt: w.owner.clock.Now()}
+	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}, waitSince: w.owner.clock.Now()}
 	restored := false
 	var err error
 	if checkpoint != nil {
@@ -334,8 +336,12 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 	}
 	rec.Through = rec.After.Seq
 	if checkpoint != nil && checkpoint.OpenRebuild != nil {
-		if links, kept := keptRebuild(*checkpoint.OpenRebuild, streams, rec.Restores); kept {
-			rec.keep(checkpoint.OpenRebuild, links, streams.mailboxes.Identity)
+		prior := checkpoint.OpenRebuild
+		if prior.Through == nil && !prior.WaitSince.IsZero() {
+			rec.waitSince = prior.WaitSince
+		}
+		if links, kept := keptRebuild(*prior, streams, rec.Restores); kept {
+			rec.keep(prior, links, streams.mailboxes.Identity)
 			return rec, nil
 		}
 	}
@@ -406,7 +412,7 @@ func (r *Recovery) bound(last uint64) {
 }
 
 func (r *Recovery) decision() *listenerwire.FanoutOpenRebuild {
-	open := &listenerwire.FanoutOpenRebuild{StreamID: r.Chain.Identity, After: r.After.Seq}
+	open := &listenerwire.FanoutOpenRebuild{StreamID: r.Chain.Identity, After: r.After.Seq, WaitSince: r.waitSince}
 	for _, link := range r.Restores {
 		if !slices.Contains(open.RecoveryIDs, link.RecoveryID) {
 			open.RecoveryIDs = append(open.RecoveryIDs, link.RecoveryID)
@@ -521,16 +527,18 @@ type RebuildArm interface {
 	// its first rebuild_complete marker, so an owner that recovers the partition after that marker
 	// passes the same boundary and never stores rebuild_complete at a later one.
 	StoreBoundary(ctx context.Context) error
-	// BoundaryWait reports how long the rebuild has waited for its boundary: from the recovery's
-	// read to now, on the owner's clock, while the boundary is unread, and 0 once it is read or the
-	// wait ends with the owner's stop or ctx's end. The rebuild calls it from its read of the
-	// boundary, which runs beside its steps, so it must be safe to call from another goroutine.
+	// BoundaryWait reports how long the rebuild has waited for its boundary: from the wait's start
+	// (FanoutOpenRebuild.WaitSince, which Recover keeps across owners) to now, on the owner's clock,
+	// while the boundary is unread, and 0 once it is read or the wait ends with the owner's stop or
+	// ctx's end. The rebuild calls it from its read of the boundary, which runs beside its steps, so
+	// it must be safe to call from another goroutine.
 	BoundaryWait(wait time.Duration)
 }
 
 // Rebuild rebuilds the partition's copies from rec, the recovery Recover or RecoverInPlace
-// answered, through arm: StartRebuild, then each Step until the rebuild is done. An error leaves the
-// rest unstored, so the activation that recovers next rebuilds again.
+// answered, through arm: StartRebuild, then each Step until the rebuild is done, waiting at the
+// stream's tail for the boundary the read beside the steps finds. An error leaves the rest
+// unstored, so the activation that recovers next rebuilds again.
 func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm) error {
 	r, err := w.StartRebuild(ctx, rec, arm)
 	if err != nil {
@@ -538,6 +546,15 @@ func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm)
 	}
 	for {
 		done, err := r.Step(ctx)
+		if errors.Is(err, ErrUndecided) && !rec.bounded() {
+			select {
+			case through := <-r.boundary:
+				rec.bound(through)
+				continue
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		}
 		if err != nil {
 			w.setHeld(nil)
 			return err
@@ -555,7 +572,6 @@ type Rebuilding struct {
 	rec      *Recovery
 	arm      RebuildArm
 	boundary chan uint64
-	reading  atomic.Bool
 	next     uint64
 	done     bool
 }
@@ -571,10 +587,14 @@ type Rebuilding struct {
 // copy of the source the restored mailbox stream's newest copy of the partition names, which that
 // stream holds at or below its restored tail, is taken as stored there, since a restored stream's
 // duplicate window need not hold its id; and any other copy is stored under its copy id. A failed
-// read or store answers its error and stores nothing more; the boundary is read beside the steps
-// (Step), so nothing of it is read here.
+// read or store answers its error and stores nothing more. Where rec holds no boundary yet, it
+// starts the read of the boundary beside the steps (Step), on the owner's own context, so the read
+// lasts until it finds the boundary or the owner stops, whatever context each step runs on.
 func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm RebuildArm) (*Rebuilding, error) {
 	r := &Rebuilding{w: w, rec: rec, arm: arm, next: rec.After.Seq + 1, boundary: make(chan uint64, 1)}
+	if !rec.bounded() {
+		go r.awaitBoundary(w.owner.ctx)
+	}
 	registered, err := registeredMailboxes(arm)
 	if err != nil {
 		return nil, err
@@ -627,10 +647,10 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 // of each recovery id of rec.Restores in each mailbox registered then, after the rebuilt copies,
 // and reports true from then on. An error leaves the step to be taken again.
 //
-// Where rec holds no boundary yet, the step takes the boundary the read beside the steps found, if
-// it has found one, and otherwise starts that read where none runs (awaitBoundary), and goes on
-// without waiting for it. That read checks whether every head value envoy_context_records held
-// when it began has landed in ENVOY_NOTIFICATIONS: the newest record of
+// Where rec holds no boundary yet, the step takes the boundary the read beside the steps found
+// (StartRebuild), if it has found one, and goes on without waiting for it otherwise. That read
+// checks, every headLandingPoll on the owner's clock, whether every head value envoy_context_records
+// held when the rebuild started has landed in ENVOY_NOTIFICATIONS: the newest record of
 // notifications.envoy.context.> of a counted epoch names the newest head message's revision or a
 // later one, read at the stream's leader, or, where none does, a sync record the check puts to
 // h.sync has landed (HeadLanding). Once it has, it reads ENVOY_NOTIFICATIONS' last sequence at its
@@ -653,9 +673,6 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 		case through := <-r.boundary:
 			r.rec.bound(through)
 		default:
-			if r.reading.CompareAndSwap(false, true) {
-				go r.awaitBoundary(ctx)
-			}
 		}
 	}
 	if !r.rec.bounded() || r.next <= r.rec.Through {
@@ -700,12 +717,7 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// awaitBoundary reads the rebuild's boundary beside its steps: every headLandingPoll on the owner's
-// clock it reports the wait (RebuildArm.BoundaryWait) and checks the landing once (readBoundary),
-// logging a check that fails, until it hands Step the boundary it read. The owner's stop and ctx's
-// end end it with the wait reported as 0, and Step starts it again while the boundary is unread.
 func (r *Rebuilding) awaitBoundary(ctx context.Context) {
-	defer r.reading.Store(false)
 	o := r.w.owner
 	var landing *HeadLanding
 	for {
@@ -713,7 +725,7 @@ func (r *Rebuilding) awaitBoundary(ctx context.Context) {
 			r.arm.BoundaryWait(0)
 			return
 		}
-		r.arm.BoundaryWait(o.clock.Now().Sub(r.rec.readAt))
+		r.arm.BoundaryWait(o.clock.Now().Sub(r.rec.waitSince))
 		through, found, err := r.readBoundary(ctx, &landing)
 		if err != nil {
 			o.log.Warn("the owner could not read its restore boundary yet; it reads it again",
@@ -731,9 +743,6 @@ func (r *Rebuilding) awaitBoundary(ctx context.Context) {
 	}
 }
 
-// readBoundary checks once whether the head values have landed (HeadLanding.landed), reading the
-// landing first where *landing holds none yet, a bucket whose stream does not exist holding no
-// value to wait for, and, once they have, reads ENVOY_NOTIFICATIONS' last sequence at its leader.
 func (r *Rebuilding) readBoundary(ctx context.Context, landing **HeadLanding) (uint64, bool, error) {
 	if *landing == nil {
 		l, err := (&HeadAttempt{o: r.w.owner, h: r.w.owner.h}).Landing(ctx)

@@ -107,9 +107,9 @@ var omit func(subject string, seq uint64) bool
 // bucket's visibility; partition 0's authority writer reading the settings' projects from Cipher
 // and each project's visibility from Dispatch's membership answer, as the projected token each
 // token file holds; o's times; the pinned connection; the guard's unreadable subjects counted on
-// unreadable; each owner's wait for its restore boundary set on boundaryWait; and the
-// omitted-source fault's hook, omit.
-func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, boundaryWait *metrics.FixedGauge) scan.Config {
+// unreadable; each owner's landing waits set on landingWait; and the omitted-source fault's hook,
+// omit.
+func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, landingWait *metrics.FixedGauge) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -137,24 +137,20 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		Logger:            logger,
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
-		BoundaryWait:      boundaryWait,
+		LandingWait:       landingWait,
 		Omit:              omit,
 	}
 }
 
-// boundaryWaitGauge registers envoy_fanout_boundary_wait_seconds on registry, labelled by each of
-// partitions' partitions: how long the partition's owner has waited for its restore boundary, from
-// its recovery's read on the owner's clock, while the boundary is unread, and 0 otherwise
-// (scan.Config.BoundaryWait). docs/architecture.md, beside the series, gives the repair of a long
-// wait.
-func boundaryWaitGauge(registry *metrics.Registry, partitions uint32) *metrics.FixedGauge {
+func landingWaitGauge(registry *metrics.Registry, partitions uint32) *metrics.FixedGauge {
 	values := make([]string, partitions)
 	for n := range partitions {
 		values[n] = strconv.FormatUint(uint64(n), 10)
 	}
-	return registry.NewFixedGauge("envoy_fanout_boundary_wait_seconds",
-		"Seconds a partition's owner has waited for its restore boundary, from its recovery's read, while the boundary is unread; 0 otherwise.",
-		metrics.Label{Name: "partition", Values: values})
+	return registry.NewFixedGauge("envoy_fanout_landing_wait_seconds",
+		"Seconds a partition's owner has waited for its head values to land in ENVOY_NOTIFICATIONS, from the wait's start, by wait: start, before any copy, and boundary, the restore boundary; 0 while no wait is open.",
+		metrics.Label{Name: "partition", Values: values},
+		metrics.Label{Name: "wait", Values: []string{scan.LandingWaitStart, scan.LandingWaitBoundary}})
 }
 
 // storeReadEvery is how long the service waits after a read of a store that failed before it
@@ -192,8 +188,8 @@ type Service struct {
 // it reads each store fan-out uses (stores), each again every storeReadEvery until it reads, then
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
-// (store.RegisterUnreadableSeries) from its start, and envoy_fanout_boundary_wait_seconds at 0 for
-// each partition of the settings (boundaryWaitGauge).
+// (store.RegisterUnreadableSeries) from its start, and envoy_fanout_landing_wait_seconds at 0 for
+// each partition of the settings and each wait (landingWaitGauge).
 func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	if err := opts.check(); err != nil {
 		return nil, err
@@ -206,7 +202,7 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	registry := metrics.New()
 	unreadable := bus.RegisterUnreadableSubjects(registry)
 	store.RegisterUnreadableSeries(unreadable)
-	arm, err := scan.New(conn, opts.armConfig(js, logger, unreadable, boundaryWaitGauge(registry, opts.Settings.Partitions)))
+	arm, err := scan.New(conn, opts.armConfig(js, logger, unreadable, landingWaitGauge(registry, opts.Settings.Partitions)))
 	if err != nil {
 		return nil, err
 	}

@@ -146,7 +146,7 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 		t.Fatalf("the rebuild's step whose read answered no message: %v, want it undecided", stepped)
 	}
 	for !done {
-		if done, err = rebuild.Step(testnats.Context(t)); err != nil {
+		if done, err = rebuild.Step(testnats.Context(t)); err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatalf("B's rebuild step: %v", err)
 		}
 	}

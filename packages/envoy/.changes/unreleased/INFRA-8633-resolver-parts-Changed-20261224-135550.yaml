@@ -22,9 +22,9 @@ body: |-
   cause of a session hold, `unavailable`. The store gains the steps later parts run: the witness
   record, written conditional on the head key's revision it read on the pinned connection
   (`store.HeadAttempt.WriteWitness`); the read of every head key of a partition
-  (`store.HeadAttempt.PartitionHeads`); and the landing rule of the values read, with at most one
-  sync record put to `h.sync` (`store.HeadLanding`). `listenerwire.CheckMoveBackSender` is a
-  stand-in of the move-back endpoint's sender rule.
+  (`store.HeadAttempt.PartitionHeads`); and the landing rule of the values read, with a sync record
+  put to `h.sync` where no landed head proves it (`store.HeadLanding`).
+  `listenerwire.CheckMoveBackSender` is a stand-in of the move-back endpoint's sender rule.
 time: 2026-12-24T13:55:50Z
 custom:
   Issue: INFRA-8633

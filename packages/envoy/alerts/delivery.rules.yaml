@@ -1,6 +1,7 @@
-# The rule of each alert on the listener's registration and consumer series and on the delivery
-# probe's series. packages/envoy/alerts/README.md describes the schema, each rule and the reason of
-# each production value; github.com/sjawhar/envoy/alertrules loads this file and renders it.
+# The rule of each alert on the listener's registration and consumer series, on the delivery
+# probe's series and on fan-out's landing wait. packages/envoy/alerts/README.md describes the
+# schema, each rule and the reason of each production value; github.com/sjawhar/envoy/alertrules
+# loads this file and renders it.
 # A change here commits its render, delivery.rules.rendered.yaml, in the same change
 # (TestTheCommittedRenderIsAFreshRender).
 rules:
@@ -48,3 +49,12 @@ rules:
       seconds:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+
+  - name: envoy_fanout_landing_wait
+    summary: A fan-out partition's owner has waited more than 5 minutes for its head values to land in ENVOY_NOTIFICATIONS.
+    expr: max by (partition, wait) (envoy_fanout_landing_wait_seconds) > ${seconds}
+    for: 0s
+    params:
+      seconds:
+        value: 300
+        reason: A landing takes the source's lag behind the bucket and one sync round trip, a few seconds, and R5 allows 120 s across a stream leader election, so a wait past 300 s is a refused put, a stopped source or a full stream.

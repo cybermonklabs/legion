@@ -29,6 +29,7 @@ harness_test(
         "//packages/envoy/alertrules:all_files",
         "//packages/envoy/alerts/check:srcs",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
+        "//packages/envoy/cmd/fanout:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
         "@promtool_linux_amd64//:promtool",
     ],

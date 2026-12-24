@@ -849,12 +849,19 @@ func (p *Partition) State() protocol.State { return p.core.State() }
 
 func (p *Partition) Partitions() uint32 { return p.cfg.Partitions }
 
-// BoundaryWait sets the partition's series of Config.BoundaryWait to wait, in seconds
-// (store.RebuildArm). It reads only what the owner never changes, so the rebuild's read of its
-// boundary calls it beside the owner's steps.
+// BoundaryWait sets the partition's wait="boundary" series of Config.LandingWait to wait, in
+// seconds (store.RebuildArm). It reads only what the owner never changes, so the rebuild's read of
+// its boundary calls it beside the owner's steps.
 func (p *Partition) BoundaryWait(wait time.Duration) {
-	p.cfg.BoundaryWait.Set(wait.Seconds(), strconv.FormatUint(uint64(p.partition), 10))
+	p.cfg.LandingWait.Set(wait.Seconds(), strconv.FormatUint(uint64(p.partition), 10), LandingWaitBoundary)
 }
+
+// The values of envoy_fanout_landing_wait_seconds' wait label: the head reads' landing wait before
+// any copy at an owner's start (R6), and the restore boundary's wait beside the rebuild's copies.
+const (
+	LandingWaitStart    = "start"
+	LandingWaitBoundary = "boundary"
+)
 
 // Process processes src, a source of the copy writer's rebuild, as CopyStep processes a source it
 // takes, and returns once every write src owes is stored (store.RebuildArm): it decides src,

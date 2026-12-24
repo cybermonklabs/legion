@@ -2,12 +2,12 @@
 # render, from this directory (test-rules.sh). README.md, "The rule tests", says what they give
 # and what TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot holds them to.
 #
-# Each group's input samples are the listener's, every 60 s, or the probe's, every 10 s, and every
-# evaluation is 30 s apart. A group that tests a rule of a count gives, in a promql_expr_test, the
-# value the rule compares with its threshold at the evaluation its alert_rule_test names, and every
-# alert that fires is listed at the evaluation it fires at and empty at each evaluation before it.
-# The input series carry the scrape's target labels (pod, instance), which every rule aggregates
-# away.
+# Each group's input samples are the listener's, every 60 s, the probe's, every 10 s, or fan-out's,
+# every 30 s, and every evaluation is 30 s apart. A group that tests a rule of a count gives, in a
+# promql_expr_test, the value the rule compares with its threshold at the evaluation its
+# alert_rule_test names, and every alert that fires is listed at the evaluation it fires at and
+# empty at each evaluation before it. The input series carry the scrape's target labels (pod,
+# instance), which every rule aggregates away.
 rule_files:
   - delivery.rules.rendered.yaml
 
@@ -636,3 +636,64 @@ tests:
       - {eval_time: 3m, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
+
+  # Partition 0's owner, replica a, waits for its restore boundary from 0s on, 30 s more at each
+  # scrape, while replica b serves the partition's series at 0: the wait reaches 330 s at 5m30s and
+  # fires there, and no start wait is open.
+  - name: 'envoy_fanout_landing_wait: a boundary wait past 300 s'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_landing_wait_seconds{partition="0",wait="boundary",pod="envoy-fanout-a",instance="10.0.0.31:8080"}'
+        values: '0+30x11'
+      - series: 'envoy_fanout_landing_wait_seconds{partition="0",wait="boundary",pod="envoy-fanout-b",instance="10.0.0.32:8080"}'
+        values: '0x11'
+      - series: 'envoy_fanout_landing_wait_seconds{partition="0",wait="start",pod="envoy-fanout-a",instance="10.0.0.31:8080"}'
+        values: '0x11'
+      - series: 'envoy_fanout_landing_wait_seconds{partition="0",wait="start",pod="envoy-fanout-b",instance="10.0.0.32:8080"}'
+        values: '0x11'
+    promql_expr_test:
+      - expr: max by (partition, wait) (envoy_fanout_landing_wait_seconds)
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{partition="0",wait="boundary"}'
+            value: 330
+          - labels: '{partition="0",wait="start"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - eval_time: 5m30s
+        alertname: envoy_fanout_landing_wait
+        exp_alerts:
+          - exp_labels:
+              partition: '0'
+              wait: boundary
+            exp_annotations:
+              summary: A fan-out partition's owner has waited more than 5 minutes for its head values to land in ENVOY_NOTIFICATIONS.
+
+  # The same wait stops at exactly 300 s at 5m and stays there, and the alert stays empty.
+  - name: 'envoy_fanout_landing_wait: a boundary wait at 300 s'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_landing_wait_seconds{partition="0",wait="boundary",pod="envoy-fanout-a",instance="10.0.0.31:8080"}'
+        values: '0+30x10 300'
+      - series: 'envoy_fanout_landing_wait_seconds{partition="0",wait="boundary",pod="envoy-fanout-b",instance="10.0.0.32:8080"}'
+        values: '0x11'
+    promql_expr_test:
+      - expr: max by (partition, wait) (envoy_fanout_landing_wait_seconds)
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{partition="0",wait="boundary"}'
+            value: 300
+    alert_rule_test:
+      - {eval_time: 5m, alertname: envoy_fanout_landing_wait, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_fanout_landing_wait, exp_alerts: []}

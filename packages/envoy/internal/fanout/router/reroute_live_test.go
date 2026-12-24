@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -188,7 +189,7 @@ func TestATakeoverWhileTheDeposedOwnerRunsRoutesTheNewOwnerEverySourceOnceInOrde
 	}
 	t.Cleanup(b.Close)
 	for done := false; !done; {
-		if done, err = b.RebuildStep(ctx); err != nil {
+		if done, err = b.RebuildStep(ctx); err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatalf("owner B's rebuild: %v", err)
 		}
 	}
