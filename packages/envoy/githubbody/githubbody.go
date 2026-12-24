@@ -1,10 +1,3 @@
-// Package githubbody reads the GitHub body an envelope of GitHub's lane carries: github_event and
-// github_body, GitHub's bytes as it sent them, or github_body_omitted, the marker of a body too
-// large for one message, which names the delivery's object so its reader reads that object from
-// GitHub once. Each object kind's view of a body (a pull request, a review, a push) is added beside
-// Of by the change that moves that kind's readers to the body.
-//
-// It is public so that the Legion daemon, a Go module of its own, reads a body as Dispatch does.
 package githubbody
 
 import (
@@ -17,26 +10,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// ErrNone: the envelope carries neither github_body nor github_body_omitted (a listener before
-// bodies, or ENVOY_GITHUB_BODIES off). A consumer then reads the capped payload.
 var ErrNone = errors.New("the envelope carries no GitHub body")
 
-// ErrOtherObject: the body names a repository, or a number, other than the envelope's subject: a
-// renamed repository's copy under its former name, or a forged envelope.
 var ErrOtherObject = errors.New("the body names another repository or object than its subject")
 
-// Body is an envelope's GitHub body: Event always; Raw when it came whole; Omitted for a marker.
 type Body struct {
 	Event   string
 	Raw     json.RawMessage
 	Omitted *listenerwire.EnvelopeGithubBodyOmitted
 }
 
-// Of reads env's body and checks its repository (the body's repository.full_name, or the
-// marker's repository), owner and name each through contracts.SanitizeSubjectSegment and without
-// case, as GitHub compares names, against the subject's owner and repository tokens, and, for a
-// subject that names pr.<n> or issue.<n>, the body's number against n. It answers ErrNone for an
-// envelope with no body, and ErrOtherObject for a body of another object than its subject's.
 func Of(env listenerwire.Envelope) (Body, error) {
 	if env.GithubBody == "" && env.GithubBodyOmitted == nil {
 		return Body{}, ErrNone

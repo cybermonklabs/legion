@@ -54,11 +54,6 @@ func tell(t *testing.T, messages []record.RoleMessage, settled string) []record.
 	return messages
 }
 
-// The CI message names every commit status the settlement standing for the head names, each
-// with its state as GitHub spells it, in context order, after the check runs and apart from them:
-// one message to each of the three roles, as for a settlement that names none. A later settlement
-// in which only a status changed state, a newer status of its context, says something new, and is
-// told again.
 func TestTheCIMessageNamesEachStatus(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -88,14 +83,6 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 	}
 }
 
-// The notice of a head GitHub will not merge names every commit status the record keeps for that
-// head, with its state, after the head's own check runs, when the checked head is the current
-// head; it names none of another head's. Three records, each of a head GitHub answers `behind`
-// for, a state the round does not end on: the head settled with two statuses; the branch moved on
-// to a new head whose own settlement names none, which starts the head's fence afresh and the
-// statuses with it; and the record an earlier release leaves after a rollback, whose checked head
-// and runs it moved to the head while the statuses stayed stamped with the head before, which the
-// stamp alone keeps out of the notice.
 func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 	t.Parallel()
 	const earlier = "0000000000000000000000000000000000000abc"
@@ -108,9 +95,9 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
+		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
 		}
 	})
 	t.Run("a new head whose settlement names none", func(t *testing.T) {
@@ -129,9 +116,9 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("behind", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one reading %q and naming no status of %s", told, want, headOne)
+		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, headOne)
 		}
 	})
 	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
@@ -146,17 +133,13 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one reading %q and naming no status of %s", told, want, earlier)
+		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, earlier)
 		}
 	})
 }
 
-// A failed commit status moves no issue, in any phase, as a failed check run moves none
-// (dispatch://INFRA-714/spec R1): the settlement that names it is told to the three roles, which
-// decide what it means, and nothing else happens - no phase moves, no notice reaches the
-// architect, no worker is started and no return is counted.
 func TestAFailedStatusMovesNoIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -203,12 +186,6 @@ func TestAFailedStatusMovesNoIssue(t *testing.T) {
 	}
 }
 
-// The pull request keeps the newest status of each context the settlements of the head named, by
-// created_at, so a later settlement that names a newer status of a context as success replaces the
-// failure the record kept for it: the pull request keeps no failed status, and the CI message
-// names the context as success and nothing as failed. A settlement after it whose list the daemon
-// could not read names no status, so the green list stays as it is and no red name comes back,
-// and it says nothing new, so nobody is told again.
 func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -252,12 +229,6 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 	}
 }
 
-// The task of a role that a settlement wakes names each commit status the settlement names failed,
-// in context order, after each of the three texts it gives today: the failed check runs, the
-// cancelled ones, and, where neither, that the head passed every check run. A settlement whose list
-// the daemon could not read names the failed statuses the pull request keeps for the head, which
-// applying it leaves as they are, rather than telling the role the head passed every check. A
-// settlement that names no failed status gives today's text, "passed every check" included.
 func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
 	t.Parallel()
 	checks := func(failing, cancelled []string, statuses ...record.CommitStatus) intake.PullRequestChecks {
@@ -315,17 +286,6 @@ func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
 	}
 }
 
-// A settlement that names a commit status the record does not hold yet - one created later than
-// the kept status of its context, or one of a context the newer settlement left out, as a record
-// that dropped its statuses at the size bound or a listener of an earlier release writes it - and
-// that arrives after a newer settlement changes that status alone: one whose check runs are older
-// than the kept ones, and one whose check runs are the same at a lower generation, as a settlement
-// the listener sent before a check name appeared is to the fence of the one it sent after, which
-// adds lint. The kept check runs, the names failing and cancelled, the generation and the snapshot
-// stay as the newer settlement left them: e2e, a check GitHub never started, stays cancelled as
-// the newer settlement says, though the older one names it failing. The roles are told of the
-// changed status, and the newer settlement delivered again after it changes nothing, tells nobody
-// and marks no movement of the issue (record.Issue.MovedAt).
 func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 	t.Parallel()
 	build1, build2 := []record.AttemptRun{{Name: "build", ID: 1}}, []record.AttemptRun{{Name: "build", ID: 2}}
@@ -396,12 +356,6 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 	}
 }
 
-// The listener numbers the settlements of a record the bucket's TTL removed and the reconcile
-// wrote again afresh, so a settlement of the recreated record can come at generation 0 after one
-// of a higher generation, with the same check runs. A failed commit status it names, created later
-// than the kept status of its context, makes it newer for its statuses alone: the pull request
-// keeps the failure at its own numbering, 4 and head-4, and the daemon names that failed status to
-// the roles.
 func TestARecreatedRecordStillNamesARedStatus(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

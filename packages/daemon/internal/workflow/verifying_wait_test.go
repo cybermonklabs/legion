@@ -11,19 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// While m, the merge task, verifies, nothing re-attests (LEGION's (B')). On a run that
-// attests m walks through real moves to its merge step (walkedMergeBesideTasks), and a person's merge
-// of m's own pull request takes the issue into verifying beside the other tasks. Then a's passed head
-// moves, so the join of its attester is stale, and a fact runs the settle (applyInTx, which writes only
-// the issue's record).
-//
-//   - t, a passed tester of a: the guard holds its rejoin, and t records why: its step waits for the
-//     verifying (record.StepWaitVerifying), saved by the apply and loaded back as the core's wait.
-//   - k, a done tester of a: finished, it records no wait.
-//
-// When the verifying ends (the issue's own state no longer verifying, so the loader reads m done),
-// the next settle rejoins the held attester, which then waits for its join; the done tester stays
-// done, since this release reruns no done attester.
 func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

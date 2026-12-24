@@ -180,6 +180,9 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	if !reopened && !(wasLeft && pr.State == record.PullRequestOpen) {
 		return nil
 	}
+	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
 	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
 	e.logOnCommit(ctx, "workflow: an issue links a pull request it left on another repository; it is read, so an end written on its row alone applies in full and a push made while it was left is followed",
 		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "reopened", reopened)
@@ -424,7 +427,7 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true, Draft: &fact.Draft})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen && fact.HeadSHA != recorded.HeadSHA:
 		return e.pullRequestSynchronized(ctx, tx, intake.PullRequestSynchronized{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch,
-			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft})
+			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft}, false)
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen:
 		_, err := e.recordDraft(ctx, tx, recorded.Repo, recorded.Number, fact.Draft, fact.UpdatedAt, &recorded)
 		return intake.Result{}, err
@@ -529,8 +532,6 @@ func openLinkRowHoldsClose(issue, rowIssue string, state record.PullRequestState
 	return rowIssue == issue && state == record.PullRequestOpen
 }
 
-// OpenLinkedHolds reads the recorded-open part of setHolds for the controller's overdue merges.
-// A missing or refused row names no pull request a merger can report.
 func (e *Engine) OpenLinkedHolds(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]*record.LinkedPullRequestRow, error) {
 	rows, err := record.LinkedPullRequestRows(ctx, tx, issues, e.cfg.RepositoryRenames)
 	if err != nil || len(rows) == 0 {

@@ -33,16 +33,6 @@ type interestPass struct {
 	read2        *bus.StreamState
 }
 
-// StartInterestMarkerCollector runs a collection pass now and then every interval, on the JetStream
-// context js answers at each pass: a replaced NATS connection reassigns it, so a cached one would
-// send the purge on a connection the scan did not read. The listener starts it after the interest
-// cache's first warm-up, so the first pass -- the one that streams every marker in the bucket -- is
-// off the readiness path. It runs until ctx ends, and the channel it returns is closed once it has
-// returned: a pass in flight when ctx ends finishes first, and a pass goes on past its scan only
-// once that scan's Stop has returned (kvwatch.ScanStops), since its scan's watcher is a consumer
-// nats.go creates and deletes, and the listener's shutdown waits for it before it drains NATS. Its
-// ticks and its scan's idle bound run on the registry's timer clock (WithTimerClock): clock.Real()
-// unless a test hands it a clocktest fake.
 func (r *Registry) StartInterestMarkerCollector(ctx context.Context, js func() nats.JetStreamContext, interval time.Duration) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {

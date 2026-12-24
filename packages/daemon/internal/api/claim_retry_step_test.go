@@ -30,19 +30,6 @@ func heldReviewerSteps(t *testing.T, aHeld bool, retried claim.Agent) (*harness,
 	return heldTasks(t, seed)
 }
 
-// A retry of a claim retries the held task of the step that claim runs (record.Store.RunOfClaim),
-// not the held task of its role: tasks a and b of the held child
-// each stand at a reviewer step, a's on the reviewer's own claim and b's on reviewer-2's
-// (heldReviewerSteps). With b held and a running, the operator's retry of the reviewer's own claim
-// names no held task: its step, a's, runs, so it restarts the phase (intake.RestartPhase), and b
-// stays held. With both held, the retry of reviewer-2 names task b, the held task of its step, and
-// the workflow releases b alone.
-//
-// The fault it catches is a retry's held task picked by role (its control: heldTaskOfClaim without
-// its read of the claim's step, which names a role's one held task and none of two), under which
-// the retry of the reviewer's own claim names b and the workflow refuses it PHASE_NOT_RESTARTED,
-// since reviewer-2 works b's step, and the retry of reviewer-2 names no task while two are held and
-// is refused TASK_REQUIRED.
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsStep(t *testing.T) {
 	t.Parallel()
 	retry := func(t *testing.T, aHeld bool, retried claim.Agent) (int, string, []intake.Fact, map[string]record.PlanTask) {

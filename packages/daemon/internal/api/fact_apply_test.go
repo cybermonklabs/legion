@@ -115,15 +115,6 @@ type agentRoute struct {
 }
 
 // If this test fails because it is brittle, delete it.
-// Every route of the table is in this test's table, and each request of an agent whose fact names
-// an issue where the record names that agent the agent of a run that is not ended waits for the
-// agent's stream before its fact applies: the tester's completion, a phase worker's and the
-// architect's moves back and the architect's sign-off, each ending its own step, the architect's
-// retry of an issue its own failure held in accepting, and its gate registration, its plan
-// registration and its stop of a task on a root in accepting, the stop ending its own step. So the
-// record of a step an agent's request ends names the model whose answer its stream read ahead of
-// the request. The routes are read from the server's own table (routes), so a route added later
-// fails here by name until it is put in this one.
 func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *testing.T) {
 	t.Parallel()
 	noFact := "it applies no fact"
@@ -142,6 +133,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/turn-outcome":          {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/activity":              {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/owed":                  {none: "a read of what the claim owes, from the record; " + noFact},
+		"POST /legion/v1/claims/task":                  {none: "a read of the claim's task, from its machine and the record; " + noFact},
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
 		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run and ends no step"},
 		"POST /legion/v1/claims/wait-news":             {none: ownSecret + "; its fact, intake.WaitNews, ends the claim's declared wait and no step"},
@@ -338,14 +330,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 	}
 }
 
-// A request no agent's grant made applies its fact with no wait: the operator's retry of a phase
-// worker, whose run the record holds open, goes through apply as every fact does and waits for
-// no stream, since the operator is no requester whose stream the record reads. A request an
-// agent made waits only where the record names that agent the agent of a run on the issue its
-// fact names: the architect's move back of a child in implementing, whose run is its
-// implementer's, waits for nothing, though the architect runs the accepting step of another
-// child. A request refused before it applies a fact waits for nothing: the tester's completion
-// with no verdict, and the architect's move back of an issue of another tree.
 func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
 	t.Parallel()
 	r := newAwaitRig(t)

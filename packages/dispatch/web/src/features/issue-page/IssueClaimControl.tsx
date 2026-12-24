@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { apiErrorMessage } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
@@ -7,7 +7,9 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -35,7 +37,18 @@ export function IssueClaimControl({
   const failure = onHeld ? said : null;
   const releaseControl = useRef<HTMLButtonElement>(null);
   const none = useRef<HTMLSpanElement>(null);
-  const released = useRef(false);
+  const pressed = useRef(false);
+  const openUntil = useRef<number | undefined>(undefined);
+  const released = useRef<RefObject<boolean>>({
+    get current() {
+      const until = openUntil.current;
+      return pressed.current && (until === undefined || Date.now() <= until);
+    },
+    set current(press: boolean) {
+      pressed.current = press;
+      openUntil.current = undefined;
+    },
+  }).current;
   useLayoutEffect(() => {
     if (held !== null && held !== pressedOn) released.current = false;
   }, [held, pressedOn]);
@@ -47,8 +60,9 @@ export function IssueClaimControl({
     press.guard(() => {
       released.current = true;
       releaseClaim.mutate(issue.key, {
-        onError: () => {
-          released.current = false;
+        onError: (refusal) => {
+          if (endedWithoutVerdict(refusal)) openUntil.current = openEndingBound();
+          else released.current = false;
         },
         onSettled: () => press.release(),
       });

@@ -60,14 +60,6 @@ func capturedNoAuthorCommit(t *testing.T, stderr string) string {
 	return ""
 }
 
-// The step reads what a push sends from its dry run, in jj 0.45's shape and in jj 0.38's
-// (packages/daemon/cmd/legion/jj_dryrun.go). Every dry run captured from jj 0.45.1-sami, 0.38.0
-// and 0.46.0 is read without an error, so the parser places every line of each block: it answers
-// the commit ids those lines add or move a ref to, each once, in order, as this test reads them
-// from the lines itself (capturedSends), and none for a line that deletes or a dry run that sends
-// nothing. jj's refusal of a commit with no author names that commit. That refusal, a conflicted
-// bookmark and 0.38's refusal of a second --remote hold neither a block nor `Nothing changed.`,
-// and the parser answers an error that says so.
 func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob(filepath.Join(capturedDryRuns, "*", "*.txt"))
@@ -119,9 +111,6 @@ func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 	}
 }
 
-// A block heading with no line under it, which jj never prints, is a dry run the parser cannot
-// read, so the step prints its one line for it: the error names that heading, whether the block
-// is the only one, the first of two, the last of two, or one that a line outside a block follows.
 func TestTheDryRunParserNamesABlockWithNoLine(t *testing.T) {
 	t.Parallel()
 	const heading = "Changes to push to origin:"

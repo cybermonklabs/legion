@@ -6,16 +6,10 @@ import (
 	"testing"
 )
 
-// Listing writes the lines that the read route answers and `dispatch spec-form` prints, so the
-// client holds no copy of their words. Each finding's line is the line the refusal writes for it
-// (the rows read Message's own lines), the head counts the texts as the refusal's head does, and a
-// read that lists fewer findings than it counts says how many it lists and counts the texts "or
-// more". A document whose approval nothing refuses gets no head.
 func TestListingWritesTheLinesOfTheRefusal(t *testing.T) {
 	two := breaking(2)
 	faults := []Finding{two[0], two[0]}
 	faults[1].Detail = "a sentence has 26 words, and a sentence has at most 25"
-	// lines is the finding lines of the refusal of findings: its lines but the head.
 	lines := func(findings []Finding) []string {
 		return strings.Split(Message(ActRequest, findings, len(findings), "").Refusal, "\n")[1:]
 	}

@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
+import { useFocusLossOwner } from "../../components/focus-place";
 import { focusOnDocument } from "../shell/roving";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -205,6 +206,8 @@ export function useFocusKeeper(
   useLayoutEffect(() => {
     latestFallbacks.current = fallbacks;
   });
+  const ownsLoss = useRef<() => boolean>(() => false);
+  useFocusLossOwner(root, () => ownsLoss.current());
 
   useEffect(() => {
     const region = root.current;
@@ -345,6 +348,19 @@ export function useFocusKeeper(
       if (next instanceof Node && region.contains(next)) return;
       queueMicrotask(check);
     };
+    ownsLoss.current = () => {
+      const lost = held;
+      if (lost === null || lost.isConnected) return false;
+      check();
+      if (waiting === undefined || held !== lost) return false;
+      const loss: FocusLoss = {
+        added: addedBy(heard),
+        lost,
+        place: placeOf(lost, heard),
+        root: region,
+      };
+      return firstHolder(latestFallbacks.current, loss) !== null;
+    };
 
     const active = page.activeElement;
     if (active instanceof HTMLElement && region.contains(active)) hold(active);
@@ -354,6 +370,7 @@ export function useFocusKeeper(
       region.removeEventListener("focusin", noteFocus);
       region.removeEventListener("focusout", noteLeave);
       forget();
+      ownsLoss.current = () => false;
       stopLayerWatch?.();
     };
   }, [root]);

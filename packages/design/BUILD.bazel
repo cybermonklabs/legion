@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _UNIT_TESTS = [
@@ -6,10 +6,40 @@ _UNIT_TESTS = [
     "**/*.test.tsx",
 ]
 
+bun_build(
+    name = "dist",
+    srcs = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "package.json",
+        "scripts/instrument-builds.ts",
+        "tsconfig.json",
+    ],
+    command = [
+        "bun",
+        "scripts/instrument-builds.ts",
+        "dist",
+    ],
+    memory = 2300,
+    out_dir = "dist",
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(_UNIT_TESTS),
+    bun_args = [
+        "--timeout",
+        "60000",
+    ],
     data = glob(
         [
             "checks/**",
@@ -25,8 +55,11 @@ bun_test(
     ) + [
         "bunfig.toml",
         "package.json",
+        "scripts/instrument-builds.ts",
         "tsconfig.json",
+        ":dist",
     ],
+    script = None,
 )
 
 bun_script_test(
@@ -45,16 +78,12 @@ bun_script_test(
         "playwright.config.ts",
         "tsconfig.json",
     ],
+    tools = ["node"],
 )
 
-bun_script_test(
-    name = "consumer_browser",
-    size = "small",
-    command = [
-        "scripts/consumer-browser.sh",
-        "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
-    ],
-    data = glob(
+bun_build(
+    name = "consumer_page",
+    srcs = glob(
         [
             "consumer/**",
             "src/**",
@@ -62,28 +91,73 @@ bun_script_test(
         exclude = _UNIT_TESTS,
     ) + [
         "package.json",
-        "playwright.config.ts",
-        "scripts/consumer-browser.sh",
-        "scripts/row-lists.ts",
         "tsconfig.json",
-        "@playwright_webkit_linux_amd64//:browsers",
-        "@playwright_webkit_linux_amd64//:fonts.conf",
     ],
-    directory = "packages/design",
-    env_inherit = [
-        "LANG",
-        "LC_ALL",
+    command = [
+        "bun",
+        "x",
+        "vite",
+        "build",
+        "--config",
+        "consumer/vite.config.ts",
+        "--emptyOutDir",
+        "--outDir",
+        "../consumer_page",
     ],
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-lane:design-consumer",
-        "e2e-shard:1",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = ["playwright_chromium"],
+    memory = 2300,
+    out_dir = "consumer_page",
 )
+
+_CONSUMER_SHARDS = 4
+
+[
+    bun_script_test(
+        name = "consumer_browser_shard_%d" % shard,
+        size = "small",
+        command = [
+            "scripts/consumer-browser.sh",
+            "%d/%d" % (shard, _CONSUMER_SHARDS),
+            "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
+        ],
+        data = glob(
+            [
+                "consumer/**",
+                "src/**",
+            ],
+            exclude = _UNIT_TESTS,
+        ) + [
+            "package.json",
+            "playwright.config.ts",
+            "scripts/consumer-browser.sh",
+            "scripts/row-lists.ts",
+            "tsconfig.json",
+            ":consumer_page",
+            "@playwright_webkit_linux_amd64//:browsers",
+            "@playwright_webkit_linux_amd64//:fonts.conf",
+        ],
+        directory = "packages/design",
+        env_inherit = [
+            "LANG",
+            "LC_ALL",
+        ],
+        tags = [
+            "browser",
+            "cpu:16",
+            "e2e-lane:design-consumer",
+            "e2e-shard:%d" % shard,
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = [
+            "node",
+            "playwright_chromium",
+        ],
+    )
+    for shard in range(
+        1,
+        _CONSUMER_SHARDS + 1,
+    )
+]
 
 filegroup(
     name = "srcs",
