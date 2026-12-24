@@ -89,30 +89,35 @@ theorem nextClock (s : RuleRunner.State) (rules : Rules) (n : Nat)
   have equal : next = atClock s (n + 1) := by unfold next; rw [frame] <;> rfl
   exact equal ▸ actual
 
-/-- Reboot at a settled cut replays no outside action and preserves durable state. -/
-theorem settledReboot (s : RuleRunner.State)
+/-- The only state written by a settled reboot is the common snapshot. -/
+def afterSettledReboot (s : RuleRunner.State) : RuleRunner.State :=
+  { s with fleet := { s.fleet with recoverySnapshot := some s.fleet.fleet } }
+
+theorem settledRebootUpdatesSnapshot (s : RuleRunner.State)
     (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (noQueuedRelease : s.native.pendingRelease = none)
     (configured : s.native.limits.isSome = true) :
-    RuleRunner.Step Original s .daemon (.fleet (.base (.engine (.engine .reboot)))) s := by
+    RuleRunner.Step Original s .daemon (.fleet (.base (.engine (.engine .reboot)))) (afterSettledReboot s) := by
   let e : TimedFleet.Event := .base (.engine (.engine .reboot))
-  have queues (i) (addr : NativeDrain.Addr) : NativeDrain.captureQueue s.native.drain s.fleet s.fleet e i addr = none := by
+  let f := (afterSettledReboot s).fleet
+  have queues (i) (addr : NativeDrain.Addr) : NativeDrain.captureQueue s.native.drain s.fleet f e i addr = none := by
     obtain ⟨kind, id⟩ := addr
     cases kind <;> rfl
-  have commits (i) (addr : NativeDrain.Addr) : NativeDrain.captureCommit s.fleet s.fleet e i addr = false := by
+  have commits (i) (addr : NativeDrain.Addr) : NativeDrain.captureCommit s.fleet f e i addr = false := by
     obtain ⟨kind, id⟩ := addr
     cases kind <;> rfl
-  have meter : NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent := by
+  have meter : NativeTiming.meters s.fleet s.native.spent f.now = s.native.spent := by
+    change NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent
     funext id
     unfold NativeTiming.meters
     split <;> simp
-  have drainFrame : s.native.drain.afterFleet s.fleet e s.fleet = s.native.drain :=
+  have drainFrame : s.native.drain.afterFleet s.fleet e f = s.native.drain :=
     NativeDrain.afterFleetUnchanged (fun i addr => ⟨queues i addr, commits i addr⟩)
   generalize cfg : s.native.limits = limits at configured
   cases limits with
   | none => cases configured
   | some limits =>
-    have frame : s.native.captureFleet s.fleet e s.fleet = s.native := by
+    have frame : s.native.captureFleet s.fleet e f = s.native := by
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome,
         ite_true, meter, drainFrame, noQueuedRelease, e, NativeChoice.observesFleet, Bool.and_false,
         Bool.false_eq_true, ite_false, NativeDuties.State.captureFleet]
@@ -121,12 +126,13 @@ theorem settledReboot (s : RuleRunner.State)
       cases cfg
       cases noQueuedRelease
       rfl
-    have fleetStep : TimedFleet.Step s.fleet .daemon e s.fleet :=
-      .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
-    have native : Original.permitsNativeFleet s e s.fleet := by
+    have fleetStep : TimedFleet.Step s.fleet .daemon e f :=
+      .base s.fleet .daemon (.engine (.engine .reboot)) s.fleet.fleet
+        (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+    have native : Original.permitsNativeFleet s e f := by
       simp only [RuleRunner.Rules.permitsNativeFleet, cfg, e, RuleRunner.Rules.allowsNormal, unbuffered]
       exact ⟨trivial, trivial⟩
-    have drain : Original.permitsDrainFleet s e s.fleet := by
+    have drain : Original.permitsDrainFleet s e f := by
       simp only [RuleRunner.Rules.permitsDrainFleet, cfg]
       refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
       · intro i addr _ seen; rw [queues] at seen; cases seen
@@ -136,6 +142,20 @@ theorem settledReboot (s : RuleRunner.State)
       trivial (Or.inl rfl) native drain
     rw [frame] at step
     exact step
+
+theorem settledReboot (s : RuleRunner.State)
+    (unattached : s.modeIssue = none) (ungapped : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) (noQueuedRelease : s.native.pendingRelease = none)
+    (configured : s.native.limits.isSome = true) (recorded : s.fleet.recoverySnapshot = some s.fleet.fleet) :
+    RuleRunner.Step Original s .daemon (.fleet (.base (.engine (.engine .reboot)))) s := by
+  have same : afterSettledReboot s = s := by
+    unfold afterSettledReboot
+    rw [← recorded]
+  have edge := settledRebootUpdatesSnapshot s unattached ungapped unbuffered noQueuedRelease configured
+  simpa only [same] using edge
+
+#print axioms afterSettledReboot
+#print axioms settledRebootUpdatesSnapshot
 
 #print axioms settledReboot
 

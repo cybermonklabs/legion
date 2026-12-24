@@ -228,26 +228,26 @@ private theorem fromCursor {rules : Rules} {s t : RuleRunner.State} {p e}
   cases Option.some.inj (view.symm.trans tracked)
   exact ⟨_, move⟩
 
-private theorem noPublish (merge : OpaqueMerge.State) (rules : Rules) (n id : Nat) (t : RuleRunner.State)
-    (moved : RuleRunner.Step rules (Settled.atClock (refusalReceipt merge) n) .dispatch (.request (.publish id)) t) :
+private theorem noPublish {s : RuleRunner.State} (current : s.request = some cursor)
+    {rules id t} (moved : RuleRunner.Step rules s .dispatch (.request (.publish id)) t) :
     False := by
-  obtain ⟨_, move⟩ := fromCursor rfl moved
+  obtain ⟨_, move⟩ := fromCursor current moved
   cases move
   have absent : (some WorkReply.preconditionFailed : Option WorkReply) = none := by assumption
   cases absent
 
-private theorem noReceive (merge : OpaqueMerge.State) (rules : Rules) (n id : Nat) (t : RuleRunner.State)
-    (moved : RuleRunner.Step rules (Settled.atClock (refusalReceipt merge) n) .daemon (.request (.receive id)) t) :
+private theorem noReceive {s : RuleRunner.State} (current : s.request = some cursor)
+    {rules id t} (moved : RuleRunner.Step rules s .daemon (.request (.receive id)) t) :
     False := by
-  obtain ⟨_, move⟩ := fromCursor rfl moved
+  obtain ⟨_, move⟩ := fromCursor current moved
   cases move
   obtain ⟨reply, impossible⟩ : ∃ r, (none : Option WorkReply) = some r := ⟨_, by assumption⟩
   cases impossible
 
-private theorem noOriginalRetry (merge : OpaqueMerge.State) (n id : Nat) (t : RuleRunner.State)
-    (moved : RuleRunner.Step Original (Settled.atClock (refusalReceipt merge) n) .daemon (.request (.retry id)) t) :
+private theorem noOriginalRetry {s : RuleRunner.State} (current : s.request = some cursor)
+    {id t} (moved : RuleRunner.Step Original s .daemon (.request (.retry id)) t) :
     False := by
-  obtain ⟨_, move⟩ := fromCursor rfl moved
+  obtain ⟨_, move⟩ := fromCursor current moved
   have valid := RequestTransport.originalRetryUsesUnansweredSameId move
   cases valid.1
 
@@ -264,21 +264,26 @@ private theorem onlyNativeRetry (merge : OpaqueMerge.State) (n id : Nat) (t : Ru
 
 private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
 
+private def rebootedRefusal (merge : OpaqueMerge.State) :=
+  Settled.afterSettledReboot (refusalReceipt merge)
+
 private theorem originalRebootPulse (merge : OpaqueMerge.State) (n : Nat) :
-    RuleRunner.Step Original (Settled.atClock (refusalReceipt merge) n) .daemon (.fleet rebootLabel)
-      (Settled.atClock (refusalReceipt merge) n) :=
-  Settled.settledReboot _ rfl rfl rfl rfl rfl
+    RuleRunner.Step Original (Settled.atClock (rebootedRefusal merge) n) .daemon (.fleet rebootLabel)
+      (Settled.atClock (rebootedRefusal merge) n) :=
+  Settled.settledReboot _ rfl rfl rfl rfl rfl rfl
 
 private def originalPolicy (merge : OpaqueMerge.State) : Policy Original Nat Bool :=
-  Settled.policyWithRetryPulse (quiet merge) .original
+  have settled : Settled.CutQuiet (rebootedRefusal merge) (finalMail merge) := quiet merge
+  Settled.policyWithRetryPulse settled .original
     (fun _ => Settled.emptyReleaseQuiet rfl _) (.fleet rebootLabel) (originalRebootPulse merge)
-    (noPublish merge Original) (noReceive merge Original) (fun n id t step => (noOriginalRetry merge n id t step).elim)
+    (fun _ _ _ edge => noPublish rfl edge) (fun _ _ _ edge => noReceive rfl edge)
+    (fun _ _ _ edge => (noOriginalRetry rfl edge).elim)
 
 private def mutantPolicy (merge : OpaqueMerge.State) : Policy (rules .removesRetryContract) Nat Bool :=
   Settled.policyWithRetryPulse (quiet merge) .wrongRetry
     (fun _ => Settled.emptyReleaseQuiet rfl _) (.request (.retry 5))
     (fun _ => .request _ rfl (.retry _ 5 RetryTrace.duty rfl (Or.inr ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩)))
-    (noPublish merge _) (noReceive merge _)
+    (fun _ _ _ edge => noPublish rfl edge) (fun _ _ _ edge => noReceive rfl edge)
     (fun n id t step => congrArg (fun id => RuleRunner.Event.request (.retry id)) (onlyNativeRetry merge n id t step).symm)
 
 private def armVariant (faulty : Bool) : RequestTransport.Variant :=
@@ -289,14 +294,17 @@ private def pulse (faulty : Bool) : RuleRunner.Event :=
 
 private def pulsePrefix (merge : OpaqueMerge.State) (faulty : Bool) :
     Prefix (rules (armVariant faulty)) 1 where
-  state _ := refusalReceipt merge
+  state n := if n = 0 ∨ faulty = true then refusalReceipt merge else rebootedRefusal merge
   sender _ := finalMail merge
   owner _ := .daemon
   event _ := pulse faulty
   senderEvent _ := none
-  valid _ _ := by
+  valid n before := by
+    have first : n = 0 := by omega
+    subst n
     cases faulty
-    · exact ⟨originalRebootPulse merge 0, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨Settled.settledRebootUpdatesSnapshot (refusalReceipt merge) rfl rfl rfl rfl rfl,
+        rfl, Or.inr (Or.inl trivial)⟩
     · exact ⟨retriesRecordedRefusal merge, rfl, Or.inr (Or.inl trivial)⟩
 
 private def refusalPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules (armVariant faulty)) 29 :=
@@ -578,7 +586,7 @@ theorem replayedRefusalOfRequests (original : CertifiedOriginal Temporal Request
   obtain ⟨a, b, nodes, flags, zero, aRuns, bRuns, aFair, bFair⟩ :=
     Policy.pairedFairRun (originalPolicy merge) (mutantPolicy merge) rfl 0
   have aStart : a.state 0 = p.state 29 :=
-    (aRuns.2 0).1.trans (startClock (refusalReceipt merge) (offset := nodes 0) zero)
+    (aRuns.2 0).1.trans (startClock (rebootedRefusal merge) (offset := nodes 0) zero)
   have bStart : b.state 0 = q.state 29 :=
     (bRuns.2 0).1.trans (startClock (refusalReceipt merge) (offset := nodes 0) zero)
   have aMail : a.sender 0 = p.sender 29 := (aRuns.2 0).2.1
