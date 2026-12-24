@@ -17,7 +17,6 @@
 ["TestFlakyRecordOrdersByReadThroughNotByUpload"]	300
 ["TestFlakyRecordRejectsACutoffLaterThanItsUpload"]	300
 ["TestLandCheckWritesUseTheSharedWindowReservation"]	300
-["TestLandReadsTheCommitsTreeParentsAndCommitterDate"]	300
 ["TestLandWriteErrorsLeaveNoPartOfACredentialAtACut"]	300
 ["TestLandWritesShareTheWriterInstallationsRateScope"]	300
 ["TestLandWritesSquashMergesPinnedToTheTestedHead"]	300

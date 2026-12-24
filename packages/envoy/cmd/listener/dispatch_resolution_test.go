@@ -402,7 +402,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.clock = d.clock
 	config.consumerGrant.set(delivery.holdsConsumerGrant)
-	relays, err := startSessionRelays(delivery, config)
+	relays, err := startSessionRelays(delivery, config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -413,7 +413,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	relays.setOwned(true)
 	d.consumers = delivery
 	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config))
+	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config), nil)
 	if err != nil {
 		t.Fatalf("bind the listener's durable consumer: %v", err)
 	}

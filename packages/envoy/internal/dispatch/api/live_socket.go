@@ -373,14 +373,14 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 		frame <- queued.from.progress
 		queued.from.progress.dropped = nil
 		return true
-	case LiveEventFrame:
+	case queuedLiveEvent:
 		select {
 		case <-frame.epoch:
 			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
 			return true
 		default:
 		}
-		if !socket.writeFrame(ctx, queued.frame) {
+		if !socket.writeFrame(ctx, frame.wire) {
 			return false
 		}
 		queued.from.progress.written = frame.position

@@ -49,10 +49,8 @@
 ["TestASweepOpensTheStateItWasBuiltWithout"]	300
 ["TestASweepPausedBeforeItsRequestSendsNothingUnderANewLimit"]	300
 ["TestASweepReadsOnlyDuePendingEntries"]	300
-["TestASweepReadsTheNewestAndTheDueRetriesBeforeTheBacklog"]	300
 ["TestASweepSaysWhenGitHubNamesNoBudget"]	300
 ["TestASweepStopsAtItsDecisionCapAtTheEndOfAPage"]	300
-["TestASweepThatDiesPartWayLeavesThePagesItFinished"]	300
 ["TestASweepUnderItsAppsOwnScopeHonoursThePrimaryAppsLimit"]	300
 ["TestASweepWhoseStateWillNotOpenFails"]	300
 ["TestASweepWithACursorListsBackOnlyToIt"]	300

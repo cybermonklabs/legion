@@ -9,7 +9,6 @@
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start claim never answers"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start command never runs"]	300
-["packages/pi-legion/extensions/controller-start-omp-records.test.ts","a person's requests are labelled issues on a real Dispatch, and the first model request after a compaction, a resume and a new session holds the open one and the ones closed since the last read with their outcomes"]	300
 ["packages/pi-legion/scripts/skill-scenarios/case-world.test.ts","a carried issue's spec must have the captured artifact it points at"]	300
 ["packages/pi-legion/scripts/skill-scenarios/case-world.test.ts","a case does not omit Verification when the issue's artifact ID shows it exists"]	300
 ["packages/pi-legion/scripts/skill-scenarios/case-world.test.ts","a case does not omit Verification when the results read shows it exists"]	300

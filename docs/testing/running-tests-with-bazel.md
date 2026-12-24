@@ -65,7 +65,9 @@ set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
 For an uncached full-suite run on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
-The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel. It stops if the limits are missing or unlimited. Give it an explicit Bazel label to test the invocation without running the whole suite.
+The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel.
+It stops if the limits are missing or unlimited.
+Give it an explicit Bazel label to test the invocation without running the whole suite.
 
 ## How many tests an edit reruns
 

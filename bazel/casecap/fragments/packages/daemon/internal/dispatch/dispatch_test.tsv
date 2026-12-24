@@ -46,10 +46,6 @@
 ["TestListAndDetailCarryTheResolvedRepository"]	300
 ["TestListChildrenAsksForTheParentInEveryProject"]	300
 ["TestListIssuesFiltersStatusesWithoutChangingDispatchOrder"]	300
-["TestMessageBodiesSincePagesNewestFirstUntilTheOutboxWindow"]	300
-["TestMessageBodiesSincePassesOverADeletedMessage"]	300
-["TestMessageBodiesSinceReadsACutBodyFromItsMessage"]	300
-["TestMessageBodiesSinceStillRefusesAStandingMessageWithNoBody"]	300
 ["TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey"]	300
 ["TestParkedLabelledReadsTheListingOfParkedLabelledIssues"]	300
 ["TestPermanentRefusalTellsAConflictByItsCode"]	300
@@ -59,7 +55,6 @@
 ["TestPlanDocumentReadsTheBlocksOfThatVersion"]	300
 ["TestPlanDocumentReadsTheOwnerOfATaskBlock"]	300
 ["TestPlanDocumentReadsTheParentOfATaskBlock"]	300
-["TestPostMessageWithoutAKeySendsTheBody"]	300
 ["TestProjectDefaultRepoReadsDispatchsProjectList"]	300
 ["TestPutPlanWritesThePlanUnderTheDaemonSession"]	300
 ["TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute"]	300

@@ -447,7 +447,7 @@ _TABLE_PROJECTED_FILES = (
     "bazel/bun/defs.bzl",
 )
 _TABLE_HEAD_FILES = (".bun-version", _TABLE_PACKAGE + "test/prewarm-omp.ts")
-_TABLE_GRAPH_ATTRS = ("args", "data", "env_inherit", "service", "services", "test", "size", "timeout")
+_TABLE_GRAPH_ATTRS = ("args", "env_inherit", "service", "services", "test", "size", "timeout")
 
 
 def resolved_table_launch_inputs(graph, files):
@@ -460,8 +460,8 @@ def resolved_table_launch_inputs(graph, files):
             raise ValueError(f"{public}: audited Bun launch does not resolve to its capped service")
         for label in (public, runner):
             attrs = {key: graph.values(label, key) for key in _TABLE_GRAPH_ATTRS}
-            if not attrs["args"] or not attrs["data"]:
-                raise ValueError(f"{label}: no expanded arguments or data for the audited Bun launch")
+            if not attrs["args"]:
+                raise ValueError(f"{label}: no expanded arguments for the audited Bun launch")
             attrs["env"] = runner_env(graph, label)
             resolved[label] = compact_timeout_input(attrs)
         directory, words = runner_command(graph, public, files)
@@ -535,7 +535,7 @@ def compact_timeout_input(value):
 
 def require_table_bootstrap_inputs(base, graph, launch_files):
     data = (CHECKER / "bun-table-timeout-inputs.json").read_bytes()
-    expected = "1a6570989ef2096630616ac0c84cd1734b4e2b61b4063565251f33f4d9edb145"
+    expected = "b0c8e1e4795fa81c211c15c2357dce26d848720531210184e6c72c67c229fe28"
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("UNKNOWN: Bun table bootstrap input manifest does not match the audited census")
     audited = json.loads(data)

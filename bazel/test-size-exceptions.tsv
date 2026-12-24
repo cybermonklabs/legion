@@ -5,7 +5,6 @@
 //.github/actions/setup-bazel:gofmt	medium	moderate	-
 //.github/actions/setup-bazel:host_go_test	medium	moderate	-
 //.github/actions/setup-bazel:remote_cache_test	medium	moderate	-
-//.github/actions/setup-bazel:test_docker_test	medium	moderate	-
 //.github/actions:gofmt	medium	moderate	-
 //.github/scripts:actionlint	medium	moderate	-
 //.github/scripts:bun_test_reports_test	medium	moderate	-

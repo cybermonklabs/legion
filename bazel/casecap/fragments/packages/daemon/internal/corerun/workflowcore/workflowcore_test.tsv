@@ -2,9 +2,6 @@
 ["TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore"]	300
 ["TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished"]	300
 ["TestADirectComposedApplyHoldsTheFactGateAndTheExclusiveBarrier"]	300
-["TestAHeldTasksReleaseTakesItsMergeBehindARead"]	300
-["TestAHeldTasksReleaseTakesItsMergeBehindTheEndOfAnOverRun"]	300
-["TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite"]	300
 ["TestAJoinQueuesTheJoinAndKeepsItsStart"]	300
 ["TestALateReviewTellsTheReviewersReport"]	300
 ["TestALinkedPullRequestsDecisionIsReadAndWritten"]	300
@@ -22,7 +19,6 @@
 ["TestAMoveWritesTheStatusOfThePhaseItEnters"]	300
 ["TestAMovesNoticeFollowsItsStart"]	300
 ["TestANoticeCarriesWhatTheCoreNames"]	300
-["TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne"]	300
 ["TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait"]	300
 ["TestAPassTheGateHoldsEndsItsRunPassedAtOnce"]	300
 ["TestAPointCannotApplyOnAnotherIssueOfItsProject"]	300
@@ -36,9 +32,6 @@
 ["TestAReportOfNoCommitAndNoRecordStartsTheNextStep"]	300
 ["TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask"]	300
 ["TestARestartBetweenEventsKeepsEveryOwedTask"]	300
-["TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold"]	300
-["TestARetroHoldByAMoveBackLoadsBackWithItsMove"]	300
-["TestAReturnToTheSamePlaceCountsItsPass"]	300
 ["TestARoundIsNotSentAtOnce"]	300
 ["TestARowOfNoStepStandsForItsRolesSteps"]	300
 ["TestARowReadAsTheRowOfNoStepIsWrittenBackThere"]	300
@@ -50,7 +43,6 @@
 ["TestAStartOnTheReviewersOwnApprovalStartsOnItsRow"]	300
 ["TestAStepEndNamesTheStepItReturnsTo"]	300
 ["TestATakenReportOwesTheNextTaskCarryingTheReport"]	300
-["TestATaskTheRecordHoldsStoppedReadsAsHeld"]	300
 ["TestATaskTheStepStartsGetsItsBranch"]	300
 ["TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook"]	300
 ["TestATestersMoveBackCountsOnePassAndItsPair"]	300
@@ -80,7 +72,6 @@
 ["TestEveryFieldTheStepWritesLoadsBackAsItLeftIt"]	300
 ["TestEveryKindTheCoreOpensHasAProductionCloser"]	300
 ["TestEveryLoadedRowWithACompletionIsCompleted"]	300
-["TestEveryRecordTaskStateLoadsAsOneOfTheCoresFourOrAHold"]	300
 ["TestLoadOnlyIncludesTasksOfTheCurrentGeneration"]	300
 ["TestLoadReadsBothRunningAgentIdentities"]	300
 ["TestLoadedMergingStepsNeverImplement"]	300
@@ -100,7 +91,6 @@
 ["TestTheBackfillKeepsTheReportAMoveCarries"]	300
 ["TestTheBackfillsWayBackFindsARowTheCoreWroteAgain"]	300
 ["TestTheCompletionsResultIsTheRunnersAnswer"]	300
-["TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough"]	300
 ["TestTheLineStepCarriesThePlanKeyOfItsStep"]	300
 ["TestTheLoaderGivesTheForwardAnswerOnlyWhereItDecides"]	300
 ["TestTheLoaderGivesTheProjectsCommentReviews"]	300
@@ -108,7 +98,6 @@
 ["TestTheLoaderKeepsTheMergeContract"]	300
 ["TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded"]	300
 ["TestTheLoaderReadsTheInputsAReadCompared"]	300
-["TestTheLoaderRefusesAPlanOfTwoSinks"]	300
 ["TestTheLoaderRefusesAStateThatBreaksTheMergeContract"]	300
 ["TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded"]	300
 ["TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport"]	300

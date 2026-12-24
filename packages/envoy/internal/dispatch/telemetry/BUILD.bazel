@@ -95,6 +95,10 @@ CONTAINER_PARTS = {
     "telemetry_containers_dispatch_reads_test": [
         "TestDispatchReads",
     ],
+    "telemetry_containers_issue_lives_starting_state_test": [
+        "TestAStatusFirstSeenOnALaterWriteIsNoMove",
+        "TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates",
+    ],
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
     ],
@@ -335,6 +339,7 @@ go_test(
         "github_use_instant_test.go",
         "github_use_test.go",
         "issue_facts_body_test.go",
+        "issue_lives_starting_state_test.go",
         "linear_views_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",

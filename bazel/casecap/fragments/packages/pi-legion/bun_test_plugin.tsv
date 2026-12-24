@@ -1159,7 +1159,6 @@
 ["packages/pi-legion/src/stall-exits.test.ts","a counter file that cannot be written ends no process and tells the owner"]	300
 ["packages/pi-legion/src/stall-exits.test.ts","a file holding anything this module did not write is a count the worker will not trust"]	300
 ["packages/pi-legion/src/stall-exits.test.ts","a file that cannot be read, and one that cannot be written, answer so and end nothing"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a run whose evidence and owner's notice were not written does not reach the exit"]	300
 ["packages/pi-legion/src/stall-exits.test.ts","a state directory the worker has yet to make is made by the write"]	300
 ["packages/pi-legion/src/stall-exits.test.ts","a worker that has ended itself no times reads zero, and the count it wrote survives a relaunch"]	300
 ["packages/pi-legion/src/stall-exits.test.ts","the count survives the relaunch the exit earns, in the same pod's state directory"]	300
