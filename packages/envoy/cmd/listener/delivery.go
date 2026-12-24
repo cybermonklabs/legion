@@ -84,6 +84,7 @@ type listenerDeliveryHandlerConfig struct {
 	handoff                    *legionHandoff
 	handoffGiveUpWindow        time.Duration
 	handoffGiveUpClock         clock.Timeouts
+	drainWindowClock           clock.Timeouts
 	now                        func() time.Time
 	clock                      clock.Clock
 	keptScanMax                int

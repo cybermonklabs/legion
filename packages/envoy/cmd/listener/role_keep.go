@@ -890,9 +890,16 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (k
 	}, nil
 }
 
+func (cfg listenerDeliveryHandlerConfig) drainClock() clock.Timeouts {
+	if cfg.drainWindowClock == nil {
+		return clock.Real()
+	}
+	return cfg.drainWindowClock
+}
+
 func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLane keptLane, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time, owe func(report func())) (roleKeepDrainResult, error) {
 	role := keptLane.role
-	ctx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.drainClock(), ctx, roleKeepDrainWindow)
 	defer cancel()
 
 	if head.cursor.ClaimOutstanding(head.written, now) {

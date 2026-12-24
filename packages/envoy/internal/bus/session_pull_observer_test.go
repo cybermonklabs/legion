@@ -192,12 +192,12 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 			owner, consumers := sessionConsumersOnStream(t)
 			const session = "ses_pull_renewal_order"
 			agent := contracts.LegacyAgentSubject(session)
+			consumers.pullExpires, consumers.pullHeartbeat = row.expires, 400*time.Millisecond
 			if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
 				t.Fatalf("ensure: %v", err)
 			}
 			name, _ := SessionConsumerName(session)
 			tap := tapRequests(t, consumerAPI("MSG.NEXT", name))
-			consumers.pullExpires, consumers.pullHeartbeat = row.expires, 400*time.Millisecond
 			consumers.pullClock = clocktest.New(time.Now())
 			observer := newRecordingObserver()
 			consumers.SetPullObserver(observer)

@@ -36,28 +36,21 @@ const (
 
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
 
-// reconnectReportHook runs at the top of each client's reconnect callback (Client.queueReconnect),
-// on the connection's callback goroutine, once nats.go has reported the connection up and the
-// client has set its connected flag, and before the client wakes a caller waiting on the event.
-// Only tests set it (OnReconnectReportForTest); it is nil otherwise, and the callback calls
-// nothing.
-var reconnectReportHook atomic.Pointer[func(*Client)]
-
-// OnReconnectReportForTest makes the reconnect callback of every client from here on call report
-// with that client, in the callback itself, until the function it answers puts the hook it found
-// back. The callback also reports a connection a client made in the background for the first
-// time. report runs on the connection's callback goroutine, so it must not wait. It is for tests
-// alone: a row that times a client's report of its reconnect takes the time where the report is
-// made, and not on a goroutine the report wakes, whose start a loaded machine delays.
-func OnReconnectReportForTest(report func(*Client)) (restore func()) {
-	previous := reconnectReportHook.Swap(&report)
-	return func() { reconnectReportHook.Store(previous) }
+// WithReconnectReportForTest has the client's reconnect callback (Client.queueReconnect) call
+// report with the client at its top, on the connection's callback goroutine, once nats.go has
+// reported the connection up and the client has set its connected flag, and before the client
+// wakes a caller waiting on the event. The callback also reports a connection the client made in
+// the background for the first time. report must not wait. It is for tests alone: a row that times
+// a client's report of its reconnect takes the time where the report is made, and not on a
+// goroutine the report wakes, whose start a loaded machine delays; each client carries its own
+// report, so rows that run beside each other each see only the clients they connected.
+func WithReconnectReportForTest(report func(*Client)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.reconnectReport = report })
 }
 
-// reconnectReportedForTest runs reconnectReportHook for c, when a test has set it.
 func (c *Client) reconnectReportedForTest() {
-	if hook := reconnectReportHook.Load(); hook != nil {
-		(*hook)(c)
+	if c.reconnectReport != nil {
+		c.reconnectReport(c)
 	}
 }
 
