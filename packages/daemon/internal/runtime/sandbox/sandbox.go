@@ -788,6 +788,10 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
 func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+	return r.stopRole(ctx, loc, false)
+}
+
+func (r *Runtime) stopRole(ctx context.Context, loc runtime.Locator, release bool) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -822,7 +826,12 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+	stop := r.stopFrame(loc.Sandbox.Generation)
+	if release && loc.Sandbox.Container == runtime.IssuePodContainer {
+		stop.ID = "release-" + stop.ID
+		stop.GraceMs = min(stop.GraceMs, 3000)
+	}
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, stop); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
@@ -866,7 +875,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 		return err
 	}
 	if k.Locator != nil {
-		if err := r.Suspend(ctx, *k.Locator); err != nil {
+		if err := r.stopRole(ctx, *k.Locator, true); err != nil {
 			return err
 		}
 	}

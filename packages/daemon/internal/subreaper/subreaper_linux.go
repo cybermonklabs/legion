@@ -1,10 +1,13 @@
 package subreaper
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -92,4 +95,75 @@ func (g *Guard) pass() ([]int, error) {
 		}
 	}
 	return reaped, nil
+}
+
+func (g *Guard) KillChildren(ctx context.Context) error {
+	g.mu.Lock()
+	g.closing = true
+	g.mu.Unlock()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	tasks := g.proc + "/" + strconv.Itoa(os.Getpid()) + "/task"
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := unix.Waitid(unix.P_ALL, 0, nil, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+		if errors.Is(err, unix.ECHILD) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, unix.EINTR) {
+			return err
+		}
+		threads, err := os.ReadDir(tasks)
+		if err != nil {
+			return err
+		}
+		for _, thread := range threads {
+			children, err := os.ReadFile(tasks + "/" + thread.Name() + "/children")
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			for _, word := range strings.Fields(string(children)) {
+				pid, err := strconv.Atoi(word)
+				if err != nil {
+					return err
+				}
+				if err := killChild(pid); err != nil {
+					return fmt.Errorf("kill worker child %d: %w", pid, err)
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func killChild(pid int) error {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	err = unix.Waitid(unix.P_PIDFD, fd, nil, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+	if errors.Is(err, unix.ECHILD) || errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	return err
 }

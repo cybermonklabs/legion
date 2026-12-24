@@ -483,6 +483,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
+		freezeWriters: true,
 	})
 	if spec.Session.AttemptID != "" && spec.Session.SessionID != "" {
 		marker, err := engineLaunchMarker(runtime.EngineLaunch{Claim: spec.Claim, Generation: spec.Generation,
