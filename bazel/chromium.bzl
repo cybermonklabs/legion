@@ -42,7 +42,7 @@ _FONTS_CONF = """\
 _LAUNCHER = """\
 #!/bin/sh
 set -eu
-dir=$(CDPATH= cd -- "${{0%/*}}" && pwd)
+dir=$(CDPATH= cd -P -- "${{0%/*}}" && pwd)
 root=${{dir%/*/*}}
 export LD_LIBRARY_PATH="$dir:$root/runtime/usr/lib/x86_64-linux-gnu:$root/runtime/lib/x86_64-linux-gnu"
 export FONTCONFIG_FILE="$root/fonts.conf"
