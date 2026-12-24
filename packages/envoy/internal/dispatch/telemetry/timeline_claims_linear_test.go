@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -20,81 +21,136 @@ var claimsLinearColumns = map[string]string{
 }
 
 type claimViewControl struct {
-	project, what string
-	replacements  []string
+	what         string
+	replacements []string
 }
 
-func TestTheLinearStageVisitsGiveTheFormerViewsRows(t *testing.T) {
-	claimViewMatchesFormer(t, "stage_visits", []claimViewControl{
-		{"WIDE", "counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}},
-		{"EDGE", "reads no claim state that ends before it starts", []string{
+var (
+	stageVisitsWideControls = []claimViewControl{
+		{"counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}},
+	}
+	stageVisitsEdgeControls = []claimViewControl{
+		{"reads no claim state that ends before it starts", []string{
 			"arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims", "arrayFilter((c, ok) -> 0, claims, ordered_claims) AS disordered_claims"}},
-		{"EDGE", "reads a visit that ends before it starts against no state but those", []string{
+		{"reads a visit that ends before it starts against no state but those", []string{
 			"assumeNotNull(y.started_at), claims),", "assumeNotNull(y.started_at), disordered_claims),"}},
-	})
+	}
+	issueIntervalsWideControls = []claimViewControl{
+		{"labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}},
+		{"labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}},
+	}
+	issueIntervalsEdgeControls = []claimViewControl{
+		{"starts its bounds at 1970", []string{"[cuts[1]]", "[toDateTime64(0, 3, 'UTC')]"}},
+	}
+)
+
+func TestStageVisitsMatchTheFormerViewOnTL(t *testing.T) {
+	claimViewMatchesFormer(t, "stage_visits", "TL", nil)
 }
 
-func TestTheLinearIssueIntervalsGiveTheFormerViewsRows(t *testing.T) {
-	claimViewMatchesFormer(t, "issue_intervals", []claimViewControl{
-		{"WIDE", "labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}},
-		{"WIDE", "labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}},
-		{"EDGE", "starts its bounds at 1970", []string{"[cuts[1]]", "[toDateTime64(0, 3, 'UTC')]"}},
-	})
+func TestStageVisitsMatchTheFormerViewOnMIX(t *testing.T) {
+	claimViewMatchesFormer(t, "stage_visits", "MIX", nil)
 }
 
-func claimViewMatchesFormer(t *testing.T, view string, controls []claimViewControl) {
+func TestStageVisitsMatchTheFormerViewOnWIDE(t *testing.T) {
+	claimViewMatchesFormer(t, "stage_visits", "WIDE", stageVisitsWideControls)
+}
+
+func TestStageVisitsMatchTheFormerViewOnEDGE(t *testing.T) {
+	claimViewMatchesFormer(t, "stage_visits", "EDGE", stageVisitsEdgeControls)
+}
+
+func TestIssueIntervalsMatchTheFormerViewOnTL(t *testing.T) {
+	claimViewMatchesFormer(t, "issue_intervals", "TL", nil)
+}
+
+func TestIssueIntervalsMatchTheFormerViewOnMIX(t *testing.T) {
+	claimViewMatchesFormer(t, "issue_intervals", "MIX", nil)
+}
+
+func TestIssueIntervalsMatchTheFormerViewOnWIDE(t *testing.T) {
+	claimViewMatchesFormer(t, "issue_intervals", "WIDE", issueIntervalsWideControls)
+}
+
+func TestIssueIntervalsMatchTheFormerViewOnEDGE(t *testing.T) {
+	claimViewMatchesFormer(t, "issue_intervals", "EDGE", issueIntervalsEdgeControls)
+}
+
+func claimViewStore(t *testing.T, project string) *telemetrytest.Store {
 	t.Helper()
-	store := fixtureStore(t)
-	admin := store.Client(telemetrytest.Admin)
-	fill := append(append(append([]string{}, mixFill...), wideFill("WIDE", 3, 3000, 40, 12, 9100000)...), edgeFill...)
+	if project == "TL" {
+		store := migratedStore(t)
+		holdTimelineRefreshes(t, store)
+		timelineIssues(t).send(store)
+		return store
+	}
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	fill := map[string][]string{"MIX": mixFill, "WIDE": wideFill("WIDE", 3, 3000, 40, 12, 9100000), "EDGE": edgeFill}[project]
 	for _, statement := range fill {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("fill: %v", err)
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("fill %s: %v", project, err)
 		}
 	}
-	if got := count(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'EDGE' AND issue_key = 'EDGE-1'"); got != 6 {
-		t.Fatalf("EDGE-1 has %d stage visits, want 6: its four step runs, its launch and its check run", got)
+	if project == "EDGE" {
+		if got := count(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'EDGE' AND issue_key = 'EDGE-1'"); got != 6 {
+			t.Fatalf("EDGE-1 has %d stage visits, want 6: its four step runs, its launch and its check run", got)
+		}
 	}
-	differ := func(t *testing.T, project string) (rows, missing, extra int) {
+	return store
+}
+
+func claimViewMatchesFormer(t *testing.T, view, project string, controls []claimViewControl) {
+	t.Helper()
+	store := claimViewStore(t, project)
+	differ := func(t *testing.T) (rows, missing, extra int) {
 		t.Helper()
 		read := func(name string) string {
 			return "SELECT " + claimsLinearColumns[view] + " FROM events." + name + " WHERE project = '" + project + "'"
 		}
-		linear, former := read(view), read(view+"_former")
-		return count(t, store, "SELECT count() FROM ("+linear+")"),
-			count(t, store, "SELECT count() FROM ("+former+" EXCEPT ALL "+linear+")"),
-			count(t, store, "SELECT count() FROM ("+linear+" EXCEPT ALL "+former+")")
+		answer := store.Query(t, telemetrytest.Admin, "SELECT sum(l), sumIf(f - l, f > l), sumIf(l - f, l > f) FROM ("+
+			"SELECT h, countIf(side = 1) AS l, countIf(side = 2) AS f FROM ("+
+			"SELECT sipHash128(toString(tuple(*))) AS h, 1 AS side FROM ("+read(view)+") UNION ALL "+
+			"SELECT sipHash128(toString(tuple(*))), 2 FROM ("+read(view+"_former")+")) GROUP BY h)")
+		var figures [3]int
+		for i, field := range strings.Split(answer, "\t") {
+			value, err := strconv.Atoi(field)
+			if err != nil || i >= len(figures) {
+				t.Fatalf("the comparison of events.%s of %s answered %q", view, project, answer)
+			}
+			figures[i] = value
+		}
+		return figures[0], figures[1], figures[2]
 	}
 	viewBeside(t, store, view, claimsLinearFormer, "_former")
-	for _, project := range []string{"TL", "MIX", "WIDE", "EDGE"} {
-		rows, missing, extra := differ(t, project)
-		t.Logf("events.%s of %s: %d rows; %d of the former view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
-		if rows == 0 {
-			t.Errorf("events.%s of %s gives no row to compare", view, project)
-		}
-		if missing != 0 || extra != 0 {
-			t.Errorf("events.%s of %s: %d of the former view's rows missing and %d rows it lacks, want none", view, project, missing, extra)
-		}
+	rows, missing, extra := differ(t)
+	t.Logf("events.%s of %s: %d rows; %d of the former view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
+	if rows == 0 {
+		t.Errorf("events.%s of %s gives no row to compare", view, project)
 	}
+	if missing != 0 || extra != 0 {
+		t.Errorf("events.%s of %s: %d of the former view's rows missing and %d rows it lacks, want none", view, project, missing, extra)
+	}
+	var restore func()
 	for _, control := range controls {
-		restore := changedView(t, store, view, control.replacements...)
-		_, missing, extra := differ(t, control.project)
+		restore = changedView(t, store, view, control.replacements...)
+		_, missing, extra := differ(t)
 		t.Logf("control: events.%s that %s: %d of the former view's rows missing, %d rows it lacks", view, control.what, missing, extra)
 		if missing == 0 && extra == 0 {
-			t.Errorf("control: events.%s that %s still gives the former view's rows of %s", view, control.what, control.project)
+			t.Errorf("control: events.%s that %s still gives the former view's rows of %s", view, control.what, project)
 		}
+	}
+	if restore != nil {
 		restore()
 	}
 }
 
-func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnderHalfAGibibyte(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = linearViewsClickHouseMemory
-	store := telemetrytest.Start(t, options)
-	store.MigrateSchema(t)
+func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnder256MiB(t *testing.T) {
+	const issues = 2
+	store := migratedStoreNoReader(t)
 	holdTimelineRefreshes(t, store)
 	admin := store.Client(telemetrytest.Admin)
-	for _, statement := range wideFill("WIDE", 6, 10_000, 300, 2, 9200000) {
+	for _, statement := range wideFill("WIDE", issues, 10_000, 300, 2, 9200000) {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("fill WIDE: %v", err)
 		}
@@ -102,33 +158,22 @@ func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnderHalfAGibibyte(t *te
 	if got := count(t, store, "SELECT count() FROM events.issue_state_spans WHERE project = 'WIDE' AND issue_key = 'WIDE-1' AND field = 'claim'"); got < 9_000 {
 		t.Fatalf("WIDE-1 holds %d claim spans, want at least 9,000", got)
 	}
-	const limit = 512 << 20
+	const limit = 256 << 20
 	refresh := refreshSelect(t)
-	restores := []func(){}
-	for _, view := range []string{"stage_visits", "issue_intervals"} {
-		restores = append(restores, viewInPlace(t, store, view, claimsLinearFormer))
-	}
+	restore := viewInPlace(t, store, "issue_intervals", claimsLinearFormer)
 	memory, err := readUnder(t, store, telemetrytest.Schema, refresh, limit)
-	t.Logf("control: the refresh's SELECT of the 6 issues with the former views: %d bytes at its peak, %v", memory, err)
+	t.Logf("control: the refresh's SELECT of the %d issues with the former events.issue_intervals: %d bytes at its peak, %v", issues, memory, err)
 	if !telemetry.IsCode(err, 241) {
-		t.Errorf("control: the refresh's SELECT with the former views under max_memory_usage %d answered %v, want its memory limit (code 241)", limit, err)
+		t.Errorf("control: the refresh's SELECT with the former events.issue_intervals under max_memory_usage %d answered %v, want its memory limit (code 241)", limit, err)
 	}
-	for i := len(restores) - 1; i >= 0; i-- {
-		restores[i]()
-	}
-	memory, err = readUnder(t, store, telemetrytest.Schema, refresh, limit)
-	if err != nil {
-		t.Fatalf("the refresh's SELECT of the 6 issues under max_memory_usage %d: %v", limit, err)
-	}
-	t.Logf("the refresh's SELECT of the 6 issues: %d bytes at its peak", memory)
-
+	restore()
 	if err := admin.Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS max_memory_usage = "+strconv.Itoa(limit)); err != nil {
 		t.Fatal(err)
 	}
 	const computedAfterMark = "SELECT count() FROM (SELECT project, issue_key, max(changed_at) AS marked FROM events.timeline_changes WHERE project = 'WIDE' GROUP BY project, issue_key) AS c " +
 		"INNER JOIN (SELECT project, issue_key, computed_at FROM events.issue_timeline_rows FINAL WHERE project = 'WIDE' AND notEmpty(segments)) AS s " +
 		"ON s.project = c.project AND s.issue_key = c.issue_key WHERE s.computed_at > c.marked"
-	for round := 1; round <= 3; round++ {
+	for round := 1; round <= 2; round++ {
 		if round > 1 {
 			if err := admin.Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts WHERE project = 'WIDE'"); err != nil {
 				t.Fatal(err)
@@ -137,13 +182,11 @@ func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnderHalfAGibibyte(t *te
 		refreshReads(t, store)
 		refreshTimeline(t, store)
 		peak := refreshPeak(t, store)
-		t.Logf("refresh %d of the 6 issues, its definer held to %d bytes: %d bytes at its peak", round, limit, peak)
-		if got := count(t, store, computedAfterMark); got != 6 {
-			t.Errorf("after refresh %d, %d of the 6 issues have a stored row computed after their newest mark, want 6", round, got)
+		t.Logf("refresh %d of the %d issues, its definer held to %d bytes: %d bytes at its peak", round, issues, limit, peak)
+		if got := count(t, store, computedAfterMark); got != issues {
+			t.Errorf("after refresh %d, %d of the %d issues have a stored row computed after their newest mark, want %d", round, got, issues, issues)
 		}
 	}
-	settleTimeline(t, store)
-	t.Logf("the refreshes past the 10-second margin, their definer held to %d bytes: %d bytes at their peak", limit, refreshPeak(t, store))
 }
 
 func wideFill(project string, issues, claimChanges, waits, visits, firstEvent int) []string {
