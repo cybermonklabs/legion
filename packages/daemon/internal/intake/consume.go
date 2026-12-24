@@ -106,9 +106,10 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 // and the repositories GitHub intake hears at boot (SetRepositories changes them at runtime);
 // intake owns only the fixed stream and consumer identities.
 type ConsumerSpec struct {
-	Project       string
-	Repositories  []ghrepo.Repository
-	WakeTrustFile string
+	Project         string
+	Repositories    []ghrepo.Repository
+	WakeTrustFile   string
+	OwnerFaultsFile string
 	// RankWatch reports whether an issue of another project or one of its blockers matters
 	// to admission's rank read. Nil leaves other projects' issues untouched.
 	RankWatch func(key string, blockers []string) bool
@@ -1649,7 +1650,8 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 // in a statement of its own (consumerRun.cleared). It reports whether the client sent the
 // acknowledgement; one that was not sent leaves the row, and the message comes back.
 func acknowledged(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, mayHaveFailed, deleted bool) bool {
-	if !ackMessage(run.spec.Logger, message) {
+	if err := run.ackWakeRehearsal(ctx, message.Ack, message.InProgress); err != nil {
+		logMessage(run.spec.Logger, slog.LevelError, "ack intake message", message, "error", err)
 		return false
 	}
 	switch {
