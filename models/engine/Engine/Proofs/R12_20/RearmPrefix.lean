@@ -110,7 +110,8 @@ theorem decideStep (merge : OpaqueMerge.State) :
   have current : duty.current (world (personWaitingDelivered merge)) := deliveredCurrent merge duty rfl rfl
   apply advanceStep (.parentDecides _ duty ⟨1, 2⟩ _ waitChoice rfl current rfl rfl rfl ⟨rfl, rfl⟩ rfl)
     trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
-  apply advanceDrain rfl (fun _ row found => ⟨row, found, rfl, rfl⟩)
+  apply advanceDrain (s := personWaitingDelivered merge) rfl
+  · exact fun _ row found => ⟨row, found, rfl, rfl⟩
   · rintro i ⟨kind, id⟩ effect h; cases kind <;> cases h
   · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
 
@@ -122,7 +123,8 @@ theorem commitChoiceStep (merge : OpaqueMerge.State) :
   have current : duty.current (world (authored merge)) := deliveredCurrent merge duty rfl rfl
   apply advanceStep (.commitParentChoice _ duty waitChoice _ rfl current rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl
     (by decide)) trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
-  apply advanceDrain rfl (fun _ row found => ⟨row, found, rfl, rfl⟩)
+  apply advanceDrain (s := authored merge) rfl
+  · exact fun _ row found => ⟨row, found, rfl, rfl⟩
   · rintro i ⟨kind, id⟩ effect h; cases kind <;> cases h
   · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
 
@@ -134,7 +136,8 @@ theorem commitEffectStep (merge : OpaqueMerge.State) :
   have current : duty.current (world (committed merge)) := deliveredCurrent merge duty rfl rfl
   apply advanceStep (.commitParentEffect _ duty (.waitUntil 2) rfl current rfl rfl (by decide))
     trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
-  apply advanceDrain rfl (fun _ row found => ⟨row, found, rfl, rfl⟩)
+  apply advanceDrain (s := committed merge) rfl
+  · exact fun _ row found => ⟨row, found, rfl, rfl⟩
   · rintro i ⟨kind, id⟩ effect h; cases kind <;> cases h
   · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
 
@@ -218,26 +221,26 @@ theorem appendBefore {rules : Rules} {cut length : Nat} (p : Prefix rules cut) (
     by_cases strict : n < cut
     · constructor
       · show (if n < cut then p.state n else q.state (n - cut)) = p.state n
-        rw [if_pos strict]
+        rw [ite_eq_left strict]
       · show (if n < cut then p.sender n else q.sender (n - cut)) = p.sender n
-        rw [if_pos strict]
+        rw [ite_eq_left strict]
     · have same : n = cut := by omega
       rw [same]
       constructor
       · show (if cut < cut then p.state cut else q.state (cut - cut)) = p.state cut
-        rw [if_neg (Nat.lt_irrefl cut), Nat.sub_self]
+        rw [ite_eq_right (Nat.lt_irrefl cut), Nat.sub_self]
         exact states
       · show (if cut < cut then p.sender cut else q.sender (cut - cut)) = p.sender cut
-        rw [if_neg (Nat.lt_irrefl cut), Nat.sub_self]
+        rw [ite_eq_right (Nat.lt_irrefl cut), Nat.sub_self]
         exact mail
   · intro n early
     refine ⟨?_, ?_, ?_⟩
     · show (if n < cut then p.owner n else q.owner (n - cut)) = p.owner n
-      rw [if_pos early]
+      rw [ite_eq_left early]
     · show (if n < cut then p.event n else q.event (n - cut)) = p.event n
-      rw [if_pos early]
+      rw [ite_eq_left early]
     · show (if n < cut then p.senderEvent n else q.senderEvent (n - cut)) = p.senderEvent n
-      rw [if_pos early]
+      rw [ite_eq_left early]
 
 #print axioms appendBefore
 
@@ -552,10 +555,10 @@ def mixedJoin {rules : Rules} {cut : Nat} (p : Prefix Original cut) (tail : Runn
   valid n := by
     by_cases early : n < cut
     · have next : n + 1 ≤ cut := by omega
-      rw [if_pos early, rearmSplitBefore (Nat.le_of_lt early) state, rearmSplitBefore (Nat.le_of_lt early) sender,
+      rw [ite_eq_left early, rearmSplitBefore (Nat.le_of_lt early) state, rearmSplitBefore (Nat.le_of_lt early) sender,
         rearmSplitBefore next state, rearmSplitBefore next sender]
       simpa only [rearmSplit, early, ite_true] using p.valid n early
-    · rw [if_neg early]
+    · rw [ite_eq_right early]
       let k := n - cut
       have here : cut + k = n := by dsimp [k]; omega
       rw [← here]
@@ -594,7 +597,7 @@ theorem mixedJoinAtTail {rules : Rules} {cut : Nat} (p : Prefix Original cut) (t
   refine ⟨rearmSplitAdd .., rearmSplitAdd .., rearmSplitAdd .., rearmSplitAdd .., rearmSplitAdd .., ?_⟩
   show (if cut + n < cut then Original else rules) = (if n < tail.originalUntil then Original else rules)
   have late : ¬ cut + n < cut := by omega
-  rw [if_neg late, uniform, if_neg (Nat.not_lt_zero n)]
+  rw [ite_eq_right late, uniform, ite_eq_right (Nat.not_lt_zero n)]
 
 #print axioms mixedJoinOriginalUntil
 #print axioms mixedJoinBefore
@@ -660,9 +663,11 @@ theorem badRunAfter (merge : OpaqueMerge.State) (n : Nat) :
     (badRun merge).senderEvent (31 + n) = none ∧ (badRun merge).policy (31 + n) = Mutant := by
   obtain ⟨state, sender, owner, event, signal, policy⟩ :=
     mixedJoinAtTail (sharedPrefix merge) (badTail merge) rfl rfl rfl n
-  refine ⟨state, sender, owner.trans ?_, event, signal, policy.trans (ite_self _)⟩
-  change (if n % 2 = 0 then Part.daemon else .daemon) = .daemon
-  exact ite_self _
+  refine ⟨state, sender, owner.trans ?_, event, signal, policy.trans ?_⟩
+  · change (if n % 2 = 0 then Part.daemon else .daemon) = .daemon
+    exact ite_self _
+  · change (if n < 0 then Original else Mutant) = Mutant
+    exact ite_eq_right (Nat.not_lt_zero n)
 
 theorem badRunOriginalUntil (merge : OpaqueMerge.State) : (badRun merge).originalUntil = 31 := rfl
 
