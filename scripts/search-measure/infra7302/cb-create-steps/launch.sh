@@ -6,11 +6,10 @@
 #   LARGEST_QUEUE  optional, backlog only: the most rows search_items_queue held, sampled each second,
 #                  in cb-keyword-upkeep's run at multiple 10; the backlog's bar is then ten times it
 #                  where that passes 45,000 rows
-# The walk reads each write's lag from the head's commit stamps, so the walk-timing Job keeps
-# track_commit_timestamp off; its stamps' cost arm reads every session's COMMIT from
-# pg_stat_statements, which the server preloads beside pg_textsearch (naming the list replaces the
-# image's own). The backlog Job reads each near-copy create's commit from track_commit_timestamp, its
-# commit after the gate's step, not a lag, so it keeps that setting on.
+# Every commit time both Jobs read is a commit stamp's line (migration 20261224201702): the walk's
+# lag and the backlog's near-copy commits alike, so neither sets track_commit_timestamp. The
+# walk-timing Job's stamps' cost arm reads every session's COMMIT from pg_stat_statements, which the
+# server preloads beside pg_textsearch (naming the list replaces the image's own).
 set -uo pipefail
 part=${1:-}
 dry=()
@@ -26,7 +25,7 @@ walk-timing)
 	;;
 backlog)
 	deadline=43200 expect=28800
-	settings=(--postgres-setting track_commit_timestamp=on)
+	settings=()
 	;;
 *) printf 'usage: %s walk-timing|backlog [--dry-run]\n' "$0" >&2; exit 64 ;;
 esac

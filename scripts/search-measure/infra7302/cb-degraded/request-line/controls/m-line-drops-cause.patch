@@ -1,8 +1,16 @@
 diff --git a/packages/envoy/internal/dispatch/accesslog/accesslog.go b/packages/envoy/internal/dispatch/accesslog/accesslog.go
-index 783cc917ea..df118471cd 100644
 --- a/packages/envoy/internal/dispatch/accesslog/accesslog.go
 +++ b/packages/envoy/internal/dispatch/accesslog/accesslog.go
-@@ -1377,9 +1377,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
+@@ -1314,7 +1314,7 @@
+ 	caller := rec.caller
+ 	logID := rec.logID
+ 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+-	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
++	searchDegraded := rec.searchDegraded
+ 	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
+ 	messageID := rec.messageID
+ 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
+@@ -1391,9 +1391,6 @@
  	}
  	if searchDegraded != "" {
  		attrs = append(attrs, fieldSearchDegraded, searchDegraded)
@@ -10,5 +18,5 @@ index 783cc917ea..df118471cd 100644
 -			attrs = append(attrs, fieldSearchCausePrefix+searchDegraded, searchDegradedCause)
 -		}
  	}
- 	attrs = nearCopy.attrs(attrs, "near_copy", "")
- 	attrs = relatedCheck.attrs(attrs, "related_check", "related_embed_ms")
+ 	attrs = nearCopy.attrs(attrs, "near_copy", "", "")
+ 	attrs = relatedCheck.attrs(attrs, "related_check", "related_answer_ms", "related_embed_ms")

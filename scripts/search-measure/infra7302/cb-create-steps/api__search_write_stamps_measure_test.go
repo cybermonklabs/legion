@@ -47,6 +47,10 @@ var keptCountsStampOrder = []bool{true, false, false, true, true, false, false, 
 // keptCountsStampBlock is how long the load writes in each block.
 const keptCountsStampBlock = 5 * time.Minute
 
+// keptCountsStampWait bounds how long a reading of a create's commit waits for the process's line of
+// it, which the process writes once the create's Commit has returned, before or just after its answer.
+const keptCountsStampWait = 5 * time.Second
+
 // keptCountsStamp is one line of a stamp: its item, its committed_at, and when it was logged.
 type keptCountsStamp struct {
 	key       store.SearchItemKey
@@ -187,6 +191,26 @@ func (b *keptCountsStampBook) lagOf(key store.SearchItemKey, started time.Time, 
 		}
 	}
 	return committed, taken
+}
+
+// awaitCommitted answers the earliest committed_at of the process's lines of key, waiting at most
+// wait for one to come; zero where none came.
+func (b *keptCountsStampBook) awaitCommitted(key store.SearchItemKey, wait time.Duration) time.Time {
+	deadline := time.Now().Add(wait)
+	for {
+		b.mu.Lock()
+		var committed time.Time
+		for _, stamp := range b.committed[key] {
+			if committed.IsZero() || stamp.committed.Before(committed) {
+				committed = stamp.committed
+			}
+		}
+		b.mu.Unlock()
+		if !committed.IsZero() || !time.Now().Before(deadline) {
+			return committed
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // awaitTaken waits until each of writes has both its lines, or longest has passed.

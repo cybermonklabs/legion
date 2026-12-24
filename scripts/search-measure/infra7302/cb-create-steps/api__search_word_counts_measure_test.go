@@ -385,10 +385,11 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 // find those of its project: the backlog is the queue's rows and its distinct items, whichever
 // project they are of. The measurement drains the queue before the writes start, and fails where
 // either measured project is still on the search word counts' list, whose picks count search_items
-// live, where keptCountsLargestQueueEnv is set to no whole number of rows, and where the server
-// keeps no commit timestamps. auto_explain is loaded on each connection of its two pools, which
-// needs a role that may LOAD it. Its readings are wall time, so it runs only where
-// DISPATCH_BENCH_TIMING is set as well as DISPATCH_BENCH_DATABASE_URL, and CI sets neither.
+// live, where keptCountsLargestQueueEnv is set to no whole number of rows, and where the head holds
+// no commit stamps (requireKeptCountsStamps), from which each near-copy create's commit is read.
+// auto_explain is loaded on each connection of its two pools, which needs a role that may LOAD it.
+// Its readings are wall time, so it runs only where DISPATCH_BENCH_TIMING is set as well as
+// DISPATCH_BENCH_DATABASE_URL, and CI sets neither.
 func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	// Not parallel: it reads the backlog at which a gate read's wall time reaches 2 s, which another test's work beside it would move.
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
@@ -401,7 +402,8 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	plans := &keptCountsSlowPlans{}
 	database := keptCountsMeasuredStore(t, databaseURL, clock, measuredRuns, plans)
 	ctx := context.Background()
-	requireKeptCountsCommitTimestamps(t, ctx, database.Pool)
+	stamps := installKeptCountsStamps(t)
+	requireKeptCountsStamps(t, ctx, database.Pool)
 	drainForRelatedPickTiming(t, ctx, database)
 	embedder := newRelatedPacedEmbedder(t, ctx, runner, os.Getenv(relatedQueryDelaysEnv))
 	srv := relatedTimingServer(database, embedder)
@@ -409,6 +411,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	serverStore := keptCountsStore(t, benchtime.OpenStore(t, databaseURL), keptCountsServerName, serverClock, plans)
 	handler, createLines, loadServer := keptCountsServer(t, serverStore, embedder)
 	load := newKeptCountsLoad(t, ctx, runner.Conn(), database.Pool, handler, project)
+	load.stamps = stamps
 	measured := keptCountsMeasuredProjects(t, ctx, runner.Conn(), database, load, project)
 	load.makeDocuments(t)
 	drainForRelatedPickTiming(t, ctx, database)
@@ -561,19 +564,6 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	}
 	largest.requireLetIn(t, false)
 	smallest.requireAnsweredAsRecorded(t)
-}
-
-// requireKeptCountsCommitTimestamps fails the test where the server keeps no commit timestamps,
-// from which the lag of a write is read on both of its ends.
-func requireKeptCountsCommitTimestamps(t *testing.T, ctx context.Context, pool *store.Pool) {
-	t.Helper()
-	var tracked string
-	if err := pool.QueryRow(ctx, `show track_commit_timestamp`).Scan(&tracked); err != nil {
-		t.Fatalf("read track_commit_timestamp: %v", err)
-	}
-	if tracked != "on" {
-		t.Fatalf("track_commit_timestamp is %s: the lag of a write is read from the commit timestamps of its writer and of the worker's batch, so start the server with track_commit_timestamp=on", tracked)
-	}
 }
 
 // migrateKeptCountsDatabase brings the restored database to this head's schema as a database
@@ -821,6 +811,8 @@ type keptCountsLoad struct {
 	filled atomic.Uint64
 	mu     sync.Mutex
 	writes []keptCountsWrite
+	// stamps is the book of the commit stamps' lines that nearCopies reads each create's commit from.
+	stamps *keptCountsStampBook
 	// nearCopySteps numbers the near-copy steps sent (nearCopies), so each step's texts and user
 	// agents are its own.
 	nearCopySteps atomic.Uint64
@@ -2044,7 +2036,7 @@ func keptCountsPlanTree(plan relatedPlanNode, counts bool) string {
 // keptCountsNearCopy is one near-copy create of a step (keptCountsLoad.nearCopies): the user agent
 // it was sent under, when it was sent, its answer (its status, a 409's code and the keys it named,
 // a 201's key, and the start of any other answer's body), its access-log line, its row of
-// near_copy_checks, and for a 201 the commit timestamp of its issue's row.
+// near_copy_checks, and for a 201 the commit of its issue, from the process's commit stamp line.
 type keptCountsNearCopy struct {
 	agent  string
 	sent   time.Time
@@ -2098,12 +2090,15 @@ type keptCountsNearCopyStep struct {
 // words (duplicateEqualLexemesQuery), and whose title names no issue key, which would leave the
 // copied issue out of the gate's candidates (duplicateNamesAnotherIssue). After the creates it
 // reads each one's line and its row of near_copy_checks, which it matches to the creates in their
-// order, and, for each 201, the commit timestamp of its issue's row, which needs
-// track_commit_timestamp on.
+// order, and, for each 201, the commit of its issue: the committed_at of the process's line of it
+// (keptCountsCommittedLine), waited for at most keptCountsStampWait.
 func (l *keptCountsLoad) nearCopies(
 	t *testing.T, ctx context.Context, pool *store.Pool, lines *keptCountsCreateLines, project, name string, settle func(),
 ) keptCountsNearCopyStep {
 	t.Helper()
+	if l.stamps == nil {
+		t.Fatal("the near-copy step reads each create's commit from the commit stamps' lines: set the load's stamps (installKeptCountsStamps)")
+	}
 	number := l.nearCopySteps.Add(1)
 	step := keptCountsNearCopyStep{name: name, project: project, before: readKeptCountsBacklog(t, ctx, pool)}
 	rng := rand.New(rand.NewPCG(keptCountsSeed, number<<32))
@@ -2168,13 +2163,7 @@ func (l *keptCountsLoad) nearCopies(
 		if create.status != http.StatusCreated || create.key == "" {
 			continue
 		}
-		var commit *time.Time
-		if err := pool.QueryRow(ctx, `select pg_xact_commit_timestamp(xmin) from issues where key = $1`, create.key).Scan(&commit); err != nil {
-			t.Fatalf("%s: read the commit timestamp of %s: %v", name, create.key, err)
-		}
-		if commit != nil {
-			create.commit = *commit
-		}
+		create.commit = l.stamps.awaitCommitted(store.SearchItemKey{Kind: "issue", ID: create.key}, keptCountsStampWait)
 	}
 	return step
 }
