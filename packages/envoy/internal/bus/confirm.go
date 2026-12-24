@@ -41,8 +41,13 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 	}
 	before, answered := readHeldWithin(ctx, held, conn, func() connState { return observe(conn) })
 	if !answered {
-		if held && ctx.Err() == nil {
-			return errHeldStateUnread
+		if held {
+			if ctx.Err() == nil {
+				return errHeldStateUnread
+			}
+			if reportsConnected(conn) {
+				return windowEndedBeforePublish{ctx.Err()}
+			}
 		}
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}

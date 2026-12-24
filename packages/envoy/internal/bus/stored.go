@@ -226,9 +226,9 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	if err := c.connForRequest(ctx); err != nil {
 		return connWatch{}, closedIfStopped(err)
 	}
-	watch, read := c.watchConnectionWithin(ctx)
-	if !read {
-		return connWatch{}, c.unreadBeforeSend(ctx)
+	watch, err := c.watchConnectionWithin(ctx)
+	if err != nil {
+		return connWatch{}, err
 	}
 	if c.beforeRequestSend != nil {
 		c.beforeRequestSend()
@@ -255,7 +255,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		beforeHeldStateRead(conn)
 		watch, read := readHeldWithin(ctx, held, conn, func() connWatch { return watchUnowned(conn) })
 		if !read {
-			return nil, unowned.unreadBeforeSend(ctx)
+			return nil, unowned.unreadBeforeSend(ctx, conn)
 		}
 		reply, err := unowned.requestConfirmedOn(ctx, watch, msg, false)
 		if sentNothingWhileDown(ctx, err) {

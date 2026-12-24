@@ -32,16 +32,32 @@ func (c *Client) watchConnectionOn(changed <-chan struct{}, conn *nats.Conn) con
 	return watch
 }
 
-func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, bool) {
+func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, error) {
 	if !c.lockHeld(ctx) {
-		return readWithin(ctx, c.watchConnection)
+		watch, read := readWithin(ctx, c.watchConnection)
+		if !read {
+			return connWatch{}, reconnectWaitEnded(ctx)
+		}
+		return watch, nil
 	}
 	changed, conn := c.ConnectionChanged(), c.Connection()
-	return readHeldWithin(ctx, true, conn, func() connWatch { return c.watchConnectionOn(changed, conn) })
+	watch, read := readHeldWithin(ctx, true, conn, func() connWatch { return c.watchConnectionOn(changed, conn) })
+	if !read {
+		return connWatch{}, c.unreadBeforeSend(ctx, conn)
+	}
+	return watch, nil
 }
 
-func (c *Client) unreadBeforeSend(ctx context.Context) error {
-	if ctx.Err() != nil {
+func reportsConnected(conn *nats.Conn) bool {
+	life := followed(conn)
+	return life != nil && life.reportsUp()
+}
+
+func (c *Client) unreadBeforeSend(ctx context.Context, conn *nats.Conn) error {
+	if err := ctx.Err(); err != nil {
+		if c.lockHeld(ctx) && reportsConnected(conn) {
+			return err
+		}
 		return reconnectWaitEnded(ctx)
 	}
 	return c.lostOrClosed(nil, true)
@@ -243,7 +259,7 @@ func readHeldWithin[T any](ctx context.Context, held bool, conn *nats.Conn, read
 				return value, true
 			default:
 			}
-			if life := followed(conn); life == nil || !life.reportsUp() {
+			if !reportsConnected(conn) {
 				return value, false
 			}
 			budget.Reset(ConnLockWait)

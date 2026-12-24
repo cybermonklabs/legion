@@ -207,6 +207,21 @@ func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLo
 		}
 		release()
 	})
+	t.Run("caller_deadline_on_live_connection", func(t *testing.T) {
+		calls.Store(0)
+		release := hold.HoldWriteLockUnfrozen(t, conn)
+		defer release()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*ConnLockWait)
+		defer cancel()
+		call := startHeldCall(func() error {
+			_, err := RequestOnConnectionWithoutWait(WithLockHeld(ctx), client, request)
+			return err
+		})
+		err := answeredWhileHeld(t, conn, "a marked request on a live connection at its deadline", call)
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || calls.Load() != 0 {
+			t.Fatalf("live connection: got %v after %d sends, want only the caller's deadline and no send", err, calls.Load())
+		}
+	})
 	t.Run("no_lock_held_control", func(t *testing.T) {
 		calls.Store(0)
 		release := hold.HoldWriteLockUnfrozen(t, conn)

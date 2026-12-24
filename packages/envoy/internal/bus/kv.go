@@ -701,7 +701,7 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 		}
 		reconnecting, answered := readHeldWithin(ctx, true, conn, func() bool { return connecting(conn) })
 		if !answered {
-			return (*Client)(nil).unreadBeforeSend(ctx)
+			return (*Client)(nil).unreadBeforeSend(ctx, conn)
 		}
 		if reconnecting {
 			return (*Client)(nil).lostOrClosed(nil, true)
@@ -929,9 +929,9 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		client.jetStreamWatchTaken()
 	}
 	held := client.lockHeld(ctx)
-	watch, read := client.watchConnectionWithin(ctx)
-	if !read {
-		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx))
+	watch, err := client.watchConnectionWithin(ctx)
+	if err != nil {
+		return zero, namedJetStreamCall(err)
 	}
 	if watch.conn == nil {
 		return request(ctx)
@@ -941,7 +941,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	}
 	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
-		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx))
+		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx, watch.conn))
 	}
 	if down {
 		if held {
