@@ -284,7 +284,7 @@ type reader struct {
 	// seedReads are the seed's reads of the bodies it reaches, which a test's reader takes where
 	// they stand in its state.
 	seedReads map[*funcNode]seedRead
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	bodies    map[*funcNode]*bodyRead
 	bubbles   map[*callSite]*bubbleRead
 	helpers   map[*funcNode]helper
@@ -293,9 +293,9 @@ type reader struct {
 // cached reads key in cache under r.mu, else makes the value outside the lock and keeps the first
 // one kept, so walks that share r read one value of each key.
 func cached[K comparable, V any](r *reader, cache map[K]V, key K, make func() V) V {
-	r.mu.Lock()
+	r.mu.RLock()
 	v, ok := cache[key]
-	r.mu.Unlock()
+	r.mu.RUnlock()
 	if ok {
 		return v
 	}
