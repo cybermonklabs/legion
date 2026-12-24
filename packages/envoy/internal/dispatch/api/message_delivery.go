@@ -791,6 +791,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
 	}
+	pinnedKept := false
 	if kept.takes(messageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {
 		pinned, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set session_id = $3
@@ -803,7 +804,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if err == nil {
-			attempt = pinned
+			attempt, pinnedKept = pinned, true
 		}
 	}
 	intentNamesActor := false
@@ -900,8 +901,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		receipted := pinnedKept || !model.DeliveryTaken(attempt.State)
 		title := ""
-		if !model.DeliveryTaken(attempt.State) {
+		if receipted {
 			if actor.Origin != nil {
 				title = actor.Origin.SessionTitle
 			}
@@ -925,7 +927,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			}, actor, answered.CreatedAt, answered.ID); err != nil {
 				return err
 			}
-			if model.DeliveryTaken(attempt.State) {
+			if !receipted {
 				return nil
 			}
 			sent := attempt

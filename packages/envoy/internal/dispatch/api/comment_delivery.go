@@ -898,6 +898,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
 		return
 	}
+	pinnedKept := false
 	if kept.takes(attempt.Target, deref(attempt.SessionID), attempt.State, actor.ID) {
 		pinned, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries set session_id = $4
@@ -910,7 +911,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if err == nil {
-			attempt = pinned
+			attempt, pinnedKept = pinned, true
 		}
 	}
 	intentNamesActor := false
@@ -1099,7 +1100,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
 			return err
 		}
-		if model.DeliveryTaken(attempt.State) {
+		if model.DeliveryTaken(attempt.State) && !pinnedKept {
 			return nil
 		}
 		sent := attempt
