@@ -649,21 +649,18 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	trips := sent.RoundTrips()
-	if len(trips) != 5 {
-		t.Fatalf("exchanges: %+v, want pool startup, setup and query, then direct startup and query", trips)
+	if len(trips) != 6 {
+		t.Fatalf("exchanges: %+v, want a startup, the connect hook's setup and a query per connection", trips)
 	}
-	if setup := trips[1]; setup.Kind != RoundTripSimple || setup.ApplicationName != "a" ||
-		setup.Connection != trips[0].Connection || len(setup.Statements) != 1 ||
-		setup.Statements[0].SQL != store.RecordDefaultStatementTimeoutQuery || !setup.Statements[0].ConnectionFirst {
-		t.Fatalf("pool setup exchange: %+v", setup)
-	}
-	for _, pair := range []struct {
-		name           string
-		startup, query int
-	}{{"a", 0, 2}, {"b", 3, 4}} {
-		startup, query := trips[pair.startup], trips[pair.query]
-		if startup.Kind != RoundTripStartup || startup.ApplicationName != pair.name || query.ApplicationName != pair.name || startup.Connection != query.Connection {
-			t.Fatalf("application %q: got startup %+v and query %+v", pair.name, startup, query)
+	for i, name := range []string{"a", "b"} {
+		startup, setup, query := trips[3*i], trips[3*i+1], trips[3*i+2]
+		if startup.Kind != RoundTripStartup || startup.ApplicationName != name || setup.ApplicationName != name || query.ApplicationName != name ||
+			setup.Connection != startup.Connection || query.Connection != startup.Connection {
+			t.Fatalf("application %q: got startup %+v, setup %+v and query %+v", name, startup, setup, query)
+		}
+		if setup.Kind != RoundTripSimple || len(setup.Statements) != 1 ||
+			setup.Statements[0].SQL != store.RecordDefaultStatementTimeoutQuery || !setup.Statements[0].ConnectionFirst {
+			t.Fatalf("application %q: setup exchange %+v, want the connect hook's record of the default statement_timeout", name, setup)
 		}
 	}
 	if trips[0].Connection == trips[3].Connection || len(sent.Blind()) != 0 {
