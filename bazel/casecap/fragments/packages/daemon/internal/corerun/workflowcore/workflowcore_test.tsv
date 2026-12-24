@@ -2,17 +2,13 @@
 ["TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore"]	300
 ["TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished"]	300
 ["TestADirectComposedApplyHoldsTheFactGateAndTheExclusiveBarrier"]	300
-["TestAJoinQueuesTheJoinAndKeepsItsStart"]	300
 ["TestALateReviewTellsTheReviewersReport"]	300
 ["TestALinkedPullRequestsDecisionIsReadAndWritten"]	300
 ["TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging"]	300
 ["TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts"]	300
-["TestAMergeStateReadIsAskedOnCommit"]	300
 ["TestAMergersRepeatItsReceiptHoldsIsTheStepsUnspentAlreadyRecordedRefusal"]	300
 ["TestAMoveAnOpenChildHoldsWaitsOnTheChildren"]	300
 ["TestAMoveEntersThePlaceTheCoreChose"]	300
-["TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite"]	300
-["TestAMoveIntoTheImplementationStepDropsItsMergeForward"]	300
 ["TestAMoveIntoTheOwnersStepEntersItThroughTheEnginesMove"]	300
 ["TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow"]	300
 ["TestAMoveIntoVerifyingNoTakeClaimsFailsTheApply"]	300

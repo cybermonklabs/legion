@@ -1,6 +1,0 @@
-["TestApplyKindOnly"]	300
-["TestCarryAcrossABesideSplit"]	300
-["TestCarryIgnoresTheCallersGitEnvironment"]	300
-["TestCarryJJConflictsWhereGitDoes"]	300
-["TestCarryMergeBaseRefusalWithoutACarryableParent"]	300
-["TestCarryReportsConflictedPathsAsASCIILiterals"]	300

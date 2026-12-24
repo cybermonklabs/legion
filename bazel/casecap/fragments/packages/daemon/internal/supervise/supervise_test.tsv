@@ -904,7 +904,6 @@
 ["TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy"]	300
 ["TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend"]	300
 ["TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain"]	300
-["TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine"]	300
 ["TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow"]	300
 ["TestFalseDeathDisproofKeepsIndependentNewWork"]	300
 ["TestForgetSessionDropsAReleasedUncertainLaunchBeforeItStartsAgain"]	300

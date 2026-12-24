@@ -78,7 +78,6 @@
 ["TestStaleGitLockNoteNamesHowLongTheSweepTakes"]	300
 ["TestStartAtBranchRefusesABranchOriginDoesNotHold"]	300
 ["TestStartAtBranchRefusesTheOriginRowFirstWhenBothConflict"]	300
-["TestStartAtBranchRefusesWithoutAMergedHead"]	300
 ["TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt"]	300
 ["TestStartAtBranchStartsAtTheBranchsCommitNotARefNamedWithItsID"]	300
 ["TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady"]	300

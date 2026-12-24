@@ -96,6 +96,7 @@ go_library(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -160,6 +161,8 @@ ACCESS_CASES = [
     "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
 ]
 
+ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
+
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
@@ -188,7 +191,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -373,6 +376,7 @@ go_test(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
@@ -448,6 +452,7 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
     case_caps = {"api_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv", "api_test_shard_10": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_10.tsv", "api_test_shard_11": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_11.tsv", "api_test_shard_12": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_12.tsv", "api_test_shard_13": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_13.tsv", "api_test_shard_14": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_14.tsv", "api_test_shard_15": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_15.tsv", "api_test_shard_16": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_16.tsv", "api_test_shard_17": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_17.tsv", "api_test_shard_18": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_18.tsv", "api_test_shard_19": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_19.tsv", "api_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_2.tsv", "api_test_shard_20": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_20.tsv", "api_test_shard_21": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_21.tsv", "api_test_shard_22": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_22.tsv", "api_test_shard_23": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_23.tsv", "api_test_shard_24": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_24.tsv", "api_test_shard_25": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_25.tsv", "api_test_shard_26": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_26.tsv", "api_test_shard_27": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_27.tsv", "api_test_shard_28": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_28.tsv", "api_test_shard_29": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_29.tsv", "api_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_3.tsv", "api_test_shard_30": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_30.tsv", "api_test_shard_31": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_31.tsv", "api_test_shard_32": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_32.tsv", "api_test_shard_33": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_33.tsv", "api_test_shard_34": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_34.tsv", "api_test_shard_35": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_35.tsv", "api_test_shard_36": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_36.tsv", "api_test_shard_37": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_37.tsv", "api_test_shard_38": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_38.tsv", "api_test_shard_39": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_39.tsv", "api_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_4.tsv", "api_test_shard_40": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_40.tsv", "api_test_shard_41": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_41.tsv", "api_test_shard_42": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_42.tsv", "api_test_shard_43": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_43.tsv", "api_test_shard_44": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_44.tsv", "api_test_shard_45": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_45.tsv", "api_test_shard_46": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_46.tsv", "api_test_shard_47": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_47.tsv", "api_test_shard_48": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_48.tsv", "api_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_5.tsv", "api_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_6.tsv", "api_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_7.tsv", "api_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_8.tsv", "api_test_shard_9": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_9.tsv"},
@@ -510,6 +515,23 @@ go_test_part(
         "bun_checkout",
         "source_tree",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_architecture_notes_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ARCHITECTURE_NOTES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//:dispatch_architecture"],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep
@@ -739,4 +761,10 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["status_change.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

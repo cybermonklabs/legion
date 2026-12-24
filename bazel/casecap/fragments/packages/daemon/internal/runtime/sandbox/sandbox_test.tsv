@@ -254,7 +254,6 @@
 ["TestAPodWithTheExchangeIdentityNeverGetsTheTransitionToken"]	300
 ["TestAPodWithTheExchangeIdentityStartsWithNoEnvoyBearer"]	300
 ["TestAPodWithoutThePrepushListHasNotDrifted"]	300
-["TestAPodsAppsAreItsRolesAppsAndARoleNobodyDefinesIsAnError"]	300
 ["TestAPodsDriftReadsNothingOfItsPlan"]	300
 ["TestAPodsEndIsObservedByTheRuleWhicheverOfItsTerminalStatusAndItsDeletionComesFirst"]	300
 ["TestAPodsPlanSlotsAreOneReadOfItsPlan"]	300
@@ -451,7 +450,6 @@
 ["TestAnOutsideEndOfAPodStillInTheStoreOutlivesTheTenMinutes"]	300
 ["TestAnOutsideEndsReadingIsDroppedTenMinutesAfterItsPodLeavesTheStore"]	300
 ["TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt"]	300
-["TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod"]	300
 ["TestAnOwnerlessControllerIsKeptWhileItsProjectStaysOwnerless"]	300
 ["TestAnOwnerlessControllerPodIsReplacedOnceItsProjectGainsAnOwner"]	300
 ["TestAnOwnerlessLaunchProjectsNoPrepushList"]	300

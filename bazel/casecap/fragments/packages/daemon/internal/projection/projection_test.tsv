@@ -74,7 +74,6 @@
 ["TestTheProjectedCheckHoldsNoLookID"]	300
 ["TestTheServedIssueNamesTheStartThatWaitsForItsPod"]	300
 ["TestTheStateCountsAndListsTheProjectsOpenGiveUps"]	300
-["TestTheStateNamesARefusedBranch"]	300
 ["TestTheStateNamesAnApprovedCheckMissingFromTheRead"]	300
 ["TestTheStateNamesEachPullRequestThatHoldsTheClose"]	300
 ["TestTheStateNamesTheVerifyingAPassedTaskWaitsFor"]	300

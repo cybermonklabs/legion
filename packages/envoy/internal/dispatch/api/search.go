@@ -670,9 +670,6 @@ var searchKeywordScan = []string{
 	searchClientConnectionCheck,
 }
 
-// SearchStatementBound is the 15-second bound on each regular search statement, as every
-// deployment runs it: cmd/dispatch refuses a DISPATCH_SEARCH_HEDGE_AFTER that does not start the
-// hedge inside it (Deps.SearchHedgeAfter).
 const SearchStatementBound = 15 * time.Second
 
 const searchStatementBound = SearchStatementBound
@@ -1553,6 +1550,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	parameters.ownKeys = keys
 	if len(keys) == 0 {
+		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
