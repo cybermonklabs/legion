@@ -114,30 +114,46 @@ func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS)
 }
 
 func migrateAndSeedSet(ctx context.Context, store *Store, set fs.FS, logf func(format string, args ...any)) (map[uint32]string, time.Duration, time.Duration, error) {
+	made, migrated, err := migrateRecordingKeys(ctx, store, set)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	seeded, err := seedStore(ctx, store, logf)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return made, migrated, seeded, nil
+}
+
+func migrateRecordingKeys(ctx context.Context, store *Store, set fs.FS) (map[uint32]string, time.Duration, error) {
 	start := time.Now()
 	keys := &madeKeys{}
 	store.statementCheck = keys
 	err := store.migrate(ctx, set)
 	store.statementCheck = nil
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("migrate the database through the base: %w", err)
+		return nil, 0, fmt.Errorf("migrate the database through the base: %w", err)
 	}
 	migrated := time.Since(start)
 	made, err := keys.keys(ctx, store.Pool)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
+	return made, migrated, nil
+}
+
+func seedStore(ctx context.Context, store *Store, logf func(format string, args ...any)) (time.Duration, error) {
 	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("connect to seed the database: %w", err)
+		return 0, fmt.Errorf("connect to seed the database: %w", err)
 	}
-	start = time.Now()
+	start := time.Now()
 	err = seedEveryTable(logf)(ctx, conn)
 	_ = conn.Close(ctx)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("seed the database migrated through the base: %w", err)
+		return 0, fmt.Errorf("seed the database migrated through the base: %w", err)
 	}
-	return made, migrated, time.Since(start), nil
+	return time.Since(start), nil
 }
 
 type seededTemplate struct {
@@ -153,9 +169,8 @@ var seededTemplates = struct {
 }{sets: map[string]*seededTemplate{}}
 
 // seededTemplateOf is the template database of set, migrated and seeded once in the test binary:
-// restored from the dump of the seeded template's Bazel action that the variable dump names a
-// runfiles path of (restoreSeededTemplate), or, where it is unset, as under go test, migrated and
-// seeded here.
+// restored from the dump of the seeded template's Bazel action at dump, a runfiles path
+// (restoreSeededTemplate), or, where dump is empty, as under go test, migrated and seeded here.
 func seededTemplateOf(t *testing.T, what string, set fs.FS, dump string) seededTemplate {
 	t.Helper()
 	key := migrationSetDigest(t, set)
@@ -178,9 +193,9 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dump string) seededT
 	migratedTemplates.made = append(migratedTemplates.made, template.name)
 	migratedTemplates.mu.Unlock()
 	adminExec(t, admin, testdb.WithoutJIT(template.name))
-	if rel := os.Getenv(dump); rel != "" {
+	if dump != "" {
 		start := time.Now()
-		template.made = restoreSeededTemplate(t, admin, template.name, key, rel)
+		template.made = restoreSeededTemplate(t, admin, template.name, key, dump)
 		t.Logf("added migrations: the seeded template of %s (%s): its restore took %v", what, key, time.Since(start))
 	} else {
 		ctx := context.Background()
@@ -199,15 +214,22 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dump string) seededT
 	return *template
 }
 
+// seededChangeBaseTemplate is the change base's seeded template. A base a person names by hand
+// (DISPATCH_MIGRATION_BASE) is read with git, not from the Bazel action's input, so its template is
+// migrated and seeded in the binary.
 func seededChangeBaseTemplate(t *testing.T) seededTemplate {
 	t.Helper()
 	base, _, _, _ := applyOrderSets(t)
-	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }), changeBaseSeededTemplate)
+	dump := os.Getenv(changeBaseSeededTemplate)
+	if os.Getenv("DISPATCH_MIGRATION_BASE") != "" {
+		dump = ""
+	}
+	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }), dump)
 }
 
 func seededEmbeddedTemplate(t *testing.T) seededTemplate {
 	t.Helper()
-	return seededTemplateOf(t, "the embedded set", migrationFiles, embeddedSeededTemplate)
+	return seededTemplateOf(t, "the embedded set", migrationFiles, os.Getenv(embeddedSeededTemplate))
 }
 
 // TestAddedMigrationsPassTheRuleOverTheChangeBase holds the migrations the run's head adds to its

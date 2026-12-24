@@ -251,53 +251,100 @@ func madeKeyOIDs(ctx context.Context, q pgmigrate.Querier, keys []madeKey) (map[
 // template, restored from its Bazel action's dump, to a database migrated and seeded as
 // seededTemplateOf does without a dump: the two schema dumps, every table's row count, and the made
 // keys, the restored template's by oid read back by name, each with the statement that made it. A
-// comparison that passes the restored keys with one left out fails the test.
+// comparison that passes the restored keys with one left out fails the test. The restore and the
+// slow way run at once, each on a database of its own; on the slow way's database, the seed and its
+// reads run beside its schema's own dump and restore. The comparisons wait for both ways.
 func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(embeddedSeededTemplate) == "" {
 		testdb.SkipOutsideCI(t, "%s is unset: bazel test gives this test's part the embedded set's seeded template (BUILD.bazel)", embeddedSeededTemplate)
 	}
-	ctx := context.Background()
-	template := seededEmbeddedTemplate(t)
-	restored := openTemplateCopy(t, adminDatabaseURL(t), template.name)
-	slow := openEmptyTestStore(t)
-	slowMade, _, _ := migrateAndSeed(t, ctx, slow, migrationFiles)
-	slowURL := slow.Pool.Config().ConnString()
-	slowSchema, restoredSchema := schemaDump(t, slowURL), schemaDump(t, restored.Pool.Config().ConnString())
-	// A restore reads each trigger's when clause back from its text, and that flattens the nested
-	// ors PostgreSQL builds for a row comparison such as (a, b) is distinct from (c, d). So the slow
-	// way's schema is compared after a dump and restore of its own; and its own dump, read without
-	// parentheses, is held to the restored one, so that nothing both restores leave out escapes.
-	archive := filepath.Join(t.TempDir(), "slow.dump")
-	dumpDatabase(t, slowURL, archive)
-	admin := adminDatabaseURL(t)
-	canonical := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
-	restoreDump(t, canonical, archive)
-	if diff := schemaDiff(schemaDump(t, canonical), restoredSchema); diff != "" {
+	var restored, slow databaseFacts
+	var leftOut []madeKey
+	var left uint32
+	var canonicalSchema string
+	t.Run("both ways", func(t *testing.T) {
+		t.Run("restored", func(t *testing.T) {
+			t.Parallel()
+			template := seededEmbeddedTemplate(t)
+			copied := openTemplateCopy(t, adminDatabaseURL(t), template.name)
+			restored = factsOf(t, copied, template.made)
+			missing := maps.Clone(template.made)
+			left = slices.Min(slices.Collect(maps.Keys(missing)))
+			delete(missing, left)
+			leftOut = madeKeysByName(t, copied, missing)
+		})
+		t.Run("the slow way", func(t *testing.T) {
+			t.Parallel()
+			store := openEmptyTestStore(t)
+			made, _, err := migrateRecordingKeys(context.Background(), store, migrationFiles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Run("seeded", func(t *testing.T) {
+				t.Parallel()
+				if _, err := seedStore(context.Background(), store, t.Logf); err != nil {
+					t.Fatal(err)
+				}
+				slow = factsOf(t, store, made)
+			})
+			// A restore reads each trigger's when clause back from its text, and that flattens the
+			// nested ors PostgreSQL builds for a row comparison such as (a, b) is distinct from
+			// (c, d). So the slow way's schema is compared after a dump and restore of its own too;
+			// the seed writes rows alone, so this dump may run beside it.
+			t.Run("its schema after its own dump and restore", func(t *testing.T) {
+				t.Parallel()
+				archive := filepath.Join(t.TempDir(), "slow.dump")
+				dumpSchema(t, store.Pool.Config().ConnString(), archive)
+				admin := adminDatabaseURL(t)
+				canonical := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+				restoreDump(t, canonical, archive)
+				canonicalSchema = schemaDump(t, canonical)
+			})
+		})
+	})
+	if t.Failed() {
+		return
+	}
+	if diff := schemaDiff(canonicalSchema, restored.schema); diff != "" {
 		t.Errorf("the restored template's schema differs from the slow way's after its own dump and restore (- slow way, + restored):\n%s", diff)
 	}
+	// Read without parentheses, the slow way's own dump is held to the restored one, so that
+	// nothing both restores leave out escapes the comparison.
 	unparenthesized := strings.NewReplacer("(", "", ")", "")
-	if diff := schemaDiff(unparenthesized.Replace(slowSchema), unparenthesized.Replace(restoredSchema)); diff != "" {
+	if diff := schemaDiff(unparenthesized.Replace(slow.schema), unparenthesized.Replace(restored.schema)); diff != "" {
 		t.Errorf("the restored template's schema read without parentheses differs from the slow way's (- slow way, + restored):\n%s", diff)
 	}
 	// The seed writes a row into every table, so a table that one side lacks counts no row there.
-	slowRows, restoredRows := tableRowCounts(t, slow), tableRowCounts(t, restored)
-	tables := maps.Clone(slowRows)
-	maps.Copy(tables, restoredRows)
+	tables := maps.Clone(slow.rows)
+	maps.Copy(tables, restored.rows)
 	for _, table := range slices.Sorted(maps.Keys(tables)) {
-		if slowRows[table] != restoredRows[table] {
-			t.Errorf("%s holds %d rows the slow way and %d in the restored template", table, slowRows[table], restoredRows[table])
+		if slow.rows[table] != restored.rows[table] {
+			t.Errorf("%s holds %d rows the slow way and %d in the restored template", table, slow.rows[table], restored.rows[table])
 		}
 	}
-	want := madeKeysByName(t, slow, slowMade)
-	if got := madeKeysByName(t, restored, template.made); !slices.Equal(got, want) {
-		t.Errorf("the restored template's made keys are\n%v\nwant the slow way's\n%v", got, want)
+	if !slices.Equal(restored.keys, slow.keys) {
+		t.Errorf("the restored template's made keys are\n%v\nwant the slow way's\n%v", restored.keys, slow.keys)
 	}
-	missing := maps.Clone(template.made)
-	left := slices.Min(slices.Collect(maps.Keys(missing)))
-	delete(missing, left)
-	if slices.Equal(madeKeysByName(t, restored, missing), want) {
+	if slices.Equal(leftOut, slow.keys) {
 		t.Errorf("the comparison of the made keys passes the restored ones with the key of oid %d left out", left)
+	}
+}
+
+// databaseFacts is what the test above compares of a database, read while the database stands: its
+// schema dump, every table's row count and its made keys by name.
+type databaseFacts struct {
+	schema string
+	rows   map[string]int64
+	keys   []madeKey
+}
+
+func factsOf(t *testing.T, store *Store, made map[uint32]string) databaseFacts {
+	t.Helper()
+	return databaseFacts{
+		schema: schemaDump(t, store.Pool.Config().ConnString()),
+		rows:   tableRowCounts(t, store),
+		keys:   madeKeysByName(t, store, made),
 	}
 }
 
@@ -310,20 +357,20 @@ func madeKeysByName(t *testing.T, store *Store, made map[uint32]string) []madeKe
 	return keys
 }
 
-// dumpDatabase writes pg_dump's custom-format dump of the database databaseURL names, with no
-// owner, to path.
-func dumpDatabase(t *testing.T, databaseURL, path string) {
+// dumpSchema writes pg_dump's custom-format dump of the schema of the database databaseURL names,
+// with no owner, to path.
+func dumpSchema(t *testing.T, databaseURL, path string) {
 	t.Helper()
 	program, err := exec.LookPath("pg_dump")
 	if err != nil {
 		t.Fatalf("%v: a dump takes PostgreSQL 18's client (the postgresql tool)", err)
 	}
 	var stderr bytes.Buffer
-	dump := exec.CommandContext(t.Context(), program, "--format=custom", "--compress=0", "--no-owner", "--file="+path, "--dbname="+databaseURL)
+	dump := exec.CommandContext(t.Context(), program, "--format=custom", "--compress=0", "--schema-only", "--no-owner", "--file="+path, "--dbname="+databaseURL)
 	dump.Stderr = &stderr
 	if err := dump.Run(); err != nil {
 		// pg_dump's message names the server and the database, never the URL's password.
-		t.Fatalf("pg_dump of the database: %v\n%s", err, stderr.String())
+		t.Fatalf("pg_dump of the database's schema: %v\n%s", err, stderr.String())
 	}
 }
 
