@@ -1,7 +1,8 @@
 # parts.sh: the concurrent Jobs that c-limits, c-boot-read and c-v1-same run as at a frozen head
-# (INFRA-7290 plan v42, "The end shape"; the split of fastchecks-proposal.md section 3), sourced by
-# run.sh and make-part.sh. Each Job restores a copy in its template and writes phases, under every
-# gate of the restore (copy.sh), then runs its own phases, in run.sh's order:
+# (INFRA-7290 plan v42, "The end shape"; the split of fastchecks-proposal.md section 3), and a
+# diagnostic Job on the same copy, sourced by run.sh and make-part.sh. Each Job restores a copy in
+# its template and writes phases, under every gate of the restore (copy.sh), then runs its own
+# phases, in run.sh's order:
 #   L-V  readback, c-v1-same's base capture, its head capture and the comparison, c-boot-read's API
 #        cases (both captures on one node and one database)
 #   L-B  readback, the base's dry pass, the base's window
@@ -12,6 +13,9 @@
 #   L-6916 c-v1-same's #6916 sentence on the copy built at #6916's parent 5ac82ddc: readback, the
 #        captures of #6916's parent (BASE) and merge (HEAD), and their pair comparison, over the
 #        route list of V1SAME_ROUTES_COMMIT, the frozen head's measuring commit
+#   L-U  a diagnostic, not a reading: the head booted on the copy, its fill and first sweep ended,
+#        then the time of each statement of the backlink count over many issues that no reading
+#        timed (unmeasured.sh)
 # LIMITS_PART names the Job and LIMITS_PHASES, which the maker writes beside it, its phases after
 # the restore; a Job whose LIMITS_PHASES are not its part's is refused before its builds.
 declare -gA LIMITS_PART_PHASES=(
@@ -20,9 +24,12 @@ declare -gA LIMITS_PART_PHASES=(
   [L-H]="head-boot forms-head head-load"
   [L-C]="forms-head control-load"
   [L-6916]="readback v1same-base v1same-head"
+  [L-U]="unmeasured"
 )
 # The parts that time nothing (they compare bodies) and so need no node of their own.
 LIMITS_UNTIMED_PARTS="L-6916"
+# The parts whose Job is a diagnostic, never a reading, which the maker labels so.
+LIMITS_DIAGNOSTIC_PARTS="L-U"
 
 # limits_part_check: with LIMITS_PART, refuses a part that is none of LIMITS_PART_PHASES, LIMITS_PHASES
 # that are not that part's phases, a run with no copy to restore (TEMPLATE_SNAPSHOT), any other mode
@@ -52,4 +59,10 @@ limits_part_check() {
 # around each phase in run.sh decide there).
 part_runs() {
   [ -z "${LIMITS_PART:-}" ] || [[ " ${LIMITS_PART_PHASES[$LIMITS_PART]} " == *" $1 "* ]]
+}
+
+# part_names PHASE: whether this run is a part that runs PHASE. A phase that only its part runs (L-U's)
+# asks this, since part_runs answers yes for every phase in a run of no part.
+part_names() {
+  [ -n "${LIMITS_PART:-}" ] && part_runs "$1"
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # controls.sh [NAME...]: each rule that test-copy.sh, test-capture.sh, test-parts.sh, test-pair.sh,
-# test-v1same.sh and test-report.sh hold, broken in a scratch copy of the Job scripts, and the cases
-# of that rule run against the copy (the test with JOB_DIR): every
+# test-v1same.sh, test-report.sh and test-unmeasured.sh hold, broken in a scratch copy of the Job
+# scripts, and the cases of that rule run against the copy (the test with JOB_DIR): every
 # case of a control must fail. Prints CONTROL-OK (each case failed, as it must), CONTROL-MISSED (a
 # case passed with its rule broken) or CONTROL-NOOP (the change matched nothing) per control; exits 1
 # unless every control is CONTROL-OK. NAMEs run those controls alone.
@@ -116,4 +116,27 @@ control v1same-page-cache-segments $V run.sh 's/^      n=\$((n + 1)) f=\$path\.\
 control v1same-page-cache-relations-stop $V run.sh 's/fail "V1SAME-PAGE-CACHE dispatch/say "V1SAME-PAGE-CACHE dispatch/' page_cache_relation_missing
 control bundle-ceiling-lower $S make-job.py 's/if len(payload) > 127 \* 1024:/if len(payload) > 120 * 1024:/' bundle_ceiling
 control bundle-ceiling-higher $S make-job.py 's/if len(payload) > 127 \* 1024:/if len(payload) > 128 * 1024:/' bundle_ceiling
+U=test-unmeasured.sh
+control unmeasured-only-in-part $S run.sh 's/^if part_names unmeasured; then$/if part_runs unmeasured; then/' phase_sets
+control unmeasured-phase $S parts.sh 's/\[L-U\]="unmeasured"/[L-U]="readback unmeasured"/' phase_sets
+control unmeasured-holds-first $S run.sh '/^unmeasured_hold$/d' unmeasured_steps
+control unmeasured-not-a-reading $S make-part.sh 's/diagnostic=(--label infra-7290-reading=not-a-reading)/diagnostic=()/' maker
+control unmeasured-mark-alone $U unmeasured.sh 's/"\$UNMEASURED_FROM" "\$UNMEASURED_MARK_RX"$/"$UNMEASURED_FROM"/' mark
+control unmeasured-take-leaves-mark $U unmeasured.sh "s/\"\$UNMEASURED_TAKE_FROM\" '' \"\$UNMEASURED_MARK_RX\"/\"\$UNMEASURED_TAKE_FROM\"/" take
+control unmeasured-take-bound $U unmeasured.sh 's/\[ "\$raw" = 0 \] || verdict/true || verdict/' take_never_empties
+control unmeasured-over-15s $U unmeasured.sh 's/row\["max_exec_time"\] > 15000 for/row["max_exec_time"] > 150000 for/' take
+control unmeasured-cancelled $U unmeasured.sh 's/over = bool(lines) or any/over = any/' cancelled
+control unmeasured-count-lines $U unmeasured.sh 's/log_since "\$3" | grep backlink;/log_since "$3";/' cancelled
+control unmeasured-untracked $U unmeasured.sh "s/uq() { q dispatch \"set pg_stat_statements.track = 'none'; \$1\"; }/uq() { q dispatch \"\$1\"; }/" take hold
+control unmeasured-hold-batches $U unmeasured.sh 's/_nwise(5000)/_nwise(50000)/' hold
+control unmeasured-owed-transaction $U unmeasured.sh 's/begin isolation level repeatable read;/begin;/' owed
+control unmeasured-owed-text $U unmeasured.sh 's/unmeasured_sent backlink_worker.go "\$UNMEASURED_OWED_SQL"/true/' owed_head_differs
+control unmeasured-retire-one-transaction $U unmeasured.sh 's/uq "begin; set local statement_timeout = 0;/uq "set local statement_timeout = 0;/' retire
+control unmeasured-retire-wakes $U unmeasured.sh "/pg_notify('dispatch_issue_backlink_marks', '')/d" retire
+control unmeasured-retire-bound $U unmeasured.sh 's/\[ "\$left" = 0 \] || verdict/true || verdict/' retire_not_retired
+control unmeasured-settle-sweep $U unmeasured.sh "s/\[\[ \$row != ?\*'|0' \]\] || break/[[ \$row != *'|0' ]] || break/" settle
+control unmeasured-relay-ends-listen $U unmeasured.sh 's/\[ "\$(uq "select pg_terminate_backend(\$pid)")" = t \]/true/' relay
+control relay-per-socket $U relay_follow.py 's/^PER_SOCKET = 64$/PER_SOCKET = 65/' relay
+control relay-pong $U relay_follow.py 's/self.sock.sendall(masked(10, payload))/pass/' relay
+control relay-fragments $U relay_follow.py 's/elif opcode in (0, 1):/elif opcode == 1:/' relay
 exit "$bad"

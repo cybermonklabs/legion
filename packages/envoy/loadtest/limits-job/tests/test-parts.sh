@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# test-parts.sh [CASE...]: script tests of the four Jobs of the split (parts.sh, run.sh's phases,
-# make-part.sh, judge_control's head report of another Job), in the issue pod with no database.
+# test-parts.sh [CASE...]: script tests of the Jobs of the split and the diagnostic L-U (parts.sh,
+# run.sh's phases, make-part.sh, judge_control's head report of another Job), in the issue pod with no
+# database.
 # run.sh's phase section itself runs in a sandbox: every command it calls that the test does not name
 # is a stub that answers 0 (command_not_found_handle), each phase_begin prints a PHASE line, and the
 # restore is the test's. JOB_DIR (default the parent) points it at a copy of the scripts, which
@@ -14,14 +15,17 @@ SHA=$(printf copy | sha256sum | cut -d' ' -f1)
 SNAPSHOT="results/INFRA-7290/copies/base-b/run/pod/copy.tar.zst 17 $SHA"
 BASE=ccd91893fa34555c182f7d76a900ce083359971d HEAD=f98ad18bfd4b4450651e43e4d316429197eb8cc0
 MEASURE=15f1e19d5698a2c012ebb1d3461ba1a8e654def3
-# Each part's phases after the restore, as the split and the architect's #6916 part give them.
+# Each part's phases after the restore, as the split, the architect's #6916 part and the diagnostic
+# L-U give them.
 declare -A WANT_PHASES=(
   [L-V]="readback v1same-base v1same-head boot-read"
   [L-B]="readback forms base-load"
   [L-H]="head-boot forms-head head-load"
   [L-C]="forms-head control-load"
   [L-6916]="readback v1same-base v1same-head"
+  [L-U]="unmeasured"
 )
+PARTS="L-V L-B L-H L-C L-6916 L-U"
 
 want() { [[ $1 == *"$2"* ]] || { echo "missing: $2"; return 1; }; }
 
@@ -103,7 +107,7 @@ case_part_names_copy() {
 case_phase_sets() {
   local part out want_phases
   part_env
-  for part in L-V L-B L-H L-C L-6916; do
+  for part in $PARTS; do
     out=$(LIMITS_PART=$part LIMITS_PHASES="${LIMITS_PART_PHASES[$part]}" TEMPLATE_SNAPSHOT=$SNAPSHOT \
       V1SAME_ROUTES_COMMIT="$([ "$part" != L-6916 ] || echo "$MEASURE")" run_phases "$WORK/$part")
     want_phases="builds template writes ${WANT_PHASES[$part]}"
@@ -134,7 +138,7 @@ case_phase_sets() {
 case_gate_stops() {
   local part out
   part_env
-  for part in L-V L-B L-H L-C L-6916; do
+  for part in $PARTS; do
     mkdir -p "$WORK/gate-$part"
     printf '{"base": {"commit": "%s", "binary_sha256": "x"}, "inputs": {}, "workload_first_issue": "PRJA-1", "rng_seed": "20261203"}\n' \
       0000000000000000000000000000000000000b1b > "$WORK/gate-$part/meta.json"
@@ -151,17 +155,18 @@ case_maker() {
   local out part
   part_env
   printf 'shapes.json in/x 1 %s\n' "$SHA" > "$WORK/inputs"
-  for part in L-V L-B L-H L-C L-6916; do
+  for part in $PARTS; do
     out=$(V1SAME_ROUTES_COMMIT=$MEASURE bash "$JOB/make-part.sh" "$part" "$SNAPSHOT" "$BASE" "$HEAD" "$MEASURE" "$WORK/inputs" "run-$part" 2>&1) || { echo "$out"; return 1; }
-    timed='"timed",true'
+    timed='"timed",true' reading=null
     [ "$part" != L-6916 ] || timed='null,false'
+    [ "$part" != L-U ] || reading='"not-a-reading"'
     [ "$(jq -c --arg phases "${LIMITS_PART_PHASES[$part]}" '.spec.template.spec.containers[0] as $c
       | ($c.env | map({(.name): .value}) | add) as $e
       | [$e.LIMITS_PART, $e.LIMITS_PHASES == $phases, $e.TEMPLATE_SNAPSHOT, $e.RUN_ARGS, $c.resources.requests.cpu, $c.resources.limits.cpu,
          $c.resources.requests.memory, .spec.activeDeadlineSeconds, .spec.template.metadata.labels["infra-7290-freeze"],
-         (.spec.template.spec.affinity.podAntiAffinity != null)]' <<< "$out")" = \
-      "[\"$part\",true,\"$SNAPSHOT\",\"$BASE\\n$HEAD\\n$MEASURE\",\"16\",\"16\",\"64Gi\",86400,$timed]" ] ||
-      { jq -c '.spec.template.spec.containers[0].env' <<< "$out"; echo "$part's Job is not its part's, or lost today's resources"; return 1; }
+         (.spec.template.spec.affinity.podAntiAffinity != null), .metadata.labels["infra-7290-reading"]]' <<< "$out")" = \
+      "[\"$part\",true,\"$SNAPSHOT\",\"$BASE\\n$HEAD\\n$MEASURE\",\"16\",\"16\",\"64Gi\",86400,$timed,$reading]" ] ||
+      { jq -c '.spec.template.spec.containers[0].env' <<< "$out"; echo "$part's Job is not its part's, or lost today's resources or its reading label"; return 1; }
     [ "$(jq -r '.spec.template.spec.containers[0].env[] | select(.name == "V1SAME_ROUTES_COMMIT") | .value' <<< "$out")" = "$([ "$part" != L-6916 ] || echo "$MEASURE")" ] ||
       { echo "$part: V1SAME_ROUTES_COMMIT is not L-6916's alone"; return 1; }
   done
@@ -248,7 +253,18 @@ case_v1same_settles() {
   done
 }
 
-CASES=(part_refused part_names_copy phase_sets gate_stops maker bundle_ceiling judge_without_head v1same_settles)
+# L-U's one phase boots the head on its own clone, settles it, holds its issues, then runs the five
+# steps in their order (unmeasured.sh); test-unmeasured.sh tests each step's lines.
+case_unmeasured_steps() {
+  local out calls
+  part_env
+  out=$(LIMITS_PART=L-U LIMITS_PHASES=unmeasured TEMPLATE_SNAPSHOT=$SNAPSHOT run_phases "$WORK/steps")
+  calls=$(awk '$0 == "PHASE unmeasured" { on = 1; next } /^PHASE / { on = 0 } on && /^CALL /' <<< "$out" | tr '\n' ' ')
+  [ "$calls" = "CALL reset_on CALL unmeasured_settle CALL unmeasured_hold CALL unmeasured_mark CALL unmeasured_take CALL unmeasured_owed CALL unmeasured_retire CALL unmeasured_relay " ] ||
+    { echo "L-U's phase called '$calls'"; return 1; }
+}
+
+CASES=(part_refused part_names_copy phase_sets gate_stops maker bundle_ceiling judge_without_head v1same_settles unmeasured_steps)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do
