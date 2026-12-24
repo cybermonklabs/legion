@@ -118,7 +118,7 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 			release := make(chan struct{})
 			stop := t.Context().Done()
 			options := resultsGitHubOptions(t, map[string]bool{repo: true, linkedRepo: tc.lookupRefusal == http.StatusBadGateway}, nil, "main",
-				nil, nil, gitHubRoute{
+				nil, gitHubRoute{
 					pattern: "GET /repos/" + repo + "/commits/" + headCommit,
 					handler: func(w http.ResponseWriter, _ *http.Request) {
 						select {

@@ -346,17 +346,28 @@ func ContractRegistryError() error {
 
 func DaemonAPIVersion() int { return registry().version }
 
-// ContractNumber returns the registry number of entryID. An unknown entry has no number.
-func ContractNumber(entryID int) (int, bool) {
-	number, found := registry().numbers[entryID]
-	return number, found
-}
-
 func entryNumber(id int) int {
 	if number, known := ContractNumber(id); known {
 		return number
 	}
 	return DaemonAPIVersion() + 1
+}
+
+// ContractNumber is the number this build gives the entry whose id is entryID, and false for an
+// id the registry holds no entry for. A task that needs a plugin which speaks an entry's change
+// carries that number as its floor (record.SuperviseRequest.MinPluginContract).
+func ContractNumber(entryID int) (int, bool) {
+	number, found := registry().numbers[entryID]
+	return number, found
+}
+
+// TaskPluginFloor is the plugin contract a phase worker's task needs (workflow.Config.TaskPluginFloor,
+// record.SuperviseRequest.MinPluginContract): the number of the entry that adds the Legion plugin's
+// ask for its agent's task (claimTaskContract, POST /legion/v1/claims/task). The daemon sends no
+// task again because an agent is silent, so a plugin below it would never recover a task its agent
+// missed.
+func TaskPluginFloor() int {
+	return entryNumber(claimTaskContract)
 }
 
 func NumberedEntries() []NumberedEntry { return slices.Clone(registry().entries) }

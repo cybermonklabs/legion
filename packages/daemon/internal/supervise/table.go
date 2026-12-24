@@ -347,8 +347,9 @@ type RequestDeliver struct {
 	Claim                claim.Token
 	Task                 string
 	Reason               string
-	ID                   string
 	MinPluginContract    int
+	OwnerStep            *OwnerStepRun
+	ID                   string
 	Branch               string
 	Phase                phase.Phase
 	Generation           uint64
@@ -388,6 +389,7 @@ type RequestTurnOutcome struct {
 	HTTPStatus int
 	Unprompted bool
 	Code       string
+	Carried    string
 }
 
 type RequestCompact struct{ Claim claim.Token }
@@ -716,7 +718,7 @@ func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting, as does an uncertain reading of a stale process; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
@@ -727,7 +729,7 @@ func fillTable(t *builder) {
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
 	t.ignore(onHello, noProcess, gone...)
 
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
 	t.row(onAcked, "the prompt was acknowledged: wait for its turn, or, for a task a turn has already confirmed, only record the prompt (takeAck)", acked, nil, prompted...)
@@ -774,7 +776,7 @@ func fillTable(t *builder) {
 	t.ignore(onPromptResult, noSend, gone...)
 
 	t.row(onBootTimer, "the boot interval: probe the unregistered process", bootInterval,
-		[]ClaimState{StateLaunching, StateFailed}, booting...)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, booting...)
 	t.ignore(onBootTimer, "the agent registered, so its process is no longer probed each interval", StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onBootTimer, "no boot is being watched", processless...)
 
@@ -793,7 +795,7 @@ func fillTable(t *builder) {
 	t.ignore(onPromptRetryTimer, noSend, unready...)
 	t.ignore(onPromptRetryTimer, noSend, gone...)
 
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
@@ -843,7 +845,7 @@ func fillTable(t *builder) {
 	t.ignore(onStaleTask, noProcess, gone...)
 
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
-		[]ClaimState{StateLaunching, StateFailed}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 
 	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
@@ -1415,19 +1417,26 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
+	m.askRetired = nil
 	news, basis := m.turnAnswers(ctx)
+	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
+		basis = turnNone
+	} else {
+		m.asked = askedTask{}
+	}
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	persist, task := m.persist, ""
 	if own {
 		confirm := m.confirmCarrying
-		if start.DeliveryID == "" {
-			switch basis {
-			case turnByQuestion:
-				confirm = m.confirmByQuestion
-			case turnByUnansweredPrompt:
-				confirm = func(ctx context.Context, news []byte) error {
-					return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
-				}
+		switch {
+		case basis == turnByAsk:
+			m.forgetOutstanding()
+			m.askConfirmed = p.ID
+		case start.DeliveryID == "" && basis == turnByQuestion:
+			confirm = m.confirmByQuestion
+		case start.DeliveryID == "" && basis == turnByUnansweredPrompt:
+			confirm = func(ctx context.Context, news []byte) error {
+				return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
 			}
 		}
 		if basis != turnBySend {
@@ -1520,6 +1529,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
+	m.asked = askedTask{}
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -90,6 +91,7 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		"APP_KEY":       `{"accounts": ["ada"], "repositories": ["ada/` + standInRepository + `"], "permissions": {"contents": "read", "metadata": "read"}}`,
 		"OTHER_APP_KEY": `{"accounts": ["ada"], "repositories": ["ada/missing"], "permissions": {"contents": "read", "metadata": "read"}}`,
 	}
+	st := storetest.Open(t)
 	for _, tc := range []struct {
 		name string
 		// trouble arranges it, before the request under test is made.
@@ -111,7 +113,8 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		{
 			name: "GitHub cannot be reached at all",
 			trouble: func(t *testing.T, f *profileFixture) {
-				f.Minters[policy.TypeGitHubApp] = secrets.GitHubApp{Base: "http://" + testport.Refused(t)}.Mint
+				refused := secrets.GitHubApp{Base: "http://" + testport.Refused(t)}
+				f.Minters[policy.TypeGitHubApp] = requests.TypeMinter{Mint: refused.Mint, Metadata: refused.Metadata}
 			},
 			reason: "GitHub's answer decided nothing about the narrowing",
 			want:   requests.ErrMintFailed,
@@ -209,7 +212,7 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newProfileFixture(t, map[string]int64{standInOwner: 7}, profiles)
+			f := newProfileFixtureOn(t, st, map[string]int64{standInOwner: 7}, profiles)
 			capture := &logtest.Recorder{}
 			f.Log = slog.New(capture)
 			tc.trouble(t, f)

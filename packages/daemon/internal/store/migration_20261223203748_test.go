@@ -53,7 +53,6 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 	}
 	applyVersion(t, st, endKeptTaskVersion)
 	applyVersion(t, st, claimsReleaseStoppedVersion)
-	applyVersion(t, st, deliveryPluginContractFloorVersion)
 	live, err := st.LiveClaims(ctx, "legion")
 	if err != nil {
 		t.Fatal(err)
@@ -69,9 +68,6 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, session, session_file,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 		('legion-legion-legion-2-reviewer', 'legion', 'LEGION-2', 'LEGION-2', 'reviewer', 1, 'queued', 'ses_reviewer', '', 0, 0, 0, 0)`)
-	if err := runWayBack(t, st, wayBackOf(t, deliveryPluginContractFloorVersion, deliveryPluginContractFloorRelease)); err != nil {
-		t.Fatalf("run the way back of %d: %v", deliveryPluginContractFloorVersion, err)
-	}
 	if err := runWayBack(t, st, wayBackOf(t, claimsReleaseStoppedVersion, "the project release's stop mark")); err != nil {
 		t.Fatalf("run the way back of %d: %v", claimsReleaseStoppedVersion, err)
 	}

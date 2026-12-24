@@ -135,7 +135,7 @@ func (o *CIPurgeOperator) InspectCIPurge(ctx context.Context, cutoff uint64) (CI
 		return CIPurgePlan{}, errors.New("dispatch-ci has no subject filters")
 	}
 	plan := CIPurgePlan{Epoch: stream.Epoch, Cutoff: cutoff, At: stream.Now, ConsumerCreated: consumer.Created, Filters: filters}
-	if consumer.NumPending == 0 && consumer.NumAckPending == 0 {
+	if consumer.AckFloor.Stream >= cutoff-1 {
 		return plan, nil
 	}
 	var first ciPurgeMessage

@@ -14,12 +14,11 @@ body: |-
   fresh claim whose first task is not yet delivered serves that task's run and entry, so it owes
   its phase. A claim that still serves an earlier run is a live claim kept across a new generation
   of its issue whose first task of the new run is not yet delivered. The daemon sends a resume
-  task to a ready worker that holds its issue's phase with no work pending, to a silent phase
-  worker and to a suspended owner that the boot resumes, each only when its claim is level with
-  its phase entry. A claim behind its entry gets that entry's task instead. While the daemon records
-  that a started issue gave its admission slot back to wait on another issue, the silence sweep
-  writes no start row for its phase workers and tells the architect of a quiet worker once after
-  24 hours; the normal bound applies again once the issue holds a slot.
+  task to a ready worker that holds its issue's phase with no work pending and to a suspended
+  owner that the boot resumes, each only when its claim is level with its phase entry. A claim
+  behind its entry gets that entry's task instead. While the daemon records that a started issue
+  gave its admission slot back to wait on another issue, the controller's tick lists a quiet
+  worker of it only after 24 hours; the normal bound applies again once the issue holds a slot.
   The role prompt says when a reminder comes and what to do when a completion is refused.
   The `RETURN_REFUSED` messages say the refused call moved nothing, where they said nothing was
   recorded, since the daemon keeps those refusals under the call's key. The documentation of

@@ -375,7 +375,10 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 			KeepVolume: m.KeepVolume,
 		}
 		if endpoint := m.Metadata; endpoint != nil {
-			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
+			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{
+				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
+				ServiceAccount: endpoint.ServiceAccount,
+			}
 		}
 	}
 	if v := c.Virtual; v != nil {

@@ -116,7 +116,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 	t.Parallel()
 	const key, branch, dir = "LEGION-209", "legion/LEGION-209.b", "/work/legion-209.b"
-	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "hand-on", "resume", "relaunch", "silence repair", "claim ready", "news only", "task joined"} {
+	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "hand-on", "resume", "relaunch", "claim ready", "news only", "task joined"} {
 		t.Run(kind, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -219,9 +219,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					case "resume":
 						_, err := engine.startQueuedOwner(ctx, tx, queuedOwner{scope: s, role: role, root: issue}, record.Run{})
 						return err
-					case "silence repair":
-						return engine.repairSilence(ctx, tx, s, issue, record.RoleRun{Claim: &record.RoleClaim{}},
-							record.Run{}, intake.WorkerSilent{Issue: key, Role: role, LastStep: stepClock}, stepClock)
 					case "news only":
 						start := record.SuperviseRequest{Op: "start", Tree: key, Role: role, Phase: phase.Reviewing, Generation: 1, News: true}
 						row, err := StartRow(ctx, tx, records, key, start, stepClock)
