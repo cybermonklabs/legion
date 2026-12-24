@@ -59,7 +59,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 }
 
 func (s *server) writeStandaloneIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
-	written, err := s.writeIssueAttempt(ctx, call, s.settleIssueBeforeClose)
+	written, err := s.writeIssueAttempt(ctx, call)
 	if err == nil && written.closed && (call.step == nil || !call.step.sweepsLater) {
 		s.sweepClosedIssueAsks(call.outliving, call.key, written.withdrawn, call.writer.actor)
 	}
