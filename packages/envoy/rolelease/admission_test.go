@@ -122,6 +122,10 @@ func sendForms() []struct {
 	bound := keep
 	bound.State = rolelease.SendStored
 	bound.Copy = &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(time.Second), KeepUntil: recAt(72 * time.Hour)}
+	answered := storedSend()
+	answered.WakePending, answered.WakeID, answered.ReadUnknown = false, "", true
+	answered.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 90, StoredAt: recAt(2 * time.Second)}
+	answered.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}
 	return []struct {
 		name   string
 		record rolelease.SendRecord
@@ -140,6 +144,7 @@ func sendForms() []struct {
 		{"imported-read-unknown", imported},
 		{"legacy-keep-retired", retired},
 		{"legacy-keep-bound-copy", bound},
+		{"canonical-stored-with-answer", answered},
 	}
 }
 
@@ -387,6 +392,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("read-state-known", key, string(recSet(t, storedValue, "send.read_state", "known")))
 		admissions.malformed("retired-canonical-record", key, string(recSet(t, storedValue, "send.retired_to", map[string]any{"stream_id": recStream, "sequence": 41, "stored_at": rolelease.FormatFixedTime(recAt(time.Minute))})))
 		admissions.malformed("keep-deadline-on-a-canonical-copy", key, string(recSet(t, storedValue, "send.copy.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
+		admissions.malformed("refusal-answer-on-a-canonical-copy", key, string(recSet(t, storedValue, "send.answer", map[string]any{"outcome": "refused", "reason": "unclaimed"})))
 		admissions.malformed("keep-deadline-on-a-retirement", key, string(recSet(t, forms["legacy-keep-retired"], "send.retired_to.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("keep-deadline-on-an-import-anchor", key, string(recSet(t, forms["imported-read-unknown"], "send.import_anchor.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("keep-deadline-in-seconds", key, string(recSet(t, forms["legacy-keep-bound-copy"], "send.copy.keep_until", "2026-12-27T17:33:01Z")))
