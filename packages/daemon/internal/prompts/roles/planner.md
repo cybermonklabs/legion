@@ -34,7 +34,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
 3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** Count rounds across versions. Only when both approvals stand, record the final version with `dispatch plan-approve --issue <KEY> --version <n>`.
 4. **REQUIRED: complete** when the review ends, even without approval after round three. Call `handoff_complete` with your `plan` handoff as `report`. Record merge dependencies in the plan instead of waiting.
 
-After the third return to the implementer, follow "Three rounds, then a step back" in "In an issue's pod". Write one new plan version with the tester and reviewer. Review it as step 3 says. Tell the implementer, tester and reviewer when it is ready.
+After the third return to the implementer, follow "Three rounds, then a step back" in "In an issue's pod". Write one new plan version with the tester and reviewer. It is a new plan: review it as step 3 says, from round one. Tell the implementer, tester and reviewer when it is ready.
 
 ## Working with Legion
 
