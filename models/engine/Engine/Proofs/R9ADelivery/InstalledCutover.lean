@@ -320,27 +320,26 @@ theorem historicalLegacyCarryAtExactConclusion (r : Runner Original) (b : Bounda
 
 #print axioms historicalLegacyCarryAtExactConclusion
 
-/-- Follow the incumbent's actual last native handoff, recover its
-frozen source at the installing edge, and verify the exact final carry. -/
-theorem historicalCarryThroughLegacyTenure (r : Runner Original) (b : Boundary) (boot : Boots r)
+/-- Recover the frozen source and the exact carried row at an already
+identified historical native handoff. -/
+theorem historicalCarryAtKnownLegacyHandoff (r : Runner Original) (b : Boundary) (boot : Boots r)
     {limits : Limits} (configured : (r.state 0).native.limits = some limits)
-    {n : Nat} {key : EscalationKey} {id : SessionId} {duty : DutyId}
-    (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
-    (legacyMode : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1 ∨
-      IssueDrainPhase (r.state n) key.issue .a1 .a2)
-    (openPast : ∀ fence settled old, fence < settled → settled < n →
-      IssueFenceAt r key.issue old fence .a2 .a1 → CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false →
-      DutyOpen (r.state fence) key duty ∧
-      ∀ k, fence < k → k ≤ settled → DutyOpen (r.state k) key duty ∧ ¬ IssueReplaced r k key)
-    (retain : ∀ carried old res debt, carried < n → debt.key = key →
-      CutoverConclusion r carried key.issue (old + 1) .a2 .a1 false →
-      NativeDutyDrain.source (timed (r.state (carried + 1))) duty.native = some debt →
-      res ∈ (fleet (r.state n)).occupied → res.key = key →
-      DeliveryOutcome r b n key duty ∨ LegacyDeciderOwns r n key ∨ LegacyCarriedReverseDrain r b carried n key duty res debt) :
+    {n fence settled old : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
+    (ordered : fence < settled) (earlier : settled < n)
+    (fenced : IssueFenceAt r key.issue old fence .a2 .a1)
+    (before : CutoverRunAt (r.state fence) key old res) (wasCurrent : (timed (r.state fence)).current key)
+    (draining : ∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue .a2 .a1)
+    (cutover : CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false)
+    (sameLegacyEra : ∀ k, settled < k → k ≤ n →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2)
+    (wasOpen : DutyOpen (r.state fence) key duty)
+    (throughout : ∀ k, fence < k → k ≤ settled → DutyOpen (r.state k) key duty ∧ ¬ IssueReplaced r k key)
+    (retain : ∀ debt : NativeDutyDrain.Debt, debt.key = key →
+      NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some debt →
+      DeliveryOutcome r b n key duty ∨ LegacyDeciderOwns r n key ∨ LegacyCarriedReverseDrain r b settled n key duty res debt) :
     DeliveryOutcome r b n key duty ∨ LegacyCarriedDuty r b n key duty := by
-  obtain ⟨fence, settled, old, res, ordered, earlier, fenced, ⟨before, wasCurrent⟩, draining, cutover, _, sameLegacyEra⟩ :=
-    runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current legacyMode
-  obtain ⟨wasOpen, throughout⟩ := openPast fence settled old ordered earlier fenced cutover
   obtain ⟨openAtExit, sameRun⟩ := throughout settled ordered (Nat.le_refl _)
   have thisFence : DutyFenceAt r key.issue old fence := ⟨fenced.1, fenced.2.1, .a1, fenced.2.2⟩
   let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
@@ -362,13 +361,40 @@ theorem historicalCarryThroughLegacyTenure (r : Runner Original) (b : Boundary) 
     (fun k lo hi => (draining k lo hi).2) duty.native
   have keyEq := exactKey.trans (plannedKey.symm.trans snapshotKey)
   have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans source
-  rcases retain settled old res debt earlier keyEq cutover sourceAtInstall (sameLegacyEra n earlier (Nat.le_refl _)).1 before.2.2 with
+  rcases retain debt keyEq sourceAtInstall with
     delivered | legacy
   · exact Or.inl delivered
   · exact Or.inr (historicalLegacyCarryAtExactConclusion r b boot (cfg settled) ordered earlier fenced before captured
       snapshotKey keyEq (since.trans plannedSince.symm) (deadline.trans plannedDeadline.symm)
       (fun stamp h => nudge stamp (plannedNudge stamp h)) draining cutover unwritten uninstalled
       resolution source sameLegacyEra legacy)
+
+#print axioms historicalCarryAtKnownLegacyHandoff
+
+/-- Follow the incumbent's actual last native handoff, recover its
+frozen source at the installing edge, and verify the exact final carry. -/
+theorem historicalCarryThroughLegacyTenure (r : Runner Original) (b : Boundary) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {n : Nat} {key : EscalationKey} {id : SessionId} {duty : DutyId}
+    (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
+    (legacyMode : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1 ∨
+      IssueDrainPhase (r.state n) key.issue .a1 .a2)
+    (openPast : ∀ fence settled old, fence < settled → settled < n →
+      IssueFenceAt r key.issue old fence .a2 .a1 → CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false →
+      DutyOpen (r.state fence) key duty ∧
+      ∀ k, fence < k → k ≤ settled → DutyOpen (r.state k) key duty ∧ ¬ IssueReplaced r k key)
+    (retain : ∀ carried old res debt, carried < n → debt.key = key →
+      CutoverConclusion r carried key.issue (old + 1) .a2 .a1 false →
+      NativeDutyDrain.source (timed (r.state (carried + 1))) duty.native = some debt →
+      res ∈ (fleet (r.state n)).occupied → res.key = key →
+      DeliveryOutcome r b n key duty ∨ LegacyDeciderOwns r n key ∨ LegacyCarriedReverseDrain r b carried n key duty res debt) :
+    DeliveryOutcome r b n key duty ∨ LegacyCarriedDuty r b n key duty := by
+  obtain ⟨fence, settled, old, res, ordered, earlier, fenced, ⟨before, wasCurrent⟩, draining, cutover, _, sameLegacyEra⟩ :=
+    runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current legacyMode
+  obtain ⟨wasOpen, throughout⟩ := openPast fence settled old ordered earlier fenced cutover
+  exact historicalCarryAtKnownLegacyHandoff r b boot configured ordered earlier fenced before wasCurrent
+    draining cutover sameLegacyEra wasOpen throughout (fun debt keyEq source =>
+      retain settled old res debt earlier keyEq cutover source (sameLegacyEra n earlier (Nat.le_refl _)).1 before.2.2)
 
 #print axioms historicalCarryThroughLegacyTenure
 

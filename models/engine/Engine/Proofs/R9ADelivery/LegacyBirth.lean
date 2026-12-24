@@ -114,8 +114,11 @@ theorem sourceWrittenInActiveLegacyHasEntry (r : Runner Original) (boot : Boots 
         · omega
       have actualOwner : owner = .a1 :=
         OpaqueModeDrain.Phase.active.inj ((era (birth + 1) earlier (Nat.le_refl _)).2.1.symm.trans atEntry)
-      subst owner
-      exact certify (by omega) beforeBirth cutover decider (fun k lo hi => exactEpoch.symm ▸ era k lo hi)
+      rw [actualOwner] at decider era
+      refine certify (by omega) beforeBirth cutover decider ?_
+      intro k lo hi
+      rw [exactEpoch]
+      exact era k lo hi
   have certificate := assigned
   obtain ⟨row, res, found, keyMatch, nonNative, held, belongs, active, stamp,
     m, earlier, epoch, old, target, abort, installed, _, _, _⟩ := certificate
@@ -125,4 +128,63 @@ theorem sourceWrittenInActiveLegacyHasEntry (r : Runner Original) (boot : Boots 
     birth, Nat.lt_succ_self _, debt, writer, sameKey, missing, born, opened, clock.symm, Or.inl assigned⟩
 
 #print axioms sourceWrittenInActiveLegacyHasEntry
+
+/-- A reverse drain followed by active A1, with no A2 cut in between,
+has an actual first abort at an edge between those two observations. -/
+theorem reverseDrainHadActualAbortBeforeA1 (r : Runner Original) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {observed n issue : Nat} (ordered : observed ≤ n)
+    (reverse : IssueDrainPhase (r.state observed) issue .a1 .a2)
+    (legacy : ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase = .active .a1)
+    (noNative : ∀ k, observed ≤ k → k ≤ n →
+      ((r.state k).native.drain.ledger (timed (r.state k)) issue).phase ≠ .active .a2) :
+    ∃ fence settled old, fence < observed ∧ observed ≤ settled ∧ settled < n ∧
+      IssueFenceAt r issue old fence .a1 .a2 ∧
+      (∀ k, fence < k → k ≤ settled → IssueDrainPhase (r.state k) issue .a1 .a2 ∧
+        ((r.state k).native.drain.ledger (timed (r.state k)) issue).epoch = old + 1) ∧
+      CutoverConclusion r settled issue (old + 1) .a1 .a2 true := by
+  let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
+  obtain ⟨fence, old, earlier, actual, history⟩ :=
+    initialDrainingCutHasExactFence r boot configured observed issue .a1 .a2 reverse
+  obtain ⟨initial, stamp⟩ := history (fence + 1) (by omega) (by omega)
+  let exits (k : Nat) := ∃ gen, Ownership.Concludes (r.state k) (r.event k) issue gen
+  have hasExit : ∃ k, fence + 1 ≤ k ∧ k ≤ n - 1 ∧ exits k := by
+    apply Classical.byContradiction
+    intro none
+    have stays := drainStaysUntilExactConclusion r configured (fence + 1) n issue (old + 1)
+      (by omega) initial stamp (fun k lo hi gen step => none ⟨k, lo, by omega, gen, step⟩)
+    cases stays.1.symm.trans legacy
+  obtain ⟨settled, afterFence, beforeEnd, ⟨gen, conclusion⟩, first⟩ :=
+    R9ARecovery.earliestAtMost exits (fence + 1) (n - 1) hasExit
+  have window (k : Nat) (lo : fence < k) (hi : k ≤ settled) :=
+    drainStaysUntilExactConclusion r configured (fence + 1) k issue (old + 1)
+      (by omega) initial stamp (fun j low upper gen exit => first j low (by omega) ⟨gen, exit⟩)
+  obtain ⟨installed, cert⟩ := Ownership.certifiedConclusionAt r settled issue gen (cfg settled) conclusion
+  obtain ⟨epoch, oldMode, target, abort, cutover, _, decider⟩ :=
+    certifiedInstalledControlHasCutover r boot (cfg settled) cert
+  have notEarlier : observed ≤ settled := by
+    apply Classical.byContradiction
+    intro tooEarly
+    have kept := (history (settled + 1) (by omega) (by omega)).1
+    cases kept.symm.trans cert.installed.1
+  obtain ⟨draining, sameStamp⟩ := window settled (by omega) (Nat.le_refl _)
+  obtain ⟨oldExact, targetExact⟩ := OpaqueModeDrain.Phase.draining.inj (cutover.2.2.1.symm.trans draining)
+  subst oldMode
+  subst target
+  have exactEpoch := cutover.2.2.2.1.symm.trans sameStamp
+  subst epoch
+  have actualLegacy : installed = .a1 := by
+    cases installed
+    · rfl
+    · exact (noNative (settled + 1) (by omega) (by omega) cert.installed.1).elim
+  rw [actualLegacy] at decider
+  have isAbort : abort = true := by
+    cases abort
+    · cases decider
+    · rfl
+  subst abort
+  exact ⟨fence, settled, old, earlier, notEarlier, by omega, actual, window, cutover⟩
+
+#print axioms reverseDrainHadActualAbortBeforeA1
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

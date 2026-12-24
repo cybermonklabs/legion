@@ -46,7 +46,7 @@ private theorem reparentChildEdge (s : RuleRunner.State) (destination : Nat) (ch
   · intro i bound
     rw [unattached] at bound
     cases bound
-  · simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, quiet, reparentLabel]
+  · simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, quiet]
   · rw [RuleRunner.Rules.permitsDrainFleet, configured]
     refine ⟨?_, ?_, ?_⟩
     · intro i x present
@@ -57,7 +57,8 @@ private theorem reparentChildEdge (s : RuleRunner.State) (destination : Nat) (ch
         exact ⟨_, rfl, rfl, rfl⟩
       · exact ⟨x, by
           change put (world s).dispatch.issues 1 _ i = some x
-          simpa [put, same] using present, rfl, rfl⟩
+          simp only [put, same, ite_false]
+          exact present, rfl, rfl⟩
     · rintro _ ⟨kind, id⟩ effect capture
       cases kind <;> cases capture
     · rintro _ ⟨kind, id⟩ capture
