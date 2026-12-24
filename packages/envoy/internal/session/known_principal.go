@@ -193,6 +193,13 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	held := leaderRegistration(stored)
+	if kvchunk.IsManifest(stored.Value) {
+		if value, _, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision); err == nil && revision == stored.Revision {
+			whole := stored
+			whole.Value = value
+			held = leaderRegistration(whole)
+		}
+	}
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
 		keyPrincipal: held.keyHolder(), keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
