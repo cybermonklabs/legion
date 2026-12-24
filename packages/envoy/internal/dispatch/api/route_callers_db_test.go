@@ -33,6 +33,8 @@ const (
 const (
 	decisionBeforeSight = "decided difference at point 4 of dispatch://INFRA-7328/comment/1ab99368-fa98-42ea-a453-4dfe23f33cbc: " +
 		"the caller gate answers a member before the sight gate"
+	decisionFollowerHidden = "decided difference in class 1 of R1 of spec v11, at dispatch://INFRA-7328/comment/a38bc0d2-13ac-4fdd-9e65-305ba71f0504: " +
+		"the follower rule refuses an ask that E1 marked hidden as it refuses a missing one"
 	decisionDaemonPerson = "decided difference in class 2 of R1 of spec v11 (dispatch://INFRA-7328/spec#b-r-declared), " +
 		"for the reason of dispatch://INFRA-7328/comment/34617589-2345-432c-9cc5-f5ea40a93c36: a Legion daemon's rule refuses " +
 		"a credential that holds person before E1's layers"
@@ -70,6 +72,9 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	}
 	if code := rule.refusalCode(); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
 		if seen, ok := public(kind.id); ok && seen.Status == http.StatusForbidden && seen.Code == mount.codeName(code) {
+			if rule.Kind == callerFollower {
+				return decisionFollowerHidden, want.reply().refusedAs(seen.reply()), true
+			}
 			return decisionBeforeSight, want.reply().refusedAs(seen.reply()), true
 		}
 	}
