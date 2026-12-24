@@ -15,6 +15,7 @@ var subjectFamilyRows = []struct{ family, prefix string }{
 	{"envoy_kept", "notifications.envoy.kept."},
 	{"envoy_resume", "notifications.envoy.resume."},
 	{"envoy_takeover", "notifications.envoy.takeover."},
+	{"envoy_direct_send", "envoy.private.direct_send."},
 }
 
 // OtherFamily is the family of a subject under no row of subjectFamilyRows.
