@@ -548,6 +548,10 @@ To fit the reader's size limit, the writer drops records and named paths before 
 any target. If needed, it also drops the other optional version-2 evidence. Without
 `leg_defects`, the reader uses the file's `complete` value as written.
 
+CI's graph checks run the collector's query against the real build graph. They require
+marks for Gazelle and Biome and no mark for `//:bazel_pins`. Run the focused check with
+`bash .github/scripts/ci-leg.test.sh --failed-targets-graph` in a checkout with Bazel.
+
 `untouched` runs in ci-ok on merge groups and staging pushes (`.github/scripts/ci-ok-untouched.sh`):
 
 ```sh
