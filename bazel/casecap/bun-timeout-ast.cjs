@@ -1006,6 +1006,130 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       site.record.wrapperExports = exportNames(name);
     }
   }
+  const primitiveType = (type) =>
+    !!type &&
+    ((ts.isUnionTypeNode(type) && type.types.every(primitiveType)) ||
+      (ts.isLiteralTypeNode(type) && type.literal.kind === ts.SyntaxKind.NullKeyword) ||
+      [
+        ts.SyntaxKind.BooleanKeyword,
+        ts.SyntaxKind.NumberKeyword,
+        ts.SyntaxKind.StringKeyword,
+        ts.SyntaxKind.UndefinedKeyword,
+        ts.SyntaxKind.VoidKeyword,
+      ].includes(type.kind));
+  const primitiveParameter = ({ type }) =>
+    primitiveType(type) || (type && ts.isArrayTypeNode(type) && primitiveType(type.elementType));
+  const literalConstant = (node) =>
+    !!node &&
+    (literalText(node) !== null ||
+      ts.isNumericLiteral(node) ||
+      [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(
+        node.kind
+      ));
+  const trustedImport = (name) => ["node:fs", "node:path"].includes(importOf(name)?.[0]);
+  const independent = new Map();
+  function independentFunction(fn) {
+    if (independent.has(fn)) return independent.get(fn);
+    independent.set(fn, false);
+    if (
+      !fn.body ||
+      !primitiveType(fn.type) ||
+      !fn.parameters.every(primitiveParameter) ||
+      (fn.name && written.has(symbol(fn.name)))
+    )
+      return false;
+    function safe(node) {
+      if (ts.isTypeNode(node)) return true;
+      if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+        const target = ts.skipOuterExpressions(node.expression);
+        if (ts.isIdentifier(target)) {
+          const name = symbol(target);
+          const decl = name?.valueDeclaration;
+          if (
+            !(target.text === "Error" && !name?.declarations?.length && ts.isNewExpression(node)) &&
+            !(
+              trustedImport(name) ||
+              (decl && ts.isFunctionDeclaration(decl) && independentFunction(decl))
+            )
+          )
+            return false;
+        } else if (
+          !propertyAccess(target) ||
+          !memberName(target) ||
+          ["constructor", "prototype", "call", "apply", "bind"].includes(memberName(target))
+        ) {
+          return false;
+        }
+      }
+      if (
+        ts.isIdentifier(node) &&
+        ts.isExpressionNode(node) &&
+        !ts.isDeclarationName(node) &&
+        !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+        !ts.isMetaProperty(node.parent)
+      ) {
+        const name = symbol(node);
+        const decl = name?.valueDeclaration;
+        const api = aliases.get(name);
+        if (localWrappers.has(name) || (api && !/^bun\.spawnSync(?:\.|$)/.test(api))) return false;
+        if (!name?.declarations?.length) {
+          const use = node.parent;
+          const member = propertyAccess(use) && use.expression === node && memberName(use);
+          if (
+            !(
+              node.text === "undefined" ||
+              (node.text === "Bun" && member === "spawnSync") ||
+              (node.text === "process" && member === "env") ||
+              (node.text === "console" && member === "warn") ||
+              (node.text === "Error" && ts.isNewExpression(use) && use.expression === node)
+            )
+          )
+            return false;
+        } else if (
+          !trustedImport(name) &&
+          !(
+            decl &&
+            (ts.isParameter(decl) ||
+              (ts.isFunctionDeclaration(decl) && independentFunction(decl)) ||
+              (ts.isVariableDeclaration(decl) &&
+                (ts.findAncestor(decl, ts.isFunctionLike) ||
+                  (decl.parent.flags & ts.NodeFlags.Const &&
+                    !written.has(name) &&
+                    literalConstant(decl.initializer)))))
+          )
+        ) {
+          return false;
+        }
+      }
+      return !ts.forEachChild(node, (child) => !safe(child));
+    }
+    const proven =
+      fn.parameters.every((param) => !param.initializer || safe(param.initializer)) &&
+      safe(fn.body);
+    independent.set(fn, proven);
+    return proven;
+  }
+  const independentExports = [];
+  if (localWrappers.size) {
+    for (const statement of source.statements) {
+      if (ts.isFunctionDeclaration(statement) && statement.name) {
+        const name = symbol(statement.name);
+        const names = name ? exportNames(name) : [];
+        if (names.length && !written.has(name) && independentFunction(statement))
+          independentExports.push(...names);
+      } else if (
+        ts.isVariableStatement(statement) &&
+        statement.declarationList.flags & ts.NodeFlags.Const
+      ) {
+        for (const item of statement.declarationList.declarations) {
+          const name = ts.isIdentifier(item.name) && symbol(item.name);
+          if (name && !written.has(name) && literalConstant(item.initializer))
+            independentExports.push(...exportNames(name));
+        }
+      }
+    }
+  }
+
   const wrappersOut = {};
   for (const [name, alias] of localWrappers)
     for (const exportName of exportNames(name))
@@ -1072,6 +1196,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     virtualModules,
     transformsModules,
     wrappers: wrappersOut,
+    independentExports,
     importedCallees,
     namedImports,
     unmodeledImports: [...unmodeledImports],

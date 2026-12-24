@@ -583,7 +583,7 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virt
     return scanned
 
 
-def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, imports_for, mock_changes=()):
+def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, imports_for, independent, mock_changes=()):
     """Why main's run of an operand the ratchet cannot reduce no longer vouches for it."""
     if call["passthrough"]:
         for mocker, (replaced, virtual) in sorted(mock_changes):
@@ -594,7 +594,8 @@ def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, imp
         exports = set(call["wrapperExports"])
         for source in sorted(callers.get(path, ())):
             imported = imports_for(source, path)
-            if exports and imported is not None and (exports & imported) <= modeled.get(source, {}).get(path, set()):
+            accounted = independent | (exports & modeled.get(source, {}).get(path, set()))
+            if imported is not None and imported <= accounted:
                 continue
             return f"a file that calls it changed: {source}"
         return None
@@ -1241,6 +1242,7 @@ def check(graph, scratch, base):
                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,
                                preloads["base"][path] | preloads["head"][path], callers, modeled, path,
                                imports_for=imports_for,
+                               independent=set(current["independentExports"]) & set(prior.get("independentExports", ())),
                                mock_changes=mock_changes[path].items()),
                 table_bounds=old_tables.get(path),
             )

@@ -110,7 +110,8 @@ def compare_all(pairs, sources):
         compare_sources(
             FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
             opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, FILE,
-                           imports_for=imports_for),
+                           imports_for=imports_for,
+                           independent=set(current["independentExports"]) & set(prior["independentExports"])),
             table_bounds=table_bounds,
         )
         results.append(problems)
@@ -459,12 +460,19 @@ def wrapper_scope_follows_the_imported_binding():
     mock = 'import { mock } from "bun:test";\nmock.module("@oh-my-pi/pi-coding-agent", () => ({}));\n'
     mock_base = {**skip_base, caller_path: mock + caller}
     raise_base = {FILE: gated.replace("./control.test", "./host-tools"), "test/host-tools.ts": gate}
+    flag = 'import { gateMissing } from "./control.test";\ngateMissing();\n'
+    flag_base = {FILE: gate + 'export function gateMissing(): boolean { return hostGate().missing; }',
+                 caller_path: flag}
+    constant = 'import { READY } from "./control.test";\n'
+    constant_base = {FILE: gate + 'export const READY = 1;', caller_path: constant}
     return [
         (skip_base, {**skip_base, caller_path: caller + 'console.log(skip);\n'}),
         (gate_base, {**gate_base, caller_path: gated + 'console.log(gate.missing);\n'}),
         (skip_base, {**skip_base, "test/other.test.ts": 'import { test } from "bun:test";\ntest("x", () => {});\n'}),
         (mock_base, {**mock_base, caller_path: mock + caller + 'console.log(skip);\n'}),
         (raise_base, {**raise_base, FILE: raise_base[FILE].replace("30_000", "600_000")}),
+        (flag_base, {**flag_base, caller_path: flag + 'console.log("checked");\n'}),
+        (constant_base, {**constant_base, caller_path: constant + 'console.log(READY);\n'}),
     ]
 
 
@@ -800,12 +808,30 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(direct, [])
         self.assertEqual(unrelated, [])
 
+    def test_unknown_factory_exports_stay_in_scope(self):
+        leaky = GATE + 'export function leakyGate() {\n  return hostGate();\n}\n'
+        leak = 'import { leakyGate } from "./host-tools";\nleakyGate().test("a", () => {}, 30_000);\n'
+        direct = 'import { hostGate } from "./host-tools";\nhostGate().test("a", () => {}, 30_000);\n'
+        provider = "test/host-tools.ts"
+        cases = {
+            "leakyGate raise": (leak, leak.replace("30_000", "900_000")),
+            "hostGate raise": (direct, direct.replace("30_000", "900_000")),
+            "leakyGate new row": (leak, leak + 'leakyGate().test("b", () => {}, 900_000);\n'),
+        }
+        for name, (before, after) in cases.items():
+            with self.subTest(name=name):
+                err, _, _ = self.check_change({FILE: before, provider: leaky}, {FILE: after}, [(FILE, provider)])
+                self.assertIn("Bun row", err)
+                self.assertIn("rose" if name == "hostGate raise" else "timeout is UNKNOWN", err)
+
     def test_wrapper_scope_follows_the_imported_binding(self):
-        skip, gate, unrelated, mocked, raised = self.results["wrapper_scope_follows_the_imported_binding"]
+        skip, gate, unrelated, mocked, raised, flag, constant = self.results["wrapper_scope_follows_the_imported_binding"]
         for name, problems in (("skipWithout", skip), ("hostGate", gate), ("unrelated", unrelated), ("skipWithout and mock", mocked)):
             with self.subTest(name=name):
                 self.assertEqual(problems, [])
         self.assertIn("timeout rose from 30000 to 600000 ms", raised[0])
+        self.assert_unknown(flag, 1, "a file that calls it changed: test/caller.test.ts")
+        self.assertEqual(constant, [])
 
     def test_every_registration_form_is_read_or_unknown(self):
         escaped, global_, applied, passed, held, regex = self.results["every_registration_form_is_read_or_unknown"]
