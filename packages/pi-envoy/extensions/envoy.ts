@@ -2452,6 +2452,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   await activeSessionContext?.sessionManager.ensureOnDisk();
                 }
               });
+            void acceptance.catch(() => undefined);
           } else if (
             resumedCommand.state === "pending" &&
             commandKind(resumedCommand.body) === "shell" &&
