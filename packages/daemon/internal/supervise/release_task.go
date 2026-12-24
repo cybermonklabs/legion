@@ -6,11 +6,11 @@ import (
 	"time"
 )
 
-func ReleaseTask(round, issue string, deletesAt time.Time) string {
-	at := deletesAt.UTC().Format(time.RFC3339)
-	return fmt.Sprintf(`The daemon releases every pod of this project. It deletes the pod that runs this issue's roles at %[1]s (UTC), and the disk goes with the pod. The disk holds your workspace. The daemon pushes nothing for you. Work that you do not push before %[1]s is lost with the pod.
+func ReleaseTask(round, issue string, bound time.Time) string {
+	at := bound.UTC().Format(time.RFC3339)
+	return fmt.Sprintf(`The project release waits for push answers until %[1]s (UTC). It can stop your role sooner if every asked role answers and all activity in the pod ends. If the release deletes this pod, it also deletes its disk. The daemon does not keep a copy of your workspace.
 
-The ask is %[2]s. If every asked role of this pod answers, the daemon can delete the pod before that moment. It then deletes the pod once no role is in a turn and each role's last report names no subagent and no background job that runs. Your plugin sends that report at the end of each turn. A turn in progress does not delay that moment.
+The ask is %[2]s. Your plugin reports background activity at the end of each turn. A turn in progress does not extend the deadline.
 
 This message can arrive while you are in a turn. Do these four steps now:
 
@@ -21,9 +21,9 @@ This message can arrive while you are in a turn. Do these four steps now:
 
 If a subagent or a background job finishes after you answer, commit and push what it made before you end that turn.
 
-If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1 and 2 now. Then end your turn. The daemon deletes the pod at %[1]s whatever you do.
+If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1 and 2 now. Then end your turn.
 
-The daemon starts your process again in a new pod, in this same session, after the daemon starts again. The daemon holds your next task until then. Do not start new work now.`, at, round, issue)
+If the release stops your role, the daemon can start it in a new pod on the same session at its next boot. Do not start new work now.`, at, round, issue)
 }
 
 func (m *Machine) ReleaseAnswered(ctx context.Context, round string) error {

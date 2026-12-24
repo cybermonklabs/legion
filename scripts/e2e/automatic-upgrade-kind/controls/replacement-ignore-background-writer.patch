@@ -1,0 +1,23 @@
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -441,8 +441,8 @@
+ 	if len(working) > 0 {
+ 		return replacementReading{wait: waitsForTurn, working: working}
+ 	}
+-	if background.holds() {
++	if len(background.unreported) != 0 {
+ 		return replacementReading{wait: waitsForBackground, background: background}
+ 	}
+ 	if _, split := groupPod(live); split {
+ 		return replacementReading{wait: waitsForPodInFlight}
+@@ -732,8 +732,8 @@
+ 		if len(working) > 0 {
+ 			return fmt.Errorf("%w: the turn of %s runs now", errReplacementNotDue, strings.Join(working, ", "))
+ 		}
+-		if background.holds() {
++		if len(background.unreported) != 0 {
+ 			return fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
+ 		}
+ 		return s.holdRoundMembers(ctx, round, operation, told)
+ 	}

@@ -51,8 +51,8 @@ the role's shim runs the start wrapper, `/bin/sh -c '<start script>' legion-star
 A pod the same relaunch replaces
 — a suspended Sandbox, a lost launcher binding, a failed init container, a moved address, a pod no round covers running as another ServiceAccount, a controller pod built on another image, a controller pod whose recorded GitHub default the controller's bundle no longer holds
 — installs nothing: it comes up on the configured image, whose copies the boot gate already holds to the daemon's contract.
-An issue pod merely running another image is replaced by no relaunch at all, stale-plugin or not, and by no update round either:
-the image is drift that drains, so the pod keeps working on it, its Oh My Pi roles on the daemon's plugins, until the pod is next made, on the configured image ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)); a floor raised above the contract the pod was made under makes it next through an update round (below).
+A different image opens no update round and does not make a role relaunch replace the pod.
+The pod takes the configured image when it is next made. A raised contract floor can open an update round ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 Where an update round over the pod is over and no role process runs in it, a relaunch into it makes the round's own replacement (`roundPodEndsAtLaunch`), under the round's mark, and installs nothing, as any launch into that pod does (`RoundPodEnds`, `internal/runtime/sandbox/relaunch.go`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The controller's pod, which no round covers, is replaced by any relaunch that installs nothing, for any drift, and by a relaunch that installs the pair only when it was built on another image (`podImageDrift`, `internal/runtime/sandbox/drift.go`) or runs as a ServiceAccount other than the configured one (`accountDrift`, `internal/runtime/sandbox/sandbox.go`): the account is fixed for the pod's life, so `relaunch.go` replaces a pod no round covers for that drift whatever the launch installs.
 Any relaunch, installing or not, also replaces a controller pod whose role Secret records a GitHub default owner the controller's bundle no longer holds (`controllerDefaultUnserved`, `internal/runtime/sandbox/ghcredential.go`), since the launch's credential write refuses such a pod and only a pod a launch makes takes a new default ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller), "The pod").
@@ -177,22 +177,6 @@ The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live review role its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the review role another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
-For the close of a left pod and a replacement, `sandbox.Runtime.WorkspaceWork` first asks the role's own shim to read its workspace.
-A built-in reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
-Each role of type `review` that the issue's plan defines uses its own shim's answer directly, regardless of its recorded contract.
-A legacy or unrecorded-contract built-in reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
-If that reviewer's shim reports no work, the launcher also reads the ordinary issue workspace in the same recorded pod, with the same merged heads.
-A work-bearing shim answer or a failed attempt to read returns directly.
-If the shim is too old to support the request, the daemon tries [another reader in the same pod](a-pod-no-reader-can-read.md).
-
-The launcher also reads the issue workspace when no role process runs there.
-When an older shim or launcher answers clean without affirming that its read counts side heads, the daemon asks the same pod's launcher for its all-head read.
-An all-head reply must affirm that scope.
-If no launcher can make it, the read fails rather than proving the disk clean; a partial read is not a no-reader decline and cannot be confirmed away.
-The all-head fallback also counts commits a fetch left visible, so it can keep a pod for those commits.
-The launcher read covers the other roles' private paths and the retired review-clone root.
-In a gVisor pod the read uses its own user, mount, PID and IPC namespaces.
-In a microVM pod it keeps the container's `/proc`, as the role does, and the launcher clears the read's user namespace when it ends ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
 
 Reviewers have no separate contract-floor launch or delivery wait.
 Until the general paced update round replaces a below-floor pod, reviewers launch, resume and receive tasks and held messages as other roles do, subject to the ordinary launch and delivery rules.
@@ -202,7 +186,7 @@ A role of type `review` that the issue's plan defines needs more than the floor:
 An older pod's role-init prepares them for the built-in reviewer alone.
 The Sandbox runtime refuses such a role's launch into an older pod until the pod's update round replaces it (`reviewRoleAwaitsCommits`, `internal/runtime/sandbox/relaunch.go`), and such a role whose process already runs there is handed no task and no held message there (`reviewRolePods.waits`, `internal/daemon/reviewer_pod.go`).
 The runtime's drift judges no role: the daemon's pod-update sweep gives the missing capability as a reason for each claim on the pod, running there or waiting on it, whose role is a review role by the claim's role and the plan in force, and for each such waiting start (`reviewCommitsDrift`, `waitReasons`, `internal/daemon/podupdate.go`), and the normal update round opens over it.
-A task or message held for such a role whose process runs in the pod dates that wait from that claim's hold, which ends when a delivery gets through, when the held delivery ends undelivered, or when the claim fails or retires (`reviewRolePods`); so a decline read before the hold holds the round back no longer, and a decline, a limit or a pause that holds the round back names the wait in its notice, saying that the role runs in the pod and the daemon holds its tasks and messages there ("before it could prepare the recorded review commits of" the role).
+A task or message held for such a role keeps its wait until delivery succeeds, the held delivery ends undelivered, or the claim fails or retires (`reviewRolePods`).
 The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before a review role the issue's plan defines starts, because its role-init prepares no recorded review commits for that role`.
 This does not raise the project's general API floor, and it delays no reviewer, tester, implementer, architect or controller start.

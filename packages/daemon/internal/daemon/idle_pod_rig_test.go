@@ -36,18 +36,6 @@ type releaseRuntime struct {
 	failsAfterAuthorize int
 	sandboxReached      chan string
 	sandboxGate         map[string]chan struct{}
-	afterPodRead        func()
-}
-
-func (r *releaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, mergedHeads)
-	r.mu.Lock()
-	hook := r.afterPodRead
-	r.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	return work, err
 }
 
 func (r *releaseRuntime) IssueSandbox(issue string) (string, bool) {
@@ -127,14 +115,10 @@ func (r *releaseRuntime) teardownsAsked() []string {
 	return slices.Clone(r.teardowns)
 }
 
-func (r *releaseRuntime) reads() (read []claim.Role, suspended int) {
-	for _, call := range r.CallsOf("WorkspaceWork") {
-		agent, _ := call.Token.Slot()
-		read = append(read, claim.Role(agent))
-	}
+func (r *releaseRuntime) authorizedTeardowns() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return read, r.suspended
+	return r.suspended
 }
 
 func (r *releaseRuntime) refusals() int {
@@ -176,6 +160,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	st.PublishRoleHolders(nil)
 
 	rt := &releaseRuntime{Runtime: fake.NewRuntime()}
+	rt.ScriptIssuePod(issue.Key, releasedPodUID)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	sup.store = st
@@ -325,16 +310,6 @@ func (r *idleRig) marked(t *testing.T) bool {
 		t.Fatal(err)
 	}
 	return marked
-}
-
-func (r *idleRig) declined(t *testing.T) bool {
-	t.Helper()
-	var declined bool
-	if err := r.pool.QueryRow(context.Background(), `select exists (select 1 from idle_release_declines where issue = $1)`,
-		r.issue.Key).Scan(&declined); err != nil {
-		t.Fatalf("read the declined release: %v", err)
-	}
-	return declined
 }
 
 func (r *idleRig) queuedArchitect(t *testing.T) *supervise.Machine {

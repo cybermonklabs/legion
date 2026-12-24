@@ -15,6 +15,12 @@ var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing w
 
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
+	if request.PodUID != "" && locatorPod(m.claim.Locator) != request.PodUID {
+		return nil
+	}
+	if at := request.TurnStart; at != nil && m.claim.LastTurnStart.Truncate(time.Microsecond).After(*at) {
+		return nil
+	}
 	reason := request.Reason
 	if m.pauseEnded(request) && !m.startCutShort() {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)

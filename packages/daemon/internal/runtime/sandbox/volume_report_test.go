@@ -47,14 +47,14 @@ func (v *volumeSeam) took(t *testing.T, what string) volumeReport {
 }
 
 func volumeLaunchers(seam runtime.VolumeReported) *launchers {
-	return newLaunchers(testLeakCheck, nil, nil, nil, nil, seam, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return newLaunchers(testLeakCheck, nil, nil, nil, seam, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func TestTheLauncherServesAVolumeReportAndHandsItToTheSeam(t *testing.T) {
 	t.Parallel()
 	seam := newVolumeSeam()
 	launchers := volumeLaunchers(seam.reported)
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -102,7 +102,7 @@ func TestEverySweepsVolumeReportReachesTheSeamInOrder(t *testing.T) {
 	t.Parallel()
 	seam := newVolumeSeam()
 	launchers := volumeLaunchers(seam.reported)
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -127,7 +127,7 @@ func TestAVolumeReportTheDaemonCannotRecordLeavesTheConnection(t *testing.T) {
 	seam := newVolumeSeam()
 	seam.err = context.DeadlineExceeded
 	launchers := volumeLaunchers(seam.reported)
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -148,7 +148,7 @@ func TestAVolumeReportTheDaemonCannotRecordLeavesTheConnection(t *testing.T) {
 func TestALauncherWithNoVolumeSeamStillServesTheReport(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -173,8 +173,8 @@ func TestAVolumeReportTheFramesRuleRefusesIsDroppedAndLeavesTheConnection(t *tes
 	t.Parallel()
 	logs := &bytes.Buffer{}
 	seam := newVolumeSeam()
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, seam.reported, slog.New(slog.NewTextHandler(logs, nil)))
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, nil, seam.reported, slog.New(slog.NewTextHandler(logs, nil)))
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod-uid", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))

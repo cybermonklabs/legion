@@ -22,7 +22,6 @@ import (
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
 	commitID            = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	operationID         = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {

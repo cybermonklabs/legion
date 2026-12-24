@@ -66,15 +66,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	fixtureenv.MustGuard()
-	recorder, err := installRecordingGit()
-	if err != nil {
-		_ = os.RemoveAll(recorder)
-		fmt.Fprintln(os.Stderr, "TestMain:", err)
-		os.Exit(1)
-	}
-	code := testwait.Run(m)
-	_ = os.RemoveAll(recorder)
-	os.Exit(code)
+	os.Exit(testwait.Run(m))
 }
 
 func fakeOMPCopy(t *testing.T) string {

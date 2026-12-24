@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,9 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const releaseTestHead = "0123456789abcdef0123456789abcdef01234567"
+
 type releaseRecord struct {
-	mergedHeads      []string
-	mergedHeadsErr   error
 	stop             []store.ProjectReleaseClaim
 	takenOver        []store.TakenOverIdleRelease
 	claims           *outboxClaimStore
@@ -30,11 +29,6 @@ type releaseRecord struct {
 	loseFinishAnswer bool
 	claimsFails      int
 	claimsErr        error
-	issueClaimsErr   error
-	holds            map[claim.Token][]supervise.Hold
-	merged           bool
-	holdsErr         error
-	mergedErr        error
 	replacementsErr  error
 	forgetErr        error
 	activityRead     func(claim.Token)
@@ -121,25 +115,6 @@ func (s *releaseRecord) IssuesClaims(_ context.Context, _ string, issues []strin
 	return claims, nil
 }
 
-func (s *releaseRecord) IssueClaims(_ context.Context, project, issue string) ([]record.IssueClaim, error) {
-	if s.issueClaimsErr != nil {
-		return nil, s.issueClaimsErr
-	}
-	if s.claims == nil {
-		return nil, nil
-	}
-	s.claims.mu.Lock()
-	defer s.claims.mu.Unlock()
-	var claims []record.IssueClaim
-	for _, c := range s.claims.claims {
-		if c.Project == project && c.Issue == issue {
-			claims = append(claims, record.IssueClaim{Token: c.Token, Role: c.Role})
-		}
-	}
-	slices.SortFunc(claims, func(a, b record.IssueClaim) int { return cmp.Compare(a.Token, b.Token) })
-	return claims, nil
-}
-
 func (s *releaseRecord) ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	c, ok, _ := s.ReadClaim(ctx, token)
 	if s.activityRead != nil {
@@ -155,18 +130,6 @@ func (s *releaseRecord) claimReads() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reads
-}
-
-func (s *releaseRecord) ClaimHolds(_ context.Context, _ string, token claim.Token) ([]supervise.Hold, error) {
-	return s.holds[token], s.holdsErr
-}
-
-func (s *releaseRecord) PullRequestMerged(context.Context, string) (bool, error) {
-	return s.merged, s.mergedErr
-}
-
-func (s *releaseRecord) MergedHeads(context.Context, string, string) ([]string, error) {
-	return s.mergedHeads, s.mergedHeadsErr
 }
 
 func (*releaseRecord) EndPodHoldStreaks(context.Context, string, string) error { return nil }
@@ -192,28 +155,21 @@ func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operat
 }
 
 type releasePods struct {
-	launcherHeads   [][]string
-	sandboxes       []runtime.ProjectSandbox
-	storeListFails  int
-	listFails       int
-	releaseErr      error
-	deleteErr       error
-	storeListErr    error
-	readErr         error
-	unpushed        *runtime.UnpushedWork
-	launcherAnswers []launcherAnswer
-	acts            map[runtime.RecordedAct]runtime.ActState
-	actErr          error
+	sandboxes      []runtime.ProjectSandbox
+	storeListFails int
+	listFails      int
+	releaseErr     error
+	deleteErr      error
+	storeListErr   error
+	acts           map[runtime.RecordedAct]runtime.ActState
+	actErr         error
 
-	mu            sync.Mutex
-	deleted       []string
-	removed       []string
-	released      []claim.Token
-	reads         []runtime.UnpushedRead
-	readClaims    []claim.Token
-	launcherReads []string
-	storeLists    int
-	lists         int
+	mu         sync.Mutex
+	deleted    []string
+	removed    []string
+	released   []claim.Token
+	storeLists int
+	lists      int
 }
 
 func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
@@ -247,23 +203,6 @@ func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runti
 	return runtime.ActUncertain, nil
 }
 
-func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.launcherReads = append(p.launcherReads, issue)
-	p.launcherHeads = append(p.launcherHeads, mergedHeads)
-	if n := len(p.launcherAnswers); n > 0 {
-		answer := p.launcherAnswers[min(len(p.launcherReads), n)-1]
-		return answer.work, answer.err
-	}
-	return runtime.WorkspaceWork{}, errors.New("no launcher of the test's pods that reads a workspace is connected")
-}
-
-type launcherAnswer struct {
-	work runtime.WorkspaceWork
-	err  error
-}
-
 func (p *releasePods) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -285,20 +224,6 @@ func (p *releasePods) ProjectSandboxesFromAPI(context.Context) ([]runtime.Projec
 		return nil, errors.New("the API server answered 503")
 	}
 	return p.sandboxes, nil
-}
-
-func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
-	p.mu.Lock()
-	p.reads = append(p.reads, read)
-	p.readClaims = append(p.readClaims, token)
-	p.mu.Unlock()
-	if p.readErr != nil {
-		return runtime.UnpushedWork{}, p.readErr
-	}
-	if p.unpushed != nil {
-		return *p.unpushed, nil
-	}
-	return runtime.UnpushedWork{}, errors.New("the test's pods read no workspace")
 }
 
 func (p *releasePods) DeleteProjectSandbox(_ context.Context, name string) error {
@@ -366,7 +291,7 @@ func answerAtOnce(sup *supervisor) func(*projectReleaser) {
 					return false, fmt.Errorf("the release asked %s, which no machine supervises", token)
 				}
 				held := m.View()
-				if err := r.Answer(ctx, token, held.Session, held.Generation, passedOverHead); err != nil {
+				if err := r.Answer(ctx, token, held.Session, held.Generation, releaseTestHead); err != nil {
 					return false, err
 				}
 			}

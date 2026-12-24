@@ -26,7 +26,6 @@ const (
 	DriftGhNarrowedOwner        DriftKind = "gh_narrowed_owner"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
-	DriftMergedHeads            DriftKind = "merged_heads"
 )
 
 type DriftDeclaration struct {
@@ -105,11 +104,6 @@ var driftDeclarations = []DriftDeclaration{
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
-	{Kind: DriftMergedHeads, Reason: "A pod made below the workspace-merged-heads entry runs a shim and a " +
-		"launcher that ignore the merged heads of the workspace-work frame for its whole life, so its " +
-		"read of the workspace counts a squash-merged pull request's final head as work that origin " +
-		"does not hold, a commit no role's push can land, and that read keeps the pod for ever. Only a " +
-		"pod made on the current image reads the heads."},
 }
 
 func DriftDeclarations() []DriftDeclaration {

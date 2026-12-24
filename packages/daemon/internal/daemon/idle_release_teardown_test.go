@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -40,7 +39,7 @@ func TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease(t *testing.T) {
 	if refused := rig.rt.refusals(); refused != 1 {
 		t.Fatalf("authorizations refused under the pod lock = %d, want the one the teardown asked for", refused)
 	}
-	if _, suspended := rig.rt.reads(); suspended != 0 {
+	if suspended := rig.rt.authorizedTeardowns(); suspended != 0 {
 		t.Fatalf("Sandbox teardowns = %d, want none: the store refused the pod", suspended)
 	}
 	records := rig.records(t)
@@ -68,8 +67,8 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	rig.runner.handlers = []intake.Handler{engine}
 	spawns, resumes := len(rig.rt.CallsOf("Spawn")), len(rig.rt.CallsOf("Resume"))
-	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
-		t.Fatalf("queued rows = %v, want only the unowned release's check and teardown", got)
+	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_release"}) {
+		t.Fatalf("queued rows = %v, want only the unowned release's teardown", got)
 	}
 
 	var parked sync.Once
@@ -88,7 +87,7 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue", "SuspendIssue"}) {
 		t.Fatalf("teardowns asked = %v, want the refused release followed by the close", asked)
 	}
-	if _, deleted := rig.rt.reads(); deleted != 1 || rig.rt.refusals() != 1 {
+	if deleted := rig.rt.authorizedTeardowns(); deleted != 1 || rig.rt.refusals() != 1 {
 		t.Fatalf("teardowns deleted %d pods and were refused %d times, want one of each", deleted, rig.rt.refusals())
 	}
 	if rig.marked(t) || len(rig.records(t).Releases) != 0 {
@@ -134,7 +133,7 @@ func TestATeardownThatFailsAfterItsPodIsGoneFinishesOnItsNextAttempt(t *testing.
 			if err := rig.runner.execute(ctx, teardown); err == nil || !refused {
 				t.Fatalf("the teardown's first attempt = %v, want the refused last step's error", err)
 			}
-			if _, taken := rig.rt.reads(); taken != 1 || !rig.marked(t) {
+			if taken := rig.rt.authorizedTeardowns(); taken != 1 || !rig.marked(t) {
 				t.Fatalf("after the first attempt the runtime took %d pods and the mark stands = %t; want the pod taken once and the mark left for the next attempt",
 					taken, rig.marked(t))
 			}
@@ -144,7 +143,7 @@ func TestATeardownThatFailsAfterItsPodIsGoneFinishesOnItsNextAttempt(t *testing.
 				t.Fatalf("the teardown's next attempt: %v", err)
 			}
 			records := rig.records(t)
-			if _, taken := rig.rt.reads(); rig.marked(t) || len(records.Releases) != 1 || taken != 1 {
+			if taken := rig.rt.authorizedTeardowns(); rig.marked(t) || len(records.Releases) != 1 || taken != 1 {
 				t.Fatalf("after the next attempt the mark stands = %t, the releases = %+v and the runtime took %d pods; want the release finished once: no mark, one release and one pod taken",
 					rig.marked(t), records.Releases, taken)
 			}
@@ -199,7 +198,7 @@ func TestATeardownWhoseRecordFailsOnceFinishesOnItsNextAttempt(t *testing.T) {
 				if err := rig.runner.execute(ctx, teardown); err == nil {
 					t.Fatal("the teardown's first attempt succeeded, want the error of its record")
 				}
-				if _, taken := rig.rt.reads(); taken != 1 || len(rig.records(t).Releases) != 0 || !rig.marked(t) {
+				if taken := rig.rt.authorizedTeardowns(); taken != 1 || len(rig.records(t).Releases) != 0 || !rig.marked(t) {
 					t.Fatalf("after the first attempt the runtime took %d pods, the releases = %+v and the mark stands = %t; want the pod taken once, no record and the mark left",
 						taken, rig.records(t).Releases, rig.marked(t))
 				}
@@ -245,7 +244,7 @@ func (r *idleRig) heldTeardown(t *testing.T) record.OutboxRow {
 	holdTeardownBack(t, r)
 	r.drain(t)
 	if !r.marked(t) {
-		t.Fatal("the release left no mark after its check; want its teardown to come")
+		t.Fatal("the sweep queued a teardown without a durable release mark")
 	}
 	var teardown record.OutboxRow
 	if err := r.pool.QueryRow(ctx, `select id, kind, issue, payload from outbox where issue = $1 and kind = 'issue_release'`,
@@ -306,7 +305,7 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 	}
 }
 
-const idleRigReadPodGone = "outbox: the pod the release was marked over is no longer the issue's pod"
+const idleRigReleaseTargetGone = "outbox: the pod the release was marked over is no longer the issue's pod"
 
 func (r *idleRig) teardownRow(t *testing.T) (pod string, attempts int, queued bool) {
 	t.Helper()
@@ -321,26 +320,21 @@ func (r *idleRig) teardownRow(t *testing.T) (pod string, attempts int, queued bo
 	return pod, attempts, true
 }
 
-func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
+func TestACommittedTeardownRetriedAfterItTookItsTargetPodFinishes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig, _ := noRoleRig(t, false)
 	var logs syncBuffer
 	rig.runner.log = jsonLogger(&logs)
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
 	rig.rt.mu.Lock()
 	rig.rt.failsAfterAuthorize = 1
 	rig.rt.mu.Unlock()
 	rig.w.releaseUnownedPods(ctx)
-	holdTeardownBack(t, rig)
-	rig.drain(t)
-	if pod, _, queued := rig.teardownRow(t); !queued || pod != "pod-a" || launcherReads(rig) != 1 {
-		t.Fatalf("the teardown row takes pod %q (queued %t) after %d launcher reads, want a queued teardown of pod-a after one clean read",
-			pod, queued, launcherReads(rig))
+	if pod, _, queued := rig.teardownRow(t); !queued || pod != "pod-a" {
+		t.Fatalf("the teardown row takes pod %q (queued %t), want a queued teardown of pod-a", pod, queued)
 	}
 
-	teardownDueAgain(t, rig, false)
 	if err := rig.runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the teardown's first attempt: %v", err)
 	}
@@ -350,7 +344,7 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 		rig.issue.Key).Scan(&committed, &note); err != nil {
 		t.Fatalf("read the release's mark after the first attempt: %v", err)
 	}
-	if _, taken := rig.rt.reads(); taken != 1 || !committed || store.ReleaseTeardown(note) != store.TeardownReached ||
+	if taken := rig.rt.authorizedTeardowns(); taken != 1 || !committed || store.ReleaseTeardown(note) != store.TeardownReached ||
 		len(rig.records(t).Releases) != 0 {
 		t.Fatalf("after the first attempt the runtime took %d pods, the mark is committed = %t and notes %q, and the releases = %+v; want pod-a taken once, the mark committed and noting %q, and no record",
 			taken, committed, note, rig.records(t).Releases, store.TeardownReached)
@@ -372,7 +366,7 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 			queued, attempts, failed)
 	}
 	retriedTeardownRecorded(t, rig, 1)
-	if lines := loggedMessages(t, logged, idleRigReadPodGone); len(lines) != 0 {
+	if lines := loggedMessages(t, logged, idleRigReleaseTargetGone); len(lines) != 0 {
 		t.Fatalf("the retry logged %v, want no cancel of a committed release", lines)
 	}
 	if holds := rig.records(t).Holds; len(holds) != 0 {
@@ -410,7 +404,7 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 
 	teardown := rig.heldTeardown(t)
 	if starts := rig.implementerStarts(t); starts != 1 {
-		t.Fatalf("the implementer's queued starts after the release's check = %d, want the one waiting for its slot", starts)
+		t.Fatalf("the implementer's queued starts after the release mark = %d, want the one waiting for its slot", starts)
 	}
 
 	teardownDueAgain(t, rig, false)
@@ -424,7 +418,7 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 		join issue_releases r on r.issue = o.issue and r.last_row = o.id where o.id = $1`, teardown.ID).Scan(&committed, &attempts, &nextAt); err != nil {
 		t.Fatalf("read the teardown row and its mark after the first attempt: %v", err)
 	}
-	if _, taken := rig.rt.reads(); taken != 1 || !committed || attempts != 1 || !nextAt.After(rig.runner.now()) {
+	if taken := rig.rt.authorizedTeardowns(); taken != 1 || !committed || attempts != 1 || !nextAt.After(rig.runner.now()) {
 		t.Fatalf("after the first attempt the runtime took %d pods, the mark is committed = %t, and the teardown has %d attempts, due at %s; want the pod taken once, the mark committed and the row backing off past %s",
 			taken, committed, attempts, nextAt, rig.runner.now())
 	}

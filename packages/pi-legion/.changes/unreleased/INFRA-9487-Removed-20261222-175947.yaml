@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The controller's `legion` tool no longer records pod release confirmations. The `replace_pod`
+  operation still requests an update round, which gives running roles a chance to push before
+  replacement.
+time: 2026-12-22T17:59:47Z
+custom:
+  Issue: INFRA-9487

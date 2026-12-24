@@ -29,7 +29,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		for _, migration := range all {
 			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
 				migration.Version == sharedReturnReportsFenceVersion || migration.Version == blockerMergeReadsVersion ||
-				migration.Version == workerEventsFenceVersion || (claimWordsPending && migration.Version >= idleReleaseRemovedVersion) {
+				migration.Version == workerEventsFenceVersion || migration.Version == flowRunsVersion ||
+				(claimWordsPending && migration.Version >= idleReleaseRemovedVersion) {
 				continue
 			}
 			if _, err := store.apply(t.Context(), migration); err != nil {
@@ -105,7 +106,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if _, err := store.Migrate(t.Context()); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		execAll(t, store, wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
+		execAll(t, store, wayBackOf(t, flowRunsVersion, flowRunsRelease),
+			wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
 			wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
 			wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports"),
 			wayBackOf(t, treeFenceVersion, "the tree write fence"))

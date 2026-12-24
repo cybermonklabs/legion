@@ -1,12 +1,10 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,10 +25,6 @@ func (r failUnshallow) Run(ctx context.Context, command Command) (Result, error)
 
 func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 	t.Parallel()
-	jj, err := exec.LookPath("jj")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, interrupted := range []bool{true, false} {
 		name := "commit-history failed in the provision before"
 		if !interrupted {
@@ -40,8 +34,9 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			t.Parallel()
 			r := newVirtualRig(t)
 			r.history.git("--git-dir="+r.run.remote, "config", "uploadpack.allowFilter", "true")
+			base := r.history.git("rev-parse", "HEAD")
 			r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
-			r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
+			tip := r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
 			r.history.push("main")
 			checkout, err := Location(r.request.StateDir, r.request.Repo, r.request.Issue)
 			if err != nil {
@@ -69,29 +64,12 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(next.Clone, ".git", "shallow")); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the checkout's clone still has a .git/shallow (%v), want its history whole", err)
 			}
-			runIn := func(at string, args ...string) (string, error) {
-				command := exec.Command(args[0], args[1:]...)
-				command.Dir = at
-				command.Env = setupEnvironment()
-				var stderr bytes.Buffer
-				command.Stderr = &stderr
-				out, err := command.Output()
-				if err != nil {
-					return "", errors.New(stderr.String())
-				}
-				return strings.TrimSpace(string(out)), nil
+			if parent := commitOf(t, next.Dir, "parents(@)"); parent != tip {
+				t.Errorf("the checkout starts at %s, want the default branch's tip %s", parent, tip)
 			}
-			runSetup(t, next.Dir, "jj", "describe", "-m", "work not pushed", "-R", next.Dir)
-			at := commitOf(t, next.Dir, "@")
-			if err := SnapshotTaskWorkingCopies(runIn, jj, next.Dir, "WIDGETS-42", nil); err != nil {
-				t.Fatal(err)
-			}
-			head, _, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatalf("the release's read of the checkout's work: %v", err)
-			}
-			if head != at || !slices.Contains(work, at) {
-				t.Errorf("the read found head %s and work %v, want %s, the checkout's unpushed change", head, work, at)
+			ancestor := strings.TrimSpace(runSetupWith(t, next.Clone, []string{"GIT_NO_LAZY_FETCH=1"}, "git", "merge-base", base, tip))
+			if ancestor != base {
+				t.Errorf("the checkout's clone has merge base %s for %s and %s, want %s", ancestor, base, tip, base)
 			}
 		})
 	}

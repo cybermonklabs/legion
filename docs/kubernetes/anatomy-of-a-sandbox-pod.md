@@ -156,7 +156,7 @@ implementer, tester, reviewer, merger) and each agent of the issue's plan whose 
      The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
 
    - Where git runs.
-     The launcher starts `legion launcher pack-refs` (`launcher.PackRefs`) in a user, mount, PID and IPC namespace of its own, covered through the one function the launcher's workspace read uses (`containEveryRoleCover`): the cover a role's own namespace is built over (`RoleCover`), as the cache trimmer's deleter's is, and the volume's reviews directory, which every role's namespace covers.
+     The launcher starts `legion launcher pack-refs` (`launcher.PackRefs`) in its own user, mount, PID and IPC namespaces. `containEveryRoleCover` applies the same filesystem covers as the cache trimmer's deleter.
      There each role's private, state and agent-secrets directories, the pod's shared config home, the container's own temporary directories and the reviews directory, where an earlier build kept the reviewer's own clone, are empty, and the rest of `/legion`, where the clone is, is as the container mounted it.
      So what git reads or writes through a path a role planted in the clone is a file that role could reach itself, whatever git reads and whatever release of git the image carries: git prints part of what it reads in its errors, and the pack's line carries them into the container's log, which every role reads.
      That process is the namespace's init, and git is its child in a process group of its own and in the role's own unprivileged user namespace nested in the init's (`enterRoleUserNamespace`), where the covers are locked: git can neither unmount nor remount one.

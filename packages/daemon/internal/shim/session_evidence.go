@@ -51,7 +51,7 @@ func (s *shim) openEvidence() error {
 	if err != nil || len(prompt) > shimwire.MaxFrameBytes {
 		return errors.New("cannot read the entire appended prompt file within the launch frame limit")
 	}
-	ctx, cancel := context.WithTimeout(s.commands, evidenceWriteTimeout)
+	ctx, cancel := context.WithTimeout(s.evidenceStartup, evidenceWriteTimeout)
 	defer cancel()
 	s.evidence, err = ompsessions.OpenEvidence(ctx, dsnFile, session, prompt)
 	return err

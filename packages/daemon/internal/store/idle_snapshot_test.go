@@ -37,7 +37,6 @@ func putIdleClaim(t *testing.T, st *Store, state supervise.ClaimState) {
 
 func releaseRows(view pods.IdleView) IdleReleaseMark {
 	return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
 		{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true},
 	}}
 }
@@ -244,13 +243,13 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, c := range []struct {
-		name              string
-		change            func(t *testing.T, st *Store)
-		close             bool
-		secondDropsBundle bool
-		wantRows          int
-		wantMarked        bool
-		wantMarks         int
+		name         string
+		change       func(t *testing.T, st *Store)
+		close        bool
+		secondPodUID string
+		wantRows     int
+		wantMarked   bool
+		wantMarks    int
 	}{
 		{name: "a new turn", change: func(t *testing.T, st *Store) {
 			if _, err := st.pool.Exec(ctx, "update claims set state = 'working' where token = $1", string(idleIssueToken)); err != nil {
@@ -263,7 +262,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 			}
 		}},
 		{name: "a release already marked", change: func(t *testing.T, st *Store) { markRelease(t, st, 900, 901, 902, 0) }, wantMarks: 1},
-		{name: "a new boundary row", change: func(*testing.T, *Store) {}, secondDropsBundle: true, wantRows: 1, wantMarked: true, wantMarks: 1},
+		{name: "a different teardown target", change: func(*testing.T, *Store) {}, secondPodUID: "pod-second", wantRows: 1, wantMarked: true, wantMarks: 1},
 		{name: "a left pod's close", change: func(*testing.T, *Store) {}, close: true, wantRows: 1, wantMarked: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -284,8 +283,8 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 					}}, nil
 				}
 				mark := releaseRows(view)
-				if calls > 1 && c.secondDropsBundle {
-					mark.Rows = mark.Rows[1:]
+				if calls > 1 && c.secondPodUID != "" {
+					mark.Rows[0].Payload = []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"podUid":"pod-second"}`)
 				}
 				return mark, nil
 			}
@@ -308,6 +307,15 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 			}
 			if marks != c.wantMarks {
 				t.Errorf("after %s: %d release marks, want %d", c.name, marks, c.wantMarks)
+			}
+			if c.secondPodUID != "" {
+				var pod string
+				if err := st.pool.QueryRow(ctx, `select coalesce(payload->>'podUid', '') from outbox where issue = $1 and kind = 'issue_release'`, rootIssue).Scan(&pod); err != nil {
+					t.Fatal(err)
+				}
+				if pod != c.secondPodUID {
+					t.Errorf("queued pod UID = %q, want the second decision's %q", pod, c.secondPodUID)
+				}
 			}
 			if calls != 2 {
 				t.Errorf("decide ran %d times, want twice: once on the snapshot and once under the lock", calls)

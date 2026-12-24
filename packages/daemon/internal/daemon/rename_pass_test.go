@@ -360,7 +360,7 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 
 	rig.w.releaseUnownedPods(ctx)
 	rig.drain(t)
-	if _, suspended := rig.rt.reads(); suspended != 1 {
+	if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
 		t.Fatalf("Sandbox teardowns = %d, want the release's one", suspended)
 	}
 	if names := storedRepositoryNames(t, rig.pool, rig.issue.Key); !namedAll(names, renameTo) {
@@ -396,8 +396,8 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 
 	rig.w.releaseUnownedPods(ctx)
 	rig.drain(t)
-	if _, suspended := rig.rt.reads(); suspended != 1 || launcherReads(rig) != 1 {
-		t.Fatalf("Sandbox teardowns = %d after %d workspace reads, want the release's one after its one read", suspended, launcherReads(rig))
+	if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
+		t.Fatalf("Sandbox teardowns = %d, want one", suspended)
 	}
 	if atTeardown.err != nil || atTeardown.repo != renameFrom {
 		t.Fatalf("at the release's teardown %s's record names %q (%v), want %s", key, atTeardown.repo, atTeardown.err, renameFrom)
@@ -462,7 +462,7 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 
 			rig.w.releaseUnownedPods(ctx)
 			rig.drain(t)
-			if _, suspended := rig.rt.reads(); suspended != 1 {
+			if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
 				t.Fatalf("Sandbox teardowns = %d, want the release's one", suspended)
 			}
 			if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, tc.want) {

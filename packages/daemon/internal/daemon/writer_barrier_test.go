@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -221,16 +220,6 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 
 func listenerOK() outboxNotices { return &outboxPublisher{} }
 
-func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	runner, id, _ := queueNoReaderNotice(t, newListenerStandIn(t, 413, listenerTooLarge))
-	queued, ok := outboxRowOf(t, runner.pool, id)
-	if !ok {
-		t.Fatalf("UNKNOWN: the outbox holds no row %d", id)
-	}
-	return runner.pool, func(ctx context.Context) error { return runner.runRow(ctx, queued) }
-}
-
 func deliveredConflictNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	runner, id, _ := queueConflictNoticeOn(t, listenerOK())
@@ -257,12 +246,6 @@ func closeWaitWithWithdrawal(t *testing.T) (*store.Pool, func(context.Context) e
 	return pool, func(ctx context.Context) error { return runner.execute(ctx, row) }
 }
 
-func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noReaderReholdRig) error) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, nil)
-	return rig.pool, func(ctx context.Context) error { return write(ctx, t, rig) }
-}
-
 func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	r := newPauseRig(t, claim.RoleArchitect)
@@ -273,17 +256,6 @@ func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) er
 	return r.pool, func(ctx context.Context) error {
 		_, err := service.Pause(ctx, pauseOperator, "a barrier row")
 		return err
-	}
-}
-
-func declinedRelease(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	r := newPauseRig(t, claim.RoleImplementer)
-	runner := &outbox{pool: r.pool, records: record.NewStore(), trees: r.st, supervisor: &supervisor{}, project: "legion",
-		now: time.Now, log: quietLogger()}
-	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: claim.RoleImplementer}
-	return r.pool, func(ctx context.Context) error {
-		return runner.declineRelease(ctx, pauseIssue, check, time.Now(), idleRigUnpushed, nil)
 	}
 }
 
@@ -352,39 +324,11 @@ var writerRows = []writerRow{
 	onBarrierRig("outbox lane: settleNews", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.settleNews(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, "TEST-1")
 	}),
-	onBarrierRig("outbox lane: noReaderNoticeDelivered", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.noReaderNoticeDelivered(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.Notice{Kind: record.WorkspaceNoReaderNotice}, "barrier-mark")
-	}),
-	{name: "outbox lane: the end of a no-reader notice (noReaderRecordEnded)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		return noReaderRecord(t, func(ctx context.Context, _ *testing.T, rig *noReaderReholdRig) error {
-			return rig.runner.noReaderRecordEnded(ctx, "LEGION-1", rig.row, rig.notice, store.NoReaderArchitect, "", "not delivered")
-		})
-	}},
-	{name: "outbox lane: the re-hold of a no-reader notice (reholdNotice)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		rig := newNoReaderReholdRig(t, false, nil)
-		report := rig.report(t, "evt-failed", 0)
-		return rig.pool, func(ctx context.Context) error { return rig.runner.rehold(ctx, report) }
-	}},
-	{name: "outbox lane: the finish of a refused no-reader notice (endRefusedNoReader)", prepare: refusedNoReaderNotice},
-	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
-	{name: "outbox lane: declineRelease", prepare: declinedRelease},
 	onOwner("outbox lane: cancelRelease", releaseCancelOwner),
 	onBarrierRig("repository cache: refreshLive", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.refreshLive(ctx)
 	}),
 	onOwner("store: ReleaseIdleIssue, through the unowned pass", unownedReleaseOwner),
-	onBarrierRig("store: ReleaseIdleIssueTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := rig.st.ReleaseIdleIssueTx(ctx, tx, testpg.Project, "TEST-1", func(pods.IdleView) (store.IdleReleaseMark, error) {
-				return store.IdleReleaseMark{}, nil
-			})
-			return err
-		})
-	}),
-	onBarrierRig("store: declinePodDelete", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.DeclinePodReplacement(ctx, testpg.Project, "TEST-1", store.IdleReleaseDecline{At: time.Now(), Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork})
-		return err
-	}),
 	onBarrierRig("store: the issue release", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := rig.st.IssueRelease(ctx, testpg.Project, store.IssueReleased{Issue: "TEST-1", Tree: "TEST-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1},
 			func(string) bool { return false })
@@ -415,26 +359,6 @@ var writerRows = []writerRow{
 	onBarrierRig("store: ReserveWorkflowTreeCleanup", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, _, err := rig.st.ReserveWorkflowTreeCleanup(ctx, testpg.Project, "TEST-1", 1)
 		return err
-	}),
-	onBarrierRig("store: PodReleaseConfirmationNow", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, _, err := rig.st.PodReleaseConfirmationNow(ctx, testpg.Project, "TEST-1", "pod-1")
-		return err
-	}),
-	onBarrierRig("store: UsePodReleaseConfirmation", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.UsePodReleaseConfirmation(ctx, testpg.Project, "TEST-1", "pod-1", 1, store.PodReleaseIdleRelease, time.Now())
-		return err
-	}),
-	onBarrierRig("store: EndNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, 1, store.NoReaderDelivered, time.Now())
-			return err
-		})
-	}),
-	onBarrierRig("store: ReopenNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.ReopenNoReaderNoticeTx(ctx, tx, 1)
-			return err
-		})
 	}),
 	onBarrierRig("store: the operator's tree open", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := rig.st.OpenTreeLifecycle(ctx, testpg.Project, "TEST-1", treelifecycle.AuthorityOperator)

@@ -206,15 +206,13 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 				MetadataReads: 1, Refreshes: 2, RefreshesRead: 1}},
 		SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Reason: "LEGION-209 is done"},
 		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7},
-		IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, Role: claim.RoleImplementer},
-		IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, Role: claim.RolePlanner,
-			CloseRoles: []claim.Role{claim.RolePlanner}, TurnStart: now.Add(-40 * time.Minute)},
 		SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
-			Reason: "LEGION-209 left the workflow", TurnStart: new(now.Add(-40 * time.Minute))},
+			Reason: "LEGION-209 left the workflow", TurnStart: new(now.Add(-40 * time.Minute)), PodUID: "pod-a"},
 		SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
 			Reason: "LEGION-209 left the workflow", TurnStart: new(time.Time{})},
-		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, TurnStart: new(now.Add(-40 * time.Minute))},
+		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, TurnStart: new(now.Add(-40 * time.Minute)), PodUID: "pod-a"},
 		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, TurnStart: new(time.Time{})},
+		IssueRelease{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, PodUID: "pod-a"},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check of LEGION-208", CheckLook: 2, CheckOpenedAt: now},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "Production check of LEGION-208",
 			CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKIDOFLOOKTWOOFTHECHECK"},
@@ -500,7 +498,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
-		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
+		OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
@@ -585,7 +583,6 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindWorkspaceRemove:          "",
 		OutboxKindIssueBranch:              "",
 		OutboxKindTaskBranch:               "",
-		OutboxKindIssueBundle:              "",
 		OutboxKindIssueRelease:             "",
 		OutboxKindGatedStepsPublish:        "",
 		OutboxKindProjectControllerPublish: "",
@@ -1852,12 +1849,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
 		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
 		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
-		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,
-			Reason: "The daemon did not delete the pod of LEGION-209 (pod pod-uid). No role process runs in this pod, so the pod's launcher read its workspace before the delete."},
-		{Kind: WorkspaceTakenNotice, Role: claim.RoleArchitect,
-			Reason: "The daemon replaced the pod of LEGION-209 (pod pod-uid). The read of the workspace before the replacement found one commit that no branch or tag on origin holds."},
-		{Kind: WorkspaceNoReaderNotice, Role: claim.RoleArchitect,
-			Reason: "The daemon keeps the pod of LEGION-209 (pod pod-uid). No path of the pod can read its workspace, so the idle release cannot show that it holds no work. The daemon does not read this pod again on a timer."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
 		{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
@@ -1889,7 +1880,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		}
 	}
 	for kind := range byKind {
-		if !validNoticeKind(kind) {
+		if !ValidNoticeKind(kind) {
 			t.Errorf("the table holds a %s notice, which is no kind the validation takes", kind)
 		}
 	}

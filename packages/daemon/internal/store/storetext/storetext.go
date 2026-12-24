@@ -154,26 +154,6 @@ func FarSideError(s string) string {
 	return redact.Runes(FarSideText(s), FarSideErrorRunes)
 }
 
-func FarSideErrorEnds(s string) string {
-	text := FarSideText(s)
-	runes := utf8.RuneCountInString(text)
-	if runes <= FarSideErrorRunes {
-		return text
-	}
-	keep := FarSideErrorRunes / 2
-	head, tail, n := 0, 0, 0
-	for at := range text {
-		switch n {
-		case keep - 1:
-			head = at
-		case runes - keep:
-			tail = at
-		}
-		n++
-	}
-	return text[:head] + "…" + text[tail:]
-}
-
 const logPartBytes = 32 << 10
 
 func LogWhole(log *slog.Logger, msg string, text string, args ...any) {

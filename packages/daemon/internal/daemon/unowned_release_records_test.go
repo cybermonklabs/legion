@@ -254,7 +254,7 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 
 		rig.drain(t)
 
-		if _, suspended := rig.rt.reads(); suspended != 0 {
+		if suspended := rig.rt.authorizedTeardowns(); suspended != 0 {
 			t.Fatalf("Sandbox teardowns = %d, want none: the pod stands to answer the start", suspended)
 		}
 		if rig.marked(t) {

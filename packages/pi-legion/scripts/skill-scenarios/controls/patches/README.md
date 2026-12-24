@@ -120,46 +120,12 @@ those lines too.
 
 ## `separate-pod.patch` (`controls/separate-pod.txt`)
 
-The change of `packages/daemon/internal/prompts/go/architect-common.md` and
-`packages/daemon/internal/prompts/go/worker-common.md` from `5dfd9cdbb0a^`, the commit before
-the `SEPARATE-POD` line was added to both, to `main` when read. separate-pod's control takes it
-out with `unpatch`, so its tree is the head with those two prompt parts as `main` had them at
-`5dfd9cdbb0a^`, and every other text the head's. The reverse of the change of `5dfd9cdbb0a` does
-not apply at `main`'s head, since later pull requests changed both files.
+The control reverses a patch that adds one line to `packages/daemon/internal/prompts/roles/pod.md`.
+The reverse removes the `SEPARATE-POD` instruction from the prompt shared by all issue roles.
+It keeps the rest of the label's prompt, so the comparison does not change pod or session guidance.
+`rig.sh unpatch-holds` checks that the control differs from its label commit by that one line.
 
-- The commit that added the line: `5dfd9cdbb0a745990017b4fe0894cf4ae368032b`; its parent:
-  `54b78b717b125eea4baecd7876105187d706df1c`.
-- `main` when read: `ce5e30e7989318c62570aae89e738927e355656e`.
-- The command, in a checkout that holds both commits (the parent and `main`; the commit that added
-  the line itself need not be there):
-
-  ```bash
-  git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
-    54b78b717b125eea4baecd7876105187d706df1c ce5e30e7989318c62570aae89e738927e355656e \
-    -- packages/daemon/internal/prompts/go/architect-common.md \
-    packages/daemon/internal/prompts/go/worker-common.md
-  ```
-
-- `git apply --numstat` of the patch reads `107 28` for `architect-common.md` and `56 16` for
-  `worker-common.md`. `--full-index` writes each blob's whole id on the patch's `index` lines, so
-  the command gives the same bytes in any checkout; without it, git shortens those ids to a length
-  that grows with the number of objects the checkout holds. Its sha256 is
-  `940743c74363dd8a4e9137e3972afb6ac7ddb3efae5a04b9fd04f67065adeb8e`.
-- The two files at `5dfd9cdbb0a^`: blobs `7f86d9fa1043c093ccfae515f0251478c2757401` and
-  `bb96747f39007e898faabc6e8082b0abb800bb87`, sha256
-  `00494136d1aa42bd95eafb3dcfb904e45702b920a4ffab8c0c15d2ea128761e4` and
-  `7468c3dd5e65004a819af049c297c2cd26e0fb6fc67e3fdc67183c30a0e0370f`. `git apply -R --check` of
-  the patch on the two files at `main` passes; `git apply -R` gives these bytes: `git hash-object`
-  of each result names the blob above, and `sha256sum` prints the sha256 above.
-- The two files at `main` when read, copied to `controls/separate-pod-head/`: blobs
-  `f3b2b94ed06c8fb0449da435474c4353c8315c22` and `c45f5de43dceabc5b12fc3b67e646a52e208e69a`, sha256
-  `48f46e49059e7dd57af9c143e1d862c39abf7dfc67cd7ca9eb7876f4b999a02b` and
-  `b9c797960049eda15aa738439defb9276bfdefef9e1b3584f537792ee252709f`.
-
-The rig holds the patch against the label's own commit when it builds the control's tree
-(`rig.sh unpatch-holds` checks it): the tree differs from that commit in the patch's lines alone.
-A change of either file on `main` after `ce5e30e79893` stops that tree until
-the patch is made again (`../separate-pod-head/README.md`).
+The [historical prompt fixtures](../separate-pod-head/README.md) record the earlier two-file control.
 
 ## The change's head's two files (`controls/pr-4902-head/`)
 

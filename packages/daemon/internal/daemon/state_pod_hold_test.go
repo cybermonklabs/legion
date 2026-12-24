@@ -136,8 +136,8 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	})
 
 	t.Run("released", func(t *testing.T) {
-		hold(t, released, workflow.IdleHoldUnownedUnpushedWork, "", first)
-		shown(t, released, workflow.IdleHoldUnownedUnpushedWork)
+		hold(t, released, workflow.IdleHoldDelivery, "", first)
+		shown(t, released, workflow.IdleHoldDelivery)
 		if _, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: project, Issue: released, At: first.Add(time.Minute)}); err != nil {
 			t.Fatalf("record the release of %s: %v", released, err)
 		}

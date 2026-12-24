@@ -473,19 +473,6 @@
       "head_worker_image": true
     },
     {
-      "script": "round-read-full-checkout-kind.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": true,
-      "omp": false,
-      "evidence_variable": "ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR",
-      "timeout_minutes": 250,
-      "why_hosted": "As first-message-pod-kind.sh does, the driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, scratch Dispatch, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; its git origin, which holds a checkout of 451,940 files, is the driver's own, and it needs no external credential. The kind node's volumes go to /mnt/legion-e2e on a GitHub-hosted runner, and the run ends void below 10 GB free there. It is dispatch_only because it runs the worker image of its checkout's own commit: the daemon and the pod's shim must be of one commit. Its test runs up to 190 minutes (a 30-minute launch, a CodeGraph warm-up of up to 35 minutes, the round's read of up to 30 minutes and the replacement) after the cluster, the listener and the driver are built.",
-      "jj": false,
-      "dispatch_only": true,
-      "head_worker_image": true
-    },
-    {
       "script": "issue-create-production-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -1020,10 +1007,9 @@
       "omp": false,
       "evidence_variable": "AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR",
       "timeout_minutes": 300,
-      "why_hosted": "Run it from an amd64 Linux checkout with docker, go, git, bun, openssl, jq, kubectl, curl, zstd and a tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/automatic-upgrade-kind.sh. As role-profile-kind.sh does, it installs pinned kind and runs Agent Sandbox and gVisor on a kind cluster of its own, which a Legion issue pod may not make. It boots the whole daemon on its Sandbox runtime, upgrades it to a second worker image it builds from the first with docker and loads into the kind node, and reads the idle release's refusal and release, two update rounds and the implementer's resume, then runs each of its four negative controls on the same cluster. The image it starts from is the one ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>), so it is dispatch_only: `gh workflow run e2e.yaml --ref <branch> -f script=automatic-upgrade-kind` checks out the branch's head, whose image worker-image.yaml publishes. Its git server, its model and its secrets broker (lib/kind-broker.sh's fake, which bun bundles, under a CA the run makes) are its own, so it needs no secret.",
+      "why_hosted": "The driver starts a private kind cluster with Agent Sandbox and gVisor. It builds the daemon from the dispatched checkout, uses a pinned worker image that can answer the launcher read control, and checks real Kubernetes replacement, dirty issue completion and project release. It runs the production fault controls before the unchanged daemon and needs no production credentials.",
       "jj": false,
-      "dispatch_only": true,
-      "head_worker_image": true
+      "dispatch_only": true
     }
   ],
   "elsewhere": [

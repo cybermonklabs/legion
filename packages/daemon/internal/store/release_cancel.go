@@ -11,23 +11,6 @@ import (
 )
 
 func (s *Store) CancelIssueRelease(ctx context.Context, project, issue string) (ReleaseCancelled, error) {
-	return s.cancelIssueRelease(ctx, project, issue, nil)
-}
-
-func (s *Store) DeclineIssueRelease(ctx context.Context, project, issue string, decline IdleReleaseDecline) (ReleaseCancelled, error) {
-	if err := decline.check(issue); err != nil {
-		return ReleaseCancelled{}, err
-	}
-	var told bool
-	cancelled, err := s.cancelIssueRelease(ctx, project, issue, func(ctx context.Context, tx pgx.Tx) (err error) {
-		told, err = recordDecline(ctx, tx, project, issue, decline)
-		return err
-	})
-	cancelled.Told = told && cancelled.Declined
-	return cancelled, err
-}
-
-func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, declined func(ctx context.Context, tx pgx.Tx) error) (ReleaseCancelled, error) {
 	if project == "" || issue == "" {
 		return ReleaseCancelled{}, errors.New("cancelling a release needs its project and its issue")
 	}
@@ -51,12 +34,6 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, d
 		if committed {
 			return fmt.Errorf("the release of %s was authorized to take its pod, so it cannot be cancelled: its teardown finishes it", issue)
 		}
-		if declined != nil {
-			if err := declined(ctx, tx); err != nil {
-				return err
-			}
-			cancelled.Declined = true
-		}
 		cancelled.Cancelled = true
 		return deleteIssueRelease(ctx, tx, project, issue)
 	})
@@ -68,6 +45,4 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, d
 
 type ReleaseCancelled struct {
 	Cancelled bool
-	Declined  bool
-	Told      bool
 }

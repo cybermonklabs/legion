@@ -21,10 +21,6 @@ type releasePodRuntime struct {
 	*releasePods
 }
 
-func (r releasePodRuntime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	return r.releasePods.PodWorkspaceWork(ctx, issue, mergedHeads)
-}
-
 func TestProjectReleaseRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 	t.Parallel()
 	st := outboxTreeStore(t, isolatedOutboxPool(t))
@@ -62,10 +58,10 @@ func TestProjectReleaseRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 		t.Fatalf("the refused release left %d records, %v; want none", releases, err)
 	}
 	pods.mu.Lock()
-	touched := pods.storeLists + pods.lists + len(pods.reads) + len(pods.launcherReads) + len(pods.deleted) + len(pods.removed) + len(pods.released)
+	touched := pods.storeLists + pods.lists + len(pods.deleted) + len(pods.removed) + len(pods.released)
 	pods.mu.Unlock()
 	if touched != 0 {
-		t.Fatalf("the refused release listed, read or deleted the project's Sandboxes %d times, want none", touched)
+		t.Fatalf("the refused release touched the project's Sandboxes %d times, want none", touched)
 	}
 	if mark.held() {
 		t.Fatal("the refused release set the mark")

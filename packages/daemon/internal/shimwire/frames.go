@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -47,10 +46,6 @@ const (
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
 	TypeLauncherRestored             = "launcher_restored"
-	TypeReadUnpushed                 = "read-unpushed"
-	TypeReadUnpushedResult           = "read-unpushed-result"
-	TypeWorkspaceWork                = "workspace-work"
-	TypeWorkspaceWorkResult          = "workspace-work-result"
 	TypeLauncherMemoryKill           = "launcher_memory_kill"
 	TypeLauncherVolumeReport         = "launcher_volume_report"
 	TypeLauncherLeakCheck            = "launcher_leak_check"
@@ -121,7 +116,6 @@ type LauncherHello struct {
 	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
 	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
 	CredentialWait     bool   `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
 }
@@ -411,54 +405,13 @@ type ToolExecutionEnd struct {
 
 type Shutdown struct{}
 
-type WorkspaceWork struct {
-	ID          string   `json:"id"`
-	Issue       string   `json:"issue"`
-	TimeoutMs   int      `json:"timeoutMs"`
-	AllHeads    bool     `json:"allHeads,omitempty"`
-	MergedHeads []string `json:"mergedHeads,omitempty"`
-}
-
-const MaxWorkspaceWorkMergedHeads = 100
-
-const MaxWorkspaceWorkCommits = 20
-
-type WorkspaceWorkResult struct {
-	ID        string   `json:"id"`
-	OK        bool     `json:"ok"`
-	Error     string   `json:"error,omitempty"`
-	Head      string   `json:"head,omitempty"`
-	Changed   bool     `json:"changed"`
-	Commits   []string `json:"commits,omitempty"`
-	Count     int      `json:"count"`
-	AllHeads  bool     `json:"allHeads,omitempty"`
-	SideHeads bool     `json:"sideHeads,omitempty"`
-}
-
+// LauncherRestored keeps the connection open when an older launcher sends an
+// unsolicited restore report. The daemon drops the report.
 type LauncherRestored struct {
 	ID      string `json:"id"`
 	Release int64  `json:"release,omitempty"`
 	OK      bool   `json:"ok"`
 	Error   string `json:"error,omitempty"`
-}
-
-const MaxReadUnpushedSessions = 256
-
-type ReadUnpushed struct {
-	ID          string   `json:"id"`
-	Issue       string   `json:"issue"`
-	Merged      bool     `json:"merged"`
-	Sessions    []string `json:"sessions,omitempty"`
-	MergedHeads []string `json:"mergedHeads,omitempty"`
-	TimeoutMs   int      `json:"timeoutMs"`
-}
-
-type ReadUnpushedResult struct {
-	ID                 string `json:"id"`
-	OK                 bool   `json:"ok"`
-	Commits            int    `json:"commits"`
-	WorkingCopyChanged bool   `json:"workingCopyChanged"`
-	Error              string `json:"error,omitempty"`
 }
 
 type LauncherLeakCheck struct {
@@ -518,11 +471,7 @@ func (LauncherStart) FrameType() string                { return TypeLauncherStar
 func (LauncherStartResult) FrameType() string          { return TypeLauncherStartResult }
 func (LauncherStop) FrameType() string                 { return TypeLauncherStop }
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
-func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
-func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
-func (ReadUnpushed) FrameType() string                 { return TypeReadUnpushed }
-func (ReadUnpushedResult) FrameType() string           { return TypeReadUnpushedResult }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
 func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
@@ -655,29 +604,9 @@ func (f LauncherStopResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherStopResult, plain(f))
 }
 
-func (f WorkspaceWork) MarshalJSON() ([]byte, error) {
-	type plain WorkspaceWork
-	return marshalFrame(TypeWorkspaceWork, plain(f))
-}
-
-func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
-	type plain WorkspaceWorkResult
-	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
-}
-
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
-}
-
-func (f ReadUnpushed) MarshalJSON() ([]byte, error) {
-	type plain ReadUnpushed
-	return marshalFrame(TypeReadUnpushed, plain(f))
-}
-
-func (f ReadUnpushedResult) MarshalJSON() ([]byte, error) {
-	type plain ReadUnpushedResult
-	return marshalFrame(TypeReadUnpushedResult, plain(f))
 }
 
 func (f LauncherMemoryKill) MarshalJSON() ([]byte, error) {
@@ -720,88 +649,6 @@ func (f Handoff) Validate() error {
 	}
 	return nil
 }
-
-func (f ReadUnpushed) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: read-unpushed carries no id", ErrMalformedFrame)
-	case !claim.IsIssueKey(f.Issue):
-		return fmt.Errorf("%w: read-unpushed issue %q is not an issue key", ErrMalformedFrame, f.Issue)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: read-unpushed timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	case len(f.Sessions) > MaxReadUnpushedSessions:
-		return fmt.Errorf("%w: read-unpushed names %d sessions, limit %d", ErrMalformedFrame, len(f.Sessions), MaxReadUnpushedSessions)
-	}
-	for _, session := range f.Sessions {
-		if !claim.SessionIDRule.MatchString(session) {
-			return fmt.Errorf("%w: read-unpushed session %q is not a session id", ErrMalformedFrame, session)
-		}
-	}
-	return validateWorkspaceMergedHeads("read-unpushed", f.MergedHeads)
-}
-
-func (f ReadUnpushedResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: read-unpushed-result carries no id", ErrMalformedFrame)
-	case f.Commits < 0:
-		return fmt.Errorf("%w: read-unpushed-result counts %d commits", ErrMalformedFrame, f.Commits)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: read-unpushed-result refuses without a reason", ErrMalformedFrame)
-	case !f.OK && (f.Commits != 0 || f.WorkingCopyChanged):
-		return fmt.Errorf("%w: read-unpushed-result refuses and still counts unpushed work", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f WorkspaceWork) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: workspace-work carries no id", ErrMalformedFrame)
-	case !claim.IsIssueKey(f.Issue):
-		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	}
-	return validateWorkspaceMergedHeads("workspace-work", f.MergedHeads)
-}
-
-func validateWorkspaceMergedHeads(kind string, heads []string) error {
-	if len(heads) > MaxWorkspaceWorkMergedHeads {
-		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
-	}
-	for i, head := range heads {
-		if !commitIDShape.MatchString(head) {
-			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
-		}
-	}
-	return nil
-}
-
-func (f WorkspaceWorkResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: workspace-work-result carries no id", ErrMalformedFrame)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
-	case f.OK && f.Head == "":
-		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitIDShape.MatchString(f.Head):
-		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
-	case len(f.Commits) > MaxWorkspaceWorkCommits:
-		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
-	case f.Count < len(f.Commits):
-		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
-	}
-	for i, commit := range f.Commits {
-		if !commitIDShape.MatchString(commit) {
-			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
-		}
-	}
-	return nil
-}
-
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func cutForError(value string) string {
 	if len(value) <= 64 {
@@ -1133,16 +980,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:
 		return decodeInto[LauncherStopResult](trimmed)
-	case TypeWorkspaceWork:
-		return decodeInto[WorkspaceWork](trimmed)
-	case TypeWorkspaceWorkResult:
-		return decodeInto[WorkspaceWorkResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
-	case TypeReadUnpushed:
-		return decodeInto[ReadUnpushed](trimmed)
-	case TypeReadUnpushedResult:
-		return decodeInto[ReadUnpushedResult](trimmed)
 	case TypeLauncherMemoryKill:
 		return decodeInto[LauncherMemoryKill](trimmed)
 	case TypeLauncherVolumeReport:

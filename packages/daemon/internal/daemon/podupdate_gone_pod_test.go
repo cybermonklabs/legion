@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -152,7 +151,7 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	}
 }
 
-func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
+func TestAnUnansweredRoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -172,18 +171,24 @@ func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
 		t.Fatalf("the implementer's claim records round %q after the five sweeps, want %s: its machine is relaunching and has not taken the end",
 			round, podUpdateRound)
 	}
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times over five sweeps, want once for the pod that went: %q", len(messages), messages)
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) || strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message does not name the implementer alone, the one member that had not answered: %s", messages[0])
-	}
+	rig.wantRoundGone(podNotThereOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 
 	release()
 	rig.awaitPosted(claim.RoleImplementer)
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
 		t.Errorf("the implementer is in round %q once its machine took what was posted to it, want none", c.UpdateRound)
+	}
+}
+
+func (r *podUpdateRig) wantRoundGone(line, round, pod string, unanswered ...claim.Role) {
+	r.t.Helper()
+	ended := loggedLines(r.t, r.logs.String(), line)
+	if len(ended) != 1 || ended[0]["round"] != round || ended[0]["pod"] != pod {
+		r.t.Fatalf("round ends = %+v, want one for %s of pod %s", ended, round, pod)
+	}
+	wantField(r.t, ended[0], "unansweredMembers", unanswered...)
+	if messages := r.messages(); len(messages) != 0 {
+		r.t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
 	}
 }
 
@@ -312,8 +317,6 @@ var podUpdateEndLines = []string{
 	podUpdateReplacedLine,
 	podWentOverLine,
 	podNotThereOverLine,
-	podWentLostLine,
-	podWentNoWorkerLine,
 }
 
 func (r *podUpdateRig) endsLogged(round string) int {

@@ -82,22 +82,13 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 	}
 }
 
-func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func(ctx context.Context, issue string) ([]string, error) {
-	if _, ok := rt.(runtime.PodWorkspaceReader); !ok {
-		return nil
-	}
-	return func(ctx context.Context, issue string) ([]string, error) {
-		return st.MergedHeads(ctx, project, issue)
-	}
-}
-
 func promptAgents(references promptrefs.Names) []string {
 	return slices.Sorted(maps.Keys(references[promptrefs.TaskAgents]))
 }
 
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
-	mergedHeads func(ctx context.Context, issue string) ([]string, error), planRole planRoleReader) specs {
+	planRole planRoleReader) specs {
 	var reviewGit string
 	if hostWorkspaces && p.prepareReview != nil {
 		reviewGit = resolveReviewGit(p.tools["git"], os.Getenv("PATH"))
@@ -113,8 +104,8 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		backendFor: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
 		prepareReview: p.prepareReview, reviewGit: reviewGit, reviewCommits: p.reviewCommits,
 		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile, repositoryRoles: p.repositoryRoles,
-		variants: variants, mergedHeads: mergedHeads,
-		gitBase: cfg.GitOrigin.Base, paneModes: p.paneModes,
+		variants: variants,
+		gitBase:  cfg.GitOrigin.Base, paneModes: p.paneModes,
 	}
 }
 

@@ -335,7 +335,6 @@ export const knownReadKinds = [
   "gated_steps_publish",
   "gateway_class",
   "hook_prompt",
-  "issue_bundle",
   "issue_release",
   "issue_suspend",
   "linger_close",

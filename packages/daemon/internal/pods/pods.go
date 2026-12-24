@@ -231,24 +231,21 @@ type IdleView struct {
 	Tree    string
 	Found   bool
 	StepStanding
-	Status               string
-	Generation           uint64
-	LingerUntil          *time.Time
-	Root                 IdleRoot
-	Claims               []IdleClaim
-	Waiting              bool
-	RoleStopQueued       bool
-	IssueSuspendQueued   bool
-	CheckLookOpen        bool
-	Releasing            bool
-	WorkspaceCheckQueued bool
-	Declined             IdleDecline
-	PodUID               string
-	KeptVolume           bool
-	Paused               bool
-	Holding              bool
-	RetroHolds           bool
-	CheckOpen            bool
+	Status      string
+	Generation  uint64
+	LingerUntil *time.Time
+	Root        IdleRoot
+	Claims      []IdleClaim
+	Waiting bool
+	RoleStopQueued     bool
+	IssueSuspendQueued bool
+	CheckLookOpen      bool
+	Releasing bool
+	PodUID string
+	Paused bool
+	Holding bool
+	RetroHolds bool
+	CheckOpen bool
 }
 
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
@@ -300,91 +297,4 @@ func (v IdleView) NewestTurnStart() time.Time {
 		}
 	}
 	return newest
-}
-
-const (
-	DeclineUnpushedWork      = "unpushed_work"
-	DeclineWorkspaceUnread   = "workspace_unread"
-	DeclineWorkspaceNoReader = "workspace_no_reader"
-)
-
-const DeclineUnreadRetry = time.Hour
-
-type ReleaseConfirmation struct {
-	ID         int64
-	PodUID     string
-	StartedRow int64
-	TurnStart  time.Time
-}
-
-func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
-	if c.ID == 0 || c.PodUID == "" || c.PodUID != pod {
-		return false
-	}
-	for _, held := range claims {
-		if held.LastStartRow > c.StartedRow || held.LastTurnStart.After(c.TurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-type IdleDecline struct {
-	At           time.Time
-	CheckedAt    time.Time
-	Reason       string
-	StartedRow   int64
-	PodUID       string
-	Work         bool
-	Confirmation ReleaseConfirmation
-}
-
-func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
-	if d.At.IsZero() || d.podMoved(v) || d.RetryDue(now) || d.Confirmed(v) {
-		return false
-	}
-	for _, c := range v.Claims {
-		if d.StartedSince(c.LastStartRow) || c.Live() && d.TurnedSince(c.LastTurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-func (d IdleDecline) HoldsUnpushedWork(v IdleView) bool {
-	if d.At.IsZero() || !(d.Work || d.Reason == DeclineUnpushedWork) || d.podMoved(v) {
-		return false
-	}
-	for _, c := range v.Claims {
-		if d.StartedSince(c.LastStartRow) || d.TurnedSince(c.LastTurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.StartedRow }
-
-func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.Checked()) }
-
-func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.Checked().Before(at) }
-
-func (d IdleDecline) RetryDue(now time.Time) bool {
-	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.Checked().Add(DeclineUnreadRetry))
-}
-
-func (d IdleDecline) Confirmed(v IdleView) bool {
-	return d.Reason == DeclineWorkspaceNoReader && !d.Work && d.PodUID != "" && v.PodUID == d.PodUID &&
-		d.Confirmation.Holds(d.PodUID, v.Claims)
-}
-
-func (d IdleDecline) podMoved(v IdleView) bool {
-	return d.PodUID != "" && v.PodUID != "" && d.PodUID != v.PodUID
-}
-
-func (d IdleDecline) Checked() time.Time {
-	if d.CheckedAt.Before(d.At) {
-		return d.At
-	}
-	return d.CheckedAt
 }

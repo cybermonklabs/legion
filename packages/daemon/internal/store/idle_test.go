@@ -98,7 +98,7 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	}
 }
 
-func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t *testing.T) {
+func TestTheIdleViewReadsTheTurnStartAndTheRunningHoldStreak(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -112,39 +112,33 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 	}
 
 	view := idleViewOf(t, st, rootIssue)
-	if view.Declined != (pods.IdleDecline{}) || view.Holding {
-		t.Fatalf("view = %+v, want no declined release and no running streak", view)
+	if view.Holding {
+		t.Fatalf("view = %+v, want no running streak", view)
 	}
 	if len(view.Claims) != 1 || !view.Claims[0].LastTurnStart.Equal(turn) {
 		t.Fatalf("claims = %+v, want the architect's turn start %s", view.Claims, turn)
 	}
 
 	markRelease(t, st, 18, 20, 22, 12)
-	if declined, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, IdleReleaseDecline{At: now, Role: claim.RoleArchitect,
-		Reason: pods.DeclineUnpushedWork, Head: "abc", Commits: 1, PodUID: "pod-a"}); err != nil || !declined.Declined {
-		t.Fatalf("decline the release of %s = %+v, %v; want it declined", rootIssue, declined, err)
+	if cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil || !cancelled.Cancelled {
+		t.Fatalf("cancel the release = %+v, %v; want the mark cleared", cancelled, err)
 	}
-	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "unpushed_work", At: now}); err != nil {
+	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "paused", At: now}); err != nil {
 		t.Fatalf("record a hold of %s: %v", rootIssue, err)
 	}
 	view = idleViewOf(t, st, rootIssue)
-	want := pods.IdleDecline{At: now, CheckedAt: now, Reason: pods.DeclineUnpushedWork, StartedRow: 12, PodUID: "pod-a"}
-	if !view.Declined.At.Equal(want.At) || !view.Declined.CheckedAt.Equal(want.CheckedAt) || view.Declined.Reason != want.Reason ||
-		view.Declined.StartedRow != want.StartedRow || view.Declined.PodUID != want.PodUID || view.PodUID != "" || !view.Holding {
-		t.Fatalf("view = %+v, want the decline %+v, no pod of the runtime's (the daemon's pass reads that), and the running streak", view, want)
+	if view.PodUID != "" || !view.Holding {
+		t.Fatalf("view = %+v, want no runtime pod UID and a running streak", view)
 	}
 	if view.Releasing {
-		t.Fatal("the view reads a release in progress after its decline deleted the mark")
+		t.Fatal("the view reads a release in progress after cancellation")
 	}
 
 	if err := st.EndPodHoldStreaks(ctx, "legion", rootIssue); err != nil {
 		t.Fatalf("end the hold streaks of %s: %v", rootIssue, err)
 	}
-	if err := st.ForgetIdleDecline(ctx, "legion", rootIssue); err != nil {
-		t.Fatalf("forget the declined release of %s: %v", rootIssue, err)
-	}
-	if view := idleViewOf(t, st, rootIssue); view.Declined != (pods.IdleDecline{}) || view.Holding {
-		t.Fatalf("view = %+v, want the forgotten decline and the ended streak gone from it", view)
+	if view := idleViewOf(t, st, rootIssue); view.Holding {
+		t.Fatalf("view = %+v, want no running streak after it ends", view)
 	}
 }
 
@@ -216,10 +210,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	var seen pods.IdleView
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
-		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
-			teardown,
-		}}, nil
+		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release marked", marked, err)
@@ -243,8 +234,8 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		ids, kinds = append(ids, id), append(kinds, kind)
 	}
 	queued.Close()
-	if len(kinds) != 2 || kinds[0] != "issue_bundle" || kinds[1] != "issue_release" || ids[1] <= ids[0] {
-		t.Fatalf("queued rows = %v (%v), want the workspace check, then the teardown", kinds, ids)
+	if len(kinds) != 1 || kinds[0] != "issue_release" {
+		t.Fatalf("queued rows = %v (%v), want the teardown alone", kinds, ids)
 	}
 	var first, boundary, last, generation int64
 	var role, kind string
@@ -252,7 +243,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		where project='legion' and issue=$1`, rootIssue).Scan(&first, &boundary, &last, &generation, &role, &kind); err != nil {
 		t.Fatal(err)
 	}
-	if first != ids[0] || boundary != ids[1] || last != ids[1] || generation != 1 || role != "" || kind != "unowned" {
+	if first != ids[0] || boundary != ids[0] || last != ids[0] || generation != 1 || role != "" || kind != "unowned" {
 		t.Fatalf("mark = rows %d..%d boundary %d, generation %d, role %q, kind %q; want the rows %v, no role and the unowned kind",
 			first, last, boundary, generation, role, kind, ids)
 	}
@@ -269,8 +260,8 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1`, rootIssue).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 2 {
-		t.Fatalf("outbox rows = %d, want the first release's two alone", rows)
+	if rows != 1 {
+		t.Fatalf("outbox rows = %d, want the first release's teardown alone", rows)
 	}
 
 	if err := st.ClearIssueRelease(ctx, "legion", rootIssue); err != nil {
@@ -288,7 +279,6 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	const theirs = "OTHERPROJECT-9"
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1}`), Boundary: true},
 		}}, nil
 	}, nil)

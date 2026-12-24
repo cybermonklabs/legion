@@ -1,0 +1,57 @@
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -53,7 +53,14 @@
+ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
+ 	issue := pod.sandbox.Issue
++	if uid := pod.sandbox.PodUID; uid != "" {
++		if err := controlReleaseRead(ctx, pod.sandbox.Name, uid); err != nil {
++			r.log.Error("control release-read did not complete", "issue", issue, "pod", uid, "error", err)
++		} else {
++			r.log.Info("control release-read completed git status", "issue", issue, "pod", uid)
++		}
++	}
+ 	views := r.issueViews(issue)
+ 	needsPush, hold := r.asks(ctx, views)
+ 	if !needsPush && slices.ContainsFunc(views, runningReleaseClaim) {
+ 		needsPush, hold = r.asks(ctx, r.issueViews(issue))
+ 	}
+diff --git a/packages/daemon/internal/daemon/e2e_control_release_read.go b/packages/daemon/internal/daemon/e2e_control_release_read.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/daemon/e2e_control_release_read.go
+@@ -0,0 +1,34 @@
++package daemon
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"os/exec"
++	"strings"
++	"time"
++)
++
++func controlReleaseRead(ctx context.Context, name, uid string) error {
++	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
++	defer cancel()
++	config := os.Getenv("LEGION_E2E_UPGRADE_KUBE_AUDIT")
++	if config == "" {
++		return fmt.Errorf("the Kubernetes audit client has no kubeconfig")
++	}
++	base := []string{"--kubeconfig", config, "-n", "legion"}
++	get := append(base, "get", "pod", name, "-o", "jsonpath={.metadata.uid}")
++	out, err := exec.CommandContext(ctx, "kubectl", get...).Output()
++	if err != nil {
++		return fmt.Errorf("read the UID of pod %s: %w", name, err)
++	}
++	if got := strings.TrimSpace(string(out)); got != uid {
++		return fmt.Errorf("pod %s has UID %q, want %q", name, got, uid)
++	}
++	read := append(base, "exec", name, "--", "bash", "-ec", `if test -e .git; then
++		git --no-optional-locks status --porcelain
++	else
++		git --no-optional-locks --git-dir="$(jj git root)" --work-tree="$PWD" status --porcelain
++	fi`)
++	return exec.CommandContext(ctx, "kubectl", read...).Run()
++}

@@ -1,0 +1,42 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
+--- a/packages/daemon/internal/runtime/sandbox/drift.go
++++ b/packages/daemon/internal/runtime/sandbox/drift.go
+@@ -566,6 +566,16 @@
+ 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+ 		return err
+ 	}
++	changed, err := controlCheckoutRead(ctx, r.namespace, name)
++	if err != nil {
++		return fmt.Errorf("control replacement-dirty-old-hold could not read the checkout: %w", err)
++	}
++	if changed != "" {
++		r.log.Info("control replacement-dirty-old-hold reached its guard", "pod", podUID, "changed", changed)
++		return fmt.Errorf("control replacement-dirty-old-hold kept pod %s: %s", podUID, changed)
++	}
++	r.log.Info("control replacement-dirty-old-hold admitted a clean checkout", "pod", podUID)
++
+ 	if err := due(ctx); err != nil {
+ 		return err
+ 	}
+diff --git a/packages/daemon/internal/runtime/sandbox/control_checkout_read.go b/packages/daemon/internal/runtime/sandbox/control_checkout_read.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/runtime/sandbox/control_checkout_read.go
+@@ -0,0 +1,17 @@
++package sandbox
++
++import (
++	"context"
++	"os"
++	"os/exec"
++	"strings"
++)
++
++func controlCheckoutRead(ctx context.Context, namespace, name string) (string, error) {
++	config := os.Getenv("LEGION_E2E_UPGRADE_KUBE_AUDIT")
++	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", config, "-n", namespace,
++		"exec", name, "--", "jj", "--ignore-working-copy", "diff", "--name-only")
++	out, err := cmd.Output()
++	return strings.TrimSpace(string(out)), err
++}
++

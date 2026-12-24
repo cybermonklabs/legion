@@ -260,7 +260,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
-		taken := r.launchTaken(bounded, l, s, pod, kind, replacement, took, live)
+		taken := launchTaken(&l, s, pod, kind, replacement, took)
 		if taken != nil && r.launchTakes != nil {
 			if err := r.launchTakes(bounded, *taken); err != nil {
 				return fail("record what its replacement takes", err)
@@ -399,9 +399,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
 	}
-	if err := r.launchers.recordKeptPod(starting, session); err != nil {
-		return fail("record its pod with its kept volume", err)
-	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
@@ -421,8 +418,7 @@ func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
 	return l.live && !l.stuck
 }
 
-func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *corev1.Pod, kind replacementKind,
-	replacement sandboxReplacement, took string, live bool) *runtime.TakenPod {
+func launchTaken(l *launch, s *sandbox, pod *corev1.Pod, kind replacementKind, replacement sandboxReplacement, took string) *runtime.TakenPod {
 	if took == "" || kind == roundReplacement {
 		return nil
 	}
@@ -433,8 +429,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 		}
 		taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue,
 			Why: "the launch replaces the issue's Sandbox and the volume it keeps (" + string(replacement) + ")",
-			Act: runtime.VolumeAct(string(s.UID)),
-			Err: errors.New("the issue's Sandbox runs no live pod, so no process can read the workspace on its volume")}
+			Act: runtime.VolumeAct(string(s.UID))}
 		if ownedBy(pod, s.UID) {
 			taken.PodUID = string(pod.UID)
 			taken.Repository = fetchRepositoryName(pod)
@@ -449,11 +444,6 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 	if replacement != "" && ownsVolume {
 		taken.Act, taken.WithPod = runtime.VolumeAct(string(s.UID)), true
 	}
-	if !live {
-		taken.Err = errors.New("the pod is not live, so no process in it can read the workspace")
-		return taken
-	}
-	taken.Work, taken.Err = r.launcherWorkspaceWork(ctx, l.spec.Issue, string(pod.UID), l.spec.MergedHeads)
 	return taken
 }
 

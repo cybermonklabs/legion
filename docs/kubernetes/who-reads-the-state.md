@@ -1,6 +1,7 @@
 # Who reads the state
 
-`GET /legion/v1/state`, its observed view (`?view=observed`), `GET /legion/v1/issues/{key}/record` and `GET /legion/v1/issues/pod-release-records?issue=<KEY>`, whose records the state's issue carries too, answer only a caller that presents a credential of the daemon, and refuse every other with `403 Invalid state read credential` before the state is read (daemon API contract entry 20261130025255, state-read-credential).
+`GET /legion/v1/state`, its observed view (`?view=observed`) and `GET /legion/v1/issues/{key}/record` require a credential of the daemon.
+The daemon rejects other credentials with `403 Invalid state read credential` before it reads the state.
 Each daemon serves one project, so a credential of it reads that project's state and no other.
 Three credentials are admitted:
 

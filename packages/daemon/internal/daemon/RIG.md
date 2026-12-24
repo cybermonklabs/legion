@@ -319,21 +319,12 @@ It reads nothing of how the daemon answers the death: each piece proves that for
 
 ## The checker-wait safety test
 
-`TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod` runs the daemon, Sandbox runtime,
-launchers, listener and PostgreSQL over the Kubernetes stand-in. For each of verifying, done and
-lingering it reports a real look pending, holds another role's turn, and proves a clean unowned
-control pod is released while that role's pod stays. It then stops both roles and checks that a
-real changed jj workspace makes the launcher's unowned-pod read decline the release. The decline's
-workspace-kept notice then keeps the pod by a different hold per standing: outside a lingering tree
-it waits for the architect whose session ended, and the pending delivery keeps the pod before its
-disk is weighed (`IdleHoldUnownedDelivery`, `workflow/idle.go`); in a lingering tree the
-notice goes to the controller, and the decline itself keeps the pod (`IdleHoldUnownedUnpushedWork`).
-After the change clears and a real checker turn makes the decline stale, a lingering tree's pod goes
-on a clean read, while verifying's and done's wait for the architect's notices until a delivery to
-the architect takes them and nothing waits for a role of the pod.
+`TestAWaitingCheckerSharesItsPodUntilTheOtherRoleStops` runs the daemon, Sandbox runtime,
+launchers, listener and PostgreSQL over the Kubernetes stand-in.
+It keeps the checker’s pod while another role is working, then runs the authorized cleanup when the roles stop.
 
-`TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork` separately exercises the pass and outbox
-against the fake pod runtime, including the clean read after the decline is made stale.
+`TestUnownedReleaseWaitsForTheOtherRoleWithoutChangingTheProductionCheck` exercises the pass and outbox against the fake pod runtime.
+The test reads the recorded check before and after release to confirm it did not change.
 
 `TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session
 and Dispatch-comment messages to the live checker and checks that it receives each one without
@@ -345,9 +336,9 @@ stand in `awaiting_children` on them, with no pod or role process, instead of wa
 
 ```sh
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
-  -run '^TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod$'
+  -run '^TestAWaitingCheckerSharesItsPodUntilTheOtherRoleStops$'
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
-  -run '^TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork$'
+  -run '^TestUnownedReleaseWaitsForTheOtherRoleWithoutChangingTheProductionCheck$'
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
   -run '^TestA(Waiting|Lingering|Verifying)ProductionCheckerReceivesMessagesAndRunsEachLook$'
 ```

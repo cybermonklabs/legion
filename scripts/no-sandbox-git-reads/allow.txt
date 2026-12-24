@@ -1,0 +1,224 @@
+# One exact path, match and reason per line, separated by tabs.
+docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md	*	rollback for an older schema
+docs/rollbacks/20261128145838_idle_decline_claim.md	*	rollback for an older schema
+docs/rollbacks/20261129151407_pod_replacement_pause_hold.md	*	rollback for an older schema
+docs/rollbacks/20261207034849_workspace_no_reader.md	*	rollback for an older schema
+packages/contracts/fixtures/daemon-api/contracts/20261207043452_workspace-release-confirmation.json	*	numbered contract history
+packages/daemon/internal/api/contract_20261125180842_launcher-workspace-read.go	*	numbered contract history
+packages/daemon/internal/api/contract_20261130025255_state-read-credential.go	*	numbered contract history
+packages/daemon/internal/api/contract_20261206024004_workspace-merged-heads.go	*	numbered contract history
+packages/daemon/internal/api/contract_20261207043452_workspace-release-confirmation.go	*	numbered contract history
+packages/daemon/internal/daemon/testdata/legion-v19.57.3/20261110225246_backward_moves_and_cap_told.up.sql	*	migration fixture for an older release
+packages/daemon/internal/daemon/testdata/legion-v19.57.3/20261110235320_design_gates_publish.up.sql	*	migration fixture for an older release
+packages/daemon/internal/store/migration_20261123050533_test.go	*	migration test for an older schema
+packages/daemon/internal/store/migration_20261126110259_test.go	*	migration test for an older schema
+packages/daemon/internal/store/migration_20261126163320_test.go	*	migration test for an older schema
+packages/daemon/internal/store/migration_20261128145838_test.go	*	migration test for an older schema
+packages/daemon/internal/store/migration_20261201223437_test.go	*	migration test for an older schema
+packages/daemon/internal/store/migration_20261204000400_test.go	*	migration test for an older schema
+packages/daemon/internal/store/migration_20261207034849_test.go	*	migration test for an older schema
+packages/daemon/internal/store/migrations/20261029120600_role_message.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261029120800_drop_the_daemons_merge_rows.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261101222956_issue_idle_release.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261102153000_issue_release_rows.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261105081500_outbox_kinds_of_both_releases.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261105231916_production_check_role_and_wake.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261106041346_gated_steps_publish.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261107095842_outbox_kinds_without_the_merge_lane.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261108000545_claim_release.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261108152000_outbox_kinds_with_the_claim_release.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261110225246_backward_moves_and_cap_told.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261110235320_design_gates_publish.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261113082214_outbox_kinds_with_the_update_ask.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261114031356_merge_queue_removal.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261116165926_role_holders_publish.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261117000528_outbox_kinds_with_the_step_record.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261117023932_outbox_kinds_with_the_plan_record.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261119003157_conflict_reads_and_merge_forward.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261119203047_design_news.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261122154643_outbox_kinds_with_the_basis_seeds.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261123050533_idle_release_keeps_no_workspace.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261125023041_idle_release_declines_told_pod.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261125023100_pod_replacements.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261126110259_merge_holds_changed.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261126163320_state_events.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261126164240_run_retros.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261128145838_idle_decline_claim.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261129041016_drop_merge_holds.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261201022639_project_controller_publish.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261201223437_done_by_checks.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261201223438_merged_new_work.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261202072600_task_copies.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261203030347_outbox_kinds.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261204000400_tree_run.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261207034849_workspace_no_reader.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261211232919_outbox_project_kind_due.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261213032308_outbox_lifecycle_pause_indexes.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261217084910_core_point_due_index.up.sql	*	historical migration
+packages/daemon/internal/store/migrations/20261223203741_idle_release_removed.up.sql	*	retirement of the previous idle-release rows
+packages/daemon/internal/store/migrations/20261224005449_no_sandbox_check.up.sql	*	converts pending cleanup and removes the inspection schema
+docs/rollbacks/20261224005449_no_sandbox_check.md	*	rollback for this cutover
+packages/claude-envoy/.changes/unreleased/pr6718-Changed-20261202-064316.yaml	*	shipped release note
+packages/contracts/.changes/unreleased/INFRA-8057-Added-20261206-031442.yaml	*	shipped release note
+packages/contracts/.changes/unreleased/pr7700-Added-20261207-043724.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/INFRA-5690-Added-20261129-093428.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/INFRA-6331-Changed-20261210-183201.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/INFRA-6576-Fixed-20261129-084610.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/INFRA-6740-Changed-20261130-030332.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/INFRA-8057-Fixed-20261205-224531.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/idle-release-keeps-no-workspace-Removed-20261121-160000.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/pr4547-shim-cuts-a-long-command-error.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/pr4547-update-round-passes-over-daemon-suspended-roles.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/pr5285-r6-launcher-reads-unread-disk.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/pr5285-r7-round-keeps-unread-disk.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/pr6377-reviewer-own-clone.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/pr7700-Added-20261207-043723.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/pr7700-Fixed-20261207-043722.yaml	*	shipped release note
+packages/daemon/.changes/unreleased/pr8395-Fixed-20261209-090416.yaml	*	shipped release note
+packages/pi-legion/.changes/unreleased/pr6718-Changed-20261202-064316.yaml	*	shipped release note
+packages/pi-legion/.changes/unreleased/pr7700-Added-20261207-043725.yaml	*	shipped release note
+
+# Compatibility records and negative controls.
+packages/daemon/internal/store/deployment_roles_way_back_test.go	issue_bundle	role-layout rollback fixture for the old schema
+packages/daemon/internal/store/testdata/claims-statements-at-main.txt	*	historical SQL statement inventory
+packages/daemon/internal/store/migration_20261223203741_test.go	issue_bundle	seeds and checks a release before the sandbox cutover
+packages/daemon/internal/store/migration_20261224005449_test.go	*	seeds and checks removed rows on the earlier schema
+packages/daemon/internal/store/migration_upgrade_from_main_test.go	issue_bundle	seeds the outbox of the older source release
+packages/daemon/internal/daemon/sandbox_cutover_upgrade_test.go	*	seeds and checks removed rows on the earlier schema
+packages/daemon/internal/daemon/kept_notice_controller_test.go	workspace-kept	negative control for an old listener report
+packages/daemon/internal/daemon/kept_notice_controller_test.go	workspace-taken	negative control for an old listener report
+packages/daemon/internal/daemon/kept_notice_controller_test.go	workspace-no-reader	negative control for an old listener report
+packages/dispatch/e2e/tools/replay/changes.json	*	recorded changes of old revisions for benchmark replay
+scripts/e2e/automatic-upgrade-kind/controls/close-guard.patch	workspace_release_confirmations	negative control restores the removed confirmation lookup
+packages/daemon/internal/api/contract_20261224003906_no-sandbox-check.go	*	records removed routes and report fields for contract negotiation
+packages/daemon/internal/api/contract_20261224003906_no-sandbox-check_test.go	*	calls removed routes and requires that they are not served
+packages/contracts/fixtures/daemon-api/contracts/20261224003906_no-sandbox-check.json	*	records removed routes and report fields for contract negotiation
+packages/contracts/src/legion-api.test.ts	pod-release-confirmation	tests negotiation with the older routes
+packages/contracts/src/legion-api.test.ts	pod-release-records	tests negotiation with the older routes
+packages/contracts/src/legion-api.test.ts	podReleaseRecords	tests negotiation with the older state shape
+packages/daemon/internal/api/contract_shapes_test.go	podReleaseRecords	tests negotiation with the older state shape
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	read-unpushed	detects a forbidden read on the worker stream
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	workspace-work	detects a forbidden read on the worker stream
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	confirm-pod-release	detects retired consent notices
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	confirm_pod_release	detects retired consent notices
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	workspace-kept	detects a retired notice
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	workspace-no-reader	detects a retired notice
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	workspace-taken	detects a retired notice
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	workspace_release_confirmations	proves that the migration retired the consent table
+packages/daemon/internal/daemon/automatic_upgrade_live_test.go	issue_pod_disks	proves that the migration retired the preservation table
+
+# Git and Jujutsu invocations not made by the daemon to inspect a worker's sandbox.
+packages/claude-envoy/tests/legion-phase-hook-claude.test.ts	Bun.spawnSync(["git", ...identity, ...args]	creates a test working copy
+packages/claude-envoy/tests/legion-plugin-fresh.test.ts	Bun.spawn(["git", ...identity, ...args]	creates a test working copy
+packages/claude-envoy/tests/open-asks-hook.test.ts	Bun.spawn(["jj", "config", "path", "--user"]	plugin configuration fixture
+packages/daemon/cmd/legion/gh_gitconfig.go	exec.CommandContext(ctx, "git", "config", "--show-origin", "--null", "--get-regexp", `^(http|credential)\.|^include\.path$|^includeif\..*\.path$|^extensions\.worktreeconfig$`)	configuration for the agent's own GitHub command
+packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", "config", "--get", key)	Git configuration fixture
+packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", "config", "--show-scope", "--get-regexp", ".*")	Git configuration fixture
+packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", args...)	Git configuration fixture
+packages/daemon/cmd/legion/gh_printed_test.go	exec.Command("git", args...)	Git credential fixture
+packages/daemon/cmd/legion/git_test.go	exec.Command("git")	test comment about executable lookup
+packages/daemon/cmd/legion/leak_check_source_resolution_test.go	exec.CommandContext(testwait.Context(t), "git", "push", "origin", source+":refs/heads/result")	push in a leak check fixture
+packages/daemon/cmd/legion/legion_builds_test.go	exec.Command("git", "status")	Go source string in a build detection fixture
+packages/daemon/cmd/legion/legion_builds_test.go	exec.CommandContext(ctx, "git", "status")	Go source string in a build detection fixture
+packages/daemon/internal/daemon/architect_world_live_test.go	exec.Command("git", "--git-dir", repo.git.Dir(), "show", ref+":"+file)	reads a named commit in the test's Git server
+packages/daemon/internal/daemon/delivery_rank_base_live_test.go	exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader)	locates a test revision
+packages/daemon/internal/daemon/delivery_rank_base_live_test.go	exec.Command("git", "-C", p.root, "show-ref", "--verify", "--quiet", main)	locates a test revision
+packages/daemon/internal/daemon/delivery_rank_fleet_live_test.go	exec.Command("git", "-C", b.root, "rev-parse", "--verify", "--quiet", "refs/tags/"+rankFloorTag)	locates a test revision
+packages/daemon/internal/daemon/owner_steps_client_live_test.go	exec.Command("git", "-C", l.root, "rev-parse", "--verify", "--quiet", ref)	locates a test revision
+packages/daemon/internal/daemon/rig_runtime_live_test.go	exec.Command("git", "-C", root, "rev-parse", "--verify", "HEAD")	locates a test revision
+packages/daemon/internal/ghroute/printed_test.go	exec.Command("git", args...)	Git credentials fixture
+packages/daemon/internal/ghroute/remotes.go	exec.CommandContext(ctx, "git", args...)	resolves the remote for the agent's own GitHub command
+packages/daemon/internal/githubtest/gitrepo.go	exec.Command("git", "cat-file", "blob", sha)	test Git server serves a named object
+packages/daemon/internal/githubtest/gitrepo.go	exec.Command("git", args...)	test Git server creates and reads its own repositories
+packages/daemon/internal/launcher/gitlocks_test.go	exec.Command("git", "hash-object", "--stdin")	fixture holds a Git process open
+packages/daemon/internal/launcher/gitpack_test.go	exec.Command("git", "update-ref", "--stdin")	prepares a test repository
+packages/daemon/internal/launcher/gitpack_test.go	exec.Command("git", append(args, "update-ref", "--stdin")...)	prepares a test repository
+packages/daemon/internal/launcher/reviewclonereplay/launch.go	exec.Command("git", "rev-parse", "HEAD")	identifies the replay tool's build inputs
+packages/daemon/internal/launcher/watchman_test.go	exec.Command("jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)	test client of the filesystem monitor
+packages/daemon/internal/leakguard/push_test.go	exec.Command("git", "update-ref", "--stdin")	prepares a test repository
+packages/daemon/internal/platform/pg/lock_boundary_test.go	exec.Command("git", append([]string{"grep", "-l", "-z", "-E", `pg_(try_)?advisory`}, productionPaths...)...)	searches source files in the test checkout
+packages/daemon/internal/platform/pg/lock_boundary_test.go	exec.Command("git", append([]string{"ls-files", "-z"}, productionPaths...)...)	lists source files in the test checkout
+packages/daemon/internal/repocache/server_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "-e", tagged)	checks a cache test's object store
+packages/daemon/internal/repocache/server_test.go	exec.Command("git", "show-index")	checks a cache test's pack index
+packages/daemon/internal/repocache/verified_test.go	exec.Command("git", append([]string{"--git-dir=" + dir}, args...)...)	sets up and checks a cache test's object store
+packages/daemon/internal/runtime/sandbox/boundary_test.go	exec.Command("git", "clone", "--bare", "--single-branch", "--no-tags", "--quiet", "--no-local", remote, clone)	prepares a provisioning test repository
+packages/daemon/internal/runtime/sandbox/manifest_test.go	exec.Command("git", "credential", "fill")	test client of the role's credential helper
+packages/daemon/internal/testbin/testbin.go	exec.CommandContext(ctx, "jj", "config", "list", "--include-defaults", "git.filter.enabled")	tests which features the host's Jujutsu supports
+packages/daemon/internal/textcheck/credential_argument_test.go	exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")	lists source files for a test
+packages/daemon/internal/workspace/bookmark_test.go	exec.Command("git", "--git-dir="+run.remote, "merge-base", "--is-ancestor", onMain, orphan)	checks ancestry in a provisioning fixture
+packages/daemon/internal/workspace/bookmark_test.go	exec.Command("git", "-C", other, "rev-parse", "--verify", "--quiet", "origin/"+branch)	checks a provisioned branch
+packages/daemon/internal/workspace/fetch_test.go	exec.Command("/usr/bin/git", "--git-dir="+cache, "gc", "--prune=now")	packs a test cache
+packages/daemon/internal/workspace/fetch_test.go	exec.Command("git", "--git-dir="+cache, "cat-file", "-e", object)	checks an object in a test cache
+packages/daemon/internal/workspace/fetch_test.go	exec.Command("git", "--git-dir="+cache, "pack-objects", "--quiet", filepath.Join(cache, "objects", "pack", "pack"))	packs a test cache
+packages/daemon/internal/workspace/isolation_test.go	exec.Command("git", "credential", "fill")	test client of the role's credential helper
+packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts	Bun.spawnSync( [ "git", "-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false", ...args, ]	prepares a test repository
+packages/envoy-client/test/actions-result-proof.ts	Bun.spawn(["git", ...args]	creates a test working copy
+packages/envoy-client/test/ci-report-step.ts	Bun.spawnSync( [ "git", "-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false", ...args, ]	prepares a test repository
+packages/pi-legion/scripts/skill-scenarios/case-patch.ts	Bun.spawn(["git", "-c", "core.hooksPath=/dev/null", ...args]	applies the test's control patch
+packages/pi-legion/scripts/skill-scenarios/case-world.ts	Bun.spawnSync(["git", "-C", repository, ...args]	prepares fixture repositories
+packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts	Bun.spawnSync(["git", "rev-parse", "HEAD"]	locates the test revision
+packages/pi-legion/scripts/skill-scenarios/dispatch-fixtures.ts	Bun.spawnSync(["git", ...args]	prepares fixture repositories
+packages/pi-legion/scripts/skill-scenarios/gh-service.ts	Bun.spawn(["git", "http-backend"]	test Git server
+packages/pi-legion/scripts/skill-scenarios/gh-standin.ts	Bun.spawnSync([ "git", "--git-dir", route.branch, "for-each-ref", "--format=%(refname:strip=2)%00%(objectname)", "refs/heads/", ]	test Git server enumerates its own refs
+packages/pi-legion/scripts/skill-scenarios/label-features.test.ts	Bun.spawnSync(["git", ...argv]	prepares a test repository
+packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts	Bun.spawn(["git", "push", "--quiet", "origin", "HEAD:refs/heads/example-branch"]	pushes a test branch
+packages/pi-legion/scripts/skill-scenarios/score.ts	Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha]	compares named commits on the test's Git server
+packages/pi-legion/src/capability-report.test.ts	Bun.spawnSync(["git", "-C", options.cwd, "remote", "-v"]	test of the plugin's own GitHub capabilities
+packages/pi-legion/src/capability-report.test.ts	Bun.spawnSync(["git", "-C", repo, ...args]	prepares a test repository
+packages/pi-shared/src/jj-attribution.ts	Bun.spawn(["jj", "config", "path", "--user"]	role's own commit attribution configuration
+packages/pi-shared/test/community-packages.test.ts	Bun.spawnSync(["git", "ls-files", "-z", "--", ...PACKAGED_TEXT]	lists files in a packaging fixture
+docs/rollbacks/20261222022812_pause_stop_pod.md	idle_release_declines	rollback for an older schema
+packages/contracts/fixtures/daemon-api/contracts/20261221094715_project-release.json	*	numbered project-release contract history
+packages/contracts/src/legion-api.test.ts	deleted_clean	tests that a historical release outcome decodes to deleted
+packages/contracts/src/legion-api.test.ts	deleted_lost	tests that a historical release outcome decodes to deleted
+packages/contracts/src/legion-api.test.ts	deleted_read_refused	tests that a historical release outcome decodes to deleted
+packages/contracts/src/legion-api.test.ts	deleted_unread	tests that a historical release outcome decodes to deleted
+packages/contracts/src/legion-api.ts	deleted_clean	canonicalizes stored historical release outcomes
+packages/contracts/src/legion-api.ts	deleted_lost	canonicalizes stored historical release outcomes
+packages/contracts/src/legion-api.ts	deleted_read_refused	canonicalizes stored historical release outcomes
+packages/contracts/src/legion-api.ts	deleted_unread	canonicalizes stored historical release outcomes
+packages/daemon/.changes/unreleased/INFRA-6576-Fixed-20261205-233139.yaml	*	shipped release note
+packages/daemon/internal/api/contract_20261220091612_pause-stopped-pod-confirmation.go	*	numbered contract history
+packages/daemon/internal/api/contract_20261221094715_project-release.go	*	numbered project-release contract history
+packages/daemon/internal/api/project_release.go	deleted_clean	canonicalizes stored historical release outcomes
+packages/daemon/internal/api/project_release.go	deleted_lost	canonicalizes stored historical release outcomes
+packages/daemon/internal/api/project_release.go	deleted_read_refused	canonicalizes stored historical release outcomes
+packages/daemon/internal/api/project_release.go	deleted_unread	canonicalizes stored historical release outcomes
+packages/daemon/internal/api/project_release_legacy_test.go	deleted_clean	tests that a historical release outcome decodes to deleted
+packages/daemon/internal/api/project_release_legacy_test.go	deleted_lost	tests that a historical release outcome decodes to deleted
+packages/daemon/internal/api/project_release_legacy_test.go	deleted_read_refused	tests that a historical release outcome decodes to deleted
+packages/daemon/internal/api/project_release_legacy_test.go	deleted_unread	tests that a historical release outcome decodes to deleted
+packages/daemon/internal/api/project_release_test.go	pod-release-confirmation	proves the old confirmation route is gone
+packages/daemon/internal/api/project_release_test.go	pod-release-records	proves the old record route is gone
+packages/daemon/internal/daemon/idle_rig_agent_test.go	exec.CommandContext(ctx, "jj", append([]string{"-R", ws.Dir}, args...)...)	drives the test agent in its disposable fixture
+packages/daemon/internal/daemon/idle_rig_workspace_test.go	exec.CommandContext(t.Context(), "git", "fast-import", "--quiet", "--done")	seeds the test origin
+packages/daemon/internal/daemon/prod_run_live_test.go	exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "update-ref", "-d", "refs/heads/legion/"+key)	drives the fixture's origin
+packages/daemon/internal/daemon/prod_run_live_test.go	exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "for-each-ref", "--format=%(refname)", "refs/"+prefix)	drives the fixture's origin
+packages/daemon/internal/daemon/prod_run_live_test.go	exec.Command("git", "-C", github.repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key)	drives the fixture's origin
+packages/daemon/internal/daemon/project_release_settle_test.go	workspace-taken	proves a retired notice was not generated at boot
+packages/daemon/internal/fixturegit/gitcache_test.go	exec.Command("git", "config", "--file", file, "--list")	checks the test cache configuration
+packages/daemon/internal/fixturegit/gitcache_test.go	exec.Command("git", "-C", dir, "show", commit+":gitcache/image/gitconfig")	checks the test cache seed commit
+packages/daemon/internal/fixturegit/gitcache_test.go	exec.Command("git", args...)	prepares a test cache
+packages/daemon/internal/ghbranch/holds_test.go	exec.Command("git", "--git-dir", g.Dir(), "merge-base", "--is-ancestor", older, newer)	compares commits on the fixture server
+packages/daemon/internal/launcher/watchman_test.go	exec.CommandContext(testwait.Context(t), "jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)	tests the role's Watchman integration using a disposable checkout
+packages/daemon/internal/shimwire/frames_test.go	read-unpushed	retired request input must decode as an unknown frame
+packages/daemon/internal/shimwire/frames_test.go	read-unpushed-result	retired reply input must decode as an unknown frame
+packages/daemon/internal/store/migration_20261221094715_test.go	issue_bundle	migration test for an older schema
+packages/daemon/internal/store/migration_20261222022812_test.go	idle_release_declines	migration test for an older schema
+packages/daemon/internal/store/migrations/20261222022812_pause_stop_pod.up.sql	idle_release_declines	historical migration
+packages/daemon/internal/store/migrations/20261222035058_tree_fence.up.sql	idle_release_declines	historical migration
+packages/daemon/internal/store/migrations/20261222035058_tree_fence.up.sql	workspace_no_reader_observations	historical migration
+packages/daemon/internal/store/migrations/20261222035058_tree_fence.up.sql	workspace_release_confirmations	historical migration
+packages/daemon/internal/workspace/isolation_test.go	exec.CommandContext(testwait.Context(t), "git", "credential", "fill")	exercises the credential helper with a local fixture and test token
+packages/daemon/internal/workspace/virtual_test.go	exec.Command("git", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)	selects or creates a history branch in a test clone
+packages/daemon/internal/workspace/virtual_test.go	exec.Command("git", "--git-dir="+filepath.Join(clone, ".git"), "config", "--local", "--get-all", "core.fsmonitor")	checks that a provisioned test clone has no file monitor configured
+packages/daemon/internal/workspace/virtual_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "-e", behind+"^{tree}")	checks that an old tree was not fetched into a test clone
+packages/daemon/internal/workspace/virtual_treeless_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")	counts object types in the test cache fetch and its control
+packages/daemon/stockgit/stockgit.go	exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)	runs the separately scoped stock Git workflow
+packages/daemon/stockgit/stockgit_test.go	exec.Command("git", args...)	prepares a test repository
+packages/pi-legion/.changes/unreleased/INFRA-6576-Changed-20261211-000658.yaml	confirm_pod_release	shipped release note
+packages/pi-legion/scripts/skill-scenarios/owner-cases-run.ts	Bun.spawnSync(["git", "-C", checkout, "rev-parse", "--git-path", "info/exclude"]	prepares a test checkout
+scripts/e2e/automatic-upgrade-kind/controls/replacement-helper-read-logs-only.patch	workspace-work	negative control runs a checkout read through the old launcher
+scripts/e2e/automatic-upgrade-kind/controls/replacement-helper-read-logs-only.patch	workspace-work-result	negative control observes the old launcher's checkout-read reply
+scripts/e2e/automatic-upgrade-kind.sh	workspace-work	expects the launcher-read control to fail at the stream observer

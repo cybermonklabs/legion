@@ -476,8 +476,7 @@ type Issue struct {
 	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
-	Tasks                 []TaskView             `json:"tasks,omitempty"`
-	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+	Tasks                 []TaskView `json:"tasks,omitempty"`
 }
 
 type TaskView struct {

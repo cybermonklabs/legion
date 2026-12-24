@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -42,7 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var agentSandbox = sandbox.InstallRef{
@@ -171,7 +169,10 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	}
 	verdictFile, _ := envValue(o.environment(), bootProbeVerdictFile)
 	p.probe = func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error) {
-		sandboxed, ok := rt.(*sandbox.Runtime)
+		sandboxed, ok := rt.(interface {
+			ProbeImage(context.Context, sandbox.ImageProbe) (bootprobe.ImageReport, error)
+			ProbeInputDigest(sandbox.ImageProbe) (string, error)
+		})
 		if !ok {
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
@@ -333,7 +334,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		BusyBackoff:             busyBackoffFirst,
 		TerminationGrace:        cfg.WorkerStopTimeout,
 		ProbeInterval:           cfg.ProbeInterval,
-		SlowCommandTimeout:      cfg.SlowCommandTimeout,
 		AgentSecrets:            agentSecrets,
 		RepositoryCache:         cache,
 		VolumeTrim:              volumeTrim,
@@ -352,7 +352,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
 		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
 		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
@@ -496,10 +495,9 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = address, st, cached, renames
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps
-		opts.KeptPodStart = keptPodStart(st, opts.Project)
 		opts.VolumeReported = reports.report
 		opts.LeakCheck = leakCheckSource(apps, githubAPI, opts.LeakCheckSetting)
 		if leakCheckBuilt != nil {
@@ -508,9 +506,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		opts.MemoryGuardKilled = kills.killed
 		opts.ControllerMemoryGuardKilled = kills.controllerKilled
 		if apps != nil {
-			if err := implementLeases(&opts, apps, serving); err != nil {
-				return nil, err
-			}
+			opts.Tokens = newImplementTokens(apps, serving)
 			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
@@ -523,12 +519,6 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		}
 		listener.SetLauncherResolver(rt.LauncherResolver())
 		return rt, nil
-	}
-}
-
-func keptPodStart(st *store.Store, project string) runtime.KeptPodStart {
-	return func(ctx context.Context, issue, podUID string, keptSince time.Time) error {
-		return st.StartKeptPod(ctx, project, issue, podUID, keptSince)
 	}
 }
 
@@ -640,16 +630,6 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 		return "", err
 	}
 	return lease.Token, nil
-}
-
-func implementLeases(opts *sandbox.Options, apps appauth.Tokens, serving func(ghrepo.Repository) ghrepo.Repository) error {
-	tokens := newImplementTokens(apps, serving)
-	originTips, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: opts.GitBaseURL}, opts.GitCA, tokens.Token)
-	if err != nil {
-		return fmt.Errorf("the reader of origin's refs: %w", err)
-	}
-	opts.Tokens, opts.OriginTips = tokens, originTips
-	return nil
 }
 
 func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Setting) sandbox.LeakCheckReader {

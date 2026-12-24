@@ -6,32 +6,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold workflow.IdleHold) string {
-	lead := podWaitLead(issue, pod, waiters)
-	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
-		return fmt.Sprintf("%s "+
-			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
-			"The daemon keeps the pod and opens no update round of it while that read stands. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			lead, noReaderRules)
-	}
-	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
-	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
-		found = "The last read of its workspace failed."
-		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
-	}
-	return fmt.Sprintf("%s %s "+
-		"The daemon keeps the pod and opens no update round of it while that read stands. %s "+
-		"Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work. "+
-		"You can also ask for an update round of the pod now. You are told this once.",
-		lead, found, ends)
-}
 
 func podWaitLead(issue, pod string, waiters []podWaiter) string {
 	both := func(w podWaiter) bool {
@@ -64,16 +40,6 @@ func podWaitLead(issue, pod string, waiters []podWaiter) string {
 	}
 	lead = append(lead, fmt.Sprintf("The pod %s of %s was made %s.", pod, issue, podMadeList(waiters)))
 	return strings.Join(lead, " ")
-}
-
-func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
-	if declined.Reason == pods.DeclineWorkspaceNoReader && !declined.Work {
-		return workflow.IdleHoldUnownedWorkspaceNoReader
-	}
-	if declined.Reason == pods.DeclineWorkspaceUnread {
-		return workflow.IdleHoldUnownedWorkspaceUnread
-	}
-	return workflow.IdleHoldUnownedUnpushedWork
 }
 
 func podMadeList(waiters []podWaiter) string {
@@ -120,7 +86,7 @@ func podMadeList(waiters []podWaiter) string {
 func podWaitLimitHeldWords(issue, pod string, waiters []podWaiter, limit podUpdateLimit, number int) string {
 	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
 		"The project's %s (%d) holds back that round now. The daemon opens the round at a later sweep, when the limit lets it. "+
-		"The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
+		"The round asks each role to push before replacing the pod. "+
 		"You are told this once.",
 		podWaitLead(issue, pod, waiters), limit, number)
 }

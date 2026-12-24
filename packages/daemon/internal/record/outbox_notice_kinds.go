@@ -107,8 +107,6 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
-const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
-
 const OwnerStepNotice NoticeKind = "owner-step"
 
 const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
@@ -125,11 +123,8 @@ const BranchRefusedNotice NoticeKind = "branch-refused"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
 
-const WorkspaceKeptNotice NoticeKind = "workspace-kept"
-
-const WorkspaceTakenNotice NoticeKind = "workspace-taken"
-
-func validNoticeKind(kind NoticeKind) bool {
+// ValidNoticeKind reports whether a role notice can carry kind.
+func ValidNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }
 

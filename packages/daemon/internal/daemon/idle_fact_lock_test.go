@@ -333,7 +333,7 @@ func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	}{
 		{name: "a pause committed while the release waits", beside: pauseLegion},
 		{name: "a turn started while the release waits", beside: turnStarts},
-		{name: "nothing changed", want: []string{"issue_bundle", "issue_release"}},
+		{name: "nothing changed", want: []string{"issue_release"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -382,7 +382,7 @@ func TestEachIdleRuleReportsOnlyItsLastDecision(t *testing.T) {
 		if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldBackgroundWork.String()}; !slices.Equal(got, want) {
 			t.Errorf("the pod's holds = %q, want %q: a Sandbox gone at the second read records nothing and ends nothing", got, want)
 		}
-		if strings.Contains(logs.String(), "left pod close: reading the workspace") || strings.Contains(logs.String(), "left pod close: the pod is kept") {
+		if strings.Contains(logs.String(), "left pod close:") {
 			t.Errorf("the close logged a line for a pod whose Sandbox went at its second read:\n%s", logs.String())
 		}
 	})

@@ -21,7 +21,6 @@ func (r *projectReleaser) inventory(run *releaseRun, sandboxes []runtime.Project
 }
 
 func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.ProjectSandbox) ([]*releasePod, []int) {
-	views := r.viewsByIssue()
 	stopByIssue := map[string][]store.ProjectReleaseClaim{}
 	for _, c := range run.stop {
 		stopByIssue[c.Issue] = append(stopByIssue[c.Issue], c)
@@ -40,23 +39,19 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 			continue
 		}
 		pod := &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue], nudge: make(chan struct{}, 1)}
-		pod.class = classifyReleasePod(views[s.Issue])
 		pods = append(pods, pod)
 	}
 	return pods, others
 }
 
-func classifyReleasePod(claims []supervise.ClaimView) podClass {
-	if len(runningClaims(claims)) == 0 {
-		return releaseByLauncher
-	}
-	return releaseReads
+func runningReleaseClaim(c supervise.ClaimView) bool {
+	return supervise.SaidReady(c.State) && c.Locator != nil
 }
 
 func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 	var running []supervise.ClaimView
 	for _, c := range claims {
-		if supervise.SaidReady(c.State) && c.Locator != nil {
+		if runningReleaseClaim(c) {
 			running = append(running, c)
 		}
 	}
@@ -65,20 +60,6 @@ func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 
 func inTurn(claims []supervise.ClaimView) bool {
 	return slices.ContainsFunc(claims, func(c supervise.ClaimView) bool { return c.State == supervise.StateWorking })
-}
-
-func (r *projectReleaser) viewsByIssue() map[string][]supervise.ClaimView {
-	byIssue := map[string][]supervise.ClaimView{}
-	for _, m := range r.machines.supervised() {
-		v := m.View()
-		if v.Issue != "" {
-			byIssue[v.Issue] = append(byIssue[v.Issue], v)
-		}
-	}
-	for _, claims := range byIssue {
-		slices.SortFunc(claims, byViewToken)
-	}
-	return byIssue
 }
 
 func (r *projectReleaser) issueViews(issue string) []supervise.ClaimView {

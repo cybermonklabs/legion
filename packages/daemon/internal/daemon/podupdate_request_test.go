@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -388,7 +387,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 	}
 }
 
-func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondLostWorkMessage(t *testing.T) {
+func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnDoesNotEndTheOldRoundTwice(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
@@ -402,13 +401,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
 	release := rig.holdRelaunch(claim.RoleImplementer, false, podUpdateReplacementPod)
 	rig.tick()
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the sweep that ended the round wrote on the issue %d times, want once for the pod that went: %q", len(messages), messages)
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) || strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message does not name the implementer alone, the one member that had not answered: %s", messages[0])
-	}
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 	rig.awaitClaim(claim.RoleTester, "the end of the round to reach the tester",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
 
@@ -433,8 +426,9 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 
 	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
 
-	if messages := rig.messages(); len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times, want once for the pod that went: the walk after the request ended again the round this daemon had ended: %q", len(messages), messages)
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
+	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != next {
+		t.Fatalf("the stale sweep left the tester in round %q, want %q", c.UpdateRound, next)
 	}
 }
 
@@ -612,19 +606,12 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	}
 }
 
-func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t *testing.T) {
+func TestAnExplicitUpdateRequestReplacesAPodWhoseDriftAloneOpensNoRound(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-
-	rig.answerControllersRound(roles...)
-	rig.roundEndsKept("over a workspace that holds an unpushed commit", roles...)
-	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
-		t.Fatalf("the decline row reads %q of pod %q, want unpushed_work of the round's pod %s", reason, pod, podUpdatePod)
-	}
 	rig.driftsBy(runtime.DriftReason{Kind: runtime.DriftImage, Text: imageDrift})
-	rig.noRoundOver("by the walk over the kept pod, whose drift only drains", roles...)
+	rig.noRoundOver("with only image drift", roles...)
 
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 	route.answered(podUpdateIssue, requestedRound)
@@ -638,11 +625,9 @@ func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t 
 	}
 	rig.settleAll()
 
-	rig.roundEndsKept("over a kept pod whose workspace still holds the unpushed commit", roles...)
-	if reads := rig.workspaceReads(); reads != 2 {
-		t.Fatalf("the workspace was read %d times, want once before each round's replacement", reads)
-	}
-	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
-		t.Fatalf("the decline row reads %q of pod %q after the requested round, want unpushed_work of the kept pod %s", reason, pod, podUpdatePod)
+	rig.awaitReplacement(1, "of the explicitly requested pod")
+	rig.wantRoundEnded()
+	if len(rig.replacements()) != 1 {
+		t.Fatal("an explicit request must replace its selected pod once")
 	}
 }

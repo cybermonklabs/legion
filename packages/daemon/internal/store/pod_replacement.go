@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -97,12 +96,13 @@ type PodReplacementFinish struct {
 	Found   bool
 	Yielded bool
 	Took    []PodReplacement
-	Told    bool
 }
 
-func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operation string,
-	yield func(onto PodReplacement, both []PodReplacement) ([]byte, error),
-	notice func(took []PodReplacement) (*IdleReleaseRow, error)) (PodReplacementFinish, error) {
+// Lock all rows for the issue in one order so concurrent finishes cannot
+// deadlock while deciding which records share a target.
+// A call that did not reach the final fence yields to a recorded Sandbox
+// deletion that owns its pod, leaving that deletion for its own confirmation.
+func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operation string, yield bool) (PodReplacementFinish, error) {
 	var finish PodReplacementFinish
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		finish = PodReplacementFinish{}
@@ -124,20 +124,7 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 		}
 		finish.Found = true
 		finished := standing[at]
-		if to, ok := yieldTarget(finished, standing); ok && yield != nil {
-			onto := standing[to]
-			both := []PodReplacement{standing[min(at, to)], standing[max(at, to)]}
-			record, err := yield(onto, both)
-			if err != nil {
-				return err
-			}
-			if record != nil {
-				if _, err := tx.Exec(ctx, `update pod_replacements set record = $4::jsonb
-					where project = $1 and issue = $2 and operation = $3`,
-					project, issue, onto.Operation, string(record)); err != nil {
-					return err
-				}
-			}
+		if yield && coveredByAnotherAct(finished, standing) {
 			if _, err := tx.Exec(ctx, `delete from pod_replacements where project = $1 and issue = $2 and operation = $3`,
 				project, issue, operation); err != nil {
 				return err
@@ -155,20 +142,6 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 			return err
 		}
 		finish.Took = took
-		if notice == nil {
-			return nil
-		}
-		row, err := notice(finish.Took)
-		if err != nil {
-			return err
-		}
-		if row == nil || !claim.KeyOfProject(project, issue) {
-			return nil
-		}
-		if _, err := insertOutboxRow(ctx, tx, project, issue, *row); err != nil {
-			return err
-		}
-		finish.Told = true
 		return nil
 	})
 	if err != nil {
@@ -204,13 +177,10 @@ func takenWith(finished PodReplacement, standing []PodReplacement) []PodReplacem
 	return took
 }
 
-func yieldTarget(finished PodReplacement, standing []PodReplacement) (to int, ok bool) {
-	for i, r := range slices.Backward(standing) {
-		if r.Act != finished.Act && slices.Contains(r.Targets(), finished.Act) {
-			return i, true
-		}
-	}
-	return -1, false
+func coveredByAnotherAct(finished PodReplacement, standing []PodReplacement) bool {
+	return slices.ContainsFunc(standing, func(r PodReplacement) bool {
+		return r.Act != finished.Act && slices.Contains(r.Targets(), finished.Act)
+	})
 }
 
 func (s *Store) ForgetPodReplacement(ctx context.Context, project, issue, operation string) error {

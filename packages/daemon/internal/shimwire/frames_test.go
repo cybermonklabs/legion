@@ -113,31 +113,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{"shutdown", `{"type":"shutdown"}`, Shutdown{}},
 		{
-			"read-unpushed",
-			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":false,"sessions":["019a3f2e.implementer","ses_reviewer"],"timeoutMs":300000}`,
-			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: []string{"019a3f2e.implementer", "ses_reviewer"}, TimeoutMs: 300_000},
-		},
-		{
-			"read-unpushed of a merged pull request whose claims hold no session name",
-			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":true,"mergedHeads":["0123456789abcdef0123456789abcdef01234567"],"timeoutMs":300000}`,
-			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Merged: true, MergedHeads: []string{"0123456789abcdef0123456789abcdef01234567"}, TimeoutMs: 300_000},
-		},
-		{
-			"read-unpushed-result",
-			`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":2,"workingCopyChanged":true}`,
-			ReadUnpushedResult{ID: "read-1", OK: true, Commits: 2, WorkingCopyChanged: true},
-		},
-		{
-			"read-unpushed-result of a workspace with nothing unpushed",
-			`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":0,"workingCopyChanged":false}`,
-			ReadUnpushedResult{ID: "read-1", OK: true},
-		},
-		{
-			"refused read-unpushed-result",
-			`{"type":"read-unpushed-result","id":"read-1","ok":false,"commits":0,"workingCopyChanged":false,"error":"worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work"}`,
-			ReadUnpushedResult{ID: "read-1", Error: "worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work"},
-		},
-		{
 			"rpc_chunk",
 			`{"type":"rpc_chunk","chunkId":"agent-end-1","index":0,"count":2,"byteLength":1048577,"data":"eA=="}`,
 			RPCChunk{ChunkID: "agent-end-1", Index: 0, Count: 2, ByteLength: 1_048_577, Data: "eA=="},
@@ -494,10 +469,12 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}
 }
 
-func TestAnOlderDaemonsAdoptionAndStartFramesDecodeAsUnknownFrames(t *testing.T) {
+func TestRetiredFramesDecodeAsUnknownFrames(t *testing.T) {
 	for _, line := range []string{
 		`{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000,"branch":"legion/ACME-1.d"}`,
 		`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
+		`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":false,"sessions":["019a3f2e.implementer","ses_reviewer"],"timeoutMs":300000}`,
+		`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":2,"workingCopyChanged":true}`,
 	} {
 		frame, err := Decode([]byte(line))
 		if err != nil {
@@ -722,62 +699,6 @@ func TestTokenFramesRoundTrip(t *testing.T) {
 		}
 		if decoded.FrameType() != frame.FrameType() || !reflect.DeepEqual(decoded, frame) {
 			t.Fatalf("decoded %#v from %s, want %#v", decoded, line, frame)
-		}
-	}
-}
-
-func TestAReadOfUnpushedWorkRefusesItsMalformedForms(t *testing.T) {
-	if err := (ReadUnpushed{ID: "read-1", Issue: "ACME-945", TimeoutMs: 1}).Validate(); err != nil {
-		t.Fatalf("ReadUnpushed.Validate: %v", err)
-	}
-	full := make([]string, MaxReadUnpushedSessions)
-	for i := range full {
-		full[i] = fmt.Sprintf("%0128d", i)
-	}
-	heads := make([]string, MaxWorkspaceWorkMergedHeads)
-	for i := range heads {
-		heads[i] = fmt.Sprintf("%040x", i+1)
-	}
-	atBound := ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: full, MergedHeads: heads, TimeoutMs: 1}
-	if err := atBound.Validate(); err != nil {
-		t.Fatalf("a read-unpushed naming %d sessions of 128 bytes: Validate = %v", len(full), err)
-	}
-	for name, request := range map[string]ReadUnpushed{
-		"no id":                       {Issue: "ACME-945", TimeoutMs: 1},
-		"no issue":                    {ID: "read-1", TimeoutMs: 1},
-		"an issue not a key":          {ID: "read-1", Issue: `ACME-945") | all() | ("`, TimeoutMs: 1},
-		"no timeout":                  {ID: "read-1", Issue: "ACME-945"},
-		"a negative timeout":          {ID: "read-1", Issue: "ACME-945", TimeoutMs: -1},
-		"more sessions than the cap":  {ID: "read-1", Issue: "ACME-945", Sessions: append(full, "ses_one_more"), TimeoutMs: 1},
-		"an empty session":            {ID: "read-1", Issue: "ACME-945", Sessions: []string{""}, TimeoutMs: 1},
-		"a session longer than 128":   {ID: "read-1", Issue: "ACME-945", Sessions: []string{strings.Repeat("s", 129)}, TimeoutMs: 1},
-		"a session holding a quote":   {ID: "read-1", Issue: "ACME-945", Sessions: []string{`ses") | all() | ("`}, TimeoutMs: 1},
-		"a session holding a newline": {ID: "read-1", Issue: "ACME-945", Sessions: []string{"ses_a\nDispatch: ACME-945"}, TimeoutMs: 1},
-		"an invalid merged head":      {ID: "read-1", Issue: "ACME-945", MergedHeads: []string{`abc) | all()`}, TimeoutMs: 1},
-		"too many merged heads":       {ID: "read-1", Issue: "ACME-945", MergedHeads: append(heads, strings.Repeat("a", 40)), TimeoutMs: 1},
-	} {
-		if err := request.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Errorf("a read-unpushed with %s: Validate = %v, want ErrMalformedFrame", name, err)
-		}
-	}
-	for name, result := range map[string]ReadUnpushedResult{
-		"nothing unpushed":        {ID: "read-1", OK: true},
-		"a working copy's change": {ID: "read-1", OK: true, Commits: 1, WorkingCopyChanged: true},
-		"a refusal":               {ID: "read-1", Error: "Unknown command: read-unpushed"},
-	} {
-		if err := result.Validate(); err != nil {
-			t.Errorf("a read-unpushed-result of %s: Validate = %v", name, err)
-		}
-	}
-	for name, result := range map[string]ReadUnpushedResult{
-		"no id":                         {OK: true},
-		"a negative count":              {ID: "read-1", OK: true, Commits: -1},
-		"a refusal with no reason":      {ID: "read-1"},
-		"a refusal that counts commits": {ID: "read-1", Commits: 2, Error: "timed out"},
-		"a refusal that marks a change": {ID: "read-1", WorkingCopyChanged: true, Error: "timed out"},
-	} {
-		if err := result.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Errorf("a read-unpushed-result with %s: Validate = %v, want ErrMalformedFrame", name, err)
 		}
 	}
 }
@@ -1099,15 +1020,15 @@ func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing
 	const opening = `{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"`
 	bare := LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"}
 	earlier := bare
-	earlier.ResumesBySession, earlier.ReadsWorkspace, earlier.CredentialWait = true, true, true
+	earlier.ResumesBySession, earlier.CredentialWait = true, true
 	this := earlier
 	this.ActsAfterGiveUp = true
 	for _, tc := range []struct {
 		hello LauncherHello
 		line  string
 	}{
-		{this, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true,"actsAfterGiveUp":true}`},
-		{earlier, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true}`},
+		{this, opening + `,"resumesBySession":true,"credentialWait":true,"actsAfterGiveUp":true}`},
+		{earlier, opening + `,"resumesBySession":true,"credentialWait":true}`},
 		{bare, opening + `}`},
 	} {
 		line, err := json.Marshal(tc.hello)

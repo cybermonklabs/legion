@@ -494,6 +494,7 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				lacks = append(lacks, agentMessageKindVersion)
 			}
 			var seeded []string
+			var bundleID int64
 			upgradeFrom(t, releaseDatabase{
 				name:   baseline.name,
 				newest: baseline.newest,
@@ -515,11 +516,23 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 							t.Fatalf("queue %s before the upgrade: %v", kind, err)
 						}
 					}
+					if !baseline.dropped {
+						if err := store.pool.QueryRow(t.Context(),
+							`select id from outbox where kind = 'issue_bundle' and payload = '{}'::jsonb`).Scan(&bundleID); err != nil {
+							t.Fatalf("read the queued issue_bundle with an empty payload: %v", err)
+						}
+					}
 				},
 				check: func(t *testing.T, store *Store) {
 					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
-					if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
-						t.Errorf("rows after the upgrade = %v, want the pending rows %v", kept, want)
+					want := slices.DeleteFunc(slices.Sorted(slices.Values(seeded)), func(kind string) bool { return kind == "issue_bundle" })
+					if !slices.Equal(kept, want) {
+						t.Errorf("rows after the upgrade = %v, want every pending kind except the retired workspace check: %v", kept, want)
+					}
+					if !baseline.dropped {
+						if got := rowsAsText(t, store, `select kind from outbox where id = $1`, bundleID); len(got) != 0 {
+							t.Errorf("queued issue_bundle row %d after the upgrade = %v, want deletion without conversion", bundleID, got)
+						}
 					}
 					if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
 						t.Errorf("outbox_kinds after the upgrade = %v, want no table", got)

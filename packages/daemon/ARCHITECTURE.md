@@ -196,8 +196,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
 
-- An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
-  The daemon releases a pod no claim owns, and closes the pod of a child that left the workflow while its tree runs on, after a quiet period and only once a read of the workspace finds no unpushed work; each deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch.
+- An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time while a claim is live.
+  The daemon releases a pod no claim owns and closes the pod of a child that left the workflow while its tree runs on, subject to the operation's claim, activity, project and pod identity checks.
+  The daemon neither inspects checkouts nor asks for consent before an authorized close, release or replacement.
+  Durable work belongs in pushed commits or Dispatch; a Sandbox-owned microVM volume can outlive the pod, but not deletion of the Sandbox.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
@@ -222,7 +224,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry or compact an agent, or give it a fresh session.
-  Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  Its `set_status` is fenced to the Dispatch sequence it read. Its `replace_pod` opens an update round for the current pod under the runtime's lifecycle and pod identity checks.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice.
 

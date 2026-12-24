@@ -194,11 +194,9 @@ at the same time; a step that shares an agent with another task waits for that a
 The table below lists the default steps. A role keeps its session between its assignments, and also
 after its issue leaves the workflow, so its next task reaches
 the same session.
-Under the Kubernetes runtime the pod is shorter-lived than the session: an issue's pod stands while a claim of the issue is live, until the issue leaves the workflow, a launch finds the pod gone or ended, or an update round replaces it.
-The daemon releases a pod for idle time only once every claim of its issue has stopped and the pod has stood quiet for ten minutes, and only where its workspace read finds neither a working-copy change nor a commit that origin does not hold under a working copy, bookmark, local tag or locally made side head.
-A release that retains the disk follows its retained-volume rule.
-The next start of one of its roles brings a new pod and resumes the same sessions where they stopped.
-A commit that an origin fetch left visible after origin rewrote or deleted its branch may not be kept.
+Under Kubernetes a role can outlive its pod. Idle time alone does not release a pod that a live claim holds.
+A separate cleanup can end a quiet pod when no claim can use it. The next role start makes a pod and resumes the session.
+A replacement or workflow close can also end a pod. Each role pushes its own work because local files go with an ephemeral volume.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
