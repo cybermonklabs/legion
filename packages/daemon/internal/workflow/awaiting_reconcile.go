@@ -27,7 +27,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 		if held != nil && held(issue.Key) {
 			continue
 		}
-		if claim.IsTreeRoot(issue.Key, issue.Tree) &&
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.A2() &&
 			issue.Phase == phase.Admitted && issue.DeclaredSeq != 0 {
 			roots = append(roots, issue)
 		}

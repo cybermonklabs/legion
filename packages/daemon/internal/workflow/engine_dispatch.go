@@ -77,7 +77,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if fact.LinksKnown {
+	if fact.LinksKnown && !issue.A2() {
 		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
 		if err != nil || moved {
 			return intake.Result{}, err

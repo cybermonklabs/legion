@@ -29,6 +29,9 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		}
 		return intake.Result{}, nil
 	}
+	if issue.A2() {
+		return intake.Result{}, nil
+	}
 	if fact.Role == claim.RoleArchitect {
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
 			return intake.Result{}, err

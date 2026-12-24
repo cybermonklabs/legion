@@ -56,7 +56,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	running := record.RunningRoots(issues, facts)
 	candidates := make([]record.Issue, 0, len(running))
 	for _, issue := range issues {
-		if _, runs := running[issue.Key]; !runs {
+		if _, runs := running[issue.Key]; !runs || issue.A2() {
 			continue
 		}
 		if recorded[issue.Key].Quiet > a.stalledTreeNotice {

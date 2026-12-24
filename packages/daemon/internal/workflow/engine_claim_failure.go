@@ -20,7 +20,7 @@ import (
 
 func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
+	if err != nil || issue == nil || issue.A2() {
 		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {
