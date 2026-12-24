@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Build a released Envoy's scalar Verifier with a test-only stdin driver.
-# Run compilation on CI or an authorized build machine/Job, not a shared issue pod.
-# No Dispatch server, CLI or web assets are built. Source and build output stay under TMPDIR.
-#
-#   bash packages/envoy/scripts/build-released-scalar-client.sh --previous-release --out <empty-dir>
-#   bash packages/envoy/scripts/build-released-scalar-client.sh --commit <release-tag-or-sha> --out <empty-dir>
-#   bash packages/envoy/scripts/build-released-scalar-client.sh (--previous-release | --commit <release-tag-or-sha>) --resolve
-# --previous-release is build-dispatch-build.sh's selection, with its ancestry rule: the newest
-# legion-envoy-v* tag in the history of HEAD's merge base with origin/main, so it needs origin/main
-# and the tags fetched.
-# --commit takes an explicit release, such as the one a production reader serves: a commit that a
-# legion-envoy-v* tag points at, which need not be an ancestor of HEAD. Fetch that tag first.
-# --resolve prints the selected commit and builds nothing.
-# Add --with-broker to build that release's cipherd too, for the old-producer capture test.
 set -euo pipefail
 
 fail() { printf 'build-released-scalar-client: %s\n' "$*" >&2; exit 1; }
@@ -43,11 +29,8 @@ done
 [[ -n "$out" && -z "$resolve" || -z "$out" && -n "$resolve" && -z "$with_broker" ]] || usage
 command -v git >/dev/null || fail "the command git is required."
 if [[ "${selection[0]}" == --previous-release ]]; then
-  # Reuse the existing previous-release selection and ancestry checks, without its build path.
   sha=$(bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --previous-release --resolve)
 else
-  # An explicit release skips the ancestry check: a release a reader serves can sit on a line of
-  # history the checkout does not hold. The release tag below is what attests it.
   sha=$(git -C "$root" rev-parse --verify --quiet "${selection[1]}^{commit}") ||
     fail "${selection[1]} is not a commit of this repository. Fetch its release tag, then run this script again."
 fi
@@ -71,7 +54,6 @@ mkdir -p -- "$out"
 shopt -s nullglob dotglob
 parts=("$out"/*)
 ((${#parts[@]} == 0)) || fail "$out is not empty. Give an empty build directory."
-# This script owns src and removes only that exact directory, including on a failed build.
 src=$out/src
 mkdir -- "$src"
 trap 'rm -rf -- "$src"' EXIT
@@ -81,8 +63,6 @@ probe=$module/cmd/released-scalar-client-probe
 [[ ! -e "$probe" ]] || fail "the release already has cmd/released-scalar-client-probe."
 mkdir -- "$probe"
 cp -- "$root/packages/envoy/cmd/cipherd/testdata/released-scalar-client/main.go" "$probe/main.go"
-# The module's committed contracts are sufficient. There is no JavaScript install or codegen.
-# GOWORK=off prevents a caller's workspace from substituting current-source packages.
 (cd -- "$module" && GOWORK=off GOTOOLCHAIN=auto go build -trimpath \
   -ldflags "-X main.releaseCommit=$sha -X main.releaseVersion=$release" \
   -o "$out/released-scalar-client" ./cmd/released-scalar-client-probe)

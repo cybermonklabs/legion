@@ -1,19 +1,5 @@
 package supervise
 
-// The stale-plugin refresh gate's bound: no more than K = wakeRate plugin-refresh wakes wait in
-// the daemon's wake pacing at once, across every road that puts such a wake into the pacing
-// (RefreshGate, WakePluginRefresh, dispatch://INFRA-4110). A machine admitted to the lane keeps
-// its credit for as long as a launch of the lane is owed on it — through a retry after a failed
-// write, an unanswered session hold or a refused lifecycle check, through a project pause's gate,
-// and through a wait at its issue pod's start gate — and gives it back as soon as that launch
-// ends or is dropped.
-//
-// The four paths of dispatch://INFRA-4110/spec, Problem, are named here by their number. Path 1
-// is a launch whose StateLaunching write the store did not take (writeTry), then its retry on
-// TimerRelaunch. Path 2 is a start whose session hold the store did not answer
-// (errHoldUnanswered), then its retry. Path 3 is the retry a refused lifecycle check arms
-// (relaunchRefused). Path 4 is a let-out of the project pause's gate (letOutHeldLaunch).
-
 import (
 	"context"
 	"fmt"
@@ -25,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// boundRig is a paced daemon of stale idle claims behind one RefreshGate, sharing one store,
-// clock, runtime, pacer and optional pause flag or issue-pod start gate. h.m is walked to idle to
-// spend the pacer's initial burst so that every admitted refresh parks, and is left on the current
-// plugin contract; the stale claims live in machines, each on an issue of its own so that a
-// Deps.PodStarts gate holds no claim behind another claim's pod unless the test adds a second role
-// to that claim's issue. Every claim's token is distinct from waveToken(0..n-1), which queueAhead
-// takes.
 type boundRig struct {
 	t        *testing.T
 	h        *harness
@@ -41,16 +20,11 @@ type boundRig struct {
 	spawned  int
 }
 
-// boundRigOptions configures optional Deps shared by every machine of a boundRig.
 type boundRigOptions struct {
 	withPause bool
 	withPods  bool
 }
 
-// newBoundRig builds a boundRig with n stale idle claims (issues LEGION-301 .. LEGION-(300+n)).
-// Each stale claim is created through h.machineFor so its machine starts with no cached session
-// holds, which lets a test fail HoldSessions at its first relaunch try (path 2) as a restarted
-// daemon's claim does.
 func newBoundRig(t *testing.T, n int, opts boundRigOptions) *boundRig {
 	t.Helper()
 	gate := NewRefreshGate(wakeRate)
@@ -78,9 +52,6 @@ func newBoundRig(t *testing.T, n int, opts boundRigOptions) *boundRig {
 
 	h := pacedHarness(t, wakeRate, tunes...)
 
-	// Walk h.m to idle on the harness's initial plugin contract to spend the limiter's burst so
-	// that every admitted refresh parks. Moving h.deps.PluginContract to refreshContract after
-	// reach leaves h.m's own copy on the initial contract, so h.m is never part of the stale set.
 	h.reach(StateIdle)
 	h.deps.PluginContract = refreshContract
 	r := &boundRig{
@@ -96,23 +67,15 @@ func newBoundRig(t *testing.T, n int, opts boundRigOptions) *boundRig {
 	return r
 }
 
-// boundStaleClaim is a stale idle worker claim on issue LEGION-(300+index) with a token and
-// session of its own.
 func boundStaleClaim(index int) Claim {
 	issue := fmt.Sprintf("LEGION-%d", 300+index)
 	token := claim.Token(fmt.Sprintf("legion-%s-implementer", issue))
-	// stalePluginClaim sets the state (StateReady), the generation and the session itself, so
-	// wakeClaim is asked for a queued claim, which sets none of them, and the claim is made idle
-	// after stalePluginClaim.
 	c := stalePluginClaim(wakeClaim(token, StateQueued), staleContract)
 	c.Issue = issue
 	c.State = StateIdle
 	return c
 }
 
-// addPodRole builds a second role claim in the same issue pod as m, suspended over a session of
-// its own so an operator's resume starts it at once and holds that issue's pod start gate. It is
-// not added to r.machines because it is not one of the stale claims the sweep posts.
 func (r *boundRig) addPodRole(m *Machine, role claim.Role) *Machine {
 	r.t.Helper()
 	issue := m.View().Issue
@@ -123,8 +86,6 @@ func (r *boundRig) addPodRole(m *Machine, role claim.Role) *Machine {
 	return r.h.machineFor(c)
 }
 
-// waitingRefreshes is the number of stale-claim machines whose published view names a waiting
-// WakePluginRefresh wake.
 func (r *boundRig) waitingRefreshes() int {
 	n := 0
 	for _, m := range r.machines {
@@ -135,16 +96,12 @@ func (r *boundRig) waitingRefreshes() int {
 	return n
 }
 
-// creditsOut is the number of credits the refresh gate has granted and not had back.
 func (r *boundRig) creditsOut() int {
 	r.gate.mu.Lock()
 	defer r.gate.mu.Unlock()
 	return len(r.gate.out)
 }
 
-// everyWaitingRefreshHoldsACredit reports whether every machine whose published view shows a
-// waiting WakePluginRefresh wake holds a non-nil m.refreshCredit that is still a key of
-// r.gate.out. When false, it returns the first offending claim's token and a reason.
 func (r *boundRig) everyWaitingRefreshHoldsACredit() (bool, claim.Token, string) {
 	for _, m := range r.machines {
 		w := m.View().WakeWaiting
@@ -167,18 +124,12 @@ func (r *boundRig) everyWaitingRefreshHoldsACredit() (bool, claim.Token, string)
 	return true, "", ""
 }
 
-// sweep does what refreshStalePlugins in internal/daemon does, in its order: it calls
-// gate.Correct(waitingRefreshes()), then admits each stale idle machine that holds no wake (read
-// from m.wake under m.mu) and is not in a turn, stopping at the first nil credit, posting
-// StalePlugin{Credit: c}, and waiting on every machine.
 func (r *boundRig) sweep() int {
 	r.t.Helper()
 	r.gate.Correct(r.waitingRefreshes())
 	return r.admitIdle()
 }
 
-// admitIdle is the admission half of sweep, split out so a test that runs gate.Correct at one
-// moment (for example inside a held Resume) can admit the gate's remaining share right after.
 func (r *boundRig) admitIdle() int {
 	r.t.Helper()
 	admitted := 0
@@ -197,9 +148,6 @@ func (r *boundRig) admitIdle() int {
 	return admitted
 }
 
-// eligibleForSweep reports whether m is a stale idle claim that holds no wake and is not in a
-// turn. It reads m.wake under m.mu rather than the published view so that a wake held by the
-// pause's gate (which the view hides) is still seen as held.
 func (r *boundRig) eligibleForSweep(m *Machine) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -208,8 +156,6 @@ func (r *boundRig) eligibleForSweep(m *Machine) bool {
 		m.wake == nil
 }
 
-// postAdmitted takes one credit from the gate (failing if the gate refuses) and posts a sweep
-// StalePlugin carrying it to m.
 func (r *boundRig) postAdmitted(m *Machine) {
 	r.t.Helper()
 	c := r.gate.Admit()
@@ -220,7 +166,6 @@ func (r *boundRig) postAdmitted(m *Machine) {
 	r.h.mustPostTo(m, StalePlugin{Claim: m.View().Token, Trigger: "sweep", Credit: c})
 }
 
-// waitAll waits for every machine in the rig (and h.m) to settle.
 func (r *boundRig) waitAll() {
 	r.t.Helper()
 	testwait.Returns(r.t, "the decisions in flight of "+string(r.h.token)+" to end", r.h.m.Wait)
@@ -229,8 +174,6 @@ func (r *boundRig) waitAll() {
 	}
 }
 
-// advance moves the shared clock by d, waits for any posted pod-gate grants to return, and waits
-// on every machine in the rig.
 func (r *boundRig) advance(d time.Duration) {
 	r.t.Helper()
 	r.h.clock.Advance(d)
@@ -238,8 +181,6 @@ func (r *boundRig) advance(d time.Duration) {
 	r.waitAll()
 }
 
-// advanceToTurn moves the shared clock step by step until m's currently waiting paced wake runs,
-// then waits for any posted pod-gate grants and every machine in the rig.
 func (r *boundRig) advanceToTurn(m *Machine) {
 	r.t.Helper()
 	r.h.advanceToTurn(m)
@@ -247,8 +188,6 @@ func (r *boundRig) advanceToTurn(m *Machine) {
 	r.waitAll()
 }
 
-// wantWithinRate checks the lane's bound after step: no more than wakeRate plugin-refresh wakes
-// wait in the pacing. Its failure names the reading and the bound.
 func (r *boundRig) wantWithinRate(step string) {
 	r.t.Helper()
 	if got := r.waitingRefreshes(); got > wakeRate {
@@ -256,8 +195,6 @@ func (r *boundRig) wantWithinRate(step string) {
 	}
 }
 
-// wakeSnapshot is the fields of m.wake read under m.mu that exist on main at 8868205a18f3 and
-// after the change.
 type wakeSnapshot struct {
 	held   bool
 	kind   WakeKind
@@ -286,8 +223,6 @@ func timerArmed(m *Machine, kind TimerKind) bool {
 	return ok
 }
 
-// wantRetrySetup checks that a launch failure armed TimerRelaunch on m over a launching claim
-// with no process and no waiting wake.
 func wantRetrySetup(t *testing.T, m *Machine, why string) {
 	t.Helper()
 	c := m.View().Claim
@@ -303,7 +238,6 @@ func wantRetrySetup(t *testing.T, m *Machine, why string) {
 	}
 }
 
-// wantWaitingKind checks that m's published view names a waiting wake of kind.
 func wantWaitingKind(t *testing.T, m *Machine, kind WakeKind, why string) WakeWaiting {
 	t.Helper()
 	w := m.View().WakeWaiting
@@ -313,9 +247,6 @@ func wantWaitingKind(t *testing.T, m *Machine, kind WakeKind, why string) WakeWa
 	return *w
 }
 
-// wantOthersWaiting checks that every machine in others still has a waiting WakePluginRefresh
-// wake in its published view, so that a test proves the path's wake entered the pacing while the
-// other K-1 lane wakes still waited.
 func wantOthersWaiting(t *testing.T, others []*Machine, why string) {
 	t.Helper()
 	for _, m := range others {
@@ -323,24 +254,8 @@ func wantOthersWaiting(t *testing.T, others []*Machine, why string) {
 	}
 }
 
-// Every road that can park a plugin-refresh wake in the pacing keeps the lane within K = wakeRate
-// waiting wakes, even when K+1 stale idle claims compete for the gate and a sweep runs right
-// after the step that used to drop the credit. Each subtest drives one road on the claim under
-// test (failed StateLaunching write, unanswered HoldSessions, refused lifecycle recheck on a
-// retry, resume before the pause's stop on a wake held by pauseGate, and an unanswered
-// HoldSessions after a park at the issue pod's start gate) while the other K-1 lane wakes stay
-// waiting: behind a queue of spawns in every subtest but path 4's, which queues none and whose
-// other wakes wait because its clock never moves. The bound is read once the road's wake has
-// entered the pacing, the one step at which an uncredited wake can lift it above K. Before it,
-// either the claim under test shows no waiting wake, which leaves at most K of the K+1 claims to
-// show one, or no credit has come back yet and the gate has granted at most K.
-//
-// The negative control is main at 8868205a18f3: each subtest gives the claim's credit back when
-// its launch leaves the pacing (paths 1 to 3 and the pod gate's road) or when the pause's gate
-// takes it (path 4, whose launch never enters the pacing before the pause holds it), the sweep
-// admits the (K+1)th claim onto that credit, and the path's wake then parks with no credit,
-// reading 9 waiting plugin-refresh wakes against the bound of 8.
 func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
+	t.Parallel()
 	const queueDepth = 12
 
 	t.Run("path_1_write_failed", func(t *testing.T) {
@@ -348,9 +263,6 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		u := r.machines[0]
 		others := r.machines[1:wakeRate]
 
-		// Admit the claim under test at the head of the pacing, put a queue of spawns behind it
-		// so the other K-1 lane wakes stay waiting while u's retry waits out testProbe, then
-		// finish the first sweep to fill the gate with K lane wakes.
 		r.postAdmitted(u)
 		wantWaitingKind(t, u, WakePluginRefresh, "after first admission")
 		queueAhead(r.h, queueDepth)
@@ -359,16 +271,13 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		}
 		wantOthersWaiting(t, others, "after first sweep")
 
-		// Path 1: PutClaim fails at u's turn, arming TimerRelaunch.
 		r.h.store.fail("PutClaim", errBoom)
 		r.advanceToTurn(u)
 		r.h.store.fail("PutClaim", nil)
 		wantRetrySetup(t, u, "path 1 failed StateLaunching write")
 
-		// Sweep after the step where main at 8868205a18f3 returns u's credit.
 		r.sweep()
 
-		// u's retry fires and enters the pacing while the other K-1 lane wakes still wait.
 		r.advance(testProbe)
 		wantWaitingKind(t, u, WakePluginRefresh, "after path 1 retry fired")
 		wantOthersWaiting(t, others, "when path 1 retry entered the pacing")
@@ -388,16 +297,13 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		}
 		wantOthersWaiting(t, others, "after first sweep")
 
-		// Path 2: HoldSessions fails at u's turn (errHoldUnanswered), arming TimerRelaunch.
 		r.h.store.fail("HoldSessions", errBoom)
 		r.advanceToTurn(u)
 		r.h.store.fail("HoldSessions", nil)
 		wantRetrySetup(t, u, "path 2 unanswered HoldSessions")
 
-		// Sweep after the step where main at 8868205a18f3 returns u's credit.
 		r.sweep()
 
-		// u's retry fires and enters the pacing while the other K-1 lane wakes still wait.
 		r.advance(testProbe)
 		wantWaitingKind(t, u, WakePluginRefresh, "after path 2 retry fired")
 		wantOthersWaiting(t, others, "when path 2 retry entered the pacing")
@@ -417,28 +323,21 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		}
 		wantOthersWaiting(t, others, "after first sweep")
 
-		// Arm the first retry via path 1 so u is live with no process.
 		r.h.store.fail("PutClaim", errBoom)
 		r.advanceToTurn(u)
 		r.h.store.fail("PutClaim", nil)
 		wantRetrySetup(t, u, "path 3 opening failed write")
 
-		// Sweep after the opening failure (where main at 8868205a18f3 returns u's credit).
 		r.sweep()
 
-		// Path 3 (row A5 of dispatch://INFRA-4110/artifact/plan-md): when the first retry's timer
-		// fires, u's store cannot answer CheckLaunch, so launchAfter refuses it and
-		// relaunchRefused arms a second retry.
 		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
 		u.deps.Store = checkStore
 		r.advance(testProbe)
 		wantRetrySetup(t, u, "path 3 second retry after refused CheckLaunch")
 
-		// The store answers again; sweep again before the second retry's wake enters the pacing.
 		checkStore.failing = false
 		r.sweep()
 
-		// The second retry fires and enters the pacing while the other K-1 lane wakes still wait.
 		r.advance(testProbe)
 		wantWaitingKind(t, u, WakePluginRefresh, "after path 3 second retry fired")
 		wantOthersWaiting(t, others, "when path 3 second retry entered the pacing")
@@ -447,9 +346,6 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 
 	t.Run("path_4_resume_before_the_pause_stop", func(t *testing.T) {
 		r := newBoundRig(t, wakeRate+1, boundRigOptions{withPause: true})
-		// Reserve the Kth credit up front so the first sweep (with no pause) admits K-1 other
-		// claims and stops, leaving machines[wakeRate-1] un-admitted and u = machines[wakeRate]
-		// ready to receive the Kth credit once the project is paused.
 		others := r.machines[:wakeRate-1]
 		u := r.machines[wakeRate]
 
@@ -459,8 +355,6 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		}
 		wantOthersWaiting(t, others, "after first sweep")
 
-		// Pause the project and post the Kth credit to u so reserveWake gives its wake to
-		// pauseGate (TimerPause armed at 0, wake hidden from the published view).
 		r.pause.set(7)
 		r.h.mustPostTo(u, StalePlugin{Claim: u.View().Token, Trigger: "sweep", Credit: heldCredit})
 		ws := readWake(u)
@@ -474,13 +368,9 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 			t.Fatalf("setup: u's view shows %+v while paused, want none", w)
 		}
 
-		// Clear the pause flag and sweep before sending ResumePause (no clock advance, so
-		// TimerPause has not fired). On main at 8868205a18f3, u's credit went back at pauseGate's
-		// decision, so this sweep admits machines[wakeRate-1].
 		r.pause.set(0)
 		r.sweep()
 
-		// ResumePause lets u's held launch out into the pacing behind the other K-1 lane wakes.
 		r.h.mustPostTo(u, ResumePause{Claim: u.View().Token, Pause: 7})
 		wantWaitingKind(t, u, WakePluginRefresh, "after ResumePause let u's wake out")
 		wantOthersWaiting(t, others, "when path 4 let-out entered the pacing")
@@ -501,13 +391,10 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		}
 		wantOthersWaiting(t, others, "after first sweep")
 
-		// Start the second role in u's issue pod first (operator resume is exempt from wake
-		// pacing and starts immediately), so it holds u's issue pod while loading.
 		peerToken := peer.View().Token
 		r.h.mustPostTo(peer, RequestResume{Claim: peerToken, By: SuspendedByOperator})
 		r.h.wantStarts(peerToken, 1)
 
-		// u's lane wake runs and parks its try at its issue pod's start gate (askPod).
 		r.advanceToTurn(u)
 		ws := readWake(u)
 		if !ws.held || !ws.parked {
@@ -518,11 +405,8 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		}
 		r.h.wantStarts(u.View().Token, 0)
 
-		// Sweep after the pod park (where main at 8868205a18f3 has already returned u's credit).
 		r.sweep()
 
-		// End the peer's session load (register, then settle) while HoldSessions fails, so u's
-		// granted start hits errHoldUnanswered and arms path 2's retry.
 		r.registerPeer(peer)
 		r.h.store.fail("HoldSessions", errBoom)
 		r.advance(podLoadSettle)
@@ -530,10 +414,8 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 
 		wantRetrySetup(t, u, "path 2 after pod grant")
 
-		// Sweep again before the retry enters the pacing.
 		r.sweep()
 
-		// The retry fires and enters the pacing while the other K-1 lane wakes still wait.
 		r.advance(testProbe)
 		wantWaitingKind(t, u, WakePluginRefresh, "after post-pod path 2 retry fired")
 		wantOthersWaiting(t, others, "when post-pod path 2 retry entered the pacing")
@@ -541,26 +423,12 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 	})
 }
 
-// A wake parked without a credit can hide behind a credit whose turn is running, so a sweep's
-// correction under-counts the lane and the admissions right after the turn ends lift the waiting
-// plugin-refresh wakes above K = wakeRate (dispatch://INFRA-4110/spec, Problem). Three claims
-// R1..R3 take path 1 and re-enter the pacing behind a fourth admitted claim T; while T's turn is
-// held inside Resume, the views show only R1..R3 (3 wakes) and no wake of T, and gate.Correct(3)
-// runs. When T's turn ends, admitting until nil and posting to stale idle claims must never leave
-// more than K plugin-refresh wakes waiting.
-//
-// The negative control is main at 8868205a18f3: R1..R3 hold no credit, so Correct(3) sets
-// gate.held to max(3, 1) = 3; T's turn ends and drops gate.held to 2; the gate admits 6 more
-// claims, leaving 3 + 6 = 9 plugin-refresh wakes waiting against the bound of 8.
 func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
-	// 3 retries (R1..R3) + 1 running-turn claim (T) + 7 extra stale idle claims so the gate,
-	// never the claim supply, bounds the post-turn admissions.
+	t.Parallel()
 	r := newBoundRig(t, 11, boundRigOptions{})
 	retries := r.machines[0:3]
 	turnClaim := r.machines[3]
 
-	// Step 1: admit R1..R3 and fail PutClaim at each of their turns so all three have retries
-	// armed on TimerRelaunch (path 1).
 	for _, m := range retries {
 		r.postAdmitted(m)
 		wantWaitingKind(t, m, WakePluginRefresh, "after admitting retry claim")
@@ -573,22 +441,16 @@ func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
 	}
 	r.h.store.fail("PutClaim", nil)
 
-	// Step 2: queue spawns ahead of T so T's turn falls after all three retries' probe timers
-	// fire, then admit T and park its lane wake behind that queue.
 	queueAhead(r.h, 6)
 	r.postAdmitted(turnClaim)
 	wantWaitingKind(t, turnClaim, WakePluginRefresh, "after admitting T")
 
-	// Step 3: advance by testProbe so all three retries' timers fire and their wakes park in the
-	// pacing behind T's wake, while T still waits.
 	r.advance(testProbe)
 	for _, m := range retries {
 		wantWaitingKind(t, m, WakePluginRefresh, "after R1..R3 retry fired")
 	}
 	wantWaitingKind(t, turnClaim, WakePluginRefresh, "while T still waits ahead of R1..R3")
 
-	// Step 4: hold T's relaunch inside the fake runtime's Resume. While it is held, the views
-	// show R1..R3 (3 waiting wakes) and no wake of T; run gate.Correct(waitingRefreshes()) there.
 	type holdReading struct {
 		turnWakeShown bool
 		waiting       int
@@ -625,24 +487,14 @@ func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
 		wantWaitingKind(t, m, WakePluginRefresh, "after T's turn ended")
 	}
 
-	// Step 5: admit until nil and post each credit to a stale idle claim, whose wake parks
-	// behind R1..R3.
 	r.admitIdle()
 	r.wantWithinRate("after post-turn admissions")
 }
 
-// A retry of a processless claim (paths 1, 2, 3, and path 2 after a pod grant) enters the pacing
-// at its probe-interval timer, and a let-out of path 4 enters the pacing at ResumePause, even
-// while the refresh gate is full (dispatch://INFRA-4110/spec#b-r2). Neither waits for a free
-// credit or a later sweep.
-//
-// This test passes on main at 8868205a18f3 as well as after the change, and fails for the
-// refused design that makes a retry or let-out ask the gate and wait for a free credit.
 func TestRefreshBoundARetryEntersThePacingAtItsTimer(t *testing.T) {
+	t.Parallel()
 	const queueDepth = 12
 
-	// fillRest takes the other K-1 credits from r.gate so the gate has no free credit while the
-	// claim under test holds the Kth.
 	fillRest := func(t *testing.T, r *boundRig) {
 		t.Helper()
 		for range wakeRate - 1 {
@@ -653,8 +505,6 @@ func TestRefreshBoundARetryEntersThePacingAtItsTimer(t *testing.T) {
 		}
 	}
 
-	// wantEnteredAtTimer checks that after advancing testProbe, m shows a waiting
-	// WakePluginRefresh wake and TimerRelaunch is no longer armed.
 	wantEnteredAtTimer := func(t *testing.T, r *boundRig, m *Machine, road string) {
 		t.Helper()
 		r.advance(testProbe)
@@ -768,9 +618,6 @@ func TestRefreshBoundARetryEntersThePacingAtItsTimer(t *testing.T) {
 	})
 }
 
-// queueSpawns queues n fresh spawns on distinct tokens and issues (LEGION-9001..) so that a
-// subtest needing a fresh pacing queue more than once never collides with waveToken(0..n-1) or
-// with any stale claim's issue pod.
 func (r *boundRig) queueSpawns(n int) {
 	r.t.Helper()
 	for range n {
@@ -783,8 +630,6 @@ func (r *boundRig) queueSpawns(n int) {
 	}
 }
 
-// registerPeer registers peer on its current generation and the daemon's plugin contract, so its
-// issue-pod load settles after podLoadSettle.
 func (r *boundRig) registerPeer(peer *Machine) {
 	r.t.Helper()
 	peerToken := peer.View().Token
@@ -798,9 +643,6 @@ func (r *boundRig) registerPeer(peer *Machine) {
 	})
 }
 
-// wantEveryWaitingRefreshCredited checks that every machine whose published view shows a waiting
-// WakePluginRefresh wake holds a live credit in r.gate.out, failing with the claim, its credit
-// status and the bound.
 func (r *boundRig) wantEveryWaitingRefreshCredited(step string) {
 	r.t.Helper()
 	if ok, tok, why := r.everyWaitingRefreshHoldsACredit(); !ok {
@@ -809,9 +651,6 @@ func (r *boundRig) wantEveryWaitingRefreshCredited(step string) {
 	}
 }
 
-// wantAllCreditsReturned checks that every credit of the gate is free, no stale machine holds a
-// refreshCredit, and no creditTakenBackMessage was logged (so the credit came back on its own
-// rather than through the correction's backstop).
 func (r *boundRig) wantAllCreditsReturned(step string) {
 	r.t.Helper()
 	if got := freeCredits(r.gate); got != wakeRate {
@@ -830,9 +669,6 @@ func (r *boundRig) wantAllCreditsReturned(step string) {
 	}
 }
 
-// wantCreditHeld checks that m holds a non-nil m.refreshCredit that is still a key of r.gate.out,
-// that freeCredits(r.gate) == wakeRate-1 and r.creditsOut() == 1, and that no
-// creditTakenBackMessage was logged.
 func (r *boundRig) wantCreditHeld(m *Machine, step string) {
 	r.t.Helper()
 	if got := freeCredits(r.gate); got != wakeRate-1 {
@@ -860,9 +696,6 @@ func (r *boundRig) wantCreditHeld(m *Machine, step string) {
 	}
 }
 
-// pauseOnLaunchWriteStore wraps a *memStore and raises a project pause once right as token's
-// StateLaunching claim write lands, placing the pause between the wake gate and the try's own
-// pause check (pauseHeldTry).
 type pauseOnLaunchWriteStore struct {
 	*memStore
 	token   claim.Token
@@ -882,19 +715,8 @@ func (s *pauseOnLaunchWriteStore) PutClaim(ctx context.Context, c Claim) error {
 	return nil
 }
 
-// Every road by which a WakePluginRefresh wake enters the daemon's wake pacing (rows A1 to A14
-// of dispatch://INFRA-4110/artifact/plan-md, the inventory for dispatch://INFRA-4110/spec#b-r1)
-// holds a live credit in the refresh gate while that wake waits. Each row drives its exact road
-// on one stale claim, verifies the setup at every step, and reads everyWaitingRefreshHoldsACredit
-// once the road's wake parks in the pacing. A06 also reads the machine's own credit
-// (wantCreditHeld) while its try is parked at its issue pod's start gate, and A10 while the
-// pause's gate holds its wake, since no view shows either wait as a wake waiting.
-//
-// The negative control is main at 8868205a18f3: every row fails on a credit check because main
-// returned the credit before the road parked the wake. A06 and A10 fail at wantCreditHeld, since
-// main gave the credit back as that wait began; every other row reaches its road's parked wake and
-// fails there.
 func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
+	t.Parallel()
 	const queueDepth = 12
 
 	t.Run("A01_path_1_at_turn_of_lane_wake", func(t *testing.T) {
@@ -920,7 +742,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		r := newBoundRig(t, 1, boundRigOptions{})
 		u := r.machines[0]
 
-		// Refill the pacer's token so StalePlugin is let out at once without parking first.
 		r.advance(wakeInterval + wakePart)
 		r.h.store.fail("PutClaim", errBoom)
 		c := admit(t, r.gate)
@@ -964,15 +785,11 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		wantWaitingKind(t, u, WakePluginRefresh, "A04 initial park")
 		r.wantEveryWaitingRefreshCredited("road A4 after admission")
 
-		// Path 1 arms the opening retry so the claim becomes processless.
 		r.h.store.fail("PutClaim", errBoom)
 		r.advanceToTurn(u)
 		r.h.store.fail("PutClaim", nil)
 		wantRetrySetup(t, u, "A04 opening failed write")
 
-		// Park the opening retry's wake over the processless claim (credit is checked after
-		// A04's own refused turn parks the second retry, so main at 8868205a18f3 exercises
-		// runWake too).
 		r.queueSpawns(queueDepth)
 		r.advance(testProbe)
 		wantWaitingKind(t, u, WakePluginRefresh, "A04 opening retry parked over no process")
@@ -980,7 +797,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 			t.Fatalf("setup: A04 opening retry parked over process %+v, want none", loc)
 		}
 
-		// At the opening retry wake's turn, CheckLaunch fails inside runWake, arming a second retry.
 		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
 		u.deps.Store = checkStore
 		r.advanceToTurn(u)
@@ -1008,7 +824,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		r.h.store.fail("PutClaim", nil)
 		wantRetrySetup(t, u, "A05 opening failed write")
 
-		// At the first retry's timer, launchAfter's own CheckLaunch fails and arms a second retry.
 		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
 		u.deps.Store = checkStore
 		r.advance(testProbe)
@@ -1074,9 +889,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		}
 		r.h.wantStarts(u.View().Token, 0)
 
-		// Register peer, open pause before the pod grant settles, and advance podLoadSettle so
-		// podStartDue hands the try to pauseGate (TimerPause armed at 0, not fired yet because
-		// Pods.post runs after Advance returns).
 		r.registerPeer(peer)
 		r.pause.set(7)
 		r.advance(podLoadSettle)
@@ -1089,7 +901,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		}
 		r.h.wantStarts(u.View().Token, 0)
 
-		// Pause ends and ResumePause runs the paid let-out; CheckLaunch refuses it, arming retry.
 		r.pause.set(0)
 		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
 		u.deps.Store = checkStore
@@ -1110,8 +921,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		r := newBoundRig(t, 1, boundRigOptions{withPause: true})
 		u := r.machines[0]
 
-		// Refill the pacer's token so StalePlugin passes the wake gate at once in a direct Handle
-		// call (leaving TimerPause armed at 0 unfired once pauseHeldTry hands the try to pauseGate).
 		r.advance(wakeInterval + wakePart)
 		hook := &pauseOnLaunchWriteStore{
 			memStore: r.h.store,
@@ -1135,7 +944,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		}
 		r.h.wantStarts(u.View().Token, 0)
 
-		// End the pause and refuse the let-out's lifecycle recheck so path 3 arms a retry.
 		r.pause.set(0)
 		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
 		u.deps.Store = checkStore
@@ -1160,8 +968,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		waiting := wantWaitingKind(t, u, WakePluginRefresh, "A09 initial park")
 		r.wantEveryWaitingRefreshCredited("road A9 after admission")
 
-		// Pause before u's turn and fail Suspend so that the immediate TimerPause fired at the
-		// same moment leaves the wake held in pauseGate until ResumePause runs it.
 		r.pause.set(7)
 		r.h.rt.FailSuspend(errBoom)
 		r.advance(waiting.At.Sub(r.h.clock.Now()))
@@ -1176,7 +982,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		}
 		r.h.wantStarts(u.View().Token, 0)
 
-		// End the pause, fail PutClaim, and let the paid wake out via ResumePause so path 1 arms a retry.
 		r.pause.set(0)
 		r.h.store.fail("PutClaim", errBoom)
 		if err := r.h.postTo(u, ResumePause{Claim: u.View().Token, Pause: 7}); err == nil {
@@ -1225,8 +1030,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 			t.Fatalf("setup: A11 wake = %+v, want WakePluginRefresh held for pause 7", ws)
 		}
 
-		// Refuse Suspend at the immediate pauseStopDue so the wake stays held and TimerPause is
-		// armed again at testProbe.
 		r.h.rt.FailSuspend(errBoom)
 		r.advance(0)
 		ws = readWake(u)
@@ -1238,7 +1041,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 			t.Fatalf("setup: A11 claim state = %s after failed pause stop, want %s", u.View().State, StateIdle)
 		}
 
-		// Pause ends and runtime accepts stops again; pauseStopDue finds no pause and lets the wake out.
 		r.h.rt.FailSuspend(nil)
 		r.pause.set(0)
 		r.advance(testProbe)
@@ -1258,16 +1060,11 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		wantWaitingKind(t, u, WakePluginRefresh, "A12 initial park")
 		r.wantEveryWaitingRefreshCredited("road A12 after admission")
 
-		// Drive u into a processless path 1 retry so that when the retry fires while paused,
-		// pauseGate holds a WakePluginRefresh wake over a launching claim with Locator == nil
-		// (the condition dropWakeFor requires) and paid == false (so ResumePause joins pacing).
 		r.h.store.fail("PutClaim", errBoom)
 		r.advanceToTurn(u)
 		r.h.store.fail("PutClaim", nil)
 		wantRetrySetup(t, u, "A12 path 1 retry armed")
 
-		// Fire TimerRelaunch directly while paused so pauseGate arms TimerPause at 0 without the
-		// fake clock immediately firing TimerPause inside Advance.
 		u.mu.Lock()
 		relaunchSeq := u.timers[TimerRelaunch].seq
 		u.mu.Unlock()
@@ -1282,8 +1079,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 			t.Fatalf("setup: A12 claim records process %+v, want none so dropWakeFor acts", loc)
 		}
 
-		// RequestForgetSession drops the processless held wake (dropWakeFor), is ignored on
-		// StateLaunching, and reparkWake puts the wake back in pauseGate.
 		const reparkLine = "supervise: the request launched nothing; the wake the pacing holds keeps its place"
 		if err := r.h.postTo(u, RequestForgetSession{Claim: u.View().Token, Session: u.View().Session, By: SuspendedByOperator}); err == nil {
 			t.Fatal("setup: A12 RequestForgetSession over StateLaunching succeeded, want refusal")
@@ -1296,7 +1091,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 			t.Fatalf("setup: A12 wake after reparkWake = %+v, want WakePluginRefresh held for pause 7", ws)
 		}
 
-		// End the pause, queue spawns so the let-out waits, and send ResumePause.
 		r.pause.set(0)
 		r.queueSpawns(queueDepth)
 		r.h.mustPostTo(u, ResumePause{Claim: u.View().Token, Pause: 7})
@@ -1313,8 +1107,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		r.wantEveryWaitingRefreshCredited("road A13 after admission")
 		queueAhead(r.h, queueDepth)
 
-		// An operator's delivery (empty ID) runs the parked refresh launch immediately via
-		// runParkedLaunchNow, and its StateLaunching write fails, arming path 1's retry.
 		r.h.store.fail("PutClaim", errBoom)
 		if err := r.h.postTo(u, RequestDeliver{Claim: u.View().Token, Task: "operator task"}); err == nil {
 			t.Fatal("setup: A13 operator RequestDeliver with failing PutClaim succeeded, want error")
@@ -1339,7 +1131,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		wantWaitingKind(t, u, WakePluginRefresh, "A14 initial park")
 		r.wantEveryWaitingRefreshCredited("road A14 after admission")
 
-		// Arm path 1's retry and let it park a WakePluginRefresh wake over a processless claim.
 		r.h.store.fail("PutClaim", errBoom)
 		r.advanceToTurn(u)
 		r.h.store.fail("PutClaim", nil)
@@ -1352,8 +1143,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 			t.Fatalf("setup: A14 opening retry parked over process %+v, want none", loc)
 		}
 
-		// An operator's retry drops the processless wake and runs it now (runDroppedLaunchForRetry
-		// -> runWake), where CheckLaunch fails and arms a second retry.
 		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
 		u.deps.Store = checkStore
 		if err := r.h.postTo(u, RequestAskedRetry{Claim: u.View().Token, By: SuspendedByOperator}); err == nil {
@@ -1373,14 +1162,8 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 	})
 }
 
-// Every path that ends or drops an owed launch of the stale-plugin lane (rows G1 to G9 of
-// dispatch://INFRA-4110/artifact/plan-md) gives its held refresh credit back at the end of that
-// decision, leaving freeCredits(gate) == wakeRate with zero creditTakenBackMessage records, so
-// no path leans on the correction's backstop.
-//
-// This test passes on main at 8868205a18f3 as well as after the change; after the change it
-// catches any leak where a new hold is kept after its wait is dropped.
 func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
+	t.Parallel()
 	t.Run("G1_retry_starts_process", func(t *testing.T) {
 		r := newBoundRig(t, 1, boundRigOptions{})
 		u := r.machines[0]
@@ -1416,8 +1199,6 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 		r.h.store.fail("PutClaim", nil)
 		wantRetrySetup(t, u, "G2 path 1 retry armed")
 
-		// On a launching claim with no process and no waiting wake, RequestSuspend is held by
-		// holdSuspendUntilReady until TimerRelaunch fires and calls suspendedFor.
 		err := r.h.postTo(u, RequestSuspend{Claim: u.View().Token, Reason: "operator drain", By: SuspendedByOperator})
 		if !suspensionHeld(err) {
 			t.Fatalf("setup: G2 RequestSuspend while retry waits answered %v, want ErrSuspendHeld", err)
@@ -1570,10 +1351,8 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 				r.h.rt.OnResume = nil
 
 				wantRetrySetup(t, u, "G7 "+tc.name+" retry armed")
-				// The credit must already be back at the end of this decision while TimerRelaunch waits.
 				r.wantAllCreditsReturned("G7 " + tc.name + " while launch-kind retry waits")
 
-				// Confirm the retry parks under WakeLaunch rather than WakePluginRefresh.
 				r.advance(tc.retry - time.Second)
 				r.queueSpawns(4)
 				r.advance(time.Second)
@@ -1665,14 +1444,8 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 	})
 }
 
-// Two gate corrections (gate.Correct(0), twice) made while an admitted stale-plugin launch waits
-// outside the wake pacing — on TimerRelaunch, held by the pause's gate, or parked at its issue
-// pod's start gate — keep that claim's credit out and write no creditTakenBackMessage. Once the
-// wait ends, the credit returns on its own with zero creditTakenBackMessage records.
-//
-// The negative control is main at 8868205a18f3: main already gave the credit back when the launch
-// left the pacing, so freeCredits(gate) reads wakeRate (8) instead of wakeRate-1 (7).
 func TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing(t *testing.T) {
+	t.Parallel()
 	checkTwoCorrections := func(t *testing.T, r *boundRig, u *Machine, wait string) {
 		t.Helper()
 		if w := u.View().WakeWaiting; w != nil {
@@ -1698,7 +1471,6 @@ func TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing
 
 		checkTwoCorrections(t, r, u, "retry_on_timer_relaunch")
 
-		// End the wait: retry runs and starts the process.
 		r.advance(testProbe)
 		r.h.wantStarts(u.View().Token, 1)
 		r.wantAllCreditsReturned("retry_on_timer_relaunch after retry started process")
@@ -1717,7 +1489,6 @@ func TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing
 
 		checkTwoCorrections(t, r, u, "wake_held_by_pause_gate")
 
-		// End the wait: pause ends, ResumePause lets the wake into pacing, and its turn starts the process.
 		r.pause.set(0)
 		r.h.mustPostTo(u, ResumePause{Claim: u.View().Token, Pause: 7})
 		wantWaitingKind(t, u, WakePluginRefresh, "wake_held_by_pause_gate after ResumePause")
@@ -1747,7 +1518,6 @@ func TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing
 
 		checkTwoCorrections(t, r, u, "try_parked_at_pod_start_gate")
 
-		// End the wait: peer's load settles and the pod gate grants u's start.
 		r.registerPeer(peer)
 		r.advance(podLoadSettle)
 		r.h.wantStarts(u.View().Token, 1)

@@ -144,7 +144,7 @@ class CandidateMeasurementTest(unittest.TestCase):
             replay_timeout(replayed, 250)
 
         complete, _, _ = self._measured_run([((number + 1) / 32, [2, 0]) for number in range(21)])
-        # Sorted times are 31.25, 62.5, ..., 656.25 ms; rank ceil(.95 * 21) = 20 is 625 ms.
+
         self.assertEqual(timing_summary(complete), {
             "attempts": 21, "successful_uncapped": 21, "censored": 0, "capture_bounds_ms": [1000],
             "outcomes": {"ok": 21}, "complete": True, "p95_ms": 625,
@@ -211,7 +211,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         clock, calls = FakeClock(), []
 
         def transport():
-            # A closure may hold credentials and endpoints; the recorder must never inspect it.
+
             headers, endpoint = {"Authorization": private}, f"https://example.invalid/{private}"
             calls.append((headers, endpoint))
             clock.sleep(.25)
@@ -236,8 +236,8 @@ class CandidateMeasurementTest(unittest.TestCase):
             (urllib.error.HTTPError(f"https://example.invalid/{private}", 503, private,
                                     {"Authorization": private}, io.BytesIO(private.encode())),
              "http_error", 503, 125),
-            # An HTTPError can carry any status http.client accepts, up to 999: one outside 100 to
-            # 599 is recorded as no status, and the capture still answers.
+
+
             (urllib.error.HTTPError(f"https://example.invalid/{private}", 999, private,
                                     {"Authorization": private}, io.BytesIO(private.encode())),
              "http_error", None, 125),

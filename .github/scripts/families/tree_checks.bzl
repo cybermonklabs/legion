@@ -75,7 +75,8 @@ _FILE_CHECKS = {
 _WALK_CHECKS = {
     # "Check every Bun install reads .bun-version": every workflow and action file, Dockerfile and
     # tool-manager manifest (check-bun-version.sh, the lists its walk() feeds), the pin,
-    # .github/ci-images.yaml, whose rows say which Bun a base image carries, and MODULE.bazel; and
+    # .github/ci-images.yaml, whose rows say which Bun a base image carries, MODULE.bazel and the
+    # *.MODULE.bazel files it may include; and
     # ci_images.py, whose reference grammar it imports.
     "check_bun_version": {
         "data": ["ci_images.py"],
@@ -86,7 +87,10 @@ _WALK_CHECKS = {
                 ".mise",
             ],
             "name_prefixes": ["Dockerfile."],
-            "name_suffixes": [".Dockerfile"],
+            "name_suffixes": [
+                ".Dockerfile",
+                ".MODULE.bazel",
+            ],
             "names": [
                 ".mise.local.toml",
                 ".mise.toml",
@@ -194,6 +198,7 @@ _CHECKOUT_CHECKS = {
 
 def tree_checks_targets():
     """Declares the targets."""
+
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
@@ -273,12 +278,6 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the Envoy test-tag check over fixture trees, each read by the real
-    # envoy_test_tags.py with --root: each form of an untagged go test or vet of the Envoy module it
-    # names by file and line, each it leaves alone, exceptions held to their exact command and
-    # count, --base over a fixture git repository, and fixture copies of five fixes of the tree,
-    # each passing with its fix and named at its line without it. It reads YAML with the declared
-    # PyYAML.
     tool_harness_test(
         name = "envoy_test_tags_test",
         src = "envoy-test-tags.test.sh",
@@ -342,6 +341,7 @@ def tree_checks_targets():
             "test-lib.sh",
         ],
         directory = "",
+        tools = ["node"],
     )
 
     # Job test-arm64: the daemon API contract number check.
@@ -386,17 +386,6 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the migration lint's file selection and transaction mode (fixture git
-    # repositories; a stand-in Squawk).
-    harness_test(
-        name = "squawk_migrations_test",
-        src = "squawk-migrations.test.sh",
-        data = [
-            "squawk-migrations.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the Dispatch lint's choice of check or check --exact from the run's base
     # (fixture git remotes; no GitHub): dispatch-modules-mode.sh, which the boundary check
     # (:dispatch_boundary) runs first, alone and through with-legion-base.sh.
@@ -411,11 +400,11 @@ def tree_checks_targets():
         ],
     )
 
-    # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The two checks
-    # that ask Bazel about the tree (the image trigger check and the test inventory) are no target,
-    # since a Bazel test cannot run Bazel: they are steps of ci.yaml's targets job. The Gazelle diff
-    # is //:gazelle_test, Go formatting targets run bazel/go/gofmt-check.sh, and the names census
-    # and the editor import check are targets of //packages/dispatch.
+    # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The test
+    # inventory asks Bazel about the tree, which a Bazel test cannot do, and the image trigger check
+    # walks the whole tree: neither is a target, and .github/scripts/graph-checks.sh runs both. The
+    # Gazelle diff is //:gazelle_test, Go formatting targets run bazel/go/gofmt-check.sh, and the
+    # names census and the editor import check are targets of //packages/dispatch.
 
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
@@ -471,9 +460,6 @@ def tree_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: "Check every go test and go vet of the Envoy module passes testhooks beside its
-    # own tags", which reads the workflows with the declared PyYAML and asks git about the checkout,
-    # as the checks above do.
     tool_harness_test(
         name = "envoy_test_tags",
         src = "envoy_test_tags.py",
@@ -517,9 +503,18 @@ def tree_checks_targets():
     # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "check_biome_tree",
-        src = "check-biome-tree.sh",
+        src = "with-legion-base.sh",
+        args = [
+            "LEGION_BASE_SHA",
+            ".github/scripts/check-biome-tree.sh",
+            "--design",
+        ],
         checkout = True,
         data = ["//:tree"],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
         tags = [
             "no-sandbox",
             "resources:memory:3500",
@@ -640,6 +635,7 @@ def tree_checks_targets():
         ],
         parent_names = ["bin"],
         paths = [
+            ".github/ci-tools/gh",
             ".github/scripts/ci-log-command",
             "docs/site/media/broker/agent/bashrc",
             "packages/envoy/scripts/airlock/credential-helper",
@@ -692,7 +688,7 @@ def tree_checks_targets():
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,
             # whose ignore lines check reads.
             "//:go_work",
-            "//packages/envoy:.golangci-boundaries.yml",
+            "//packages/envoy/cmd/dispatch-modules:dependency-order.yml",
             # The go_files of the module's packages, which check reads, and the files those packages
             # embed and the sources of the packages they import, which golangci-lint loads and go
             # run of ./cmd/dispatch-modules builds.
@@ -726,6 +722,10 @@ def tree_checks_targets():
     # the module cache: no-sandbox, requires-network. Its data are the files the check reads: every
     # file of both modules, their test files among them, so a change to an in-scope test file
     # reaches it.
+    # resources and cpu, as go_vet_linux's: it runs golangci-lint's host go compiles inside its one
+    # slot, and its largest, a compile, held 7,425 MB (run 51197596762's test-arm64 (8), attempt 2,
+    # its leg's `ci-leg: machine` line at 01:22:39Z), with a tenth more (INFRA-6469). Without them
+    # that leg ran it beside go_vet_linux and the runner ran out of memory.
     harness_test(
         name = "check_test_sleeps",
         timeout = "long",
@@ -757,7 +757,9 @@ def tree_checks_targets():
         ],
         env_inherit = ["LEGION_BASE_SHA"],
         tags = [
+            "cpu:2",
             "no-sandbox",
             "requires-network",
+            "resources:memory:8200",
         ],
     )

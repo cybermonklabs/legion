@@ -1,19 +1,3 @@
-// Package results turns one Bazel invocation's build events and compact execution log into rows:
-// one row for each TestResult, each holding the input key of the result's own test spawn and the
-// test cases of the report that spawn wrote.
-//
-// A result's own spawn is found by what the result and the spawn both carry, never by its place in
-// the log: a spawn is a candidate of a result when it is a TestRunner spawn (not the spawn that
-// writes test.xml) of the result's label, whose test directory is under the output directory the
-// build events name for the result's configuration, and whose shard and run, read from that
-// directory and from TEST_SHARD_INDEX, are the result's. The attempts of one shard and run share
-// their inputs, so each of their spawns is a candidate of each attempt. A row holds a key only when
-// every candidate gives the same execlog.(*Log).InputKey; otherwise it holds KeyUnknown and says
-// why. A result the local action cache served logs no spawn, so its row holds no key.
-//
-// A row's cases come from the copy of its test.xml only where that copy's SHA-256 is the digest the
-// log gives for the test.xml one of the result's spawns wrote: the log, not the copy, says which
-// report belongs to the invocation.
 package results
 
 import (
@@ -37,101 +21,60 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// Where a result came from.
 const (
-	// SourceExecuted is a test action Bazel ran in this invocation.
-	SourceExecuted = "executed"
-	// SourceRemoteCache is a result a remote or disk cache served (executionInfo.cachedRemotely):
-	// the log holds its spawn, with cache_hit set.
+	SourceExecuted    = "executed"
 	SourceRemoteCache = "remote-cache"
-	// SourceLocalCache is a result Bazel's local action cache served (cachedLocally): the log
-	// holds no spawn of it.
-	SourceLocalCache = "local-cache"
+	SourceLocalCache  = "local-cache"
 )
 
-// KeyUnknown is the key of a result whose own spawn gives no single key.
 const KeyUnknown = "unknown"
 
-// The files of one invocation's directory in a leg's artifact (.github/scripts/ci-leg.sh).
 const (
 	EventsFile   = "bep.json"
 	CompactFile  = "execution-log.binpb.zst"
 	TestlogsName = "testlogs"
 )
 
-// Row is one TestResult of the invocation.
 type Row struct {
-	// Result is Bazel's test result id whole: label, opaque configuration id, run, shard and
-	// attempt, each numbered from 1.
-	Result bep.ResultID `json:"result"`
-	// OutputDirectory is the mnemonic the build events name for the result's configuration, the
-	// directory of bazel-out its outputs are under, and CPU the configuration's CPU.
-	OutputDirectory string `json:"output_directory"`
-	CPU             string `json:"cpu"`
-	// Size is the target's declared size, Tags its declared tags and TimeoutSeconds its time limit.
-	Size           string   `json:"size,omitempty"`
-	Tags           []string `json:"tags,omitempty"`
-	TimeoutSeconds int64    `json:"timeout_seconds,omitempty"`
-	Status         string   `json:"status"`
-	ExitCode       int32    `json:"exit_code"`
-	// Start and DurationMillis are the attempt's testAttemptStart and testAttemptDuration.
-	Start          time.Time `json:"start"`
-	DurationMillis int64     `json:"duration_ms"`
-	Source         string    `json:"source"`
-	// Key is the lower-case hex input key, KeyUnknown, or empty for a result the local action cache
-	// served.
-	Key       string `json:"input_key,omitempty"`
-	KeyReason string `json:"key_reason,omitempty"`
-	// Candidates are the log entry ordinals of the result's candidate spawns.
-	Candidates []int `json:"candidates,omitempty"`
-	// ActionDigest is the action-cache digest the candidates' spawns share, where the log gives one.
-	ActionDigest string `json:"action_digest,omitempty"`
-	// Cases are the test cases of the result's own test.xml; CasesReason says why there are none
-	// where none were read.
-	Cases       []Case `json:"cases,omitempty"`
-	CasesReason string `json:"cases_reason,omitempty"`
-	// Event is the ordinal of the TestResult event in the build events.
-	Event int `json:"event"`
+	Result          bep.ResultID `json:"result"`
+	OutputDirectory string       `json:"output_directory"`
+	CPU             string       `json:"cpu"`
+	Size            string       `json:"size,omitempty"`
+	Tags            []string     `json:"tags,omitempty"`
+	TimeoutSeconds  int64        `json:"timeout_seconds,omitempty"`
+	Status          string       `json:"status"`
+	ExitCode        int32        `json:"exit_code"`
+	Start           time.Time    `json:"start"`
+	DurationMillis  int64        `json:"duration_ms"`
+	Source          string       `json:"source"`
+	Key             string       `json:"input_key,omitempty"`
+	KeyReason       string       `json:"key_reason,omitempty"`
+	Candidates      []int        `json:"candidates,omitempty"`
+	ActionDigest    string       `json:"action_digest,omitempty"`
+	Cases           []Case       `json:"cases,omitempty"`
+	CasesReason     string       `json:"cases_reason,omitempty"`
+	Event           int          `json:"event"`
 }
 
-// End is when the attempt ended.
 func (r Row) End() time.Time { return r.Start.Add(time.Duration(r.DurationMillis) * time.Millisecond) }
 
-// Executed says Bazel ran the test action in this invocation.
 func (r Row) Executed() bool { return r.Source == SourceExecuted }
 
-// Failed says the whole test action failed: Bazel's FAILED or TIMEOUT. Another status that is not
-// PASSED (an infrastructure fault, a test that did not run) is no failure of the test.
 func (r Row) Failed() bool { return r.Status == "FAILED" || r.Status == "TIMEOUT" }
 
-// Passed says the whole test action passed.
 func (r Row) Passed() bool { return r.Status == "PASSED" }
 
-// Keyed says the row holds a whole input key.
 func (r Row) Keyed() bool { return execlog.IsSHA256Hex(r.Key) }
 
-// Invocation is what one invocation's rows say.
 type Invocation struct {
-	// UUID is the invocation's BuildStarted.uuid, which its compact log's Invocation.id equals.
-	UUID string `json:"uuid"`
-	// Configs are the sorted, distinct --config values the invocation ran with: with a row's CPU,
-	// its configuration key.
-	Configs []string `json:"configs"`
-	// Whole says the build events end with BuildFinished and the event Bazel marks as its last.
-	Whole bool `json:"whole"`
-	// Executed counts the test actions Bazel ran (each attempt one) that passed, failed or timed
-	// out, and Failed those that failed or timed out: an invocation where most executed actions
-	// failed holds no witness of a flaky test.
-	Executed int   `json:"executed"`
-	Failed   int   `json:"failed"`
-	Rows     []Row `json:"rows"`
+	UUID     string   `json:"uuid"`
+	Configs  []string `json:"configs"`
+	Whole    bool     `json:"whole"`
+	Executed int      `json:"executed"`
+	Failed   int      `json:"failed"`
+	Rows     []Row    `json:"rows"`
 }
 
-// ReadDir reads one invocation's directory: its build events (bep.json) and compact execution log
-// (execution-log.binpb.zst), with bep.ReadNative, which refuses a log cut short and a log of
-// another invocation, and the copies of its reports under testlogs/, as .github/scripts/
-// leg-evidence.sh lays them out. Its errors and rows name files by their place in the directory,
-// never by where the directory is, so two readings of one directory write the same bytes.
 func ReadDir(dir string) (*Invocation, error) {
 	events, err := os.Open(filepath.Join(dir, EventsFile))
 	if err != nil {
@@ -150,7 +93,6 @@ func ReadDir(dir string) (*Invocation, error) {
 	return FromStreams(s, log, filepath.Join(dir, TestlogsName)), nil
 }
 
-// bare is err without the path a file operation names.
 func bare(err error) error {
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
@@ -159,8 +101,6 @@ func bare(err error) error {
 	return err
 }
 
-// Read decodes one invocation's build events and compact log with bep.ReadNative, and reads no
-// report.
 func Read(events, compact io.Reader) (*Invocation, error) {
 	s, log, err := bep.ReadNative(events, compact)
 	if err != nil {
@@ -169,8 +109,6 @@ func Read(events, compact io.Reader) (*Invocation, error) {
 	return FromStreams(s, log, ""), nil
 }
 
-// FromStreams returns the rows of a stream and log that bep.ReadNative already held to one
-// invocation. testlogs is the directory of the copies of its reports; "" reads none.
 func FromStreams(s *bep.Stream, log *execlog.Log, testlogs string) *Invocation {
 	inv := &Invocation{Configs: configs(s), Whole: s.LastMessage && s.Finished != nil, Rows: make([]Row, 0, len(s.TestResults))}
 	if s.Started != nil {
@@ -225,7 +163,6 @@ func FromStreams(s *bep.Stream, log *execlog.Log, testlogs string) *Invocation {
 			row.ActionDigest = actionDigest(candidates)
 		}
 		row.Cases, row.CasesReason = cases(r, row, runners[r.ID.Label], testlogs)
-		// An aborted result, of no status, ran no whole test action.
 		if row.Executed() && (row.Passed() || row.Failed()) {
 			inv.Executed++
 			if row.Failed() {
@@ -237,8 +174,6 @@ func FromStreams(s *bep.Stream, log *execlog.Log, testlogs string) *Invocation {
 	return inv
 }
 
-// candidatesOf are the test spawns among spawns, the TestRunner spawns of the result's label, whose
-// output directory, run and shard are the result's.
 func candidatesOf(spawns []*execlog.Spawn, id bep.ResultID, outputDirectory string) []*execlog.Spawn {
 	var candidates []*execlog.Spawn
 	for _, s := range spawns {
@@ -252,7 +187,6 @@ func candidatesOf(spawns []*execlog.Spawn, id bep.ResultID, outputDirectory stri
 	return candidates
 }
 
-// actionDigest is the action-cache digest every candidate gives, "" where they give none or two.
 func actionDigest(candidates []*execlog.Spawn) string {
 	digest := ""
 	for _, s := range candidates {
@@ -264,7 +198,6 @@ func actionDigest(candidates []*execlog.Spawn) string {
 	return digest
 }
 
-// spawnKeys computes each spawn's input key once: the attempts of a shard share their candidates.
 type spawnKeys struct {
 	log  *execlog.Log
 	err  error
@@ -285,7 +218,6 @@ func (k *spawnKeys) of(s *execlog.Spawn) (string, error) {
 	return a.key, a.err
 }
 
-// key is the input key of the result id's candidate spawns, with the reason where it is KeyUnknown.
 func (k *spawnKeys) key(candidates []*execlog.Spawn, id bep.ResultID, outputDirectory string) (string, string, []int) {
 	if outputDirectory == "" {
 		return KeyUnknown, fmt.Sprintf("the build events name no output directory for configuration %q", id.Configuration), nil
@@ -314,15 +246,8 @@ func (k *spawnKeys) key(candidates []*execlog.Spawn, id bep.ResultID, outputDire
 	return found, "", entries
 }
 
-// testDirectoryPart is the last part of a test directory under testlogs that names a shard or a
-// run: shard_<n>_of_<m>, run_<n>_of_<m>, or both joined by an underscore.
 var testDirectoryPart = regexp.MustCompile(`^(?:shard_([1-9][0-9]*)_of_[1-9][0-9]*)?_?(?:run_([1-9][0-9]*)_of_[1-9][0-9]*)?$`)
 
-// TestDirectory reads a test spawn's output directory (the mnemonic after bazel-out/), and its run
-// and shard, each from 1, from the testlogs directory of its undeclared outputs (test.outputs),
-// which every test spawn declares. It holds the shard to the spawn's TEST_SHARD_INDEX, which counts
-// from 0, where the spawn's environment sets it. ok is false for a spawn with no such directory or
-// whose two shard numbers disagree.
 func TestDirectory(s *execlog.Spawn) (outputDirectory string, run, shard int32, ok bool) {
 	dir := ""
 	for _, out := range s.Outputs {
@@ -356,7 +281,6 @@ func TestDirectory(s *execlog.Spawn) (outputDirectory string, run, shard int32, 
 	return outputDirectory, run, shard, true
 }
 
-// configs are the sorted, distinct --config values of the canonical command line.
 func configs(s *bep.Stream) []string {
 	out := []string{}
 	if s.Canonical == nil {
@@ -371,12 +295,8 @@ func configs(s *bep.Stream) []string {
 	return slices.Compact(out)
 }
 
-// emptySHA256 is the digest of an empty file, which the log gives no digest for.
 var emptySHA256 = func() string { sum := sha256.Sum256(nil); return hex.EncodeToString(sum[:]) }()
 
-// cases reads the test cases of the result's test.xml from its copy under testlogs, where the
-// copy is the test.xml a TestRunner spawn of the result's own test directory wrote, by the log's
-// digest of that output.
 func cases(r bep.TestResult, row Row, runners []*execlog.Spawn, testlogs string) ([]Case, string) {
 	if testlogs == "" {
 		return nil, "the invocation's report copies were not read"
@@ -401,8 +321,6 @@ func cases(r bep.TestResult, row Row, runners []*execlog.Spawn, testlogs string)
 	}
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
-	// An earlier attempt's test.xml is kept as test_attempts/attempt_<n>.xml beside the test
-	// directory; each attempt's spawn wrote it as test.xml there.
 	dir := path.Dir(rel)
 	dir = strings.TrimSuffix(dir, "/test_attempts")
 	want := "bazel-out/" + row.OutputDirectory + "/testlogs/" + dir + "/test.xml"
@@ -416,7 +334,6 @@ func cases(r bep.TestResult, row Row, runners []*execlog.Spawn, testlogs string)
 	return parsed, ""
 }
 
-// wroteFile says a spawn among runners lists the output file at want with the digest.
 func wroteFile(runners []*execlog.Spawn, want, digest string) bool {
 	for _, s := range runners {
 		for _, f := range s.OutputFiles {
@@ -431,8 +348,6 @@ func wroteFile(runners []*execlog.Spawn, want, digest string) bool {
 	return false
 }
 
-// testlogsPath is a file:// reference's path under its testlogs directory, the path
-// leg-evidence.sh copies it to.
 func testlogsPath(f bep.File) (string, error) {
 	u, err := url.Parse(f.URI)
 	if err != nil || u.Scheme != "file" {

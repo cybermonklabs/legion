@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A plan's step word can join two or more steps of one task that run together with `+`, as the
-// Legion daemon's plan grammar writes them (`tester+reviewer`): the write takes it, each step of it
-// checked as a step word alone is, a role a step record takes and an optional key, and the node
-// holds the word as it was written, which JoinedSteps reads as its steps. A plan that names each
-// step by its own word, as a daemon of every release writes it, is taken too. A `+` that joins no
-// two steps, or a step of the word outside the form, is refused ErrPlanInput, naming the word, and
-// writes nothing. The fault it catches is the check of the release before, which cut the word at
-// `:` alone and refused `tester+reviewer` as a role outside the form (its control: the check with
-// the word whole, under which the first write fails).
 func TestAPlanStepWordTakesStepsJoinedByPlus(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	joined := []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}

@@ -74,8 +74,6 @@ func TestBlockPathOfPlacesBlocksInTablesAndContainers(t *testing.T) {
 	}
 }
 
-// A live tree can hold a row wider than its header (the browser pads later); the column past
-// the header has an empty header, not a missing one.
 func TestBlockPathOfNamesAnEmptyHeaderWhereTheHeaderRowIsShort(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string) *Node {
@@ -94,9 +92,6 @@ func TestBlockPathOfNamesAnEmptyHeaderWhereTheHeaderRowIsShort(t *testing.T) {
 	}
 }
 
-// A pasted HTML table can hold cells spanning columns or rows. The header is the one drawn above
-// the column the cell is written in, while column stays the cell's child index, which
-// delete_column takes.
 func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string, colspan, rowspan int) *Node {
@@ -110,7 +105,6 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 		header string
 	}{
 		{
-			// | Owner |  | Due | over | Sami | Lucas | Today |
 			name: "a header cell spanning two columns",
 			rows: []*Node{
 				{Type: "table_header_row", Children: []*Node{cell("table_header", "Owner", 2, 1), cell("table_header", "Due", 1, 1)}},
@@ -119,7 +113,6 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 			row: 1, column: 1, header: "Owner",
 		},
 		{
-			// | Line | Owner | Due | over | Backfill | Sami | Oct 1 | and |  | Lucas | Oct 2 |
 			name: "a body cell spanning two rows",
 			rows: []*Node{
 				{Type: "table_header_row", Children: []*Node{cell("table_header", "Line", 1, 1), cell("table_header", "Owner", 1, 1), cell("table_header", "Due", 1, 1)}},
@@ -144,10 +137,6 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 	}
 }
 
-// The header is the one the renderer draws above the cell, with the table laid out whole: a header
-// cell spanning 1,000 columns, beside a body row of 1,200 cells, covers the 1,000 columns after the
-// first, since the widest row raises the grid's width limit past 1,000. Laid out alone, the header
-// row stopped one column short of that, and its last column read as having no header.
 func TestBlockPathOfNamesTheHeaderTheRendererDrawsOverAWideTable(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string, colspan int) *Node {
@@ -182,8 +171,6 @@ func TestBlockPathOfNamesTheHeaderTheRendererDrawsOverAWideTable(t *testing.T) {
 	}
 }
 
-// BlockPathsAndTableRows places every block in one walk exactly as BlockPathOf places it alone:
-// over the placement documents (placementDocuments). An id no block carries is in neither.
 func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 	t.Parallel()
 	for name, doc := range placementDocuments(t) {
@@ -203,8 +190,6 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 			if len(ids) == 0 {
 				t.Fatal("the document carries no block id")
 			}
-			// Each lookup walks the document. Group the IDs so the wide table can
-			// share the work across test workers without a subtest per block.
 			batch := 0
 			for group := range slices.Chunk(slices.Sorted(maps.Keys(ids)), 64) {
 				batch++
@@ -233,9 +218,6 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 	}
 }
 
-// placementDocuments are the documents the placement tests read: the pmdoc fixtures, a list whose
-// ancestors carry no block id, an id two blocks carry (the first in document order keeps it, as
-// BlockPathOf finds it), tables with column and row spans, and a body row of more than 1,000 cells.
 func placementDocuments(t *testing.T) map[string]*Node {
 	t.Helper()
 	documents := map[string]*Node{}
@@ -285,18 +267,10 @@ func placementDocuments(t *testing.T) map[string]*Node {
 	return documents
 }
 
-// TableRows lists every row and cell of every table carrying a block id, each stamped one placed
-// exactly as BlockPathOf places it alone: a row's index is its Row, and a cell's row and column are
-// its Row and Column (the child indexes delete_row and delete_column take, a spanning cell counted
-// once) and its header the opening words of its Header, over the placement documents, the tables
-// with column and row spans among them, one of whose headers runs past the opening words. Every row
-// and cell is listed in child order with its opening words, one the live document has not stamped
-// yet with no id, since its indexes still address it.
 func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 	t.Parallel()
 	documents := placementDocuments(t)
 	counts := make([]int, len(documents))
-	// The group waits for all the document checks before we read their counts.
 	t.Run("documents", func(t *testing.T) {
 		for index, name := range slices.Sorted(maps.Keys(documents)) {
 			doc := documents[name]
@@ -306,8 +280,6 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				// The cached read takes the rows from the walk that places blocks, which must list what
-				// TableRows lists alone.
 				_, rows, err := BlockPathsAndTableRows(doc)
 				if err != nil || !reflect.DeepEqual(rows, listed) {
 					t.Fatalf("%s: BlockPathsAndTableRows lists other rows than TableRows (err=%v)", name, err)
@@ -338,7 +310,6 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 								}
 								entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
 							} else {
-								// Cells without IDs still have positions but cannot use BlockPathOf.
 								entry.Header = openingWords(*tablePosition(doc, node, tableID, []int{rowIndex, column}).Header)
 							}
 							want[rowIndex].Cells[column] = entry
@@ -366,10 +337,6 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 	}
 }
 
-// A cell is counted once in its row however many columns it spans, so its listed column is its
-// child index, the index delete_column takes: deleting it removes that cell and no other. Negative
-// control: the markdown the table is written as places that cell at another column, so a column
-// read from the markdown would delete a different one.
 func TestTableRowsColumnIsTheIndexDeleteTableColumnTakes(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string, colspan, rowspan int) *Node {
@@ -411,13 +378,6 @@ func TestTableRowsColumnIsTheIndexDeleteTableColumnTakes(t *testing.T) {
 	}
 }
 
-// The document's tables share one budget of the empty cells spans add (maxSpanCells), spent in
-// document order as the renderer spends it, so a cell is listed and placed under the header GET
-// /text draws above it. Two identical spanned tables stand either side of one spending the rest of
-// the budget: the renderer draws the first with Owner's second column and the last without it, and
-// the last's Oct 1 is under Due, where on a budget of its own it sat under Owner. A table the
-// listing skips - one with no block id, or a second table under an earlier one's id - still spends
-// what the renderer spends on it.
 func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string, colspan, rowspan int) *Node {
@@ -429,7 +389,6 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 			{Type: "table_row", Children: []*Node{cell("table_cell", "Sami", 1, 1), cell("table_cell", "Oct 1", 1, 1), cell("table_cell", "late", 1, 1)}},
 		}}
 	}
-	// spending covers 1,000 columns of each of its 100 body rows, past what the budget holds.
 	spending := func() *Node {
 		table := &Node{Type: "table", Children: []*Node{{Type: "table_header_row", Children: []*Node{cell("table_header", "Wide", 1_000, 101)}}}}
 		for row := range 100 {
@@ -438,8 +397,7 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 		return table
 	}
 	for _, test := range []struct {
-		name string
-		// unlisted marks the spending table the listing skips: its id removed, or set to before's.
+		name     string
 		unlisted func(before, spent *Node)
 	}{
 		{name: "every table listed"},
@@ -491,9 +449,6 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 	}
 }
 
-// Laying a table out whole, as the renderer writes it, leaves the column header of every cell of
-// the pmdoc fixtures where laying it out through the anchored row alone put it: the grid of the
-// rows above a cell and the header row alone (prefixColumnHeader, the layout BlockPathOf used).
 func TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem(t *testing.T) {
 	t.Parallel()
 	checked := 0
@@ -527,8 +482,6 @@ func TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem(t *testing.T)
 	}
 }
 
-// prefixColumnHeader is the header BlockPathOf named before it laid tables out whole: the grid of
-// the rows through the cell's, and the header row's grid laid out alone.
 func prefixColumnHeader(table *Node, row, column int) string {
 	rows, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(&Node{Type: table.Type, Children: table.Children[:row+1]})
 	at := slices.Index(rows[row], table.Children[row].Children[column])

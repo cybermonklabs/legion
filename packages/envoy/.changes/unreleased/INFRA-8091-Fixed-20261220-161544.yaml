@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `agent-secrets result-grant`'s refusal of a `DISPATCH_URL` whose host the grant does not bind names that host alone and no longer lists the hosts the broker's answer binds. That line prints before the `::add-mask::` line, on stderr, which a GitHub job's log shows, so a host holding a line break could write workflow commands of the answer's own into the log, and one holding the placeholder showed it unmasked.
+time: 2026-12-20T16:15:44Z
+custom:
+    Issue: INFRA-8091

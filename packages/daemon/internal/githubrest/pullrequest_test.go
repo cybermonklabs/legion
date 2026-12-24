@@ -14,25 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// OpenPullRequestsOn lists GET /pulls?head=<owner>:<branch>&state=open, whose filter names an
-// owner, not a repository. GitHub lets an organization fork its own repository, and a fork's
-// branch named as the issue's carries the same head label, so the list holds the fork's pull
-// request too, newest first. A listed pull request counts only when its head is the branch in its
-// own base repository: a fork's, a fork made at the name a rename moved the repository from, and a
-// deleted fork's (GitHub names its head repository null) count for nothing, listed alone or ahead
-// of the repository's own, and so does one on another branch, which the filter's answer is not
-// trusted to leave out. The repository's own counts in other capitals, and after GitHub renamed it
-// with no rename configured: the list asked of the old name is redirected, and GitHub names the
-// new name for both the base and the head. A branch can hold several open pull requests of the
-// repository's own, each onto a base of its own (D1 of dispatch://INFRA-5910), and each counts, in
-// GitHub's order.
-//
-// The faults: a read that takes the first pull request that counts, under which the second of two
-// on one branch is never read; one that keeps a fork's, or another branch's.
 func TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository(t *testing.T) {
 	t.Parallel()
-	// pull is pull request number as GitHub lists it: open onto onto of base, from ref of head, a
-	// repository named null where its name is "".
 	pull := func(number int, onto, ref, base, head string) string {
 		repo := func(name string) string {
 			if name == "" {
@@ -43,15 +26,12 @@ func TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository(t *testing.T) {
 		return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":%q,"repo":%s},"head":{"ref":%q,"sha":"head-%d","repo":%s}}`,
 			number, onto, repo(base), ref, number, repo(head))
 	}
-	// listed is pull request number onto main from legion/LEGION-208, the branch the list asks for.
 	listed := func(number int, base, head string) string {
 		return pull(number, "main", "legion/LEGION-208", base, head)
 	}
 	own := listed(42, "acme/widgets", "acme/widgets")
 	for _, tc := range []struct {
-		name string
-		// moved is the name GitHub renamed acme/widgets to, which answers every request to the old
-		// name with a 301 to it; "" for none.
+		name  string
 		moved string
 		pulls []string
 		want  []int
@@ -107,15 +87,6 @@ func TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository(t *testing.T) {
 	}
 }
 
-// GitHub answers GET /pulls a page at a time, thirty pull requests to a page unless the request asks
-// for more, and names the next page in its Link header (rel="next"), under /repositories/<id>/.
-// OpenPullRequestsOn reads every page and filters them all as one list. Here the branch's newest
-// open pull request, #44 onto a base of the task's own, is the first page; the second holds a
-// fork's #43 and the oldest, #42 onto main. #44 and #42 count, in GitHub's order.
-//
-// The fault: a read of the first page alone, under which #42, the pull request onto the default
-// branch, is never read, and the boot's read, the read of the branches after a close and the
-// implementer's completion see only the pull request onto the other base.
 func TestOpenPullRequestsOnReadsEveryPageGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	pull := func(number int, onto, ref, head string) string {

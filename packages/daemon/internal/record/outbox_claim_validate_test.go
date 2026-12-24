@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// validateOutboxPayload refuses a supervise row whose named claim is of an issue other than the one
-// it acts on (SuperviseRequest.ClaimIssue), a start's, a close's and a pause's stop alike, for a row
-// keyed by its claim's issue and a project-keyed pause_stop whose payload names the issue.
 func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	tok := func(issue, agent string) claim.Token {

@@ -26,7 +26,6 @@ export interface KindProps {
   readonly markOnly?: boolean;
 }
 
-/** A kind stays neutral, independently of the item's state. */
 export function Kind({ value, className, markOnly = false }: KindProps) {
   const known = Object.hasOwn(PATHS, value.kind);
   return (

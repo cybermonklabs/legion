@@ -10,7 +10,7 @@
 #   - the programs the measurement's image lacked, which failed 12 cacheable targets that pass on
 #     CI's runner (the INFRA-6469 document RemoteExec-2026-12-19-final.md): yq, ssh-keygen, gh,
 #     file (Bazel's test-setup.sh runs it after every test), and a tmux whose libraries match.
-#     The build graph declares tmux (bazel/deb/packages.lock.json's tmux, 3.4-1ubuntu0.3 of
+#     The build graph declares tmux (bazel/deb/tmux.lock.json, 3.4-1ubuntu0.3 of
 #     noble, run with the system's libc and libtinfo), so this image's system is noble's, whose
 #     libtinfo is the one that tmux was built against, and the tmux on PATH is that same package
 #     version for the tests that run the first tmux on PATH (stage1-skeleton.sh). The CI tool
@@ -48,7 +48,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG UBUNTU_SNAPSHOT=20261219T000000Z
-# The declared tmux's version (bazel/deb/packages.lock.json).
+# The declared tmux's version (bazel/deb/tmux.lock.json).
 ARG TMUX_VERSION=3.4-1ubuntu0.3
 # hadolint ignore=DL3008
 RUN set -eu; \
@@ -108,9 +108,15 @@ RUN --mount=type=bind,source=ci-tools.yaml,target=/tmp/ci-tools.yaml \
     CI_TOOLS_MANIFEST=/tmp/ci-tools.yaml; \
     source /tmp/ci-tools.sh; \
     gh_version=$(ci_tools_field "$gh_row" version); \
-    ci_tools_fetch "$gh_row" /usr/local/bin/gh; \
-    chmod 0755 /usr/local/bin/gh; \
-    gh --version | grep -F "gh version ${gh_version} "; \
+    install -d /usr/local/libexec; \
+    ci_tools_fetch "$gh_row" /usr/local/libexec/gh-real; \
+    chmod 0755 /usr/local/libexec/gh-real; \
+    gh_banner=$(/usr/local/libexec/gh-real --version); \
+    check_gh_version() { [[ "$gh_banner" == "gh version $1 "* ]]; }; \
+    if check_gh_version 0.0.0; then \
+        echo "GitHub CLI version check accepted the wrong pin" >&2; exit 1; \
+    fi; \
+    check_gh_version "$gh_version" || { printf 'Expected gh version %s, got %s\n' "$gh_version" "$gh_banner" >&2; exit 1; }; \
     fetch "$t/yq" "$yq_url"; \
     echo "${yq_sha256}  $t/yq" | sha256sum --check --strict; \
     install -m 0755 "$t/yq" /usr/local/bin/yq; \
@@ -123,6 +129,11 @@ RUN --mount=type=bind,source=ci-tools.yaml,target=/tmp/ci-tools.yaml \
     rm -rf "$t"
 
 ENV LANG=C.UTF-8
+
+COPY --chmod=0755 ci-tools/gh /usr/local/bin/gh
+RUN --network=none --mount=type=tmpfs,target=/etc/git-cache \
+    --mount=type=bind,source=ci-tools/gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
+    bash /tmp/gh-routing_test.sh
 
 # The image's final check confirms that the tools are on PATH, checks their architecture, and
 # checks the pinned yq, Node and tmux versions and the locale.
@@ -143,7 +154,7 @@ RUN set -eu; \
     scratch=$(mktemp -d); \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
     rm -rf "$scratch"; \
-    for program in /usr/bin/file /usr/local/bin/gh /usr/local/bin/yq /usr/local/bin/node /usr/bin/tmux; do \
+    for program in /usr/bin/file /usr/local/libexec/gh-real /usr/local/bin/yq /usr/local/bin/node /usr/bin/tmux; do \
       file -L "$program" | grep -F "$(case "$machine" in x86_64) echo x86-64 ;; aarch64) echo aarch64 ;; esac)" \
         || { echo "$program is not built for $machine" >&2; exit 1; }; \
     done; \

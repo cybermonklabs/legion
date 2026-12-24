@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-// TestTheAnswerTellsAnEmptyChannelListFromAMissingOne: Dispatch's answer carries slack_channels
-// always, empty for a project whose owner named none (dispatch://INFRA-3862's #t-a-31), and a
-// Dispatch from before that task carries no such key at all. The two read differently, so the
-// broker can fail closed on the second rather than take it as "no limit".
 func TestTheAnswerTellsAnEmptyChannelListFromAMissingOne(t *testing.T) {
 	server := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"NAMED": {Visibility: "private", Owner: "carol@example.com", SlackChannels: []string{"C0123456789", "G9876543210"}},

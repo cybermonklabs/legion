@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// inquiryBlock is a block of `inquiry`, the type useInquiryAsTheWaitingType makes wait on a
-// person, and nonwaitingAskBlock an ask block, which that manifest no longer treats as one.
 const (
 	inquiryBlock = `:::inquiry{#q1 urgency="med"}
 Which transport?
@@ -27,10 +25,6 @@ Which region?
 `
 )
 
-// useInquiryAsTheWaitingType installs, through the server's path for the store's manifest, a block
-// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person and a parent of
-// `reading`, and clears that property on `ask`. The caller restores the process-wide schema
-// (pmdoctest.UseBlockSchema).
 func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -67,15 +61,10 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	}
 }
 
-// specHead is the spec the restore tests below start from, with no block that waits on a person.
 const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
 
-// inquiry is inquiryBlock under the block id id.
 func inquiry(id string) string { return strings.Replace(inquiryBlock, "#q1", "#"+id, 1) }
 
-// sourceless gives the spec an answered block of typ, which the release before's agent then
-// drops, and points its ask's row at z5, a block no version of the spec held. It answers z5, the
-// block's wording and the ask's id.
 func sourceless(t *testing.T, issue *restoreIssue, typ string) (string, string, string) {
 	t.Helper()
 	issue.replaceAsPerson(issue.spec, specHead+"\n"+strings.Replace(inquiry("q5"), ":::inquiry{", ":::"+typ+"{", 1))

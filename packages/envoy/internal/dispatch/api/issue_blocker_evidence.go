@@ -15,21 +15,15 @@ import (
 )
 
 type issueBlockerEvidence struct {
-	// CreatedAt provides the lower time bound when the issue has never reopened.
-	CreatedAt time.Time `json:"created_at"`
-	// ReopenedAt lists the moves out of done in event sequence order.
-	ReopenedAt []time.Time `json:"reopened_at" nullable:"false"`
-	// Old daemons can start a generation before writing any Dispatch step.
-	GenerationObserved bool `json:"generation_observed"`
-	// GenerationClearedAt bounds historical evidence when the current daemon no longer reports a generation.
-	GenerationClearedAt *time.Time `json:"generation_cleared_at"`
-	// Generations keeps the earliest recorded start of each generation, in generation order.
-	Generations []issueBlockerGeneration `json:"generations" nullable:"false"`
-	// Plans includes prior versions of a generation, not just its newest plan.
-	Plans        []issueBlockerPlan      `json:"plans" nullable:"false"`
-	Merges       []issueBlockerMerge     `json:"merges" nullable:"false"`
-	PullRequests []issueBlockerPull      `json:"pull_requests" nullable:"false"`
-	Dependents   []issueBlockerDependent `json:"dependents" nullable:"false"`
+	CreatedAt           time.Time                `json:"created_at"`
+	ReopenedAt          []time.Time              `json:"reopened_at" nullable:"false"`
+	GenerationObserved  bool                     `json:"generation_observed"`
+	GenerationClearedAt *time.Time               `json:"generation_cleared_at"`
+	Generations         []issueBlockerGeneration `json:"generations" nullable:"false"`
+	Plans               []issueBlockerPlan       `json:"plans" nullable:"false"`
+	Merges              []issueBlockerMerge      `json:"merges" nullable:"false"`
+	PullRequests        []issueBlockerPull       `json:"pull_requests" nullable:"false"`
+	Dependents          []issueBlockerDependent  `json:"dependents" nullable:"false"`
 }
 
 type issueBlockerGeneration struct {
@@ -38,15 +32,13 @@ type issueBlockerGeneration struct {
 }
 
 type issueBlockerPlan struct {
-	Generation int64 `json:"generation"`
-	// MadeAt is when this version was written, not when the run's first version was written.
-	MadeAt time.Time          `json:"made_at"`
-	Tasks  []issueBlockerTask `json:"tasks" nullable:"false"`
+	Generation int64              `json:"generation"`
+	MadeAt     time.Time          `json:"made_at"`
+	Tasks      []issueBlockerTask `json:"tasks" nullable:"false"`
 }
 
 type issueBlockerTask struct {
-	ID string `json:"id"`
-	// Needs is null when the writer did not record dependencies.
+	ID    string    `json:"id"`
 	Needs *[]string `json:"needs"`
 }
 
@@ -64,13 +56,10 @@ type issueBlockerPull struct {
 }
 
 type issueBlockerDependent struct {
-	Key string `json:"key"`
-	// LinkedAt is when the current blocked_by link was made.
+	Key      string    `json:"key"`
 	LinkedAt time.Time `json:"linked_at"`
 }
 
-// The literal state list lets the planner use events_issue_state. The sequence cut
-// excludes writes that commit after the issue row was read.
 var issueBlockerReopens = `
 	select created_at from (
 		select seq, created_at, payload->>'status' as status,

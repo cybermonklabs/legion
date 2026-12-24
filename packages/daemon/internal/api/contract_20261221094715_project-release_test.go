@@ -19,9 +19,6 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: projectReleaseContract,
 		carry: withGoldenProjectRelease,
-		// One body carries the whole release, every key path of `projectRelease` and every value
-		// of its four enumerated fields, and no issue: the census serves each issue of a body again
-		// through the record route at every contract, and the release is no issue's.
 		states: func(*testing.T) []State {
 			return []State{{ProjectRelease: releaseCarryingEveryDeclaredValue()}}
 		},
@@ -52,11 +49,8 @@ func projectReleaseRefusalFixture() PauseFailure {
 			Claims: []claim.Token{"legion-legion-legion-208-implementer"}}}})
 }
 
-// The same daemon serves the full release from this entry on and omits it below the entry, and
-// its log names `projectRelease` exactly when it omits it. Compare against the resolved number,
-// which can be anywhere among the build's entries. Every other line is another band's, read from
-// the table (narrowingsExpected), so a band a later entry adds is counted here and fails nothing.
 func TestProjectReleaseStateContractBoundary(t *testing.T) {
+	t.Parallel()
 	state := carriedState(t)
 	at := entryNumber(projectReleaseContract)
 	wantRelease, err := json.Marshal(state.ProjectRelease)
@@ -75,7 +69,6 @@ func TestProjectReleaseStateContractBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, lines := stateNarrowedStating(t, state, "192.0.2.1:41000", nil, tc.stated)
-			// A caller that states no contract from no pod is served this daemon's own.
 			contract := tc.stated
 			if contract == 0 {
 				contract = DaemonAPIVersion()
@@ -98,6 +91,7 @@ func TestProjectReleaseStateContractBoundary(t *testing.T) {
 }
 
 func TestProjectReleaseRefusalContractBoundary(t *testing.T) {
+	t.Parallel()
 	refused := projectReleaseRefusalFixture()
 	at := entryNumber(projectReleaseContract)
 	older, _ := shapeAnswer(AnswerRefusal, refused, at-1, at-1)
@@ -111,11 +105,6 @@ func TestProjectReleaseRefusalContractBoundary(t *testing.T) {
 	}
 }
 
-// releaseCarryingEveryDeclaredValue is a release that carries every key path of the state's
-// `projectRelease` and every value of its four enumerated fields: the keys of the golden release
-// (goldenProjectRelease), and those absent on that finished release, endedAt, endedBy and
-// result.failure. The values are written here, and not read from the table, as
-// stateCarryingEveryDeclaredValue's are.
 func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	roles := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
@@ -176,13 +165,6 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 	}
 }
 
-// goldenProjectRelease is a finished project release with one line of every kind a release
-// writes: an issue pod deleted with nothing unpushed, one deleted with work lost after its asked
-// role answered, one whose shim refused the read and whose asked role let the bound pass, one
-// with no read, one left because an operator suspended a claim of it, the controller's pod, a
-// repository cache whose delete the volume guard refused, and a claim line of each way a claim
-// ends. It is the body of `GET /legion/v1/operator/project/release` and the state's
-// `projectRelease`.
 func goldenProjectRelease() ProjectReleaseResponse {
 	started := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	answered, finished := started.Add(4*time.Minute), started.Add(31*time.Minute)
@@ -222,28 +204,19 @@ func goldenProjectRelease() ProjectReleaseResponse {
 	}
 }
 
-// The project release's own route answers the release as the state carries it.
 func TestProjectReleaseResponseGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "project-release.json", goldenProjectRelease())
 }
 
-// projectReleaseWords is project-release-words.json: every word of the project release's three
-// finite fields, ReleasedSandbox.Outcome, ProjectReleaseResponse.EndedBy and ReleasedClaim.Ended.
 type projectReleaseWords struct {
 	Outcomes []ReleaseOutcome            `json:"outcomes"`
 	EndedBy  []store.ProjectReleaseEnder `json:"endedBy"`
 	Ended    []ReleasedClaimEnd          `json:"ended"`
 }
 
-// The project release's three finite fields are strict enums in
-// `packages/contracts/src/legion-api.ts` (`LEGION_RELEASE_OUTCOMES`,
-// `LEGION_PROJECT_RELEASE_ENDERS` and `LEGION_RELEASED_CLAIM_ENDS`), and a word the daemon writes
-// that its enum does not name refuses the whole state body at every plugin that reads it. So the
-// Go roster of each is written where the contracts suite reads it, as the failure causes are
-// (TestFailureCausesGolden), and `legion-api.test.ts` holds each enum equal to its list, word for
-// word and in order. The words are written out here beside it, so a constant renamed on the Go
-// side fails here by its own name rather than rewriting the fixture.
 func TestProjectReleaseWordsGolden(t *testing.T) {
+	t.Parallel()
 	words := projectReleaseWords{
 		Outcomes: ReleaseOutcomes,
 		EndedBy:  []store.ProjectReleaseEnder{store.ProjectReleaseEndedByBoot},
@@ -261,13 +234,8 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 	golden(t, "project-release-words.json", words)
 }
 
-// The release asks, and stops the claims of, every role its pods run, a role the deployment
-// defines among them (claim.IsRole), and its entry follows deploymentRolesContract's, whose
-// readers read a claim's role by the role grammar. So neither role field of the release is an
-// enumerated field: EnumeratedFields holds no row of either, the record of the state at the
-// entry's number holds no domain of either, and a caller at that number is served a release whose
-// asked role and stopped claim are of a role the issue's plan defines, as the daemon wrote them.
 func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
+	t.Parallel()
 	at := entryNumber(projectReleaseContract)
 	if roles := entryNumber(deploymentRolesContract); at <= roles {
 		t.Fatalf("the project release's entry is numbered %d, at or below deployment-roles' %d, where a reader "+

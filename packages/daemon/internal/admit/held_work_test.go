@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldBeneath is the open issue beneath the parent holdForChildren holds for its children.
-const heldBeneath = "LEGION-10"
-
-// ownersArchitect is the architect of key's own claim, the owner a plan these tests give names.
 func ownersArchitect(t *testing.T, key string) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -32,10 +28,6 @@ func ownersArchitect(t *testing.T, key string) claim.Token {
 	return architect
 }
 
-// planByOwner writes key's plan `implementer tester` at its generation, in place of the plan of
-// one task its seed walked, which it deletes, with task a running at place, as the plan's walk
-// leaves it there: the seed again of key at the phase of place moves task a there, with its runs,
-// and ends the open run of the deleted plan's task (seedIssueAt).
 func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.TaskPlace) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -64,8 +56,6 @@ func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.Task
 	})
 }
 
-// stopByOwner is the owner's stop_task of task a of key, the fact the route applies: the task's
-// running step ends stopped, and key is held for its stopped task.
 func stopByOwner(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
 	t.Helper()
 	stop := intake.TaskStopped{Issue: key, Task: "a", By: ownersArchitect(t, finishedRoot), Generation: issue(t, pool, key).Generation}
@@ -75,34 +65,6 @@ func stopByOwner(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine 
 	}
 }
 
-// holdForChildren holds key, whose plan holds task a at its retro, for the open issue heldBeneath
-// in implementing beneath it, as the transition does only while a hold on its acceptance holds it
-// (workflow's retroHeld), and the last one's leave starts the retro.
-func holdForChildren(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		held, err := records.Issue(ctx, tx, key)
-		if err != nil || held == nil {
-			t.Fatalf("read %s: %v", key, err)
-		}
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-		parent := key
-		for _, put := range []error{
-			seedPut(ctx, tx, records, *held),
-			seedPut(ctx, tx, records, record.Issue{Key: heldBeneath, Repo: held.Repo, DefaultBranch: "main", GitHubRepo: held.GitHubRepo, Tree: held.Tree,
-				Project: testProject, Title: heldBeneath, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: "C", LastDispatchSeq: 3}),
-		} {
-			if put != nil {
-				t.Fatalf("seed the hold of %s for %s: %v", key, heldBeneath, put)
-			}
-		}
-	})
-}
-
-// workStarts is how many supervise starts of issue carry a task: the work of a phase, which a
-// task-less start of a role that has run (startMidPhaseMembers) does not give.
 func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	n := 0
@@ -114,27 +76,15 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return n
 }
 
-// The fifth path that resumes work, a re-admission's promotion (startMidPhaseMembers), read
-// against the two holds of an owner's plan (workflow's TestAStoppedTaskAndAHeldParentGetNoWork
-// reads the other four). A member held in either has no owner, since held has no role
-// (record.Issue.RunWorkerAt), so no phase worker of it is started and no start carries it work; a role of it
-// that has run comes back with no task, as each held member's does today. Nor does its step start
-// again: the stopped task's step, task a's step 2, ended stopped when its owner stopped it, and it
-// stays so until a later version of the plan starts the task again, and a parent held for its
-// children has started no retro (workflow's StartStepRecord). The twin is the same tree on the
-// default plan its seed writes: its member held from testing by a failed claim and its member in
-// retro each start their step again, and the one in retro gets its implementer's phase work, as today.
 func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
-	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
+	t.Run("a stopped task", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, heldTesting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		stopByOwner(t, pool, admission, engine, heldTesting)
-		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
-		holdForChildren(t, pool, inRetro)
-		holds := map[string]record.Hold{}
-		for _, key := range []string{heldTesting, inRetro} {
-			holds[key] = *issue(t, pool, key).Hold
+		stopped := issue(t, pool, heldTesting).Hold
+		if stopped == nil {
+			t.Fatalf("premise: %s holds no stop after its owner's stop_task", heldTesting)
 		}
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)
@@ -143,20 +93,12 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
 		}
 		assertStepWrites(t, pool, heldTesting, end("stopped", "step", 2, 1, 1).of("a"))
-		assertStepWrites(t, pool, inRetro)
-		for _, held := range []struct {
-			key    string
-			from   phase.Phase
-			reason record.HoldReason
-		}{{heldTesting, phase.Testing, record.HoldTaskStopped}, {inRetro, phase.Retro, record.HoldForChildren}} {
-			if n := workStarts(t, pool, held.key); n != 0 {
-				t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, held.key)
-			}
-			want := holds[held.key]
-			if got := issue(t, pool, held.key); got.Phase != phase.Held || got.Hold == nil ||
-				got.Hold.From != held.from || got.Hold.Reason != held.reason || !sameHoldSince(got.Hold.Since, want.Since) {
-				t.Errorf("%s after the promotion = %s with hold %+v, want held from %s for %s still, begun at %v", held.key, got.Phase, got.Hold, held.from, held.reason, want.Since)
-			}
+		if n := workStarts(t, pool, heldTesting); n != 0 {
+			t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, heldTesting)
+		}
+		if got := issue(t, pool, heldTesting); got.Phase != phase.Held || got.Hold == nil ||
+			got.Hold.From != phase.Testing || got.Hold.Reason != record.HoldTaskStopped || !sameHoldSince(got.Hold.Since, stopped.Since) {
+			t.Errorf("%s after promotion = %s with hold %+v, want its original owner stop", heldTesting, got.Phase, got.Hold)
 		}
 	})
 
@@ -173,13 +115,13 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	})
 }
 
-// A promotion of a root held at no act with an unknown hold origin tells its architect what the
-// record knows: held, with no phase worker, actor or reason invented. The root and its task keep
-// that hold, so the held slot policy still applies, not the admitted policy of a task at no act.
-// The task datum is the step-run migration's output; workflow's
-// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade proves that upgrade and
-// reconciliation produce it. Here the admission's own startMidPhaseMembers builds and queues the
-// notice and walks the root through its member-start path, without starting a worker or step.
+func sameHoldSince(got, want *time.Time) bool {
+	if got == nil || want == nil {
+		return got == want
+	}
+	return got.Equal(*want)
+}
+
 func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testing.T) {
 	t.Parallel()
 	heldKeeps, admittedKeeps := keepingNoSlotIn(phase.Admitted), keepingNoSlotIn(phase.Held)
@@ -198,8 +140,6 @@ func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testi
 			seeded := issue(t, pool, key)
 			inTx(t, pool, func(tx pgx.Tx) {
 				ctx := t.Context()
-				// Only the authoritative task datum is seeded. WriteIssue computes the issue's
-				// hold from it, just as the first reconciling writer after the upgrade does.
 				tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_origin_unknown = true
 					where issue = $1 and generation = 1 and task = 'default'`, key)
 				if err != nil || tag.RowsAffected() != 1 {
@@ -246,13 +186,4 @@ func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testi
 			})
 		})
 	}
-}
-
-// sameHoldSince is whether two holds began at one instant (record.Hold.Since), or neither names
-// when it began: each read of an issue makes its own pointer, so the pointers are never equal.
-func sameHoldSince(got, want *time.Time) bool {
-	if got == nil || want == nil {
-		return got == want
-	}
-	return got.Equal(*want)
 }

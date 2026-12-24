@@ -4,7 +4,6 @@ import { progressFill, progressTrack, textPrimaryOnSurface } from "../../../them
 import { textSecondaryOnSurface } from "../../../theme/shell-classes";
 import { type BlockOf, cellNumber, cellText } from "./block-cells";
 
-/** Progress: one bar for each row of the read, named by its label, filled `done` of `total`. */
 export function ProgressBlock({ block }: { readonly block: BlockOf<"progress"> }): ReactNode {
   const { done, label, total } = block.spec;
   return (

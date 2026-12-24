@@ -12,9 +12,6 @@ import (
 
 const candidate = "2222222222222222222222222222222222222222"
 
-// result is one TestResult event. aborted writes the event Bazel posts for an attempt it announced
-// and did not run, as an interrupted leg does: an aborted payload and no testResult. status is the
-// attempt's status, PASSED where it is empty.
 type result struct {
 	label                   string
 	shard, attempt          int
@@ -62,17 +59,11 @@ func (f *fixture) write(path, value string) {
 	}
 }
 
-// run writes a named-job dispatch's run.json, a leg artifact for each stream, and
-// ci-targets/selection.json in the shape the targets job writes it: run_id and run_attempt
-// strings, every test job with at least one leg (a job no stream is of gets one empty leg its
-// route did not start), and each stream's job started, its leg's labels the targets the stream
-// ran. manifest, where given, replaces the manifest's keys it names.
 func (f *fixture) run(id int, head string, streams map[string][]result, manifest ...map[string]any) {
 	f.t.Helper()
 	f.runEvent(id, "workflow_dispatch", head, streams, manifest...)
 }
 
-// runEvent is run for a run of the given event.
 func (f *fixture) runEvent(id int, event, head string, streams map[string][]result, manifest ...map[string]any) {
 	f.t.Helper()
 	meta, _ := json.Marshal(map[string]any{"id": id, "event": event, "head_sha": head, "path": workflowPath})
@@ -117,8 +108,6 @@ func (f *fixture) supplement(args ...string) (*table, int, string, string) {
 	return f.command("supplement", args...)
 }
 
-// command runs test-times <name> on the fixture's runs with table.json as its output, and reads
-// the table it wrote.
 func (f *fixture) command(name string, args ...string) (*table, int, string, string) {
 	f.t.Helper()
 	out := filepath.Join(f.dir, "table.json")
@@ -212,13 +201,6 @@ func TestPackRunMayAlsoBoundPairAndOrdinaryLimits(t *testing.T) {
 	}
 }
 
-// A pull request's run whose newest gate record decided that it tests nothing started no test job,
-// whatever its selection's `started` says: a held run whose selection names all three jobs and
-// that kept no leg artifact reads clean and empty, with the line that says why, as does each other
-// decision but `check` and the earlier gate's `test`, which owe every leg, as a run with no gate
-// record does; the newest attempt's record governs (attempt 10 over attempt 9); and a record of
-// another run, of another attempt than its artifact, of a decision no gate writes, not JSON, or
-// missing from its artifact is refused, so no such record suppresses an owed leg.
 func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 	write := func(t *testing.T, files map[string]string) string {
 		dir := t.TempDir()
@@ -248,7 +230,6 @@ func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 	if err != nil || len(legs) != 0 || why != "run 100's pull-request gate decided held, so it started no test job" {
 		t.Fatalf("held: legs %v, why %q, err %v", legs, why, err)
 	}
-	// The gate's own decisions, then those an earlier gate wrote for a run that tested nothing.
 	for _, decision := range []string{"draft", "stale", "held", "unapproved", "testing-now", "tested-before"} {
 		legs, why, err := startedLegs(write(t, map[string]string{"ci-gate-1/gate.json": attempt("1", decision)}), "100")
 		if err != nil || len(legs) != 0 || !strings.Contains(why, "gate decided "+decision+", so it started no test job") {
@@ -272,14 +253,12 @@ func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 	}
 	for gate, want := range map[string]string{
 		`{"run_id": "101", "run_attempt": "1", "decision": "held"}`: "is no gate record of run 100",
-		// A record of another attempt, or of a decision no gate writes, suppresses no leg.
 		`{"run_id": "100", "run_attempt": "2", "decision": "held"}`: "names attempt 2, not the 1 its artifact does",
 		`{"run_id": "100", "run_attempt": "1", "decision": "chek"}`: `holds the decision "chek", which no gate writes`,
 		`{"run_id": "100", "run_attempt": "1", "decision": ""}`:     `holds the decision "", which no gate writes`,
 		`{"run_id": "100", "run_attempt": "1"}`:                     "is no gate record of run 100",
-		// Not JSON, and no gate.json in its artifact.
-		`{`: "ci-gate-1/gate.json",
-		"":  "ci-gate-1/gate.json",
+		`{`:                                                         "ci-gate-1/gate.json",
+		"":                                                          "ci-gate-1/gate.json",
 	} {
 		files := map[string]string{"ci-gate-1/gate.json": gate}
 		if gate == "" {
@@ -293,7 +272,6 @@ func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 
 func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
 	for name, c := range map[string]struct{ manifest, want string }{
-		// The three cases leg_selection.py refuses and this reader once read differently.
 		"no labels key": {`{"run_id": "100", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {}}}}`, "leg 1 of test-arm64 holds no labels"},
 		"a job with no leg": {`{"run_id": "100", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {"labels": ["//:x"]}}, "test-browser": {}}}`,
 			"holds no legs.<job>.<leg>"},
@@ -312,7 +290,6 @@ func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
 	}
 }
 
-// previousTable is a committed table that supplement folds runs into, in marshalTable's format.
 const previousTable = `{
   "head": "2222222222222222222222222222222222222222",
   "runs": {
@@ -343,9 +320,6 @@ const previousTable = `{
 }
 `
 
-// A group run, of no named-job dispatch, replaces the rows of the targets it executed and adds
-// rows for new ones; every other row, head, runs and limits stay as they were, and its head joins
-// supplemental_heads beside the earlier runs'.
 func TestSupplementReplacesMeasuredRowsAndKeepsTheRest(t *testing.T) {
 	f := newFixture(t)
 	f.write("table.json", previousTable)
@@ -408,8 +382,6 @@ func TestSupplementReplacesMeasuredRowsAndKeepsTheRest(t *testing.T) {
 	}
 }
 
-// Runs of any event at different heads each give a sample; the row is the largest, summed over
-// shards and attempts as the table sums them, and names every run that executed the target.
 func TestSupplementTakesTheLargerSampleOfRunsAtDifferentHeads(t *testing.T) {
 	f := newFixture(t)
 	f.write("table.json", previousTable)
@@ -435,8 +407,6 @@ func TestSupplementTakesTheLargerSampleOfRunsAtDifferentHeads(t *testing.T) {
 	}
 }
 
-// A group run can lose a leg (a failed build, a cancelled leg, a failed upload): that leg's labels
-// give no sample and a warning names it, while the run's other legs still measure their targets.
 func TestSupplementWarnsOfAShortLegAndReadsTheOthers(t *testing.T) {
 	f := newFixture(t)
 	f.write("table.json", previousTable)
@@ -487,8 +457,6 @@ func TestSupplementWarnsOfAShortLegAndReadsTheOthers(t *testing.T) {
 	}
 }
 
-// A started leg whose part is empty and which holds no empty-part record leaves no label without
-// a sample, but one warning line still names it, and the run's other legs measure their targets.
 func TestSupplementWarnsOfAnEmptyLegWithNoRecord(t *testing.T) {
 	f := newFixture(t)
 	f.write("table.json", previousTable)
@@ -518,10 +486,6 @@ func TestSupplementWarnsOfAnEmptyLegWithNoRecord(t *testing.T) {
 	}
 }
 
-// A leg cut while a target ran posts each attempt Bazel announced and did not run as aborted: the
-// target's executed attempts (a sharded test's finished shards, a retried test's first try) are
-// only part of its run. supplement gives it no sample, so its earlier row stays, and names it in a
-// warning; table refuses such a run, as it refuses a missing result.
 func TestATargetRunInPartGivesNoSample(t *testing.T) {
 	streams := map[string][]result{"bazel-bep-test-arm64-1": {
 		{label: "//:measured", shard: 1, seconds: 20},
@@ -560,9 +524,6 @@ func TestATargetRunInPartGivesNoSample(t *testing.T) {
 	}
 }
 
-// A group run's cache can serve some shards of a sharded test and run the others: the executed
-// shards are only part of its run. supplement gives it no sample, so its earlier row stays, and
-// names it in a warning; table refuses such a run.
 func TestAShardedTargetPartlyServedByTheCacheGivesNoSample(t *testing.T) {
 	streams := map[string][]result{"bazel-bep-test-arm64-1": {
 		{label: "//:measured", shard: 1, seconds: 20},
@@ -592,9 +553,6 @@ func TestAShardedTargetPartlyServedByTheCacheGivesNoSample(t *testing.T) {
 	}
 }
 
-// A test whose last attempt failed (or stopped in its setup, or timed out) did not run its whole
-// work, so it gives no sample and keeps its earlier row, and a warning names it; a retry that
-// passed counts with the failed attempt before it. table reads it the same way.
 func TestATargetWhoseLastAttemptFailedGivesNoSample(t *testing.T) {
 	streams := map[string][]result{"bazel-bep-test-arm64-1": {
 		{label: "//:measured", seconds: 2, status: "FAILED"},
@@ -626,7 +584,6 @@ func TestATargetWhoseLastAttemptFailedGivesNoSample(t *testing.T) {
 	}
 }
 
-// A run that executed no test measures nothing, so it is refused and the table is left as it was.
 func TestSupplementRefusesARunThatExecutedNoTest(t *testing.T) {
 	f := newFixture(t)
 	f.write("table.json", previousTable)
@@ -640,8 +597,6 @@ func TestSupplementRefusesARunThatExecutedNoTest(t *testing.T) {
 	}
 }
 
-// supplement folds runs into a table and never writes one from nothing: a table that is missing,
-// is not JSON, or holds a key the table does not know (which a rewrite would drop) is refused.
 func TestSupplementRefusesAMissingOrUnreadablePreviousTable(t *testing.T) {
 	for name, previous := range map[string]string{
 		"missing":     "",
@@ -662,8 +617,6 @@ func TestSupplementRefusesAMissingOrUnreadablePreviousTable(t *testing.T) {
 	}
 }
 
-// A table read and written again keeps supplemental_heads where it has them, and a fresh table,
-// which no later run supplements, has none.
 func TestTableKeepsSupplementalHeadsOnlyWhenPresent(t *testing.T) {
 	var previous table
 	if err := json.Unmarshal([]byte(previousTable), &previous); err != nil {
@@ -692,8 +645,6 @@ func TestSupplementRequiresRunsAndArtifacts(t *testing.T) {
 	}
 }
 
-// A later run's sample replaces the row even where it is smaller than the old one, so a row
-// measured before a test got faster does not keep pricing it at its old time.
 func TestSupplementReplacesALargerOldRow(t *testing.T) {
 	f := newFixture(t)
 	f.write("table.json", previousTable)
@@ -707,8 +658,6 @@ func TestSupplementReplacesALargerOldRow(t *testing.T) {
 	}
 }
 
-// table measures one candidate head from fresh named-job dispatches, so a pack run of any other
-// event is refused: a group run serves some targets from the cache and would leave them unmeasured.
 func TestTableRefusesAPackRunOfAnotherEvent(t *testing.T) {
 	f := newFixture(t)
 	f.runEvent(100, "merge_group", candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
@@ -718,7 +667,6 @@ func TestTableRefusesAPackRunOfAnotherEvent(t *testing.T) {
 	}
 }
 
-// A table that `table` wrote fresh holds no supplemental_heads; supplement starts the key.
 func TestSupplementStartsSupplementalHeadsInAFreshTable(t *testing.T) {
 	f := newFixture(t)
 	fresh := strings.Replace(previousTable, "  \"supplemental_heads\": {\n    \"150\": \"4444444444444444444444444444444444444444\"\n  },\n", "", 1)

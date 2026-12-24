@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// Two readers of the durable, as Dispatch's two replicas are. The stream is created again; reader B
-// binds again, which creates the durable on the new stream. Reader A, still bound with the old
-// stream's identity, is then served the new stream's first event by the durable of the same name: it
-// sends it back, and B applies it once. Regression test from Review11351Deep's probe.
 func TestRunnerConsumerChecksEachMessagesStream(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	a := r.consumer(t, "acme/widgets")
@@ -58,16 +54,12 @@ func TestRunnerConsumerChecksEachMessagesStream(t *testing.T) {
 	}
 }
 
-// The stored position counts in one stream. A stream created again numbers its messages from 1,
-// below the position; its first event is still applied once, and the position then names the new
-// stream at that event's sequence.
 func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
 	if err := c.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// Messages outside the durable's filters raise the stream's sequence, so run-a's event is the 21st.
 	for i := range 20 {
 		if _, err := r.js.Publish("notifications.legion.infra.filler", []byte(strconv.Itoa(i))); err != nil {
 			t.Fatal(err)
@@ -107,9 +99,6 @@ func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
 	}
 }
 
-// A stream created again deletes the durable with it. The reader binds again, which creates the
-// durable on the new stream and reads its identity, and commits the new stream's first event, which
-// is at sequence 1, below the stored position.
 func TestRunnerConsumerRunBindsAgainToAStreamCreatedAgain(t *testing.T) {
 	_, url := testnats.Start(t)
 	r := newReconnectingRunnerConsumerRig(t, []string{url}, url, testnatsstream.Settings{})

@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// `envoy-dispatch restore-answered-asks` and `convert-decisions` refuse a --project that names no
-// row of `projects` by its exact key - a key the database never held, and a project's key in
-// another case - with exit 2 and a line naming it, before any phase runs; and a run over a project
-// that owes nothing, dry or not, prints one `issues=0` line and exits 0. Without both, each of
-// those runs exits 0 and prints nothing, and an operator cannot tell a typo from nothing owed.
 func TestTheDecisionsStepCommandsRefuseAnUnknownProjectAndSayWhenNothingWasOwed(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -47,12 +42,6 @@ func TestTheDecisionsStepCommandsRefuseAnUnknownProjectAndSayWhenNothingWasOwed(
 	}
 }
 
-// A run of `envoy-dispatch convert-decisions` that leaves an issue because a document of it owes
-// its block index says so: issue LEFT-1's spec and decisions document each hold a version no block
-// index has read yet (the trigger document_block_versions_owe marks each owed), so the command,
-// dry or not, prints a line naming LEFT-1 as left, prints no `issues=0`, and exits 1, since the
-// issue is still owed. That the pass writes nothing of such an issue is
-// TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass's (docs).
 func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -91,8 +80,6 @@ func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *test
 	}
 }
 
-// decisionsStepCommand runs an envoy-dispatch subcommand over database, answering its exit code,
-// what it printed to stdout and what it wrote to stderr.
 func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...string) (int, string, string) {
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	return func(args ...string) (int, string, string) {
@@ -104,9 +91,6 @@ func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...stri
 	}
 }
 
-// `envoy-dispatch backfill-block-ids` over a database that holds no document prints one
-// `documents=0` line and exits 0, rather than nothing, as the decisions step's commands say
-// `issues=0` above.
 func TestBackfillBlockIDsSaysWhenNoDocumentWasOwed(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

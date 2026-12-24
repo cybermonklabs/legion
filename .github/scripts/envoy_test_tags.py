@@ -37,7 +37,13 @@ which a separate sweep reads). It reads:
   coverage  BUILD.bazel: each go_coverage_test_binary call (bazel/go/coverage_binary.bzl), whose
             action runs go test -c in the file's package with -tags of its gotags list: read as a
             go test of the file's module whose -tags value is that list, at the gotags line, or
-            at the call's line where it has none, its text the call's target and its gotags.
+            at the call's line where it has none, its text the call's target and its gotags;
+  vet       BUILD.bazel: each go_vet call (bazel/go/vet.bzl), whose test reads nogo's findings for
+            its packages under each tag set of its variants: read as one go vet of the file's
+            module for each set, whose -tags value is the set (an empty set passes none), at the
+            set's line, its text go vet, the call's target, the platform and the set. A platform's
+            sets are a list of strings or a name the file assigns one; any other variants value
+            reads as one vet whose tags the check cannot read.
 Judging the vets that are there cannot see a target that is gone, so where a BUILD.bazel target of
 the Envoy module runs a go vet, one of those targets must be go_vet_linux_testhooks, the vet of the
 build each test of the module makes, on the legs' own platform; where none is, the check fails,
@@ -220,6 +226,8 @@ ENVOY = "packages/envoy"
 ENVOY_IMPORT = "github.com/sjawhar/envoy"
 # The rule whose action runs go test -c with its gotags (bazel/go/coverage_binary.bzl).
 COVERAGE_RULE = "go_coverage_test_binary"
+# The macro whose test vets its packages under each tag set of its variants (bazel/go/vet.bzl).
+VET_RULE = "go_vet"
 # The vet of the build each test of the Envoy module makes, on the legs' own platform.
 TESTHOOKS_VET = "go_vet_linux_testhooks"
 FIXED_MODULES = ("packages/envoy", "packages/envoy/infra", "packages/daemon")
@@ -1768,6 +1776,7 @@ def bazel_invocations(path, text, modules):
 
     if os.path.basename(path) == "BUILD.bazel":
         yield from coverage_binaries(tk, path, modules)
+        yield from vet_variants(tk, path, modules)
 
     for first, (end, value, line) in strings.items():
         shell = value.replace("$$", "$")
@@ -1828,6 +1837,74 @@ def coverage_binaries(tk, path, modules):
             elif tags:
                 value = TagValue(",".join(tags), "testhooks" in tags, frozenset(tags))
         yield Found(line, text, value, found, (call, None), target)
+
+
+def literal_strings(tk, v, b):
+    """[(string, line)] of the list literal that spans tokens v to b, None where it is no list or
+    an element is no single string literal."""
+    if not (tk.is_op(v, "[") and tk.match[v] == b - 1):
+        return None
+    out = []
+    for x, y in tk.elements(v):
+        arg = element_arg(tk, x, y)
+        if arg.lit is None:
+            return None
+        out.append((arg.lit, arg.line))
+    return out
+
+
+def assigned_list(tk, name):
+    """[(string, line)] of the list literal a top-level `name = [...]` of the file assigns, None
+    where it assigns no such list, or assigns the name more than once."""
+    lists = []
+    for k in range(len(tk.toks) - 2):
+        if tk.toks[k][:2] == ("name", name) and tk.parent[k] < 0 and tk.toks[k + 1][:2] == ("op", "="):
+            end = tk.match[k + 2] + 1 if tk.is_op(k + 2, "[") and tk.match[k + 2] >= 0 else k + 3
+            lists.append(literal_strings(tk, k + 2, end))
+    return lists[0] if len(lists) == 1 else None
+
+
+def vet_variants(tk, path, modules):
+    """The Found of each tag set of each go_vet call of a BUILD.bazel file (bazel/go/vet.bzl), whose
+    test reads nogo's findings for its packages under each platform's tag sets: one go vet of the
+    file's module for each set, whose -tags value is the set (an empty set passes none), at the
+    set's line, its text go vet, the call's target, the platform and the set. A platform's sets are
+    a list literal of strings, or a name the file assigns one such list; any other variants value
+    reads as one vet whose tags the check cannot read."""
+    found = modules.location(path)
+    for c in range(1, len(tk.toks)):
+        if not (tk.is_op(c, "(") and tk.toks[c - 1][:2] == ("name", VET_RULE)):
+            continue
+        if c > 1 and tk.toks[c - 2][:2] == ("name", "def"):
+            continue
+        target = bazel_target(tk, c + 1) if c + 1 < len(tk.toks) else None
+        call = f"go vet {target}"
+        for a, b in tk.elements(c):
+            if not (b - a > 2 and tk.toks[a][:2] == ("name", "variants") and tk.is_op(a + 1, "=")):
+                continue
+            v = a + 2
+            platforms = None
+            if tk.is_op(v, "{") and tk.match[v] == b - 1:
+                platforms = []
+                for x, y in tk.elements(v):
+                    sets = None
+                    if y - x > 2 and tk.toks[x][0] == "str" and tk.toks[x][1] and tk.toks[x + 1][:2] == ("op", ":"):
+                        sets = literal_strings(tk, x + 2, y)
+                        if sets is None and y - x == 3 and tk.toks[x + 2][0] == "name":
+                            sets = assigned_list(tk, tk.toks[x + 2][1])
+                    if sets is None:
+                        platforms = None
+                        break
+                    platforms.append((tk.toks[x][1], sets))
+            if platforms is None:
+                source = tk.source(v, b)
+                yield Found(tk.toks[a][2], f"{call} variants {source}", TagValue(source, False, None), found, (call, None), target)
+                continue
+            for platform, sets in platforms:
+                for tags, line in sets:
+                    names = split_tags(tags)
+                    value = TagValue(tags, "testhooks" in names, names) if names else None
+                    yield Found(line, f'{call} {platform} "{tags}"', value, found, (f"{call} {platform}", None), target)
 
 
 def missing_vet(found):
@@ -1980,7 +2057,8 @@ def invocations_of(path, kind, text, modules):
     """The Found of each go test or vet of one file."""
     if kind == "models":
         return models_invocations(path, text, modules)
-    if not (GO_WORD.search(text) and SUB_WORD.search(text)) and not (kind == "bazel" and COVERAGE_RULE in text):
+    bazel_rule = kind == "bazel" and (COVERAGE_RULE in text or VET_RULE + "(" in text)
+    if not (GO_WORD.search(text) and SUB_WORD.search(text)) and not bazel_rule:
         return []
     if kind == "sh":
         unit = ShellUnit(path, modules, self_dir=os.path.dirname(path))

@@ -7,14 +7,10 @@ import (
 	"sync/atomic"
 )
 
-// xidWindowMark is holding's record that a test's statement tracer saw the transaction write
-// (OpenXidWindow), which is what gives it its transaction id. The release that clears holding's
-// connection clears it too (clear).
 type xidWindowMark struct {
 	written atomic.Bool
 }
 
-// clear ends the xid window: the transaction that held it has ended.
 func (m *xidWindowMark) clear() { m.written.Store(false) }
 
 // InXidWindow reports whether a held mark has had its transaction ID window opened. The xid

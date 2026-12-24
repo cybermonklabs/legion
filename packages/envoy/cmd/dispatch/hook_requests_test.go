@@ -2,12 +2,6 @@ package main
 
 import "net/http"
 
-// hookRequests is a request of every test hook: each of the 27 hooks at its /api/v1 path and at its
-// /api/v2/_test path, 54 in all. {id} is a document's id, {key} an issue's key, {session_id} a
-// session's and {point} a live-write pause point. The production build answers each 404
-// (TestTheProductionBuildServesNoHook), and the testhooks build holds the list to the test hooks'
-// OpenAPI document (TestTheHookRequestsAreEveryHookOfTheTestHooksDocument), so a hook added
-// without a row here fails there.
 var hookRequests = []struct{ method, path, body string }{
 	{http.MethodPost, "/api/v1/agents/{session_id}/stream/_test/publish", `{"v":1,"text":"w1"}`},
 	{http.MethodGet, "/api/v1/artifacts/_test/rooms", ""},
@@ -63,4 +57,24 @@ var hookRequests = []struct{ method, path, body string }{
 	{http.MethodPut, "/api/v2/_test/issues/task-progress-worker/pause", ""},
 	{http.MethodDelete, "/api/v2/_test/issues/task-progress-worker/pause", ""},
 	{http.MethodPost, "/api/v2/_test/issues/{key}/ask-repair", ""},
+	{http.MethodPost, "/api/v1/artifacts/{id}/_test/delete-mark", `{"action":"mark"}`},
+	{http.MethodGet, "/api/v1/artifacts/{id}/_test/hold-verdicts", ""},
+	{http.MethodPut, "/api/v1/artifacts/{id}/_test/socket-pauses/{point}", ""},
+	{http.MethodGet, "/api/v1/artifacts/{id}/_test/socket-pauses/{point}", ""},
+	{http.MethodDelete, "/api/v1/artifacts/{id}/_test/socket-pauses/{point}", ""},
+	{http.MethodPut, "/api/v1/artifacts/{id}/_test/write-pauses/{point}", ""},
+	{http.MethodGet, "/api/v1/artifacts/{id}/_test/write-pauses/{point}", ""},
+	{http.MethodDelete, "/api/v1/artifacts/{id}/_test/write-pauses/{point}", ""},
+	{http.MethodPut, "/api/v1/artifacts/_test/safe-delete", `{}`},
+	{http.MethodPost, "/api/v1/issues/{key}/_test/events", `{"type":"artifact.removed"}`},
+	{http.MethodPost, "/api/v2/_test/artifacts/{id}/delete-mark", `{"action":"mark"}`},
+	{http.MethodGet, "/api/v2/_test/artifacts/{id}/hold-verdicts", ""},
+	{http.MethodPut, "/api/v2/_test/artifacts/{id}/socket-pauses/{point}", ""},
+	{http.MethodGet, "/api/v2/_test/artifacts/{id}/socket-pauses/{point}", ""},
+	{http.MethodDelete, "/api/v2/_test/artifacts/{id}/socket-pauses/{point}", ""},
+	{http.MethodPut, "/api/v2/_test/artifacts/{id}/write-pauses/{point}", ""},
+	{http.MethodGet, "/api/v2/_test/artifacts/{id}/write-pauses/{point}", ""},
+	{http.MethodDelete, "/api/v2/_test/artifacts/{id}/write-pauses/{point}", ""},
+	{http.MethodPut, "/api/v2/_test/artifacts/safe-delete", `{}`},
+	{http.MethodPost, "/api/v2/_test/issues/{key}/events", `{"type":"artifact.removed"}`},
 }

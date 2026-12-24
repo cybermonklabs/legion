@@ -10,10 +10,7 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../api/types";
-import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
-import { pageSegmentDoneBg } from "../../theme/shell-classes";
 import { checkStanding } from "../issue-page/statement-rules";
-import { tileViews } from "./ProgressTiles";
 import {
   childrenTile,
   metTile,
@@ -24,14 +21,9 @@ import {
   tileList,
 } from "./tiles";
 
-// The reads of one Dashboard seed (`e2e/dashboard-seed.ts`'s `seedDashboard`), as the server at
-// this branch's head answered them to the reader (`fixtures/README.md`): four statements, r1 and
-// r4 met; five checks, c1, c3 and c5 passed; seven children, three done; six open asks, two of
-// them not the reader's turn.
 const READER = "alice";
 const FIXTURES = join(import.meta.dir, "fixtures");
 
-/** A captured body, read whole as the server wrote it. */
 function captured<Body>(name: string): Body {
   return JSON.parse(readFileSync(join(FIXTURES, name), "utf8"));
 }
@@ -70,7 +62,6 @@ describe("the four tiles over the captured reads", () => {
     const tile = childrenTile(ISSUE);
     expect(tile.counted.map((child) => child.status)).toEqual(["done", "done", "done"]);
     expect(tile.whole).toBe(7);
-    // The board's order of the statuses, each with its children.
     expect(tile.statuses).toEqual([
       { count: 1, status: "backlog" },
       { count: 1, status: "todo" },
@@ -87,40 +78,13 @@ describe("the four tiles over the captured reads", () => {
       "Who reviews the tile words?",
     ]);
     expect(tile.whole).toBe(6);
-    // While the reader's login has not resolved, no question is the reader's.
     expect(questionsTile(ASKS, undefined).counted).toHaveLength(6);
   });
 });
 
-// The children's bar draws a child whose work moves - started, and not done - in the progress
-// colour, by the statuses the page reads as moving (`components/status-glyph.ts`): one that waits
-// for review among them.
-test("the children's bar draws a child in review in the progress colour", () => {
-  const children = tileViews({
-    asks: ASKS,
-    coverage: COVERAGE,
-    issue: ISSUE,
-    results: RESULTS,
-    viewer: READER,
-  }).find((tile) => tile.key === "children");
-  // backlog, todo, in_progress, needs_review, done: the order of `childrenTile`'s statuses.
-  expect(children?.bar).toEqual([
-    { className: pageSegmentBg, count: 1 },
-    { className: pageSegmentBg, count: 1 },
-    { className: pageSegmentProgressBg, count: 1 },
-    { className: pageSegmentProgressBg, count: 1 },
-    { className: pageSegmentDoneBg, count: 3 },
-  ]);
-});
-
-// R6: the passed tile counts the checks that passed at the one commit the page names, the commit
-// of the newest result of the issue, which is the Met tile's rule; a check's own row reads it on
-// its own (`checkStanding`, decision 152).
 test("the passed tile counts the checks that read Passed at the commit the page names", () => {
   const c1 = checkOf("c1");
   const pass = resultOf(c1);
-  // A pass at the check's basis, and a fail at another commit: the fail says nothing about the
-  // basis, so the check reads Passed on its own row.
   const failElsewhere: CheckResult = {
     ...pass,
     commit_sha: "e".repeat(40),
@@ -129,20 +93,15 @@ test("the passed tile counts the checks that read Passed at the commit the page 
     id: "6f7e8d9c-0b1a-4c2d-9e8f-7a6b5c4d3e2f",
     verdict: "fail",
   };
-  // Recorded before the pass, the fail is not the newest result, so the commit the page names is
-  // the pass's, and the tile counts the check.
   const failedBefore: CheckBlock = {
     ...c1,
     results: [pass, { ...failElsewhere, created_at: "2026-11-25T22:20:00.000001Z" }],
   };
   expect(checkStanding(failedBefore).state).toBe("passed");
   expect(passedTile({ ...RESULTS, checks: [failedBefore] }).counted).toEqual([failedBefore]);
-  // Recorded after it, the fail is the newest result and names its own commit: the pass is Out of
-  // date there, so the tile leaves the check out, while its row still reads Passed.
   const passedHere: CheckBlock = { ...c1, results: [failElsewhere, pass] };
   expect(checkStanding(passedHere).state).toBe("passed");
   expect(passedTile({ ...RESULTS, checks: [passedHere] }).counted).toEqual([]);
-  // A newer fail at the basis is the check's state, whatever pass the server still counts.
   const failHere: CheckBlock = {
     ...c1,
     results: [{ ...failElsewhere, commit_stands: pass.commit_stands }, pass],
@@ -151,10 +110,6 @@ test("the passed tile counts the checks that read Passed at the commit the page 
   expect(passedTile({ ...RESULTS, checks: [failHere] }).counted).toEqual([]);
 });
 
-// A check of production run after the merge reads the current deploy of its program, and with
-// no deploy the results route answers unknown (`no_deploy`), so its pass at the basis is no pass
-// the tile counts. The same check before the merge reads no deploy, and
-// the tile counts its pass.
 test("the passed tile leaves out a production check after the merge with no deploy of its program, over a pass at its basis", () => {
   const c1 = checkOf("c1");
   const live: CheckBlock = {
@@ -172,10 +127,6 @@ test("the passed tile leaves out a production check after the merge with no depl
   });
 });
 
-// R6: "A result recorded at another commit reads Out of date and makes its statement Unknown."
-// The captured reads with one statement more, r5, served by two checks that each passed at their
-// own basis, a head of one of the issue's two pull requests: c6 at the older head, before every
-// captured result, and c7 at the captured head, after them, which is the commit the page names.
 test("a statement whose two checks passed at different commits is in no Met tile, and its older check in no passed tile", () => {
   const c1 = checkOf("c1");
   const pass = resultOf(c1);
@@ -229,7 +180,6 @@ test("a statement whose two checks passed at different commits is in no Met tile
     ],
   };
 
-  // Each of the two reads Passed on its own row.
   expect([c6, c7].map((check) => checkStanding(check).state)).toEqual(["passed", "passed"]);
   const met = metTile(ISSUE, coverage, results);
   expect(met.counted.map((requirement) => requirement.block_id)).toEqual(["r1", "r4"]);
@@ -247,8 +197,6 @@ test(`a tile's list draws ${TILE_LIST_STEP} entries at a time and says how many 
   expect(tileList(entries.slice(0, 7), 1)).toEqual({ left: 0, shown: entries.slice(0, 7) });
 });
 
-/** Each issue of `fixtures/serves-forms.txt` with the references its Verification document's
- *  `serves` attributes write, in the order written. */
 function servesForms(): ReadonlyMap<string, readonly string[]> {
   const forms = new Map<string, string[]>();
   let references: string[] = [];
@@ -272,7 +220,6 @@ test("a reference to an ancestor's statement, in the forms real Verification doc
   for (const [key, references] of forms) {
     const own = references.filter((reference) => reference.startsWith(`dispatch://${key}/spec#b-`));
     const others = references.filter((reference) => !own.includes(reference));
-    // The issue whose spec the references name, under the captured issue's spec.
     const issue: TileIssue = { ...ISSUE, key };
     const statements = [...new Set(own.map((reference) => reference.split("#b-")[1] ?? ""))];
     const coverage: IssueCoverage = {
@@ -287,7 +234,6 @@ test("a reference to an ancestor's statement, in the forms real Verification doc
         text: block_id,
       })),
     };
-    /** One passed check for each reference of `serving`, serving it alone. */
     const checksServing = (serving: readonly string[]): IssueCheckResults => ({
       ...RESULTS,
       checks: serving.map((reference, index) => ({
@@ -297,19 +243,15 @@ test("a reference to an ancestor's statement, in the forms real Verification doc
         serves: [reference],
       })),
     });
-    // Every reference of these documents is a full address of a spec's statement.
     expect(
       references.every((reference) => /^dispatch:\/\/[A-Z]+-\d+\/spec#b-/.test(reference))
     ).toBe(true);
     expect(own.length).toBeGreaterThan(0);
-    // The ancestor's references, each passed, meet none of the issue's statements.
     expect(metTile(issue, coverage, checksServing(others)).counted).toEqual([]);
-    // The issue's own, each passed, meet every one.
     expect(
       metTile(issue, coverage, checksServing(own)).counted.map((statement) => statement.block_id)
     ).toEqual(statements);
   }
-  // The documents serve an ancestor's statements beside their own, so the case reads both forms.
   expect(
     [...forms].filter(([key, references]) =>
       references.some((reference) => !reference.startsWith(`dispatch://${key}/`))

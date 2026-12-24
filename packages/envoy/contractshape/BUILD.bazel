@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "contractshape",
+    srcs = [
+        "examples.go",
+        "shape.go",
+    ],
+    embedsrcs = [
+        "ci_lane_examples/github_rate.json",
+        "ci_lane_examples/workflow_job.json",
+        "ci_lane_examples/workflow_run.json",
+        "ci_lane_examples/workflow_run.marker.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/contractshape",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "contractshape_test",
+    srcs = ["shape_test.go"],
+    data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
+    embed = [":contractshape"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
+
+# keep
+filegroup(
+    name = "ci_lane_examples",
+    srcs = glob(["ci_lane_examples/*.json"]),
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+)

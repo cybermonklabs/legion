@@ -4,10 +4,6 @@ import { render } from "@testing-library/react";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { submitOnModifiedEnter } from "./submitOnModifiedEnter";
 
-// A reader typing Chinese, Japanese or Korean confirms a word with Enter: that Enter is the input
-// method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as
-// Safari sends it (WebKit bug 165004), and with Ctrl or Cmd held it still submits nothing. A plain
-// Ctrl+Enter after it submits the box's form.
 test("the Ctrl+Enter that confirms an input method's word submits nothing, and a plain Ctrl+Enter submits", () => {
   let submitted = 0;
   const view = render(

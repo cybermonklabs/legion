@@ -21,7 +21,6 @@ func newRetiredDecisionsDocument(t *testing.T) (*restoreIssue, string) {
 	return issue, decisions
 }
 
-// retirement is document's artifact_retirements row, read whole.
 func (issue *restoreIssue) retirement(document string) documentRetirement {
 	issue.t.Helper()
 	var row documentRetirement
@@ -43,19 +42,11 @@ func (issue *restoreIssue) requireOneDecisionsDocumentOwed() {
 	}
 }
 
-// The same step that counted zero must see a rollback edit even if it never saw the release
-// before serving. Each case leaves the retired document one of the three things that make it owed
-// again (retiredDecisionsOwed), and nothing else: a version newer than the retirement, with the
-// non-spec artifact.version its write appends and no update above the retirement's mark; stored
-// updates that change its content above that mark, with no event; and a checkpoint above that
-// mark, with no event and no update row above it.
 func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name string
-		// edit writes the rollback's change into the retired document decisions of issue.
-		edit func(t *testing.T, issue *restoreIssue, decisions string)
-		// appends is whether edit appends an event.
+		name    string
+		edit    func(t *testing.T, issue *restoreIssue, decisions string)
 		appends bool
 	}{
 		{"version and event", writeRollbackVersionAlone, true},
@@ -109,17 +100,12 @@ func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 	}
 }
 
-// writeRollbackVersionAlone stores a version of the retired document decisions numbered after its
-// retirement and dated a microsecond after it (insertVersionAfterTheRetirement), as a writer of the
-// release before stores one, and appends the artifact.version that write appends; it stores no
-// update.
 func writeRollbackVersionAlone(t *testing.T, issue *restoreIssue, decisions string) {
 	t.Helper()
 	insertVersionAfterTheRetirement(t, issue, decisions, "1 microsecond")
 	appendRollbackVersionEvent(t, issue, decisions)
 }
 
-// appendRollbackVersionEvent records the version as a writer of the release before records it.
 func appendRollbackVersionEvent(t *testing.T, issue *restoreIssue, decisions string) {
 	t.Helper()
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
@@ -134,11 +120,6 @@ func appendRollbackVersionEvent(t *testing.T, issue *restoreIssue, decisions str
 	}
 }
 
-// insertVersionAfterTheRetirement stores a version of the retired document decisions numbered one
-// past its newest, a copy of the newest one's text, dated the interval dated from the latest
-// retirement, and answers its number. Its insert owes the document's block index
-// (document_block_versions_owe), which would make the count read again whatever the retirement
-// probe answers, so the index is marked at the copy, which holds its source's blocks.
 func insertVersionAfterTheRetirement(t *testing.T, issue *restoreIssue, decisions, dated string) int {
 	t.Helper()
 	ctx := context.Background()
@@ -158,11 +139,6 @@ func insertVersionAfterTheRetirement(t *testing.T, issue *restoreIssue, decision
 	return number
 }
 
-// A writer of the release before begins its transaction, and so dates its version (created_at is
-// its transaction's start), before the retiring transaction, but takes the owner's lock and numbers
-// the version after the retirement committed. The version is numbered above the retirement's
-// version mark though dated before last_retired_at, and the document is owed again: the census
-// and the count (decisions_step_owed) owe it, and the retirement probe answers it owed.
 func TestAVersionNumberedAfterTheRetirementButDatedBeforeItIsOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -178,8 +154,6 @@ func TestAVersionNumberedAfterTheRetirementButDatedBeforeItIsOwed(t *testing.T) 
 	}
 }
 
-// A rollback edit stores updates but shuts down before writing a version. The next pass writes
-// the settled version, then converts that section and includes its own updates in the retirement.
 func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -232,8 +206,6 @@ func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
 	}
 }
 
-// Changing text and changing it back stores content changes, but the final Markdown already
-// has a version. Advancing the retirement's update mark ends that debt without a new version.
 func TestTheDecisionsStepClearsDebtForARollbackEditThatRestoresTheSameText(t *testing.T) {
 	t.Parallel()
 	issue, decisions := newRetiredDecisionsDocument(t)
@@ -254,8 +226,6 @@ func TestTheDecisionsStepClearsDebtForARollbackEditThatRestoresTheSameText(t *te
 	}
 }
 
-// The checkpoint can outlive the rows above the retirement mark. The checkpoint's ceiling
-// alone makes the document owed, and the next retirement records at least that ceiling.
 func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

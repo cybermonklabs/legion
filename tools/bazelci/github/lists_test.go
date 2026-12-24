@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// TestWorkflowRunsReadsAnIntervalOfMoreThanOneQueryListsInParts lists 2,500 runs, one every 36
-// seconds over 25 hours, from a server that, as GitHub does, lists at most 1,000 runs of a query
-// whatever its total_count.
 func TestWorkflowRunsReadsAnIntervalOfMoreThanOneQueryListsInParts(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
@@ -55,13 +52,11 @@ func TestWorkflowRunsReadsAnIntervalOfMoreThanOneQueryListsInParts(t *testing.T)
 	if len(got) != runs || len(seen) != runs {
 		t.Errorf("%d runs listed, %d of them distinct; want each of %d once", len(got), len(seen), runs)
 	}
-	// The control: an interval that holds the first 1,000 runs alone needs one query's pages.
 	if few, err := c.WorkflowRuns(context.Background(), "ci.yaml", start, created(1000)); err != nil || len(few) != 1000 {
 		t.Errorf("the first 1,000: %d runs, %v", len(few), err)
 	}
 }
 
-// artifactServer lists n artifacts named name, newest first, one an hour back from newest.
 func artifactServer(t *testing.T, name string, n int, newest time.Time) (*Client, *int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -94,8 +89,6 @@ func TestNamedArtifactsReadsUntilAWholePageIsOlderThanItsStartByTheMargin(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Page 2 runs to 199 hours back, and its newest 100 hours back is inside the margin; page 3
-	// is wholly older than 156 hours: three pages a walk, and two walks.
 	if len(got.Artifacts) != 151 || *pages != 6 || got.Disorder != 0 {
 		t.Errorf("%d artifacts in %d pages, disorder %s; want the 151 created since the start, from 3 pages in each of 2 walks, in order", len(got.Artifacts), *pages, got.Disorder)
 	}
@@ -105,8 +98,6 @@ func TestNamedArtifactsReadsUntilAWholePageIsOlderThanItsStartByTheMargin(t *tes
 	}
 }
 
-// listServer answers a name listing from pages, a function of the walk's number (from 0) and the
-// page's, and counts total for each.
 func listServer(t *testing.T, total int, pages func(walk, page int) []map[string]any) *Client {
 	t.Helper()
 	var mu sync.Mutex
@@ -125,7 +116,6 @@ func listServer(t *testing.T, total int, pages func(walk, page int) []map[string
 	return NewClient(server.URL, "o/r", "")
 }
 
-// artifactsAt are artifacts named ci-results-1 with ids from id down, each created at its time.
 func artifactsAt(id int, times ...time.Time) []map[string]any {
 	var list []map[string]any
 	for i, at := range times {
@@ -142,9 +132,6 @@ func repeat(n int, at time.Time) []time.Time {
 	return times
 }
 
-// An artifact of the window can sit on the page after a page that reaches before the start, since
-// GitHub lists by id: a walk reads on until a whole page is older than the start by the margin, and
-// says how much newer than an earlier page's oldest the artifact was.
 func TestAnInWindowArtifactAfterAPageThatReachesBeforeTheStartIsListed(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
@@ -158,7 +145,6 @@ func TestAnInWindowArtifactAfterAPageThatReachesBeforeTheStartIsListed(t *testin
 		"4h newer":   {3 * time.Hour, 1, 4 * time.Hour, true},
 		"in the old": {-7 * time.Hour, 0, 0, false},
 	} {
-		// Page 1: 100 artifacts an hour before the start. Page 2: one created late after the start.
 		client := listServer(t, 101, func(_, page int) []map[string]any {
 			if page == 1 {
 				return artifactsAt(200, repeat(100, since.Add(-time.Hour))...)
@@ -175,7 +161,6 @@ func TestAnInWindowArtifactAfterAPageThatReachesBeforeTheStartIsListed(t *testin
 func TestANamedListThatEndsShortOfWhatGitHubCountsIsAnError(t *testing.T) {
 	t.Parallel()
 	newest := time.Date(2026, 12, 18, 23, 0, 0, 0, time.UTC)
-	// GitHub counts 500 and answers 200: every later page is empty, as a capped list is.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		var list []map[string]any
@@ -189,7 +174,6 @@ func TestANamedListThatEndsShortOfWhatGitHubCountsIsAnError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ended at 200 distinct of the 500 artifacts") {
 		t.Errorf("a capped list: %v, want an error naming where it ended", err)
 	}
-	// Page 2 repeats 7 ids of page 1 in place of 7 others.
 	since := newest.Add(-300 * time.Hour)
 	repeats := listServer(t, 107, func(_, page int) []map[string]any {
 		if page == 1 {
@@ -206,17 +190,10 @@ func TestANamedListThatEndsShortOfWhatGitHubCountsIsAnError(t *testing.T) {
 	}
 }
 
-// A deletion during a walk shifts the later pages up, so that walk skips the artifact that moved
-// onto a page it had read, and gives one that is gone. The walks after it disagree with it, and
-// since an artifact one walk gave is gone, the list is an error, which the next reading walks again.
-// A walk that alone lacked an artifact is settled by the next pair; a list that never settles is
-// an error.
 func TestEachNameIsWalkedTwiceAndAnArtifactThatVanishesIsAnError(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
 	in := since.Add(time.Hour)
-	// Walk 0 reads page 1 (ids 300..201), then id 250 is deleted: page 1 becomes 300..200 without
-	// 250, and page 2 199..101, so walk 0 never lists 200.
 	shifted := func(walk, page int) []map[string]any {
 		var list []map[string]any
 		switch {
@@ -241,7 +218,6 @@ func TestEachNameIsWalkedTwiceAndAnArtifactThatVanishesIsAnError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "1 artifacts created between") || !strings.Contains(err.Error(), "that an earlier walk gave are gone") {
 		t.Errorf("a deletion during the first walk: %d artifacts, %v; want an error naming the artifact gone", len(got.Artifacts), err)
 	}
-	// A walk that alone lacks one artifact is tried again, and the pair after it settles the list.
 	lacking := listServer(t, 50, func(walk, page int) []map[string]any {
 		var list []map[string]any
 		for id := 50; id > 0; id-- {
@@ -254,7 +230,6 @@ func TestEachNameIsWalkedTwiceAndAnArtifactThatVanishesIsAnError(t *testing.T) {
 	if got, err := lacking.NamedArtifacts(context.Background(), "ci-results-1", since); err != nil || len(got.Artifacts) != 50 {
 		t.Errorf("a walk that lacked one artifact once: %d artifacts, %v; want all 50 from the settled pair", len(got.Artifacts), err)
 	}
-	// Every second walk lacks one: the list never settles.
 	unsettled := listServer(t, 50, func(walk, page int) []map[string]any {
 		var list []map[string]any
 		for id := 50; id > 0; id-- {
@@ -269,15 +244,9 @@ func TestEachNameIsWalkedTwiceAndAnArtifactThatVanishesIsAnError(t *testing.T) {
 	}
 }
 
-// What every walk gave counts: the disorder a walk saw before a retry is the listing's even when
-// the settled pair saw less, and an artifact of the window that an unsettled walk gave must be in
-// the settled pair.
 func TestEveryWalkCountsTowardTheListing(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
-	// Walk 0 lists an old artifact (id 1001, 5 hours before the start) on page 1 and report 500,
-	// an hour after the start, on page 2: 6 hours newer. Walk 1 lacks page 2, so the pair is tried
-	// again; walks 2 and 3 list 1001 an hour before the start, and settle 2 hours apart.
 	retried := listServer(t, 101, func(walk, page int) []map[string]any {
 		if page == 1 {
 			times := repeat(100, since.Add(-time.Hour))
@@ -295,7 +264,6 @@ func TestEveryWalkCountsTowardTheListing(t *testing.T) {
 	if err != nil || len(got.Artifacts) != 1 || got.Disorder != 6*time.Hour {
 		t.Errorf("a retried listing: %d artifacts, disorder %s, %v; want report 500 and walk 0's disorder of 6h", len(got.Artifacts), got.Disorder, err)
 	}
-	// Walk 0 is unsettled (51 distinct ids of 50 counted) and gives id 99, which no later walk gives.
 	in := since.Add(time.Hour)
 	vanished := listServer(t, 50, func(walk, page int) []map[string]any {
 		list := artifactsAt(50, repeat(50, in)...)
@@ -376,8 +344,6 @@ func TestBranchCommitsListsEveryPage(t *testing.T) {
 	}
 }
 
-// TestARateLimitedReadWaitsAsGitHubSaysAndTriesAgain answers a read with GitHub's two forms of a
-// spent budget, then with the answer.
 func TestARateLimitedReadWaitsAsGitHubSaysAndTriesAgain(t *testing.T) {
 	t.Parallel()
 	reset := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)

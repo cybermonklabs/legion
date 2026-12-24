@@ -15,19 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A step on an unlisted model can have an owed start but no run. Its previous run must not
-// report in place of the missing entry or a different step's current run.
-
-// openStepSubjects is the subject of each step obligation the workflow core holds open for key
-// (core_live_obligations), sorted: <issue>/<task>/<place>/<role>/<entry>.
 func openStepSubjects(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	return outboxStrings(t, pool, `select subject from core_live_obligations where core = '`+workflowcore.Name+
 		`' and issue = $1 and kind = 'step' order by subject`, key)
 }
 
-// olStanding is what a refused completion must leave as it found: the issue, its tasks, the step
-// obligations the core holds open for it, and the number of outbox rows.
 type olStanding struct {
 	issue  record.Issue
 	tasks  map[string]record.PlanTask
@@ -41,17 +34,11 @@ func olStandingOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 		owed: openStepSubjects(t, pool, key), outbox: outboxRows(t, pool)}
 }
 
-// stepDone is role's completion of task's step of key at generation 1 on claim, of entry, with
-// verdict and summary at stepHead, naming returnTo (0 for none), as the route hands it to the
-// engine: the route gives a completion the task of its claim's open run, else its latest run
-// (internal/api's completingTask).
 func stepDone(key string, role claim.Role, by claim.Token, task string, entry int64, verdict, summary string, returnTo int) intake.HandoffComplete {
 	return intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: by, Task: task, Entry: entry, Summary: summary,
 		Commit: stepHead, Verdict: verdict, HandoffVersion: 1, ReturnTo: returnTo}
 }
 
-// The linter returns the task to the checker after the deployment drops the checker's model.
-// The checker has no run of the new entry, so its previous entry cannot complete it.
 func TestACompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *testing.T) {
 	t.Parallel()
 	for _, lost := range []bool{true, false} {
@@ -104,9 +91,6 @@ func TestACompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *testing.T)
 				t.Fatalf("the open step obligations after the return = %q, want the checker's start of entry %d alone, %q", owed, second, owedAt2)
 			}
 
-			// The checker's claim completes again: in the lost case its only run at step 2 is of entry
-			// 1, the run the owed start of entry 2 supersedes; in the control its current run is of
-			// entry 2.
 			entry := first
 			if !lost {
 				entry = second
@@ -142,9 +126,6 @@ func TestACompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *testing.T)
 	}
 }
 
-// Task a's refused start of the checker must not make task b's earlier checker run current.
-// The control is a held start on the same agent: c's current checker may still finish while
-// d waits for it.
 func TestACompletionOfAStepBehindItsTaskIsRefusedBesideAnUnlistedModelsStart(t *testing.T) {
 	t.Parallel()
 	t.Run("a refused start", func(t *testing.T) {
@@ -163,7 +144,6 @@ func TestACompletionOfAStepBehindItsTaskIsRefusedBesideAnUnlistedModelsStart(t *
 		tasks := tasksOf(t, pool, defined, key)
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
-		// Each run's claim is the claim the route reads a completion's task by (record.Store.RunOfClaim).
 		aRun, bRun := taskRoleRun(t, pool, defined, key, "a", deploymentChecker), taskRoleRun(t, pool, defined, key, "b", deploymentChecker)
 		aChecker, bChecker, aFirst, bFirst := aRun.Claim, bRun.Claim, aRun.Entry.Entry, bRun.Entry.Entry
 		if aChecker == "" || aChecker == bChecker || aFirst == 0 || bFirst == 0 {

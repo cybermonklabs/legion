@@ -8,18 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// tourChecks is the Verification document the tour records results against: one check, whose
-// words hold a link.
 const tourChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
 	"The tour records a result against [the link text](https://example.com) of a check.\n" +
 	":::\n"
 
-// TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith is R10's second case (the parent's
-// R9.3): GET /api/v2/issues/{key}/checks names compared_nothing no_pull_request for a check whose
-// issue resolves to a repository Dispatch can read and holds no pull request, and no_repository
-// for one whose issue resolves to no repository, where GET /api/v1/issues/{key}/results keeps the
-// one reason no_pull_request_or_branch for both, which the deployed dispatch command keys a
-// record by.
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
@@ -64,7 +56,6 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	}
 }
 
-// decodeAnswer is body decoded as a T, failing the test where it is not one.
 func decodeAnswer[T any](t *testing.T, body []byte) T {
 	t.Helper()
 	var decoded T

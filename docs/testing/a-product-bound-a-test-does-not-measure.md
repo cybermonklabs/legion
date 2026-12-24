@@ -29,18 +29,24 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 
+- Give `secrets.SlackLogin.WaitArm` an arm when a test of the minter's answers runs it against the test's own stand-in Slack and database, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does with `slackFixtureArm`.
+  That arm ends each span at the later of the span's own bound and the test's give-up (`testwait.GiveUpAt`), not at the give-up alone as `testwait.BoundArm` does: the retry's decision reads the refresh's deadline (`retryFits`), so a refresh cut short near the end of a run would send no retry where production sends one.
+  The arm bounds, each in place of its own span: every attempt of a refresh (`mintAttemptTimeout`, 5 s), the whole refresh (25 s), a wait for another broker's refresh (15 s), each wait for the source's lock (PostgreSQL's `lock_timeout`, 20 s, which an armed wait drops for the arm's context), the settle of a refresh that ended without a pair (5 s), each try of a background store (10 s), the record of a refreshed pair's team and user (5 s), and each auth.test check (5 s, and `mintAttemptTimeout` for its one attempt).
+  The claim's two-minute life, on the database's clock, stays unarmed: it outlives a small target's whole 60 s, and the tests of its expiry set it in the database.
+  Every other minter's attempts keep `mintAttemptTimeout`, since `mintCall` runs `mintAttempt` with no arm.
+  `TestSlackLoginInFlightElsewhereAnswersWithoutACall` gives the wait for another broker's refresh a context that has already ended, and requires the mint to have read it.
+  `TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget` runs the refresh's bound on a `clocktest.Fake` it moves, with `Retry.Now` on the fake, and every other span on the fixture's arm.
+
 - Give a Dispatch process that a test starts `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the test holds a call at its stand-in listener until a fact it waits on, as `TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient` does.
   The process gives it to its listener client as `envoy.WithCallDeadline`, which a client the test builds itself takes directly: each call's window then ends at the test's give-up, and the transport keeps net/http's default dial and handshake bounds.
   `TestASendsWindowRunsOnTheClientsClock` keeps the window itself, with no deadline.
   A send held past the window can be held past the claim lease too.
   A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop, whose pass ends with the delivery sweep, then makes no pass before the test gives up.
 
-- A test that asks whether a held send outlives its request reads the line `dispatchd-test` writes when a request's context ends while its route's handler runs (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`).
-  The line names, by its idempotency key, each listener send the handler has in flight and each one whose context ended before it returned: `live`, `ended` for one whose context was cancelled, or the error of a context that ended another way, such as a deadline of its own.
-  The hook serves the handler on a child of the context routeLayers gives it, a child that carries an `envoy.SendRecorder`; the listener client lists in it every send made on a context made from that child (`envoy.WithSendRecorder`), and the hook cancels the child before it reads the list.
-  Only `dispatchd-test`, the build with `-tags testhooks`, has the hook and gives its client the option.
-  The line tells a send that outlives its request only from one whose context the standard library derived from the context routeLayers gives the handler.
-  A send linked to the request in another way, through a `context.AfterFunc` or a detached context that something cancels later, can still read `live`; a send made on a context of its process's own, as the mention sender's is (`comment_mention_sender.go`), is on no line.
+- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only `dispatchd-test`, the build with `-tags testhooks`, writes it.
+  The line names the request's method, path and remote address, and no listener send.
+  No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.
+  The one listener send a request makes on its own context is a definition's side question, whose system frame `sendSideQuestion` sends through `sendSystemFrame` (`definitions.go`); a test that cuts such a request and asks whether that send outlives it records the send itself.
 
 - The token-expiry clock is not the wall clock used for IO give-up.
   A fake clock still judges token expiry, confirmation age, retry spacing, timers and backoffs.

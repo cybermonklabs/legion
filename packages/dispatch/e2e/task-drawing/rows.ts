@@ -1,8 +1,3 @@
-/** What the one-process rows and the multiprocess rows of the task-comment drawing share: the
- *  seeds every surface draws, the check that the tree a production drawing function was handed is
- *  the tree its response carried (actual-input preservation), and the checks of a response's tree
- *  and of a search hit's contract. */
-
 import { snippetText } from "@legion/contracts/dispatch-snippet";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
@@ -16,6 +11,7 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  seedAskWithQuestion,
 } from "../api";
 import { webDistOf } from "../harness-processes";
 import { searchable } from "../search";
@@ -52,48 +48,34 @@ import {
 } from "./surfaces";
 import { COMMENT, formInputOf, htmlOccurrences, treeDifferences } from "./trees";
 
-/** The project every row seeds its issues in. */
 export const PROJECT = "DRAW";
 
-/** The session that asks every Inbox question, so each is an open ask in alice's Inbox. */
 export const asker = {
   actor: { id: "e2e-task-drawing", kind: "session" as const },
   as: "agent" as const,
 };
 
-/** The word every form fixture and every negative fixture but the plain paragraph holds, which
- *  the probes keep a document by. */
 export const FIXTURE_WORDS = ["CHARLIE"];
 
-/** What the probes keep the referenced documents by (`seedReferencedDocuments`): the fixtures'
- *  word, and the comment itself, since the plain paragraph holds nothing else. */
 export const REFERENCED_WORDS = [...FIXTURE_WORDS, COMMENT];
 
-/** The word every search-origin source holds, which the palette and the picker search for. */
 export const ORIGIN_QUERY = "zqorigin";
 
-/** The words of each picker row's ask that tell its row apart. */
 export const PICKER_WORDS: Readonly<Record<string, string>> = {
   "ask-comment-split-pieces": "before split pieces",
   "ask-question": "follows the question task",
 };
 
-/** Whether `fixture` holds the task form's comment. */
 export function isForm(fixture: DrawingFixture): boolean {
   return fixture.occurrences.some((occurrence) => occurrence.qualifies);
 }
 
-/** The fixtures an ask's question can hold: every form and negative shape but the plain
- *  paragraph, whose question is nothing but a comment and so holds no words an ask asks. The
- *  document rows draw that shape. */
 export function askFixtures(): DrawingFixture[] {
   return [...formFixtures(), ...negativeFixtures()].filter(
     (fixture) => fixture.name !== "inline-drawing-plain-paragraph"
   );
 }
 
-/** Probes `context`, a context of this tree's page (Dispatch A's), for the trees its drawing
- *  functions are handed, keeping those that hold one of `words`. */
 export async function probeContext(
   context: BrowserContext,
   words: readonly string[]
@@ -101,8 +83,6 @@ export async function probeContext(
   await probePaintInputs(context, webDistOf("a"), words);
 }
 
-/** A context signed in as alice whose pages report each tree the probed functions are handed,
- *  keeping those that hold one of `words`. */
 export async function probedContext(
   browser: Browser,
   words: readonly string[]
@@ -112,8 +92,6 @@ export async function probedContext(
   return context;
 }
 
-/** Every tree the probed functions of `page` were handed, read once two reads agree; a chunk the
- *  page was served unprobed fails the row here. */
 export async function paintInputs(page: Page): Promise<readonly PaintInput[]> {
   expect(probeMismatches(page.context()), "every probed chunk was served as built").toEqual([]);
   const read = await settledValue("the trees the drawing functions were handed", () =>
@@ -123,16 +101,11 @@ export async function paintInputs(page: Page): Promise<readonly PaintInput[]> {
   return read.inputs;
 }
 
-/** One tree a response carried, named for a failure. */
 export interface Carried {
   readonly label: string;
   readonly tree: DocumentJSON;
 }
 
-/** Asserts that every tree `name` was handed is one of `carried`, unchanged by the drawing:
- *  actual-input preservation, which a drawing that took the
- *  comment out of its tree to hide it fails however right it looks. Answers the scopes each
- *  carried tree was drawn under. */
 function consumedScopes(
   inputs: readonly PaintInput[],
   name: ProbedFunction,
@@ -155,8 +128,6 @@ function consumedScopes(
   return scopes;
 }
 
-/** `consumedScopes`, and each tree of `drawn` - every carried tree, unless a row names the ones it
- *  must see drawn - among those `name` was handed. */
 export function expectConsumed(
   inputs: readonly PaintInput[],
   name: ProbedFunction,
@@ -170,9 +141,6 @@ export function expectConsumed(
   return scopes;
 }
 
-/** Asserts `tree`, a response's reading of `fixture`, keeps what its own tree holds: a form's
- *  comment, its state and its block, or a negative shape's every `html` value with no comment the
- *  predicate takes. */
 export function expectKept(tree: DocumentJSON, fixture: DrawingFixture, what: string): void {
   if (isForm(fixture)) {
     const kept = formInputOf(tree, what);
@@ -195,9 +163,6 @@ export function expectKept(tree: DocumentJSON, fixture: DrawingFixture, what: st
   );
 }
 
-/** Asserts an editor's state draws `fixture` as the rule says - each `html` node as the predicate
- *  reads the editor's own tree, a form's box, state and block shown and its comment not, a
- *  negative shape's every comment shown - and answers its evidence. */
 export async function expectEditorDrawing(
   root: Locator,
   state: EditorState,
@@ -216,26 +181,22 @@ export async function expectEditorDrawing(
   return { html: state.html, selection: state.selection, shown: text, tree: state.doc };
 }
 
-/** One open ask a row seeded, with the fixture its question is. */
 export interface SeededAsk {
   readonly fixture: DrawingFixture;
   readonly id: string;
 }
 
-/** The open asks of `fixtures`, one each, on one issue of `PROJECT`, asked by `asker`. */
 export async function seedAsks(fixtures: readonly DrawingFixture[]): Promise<SeededAsk[]> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const issue = await createIssue({ force: true, project: PROJECT, title: "Drawn questions" });
   const asks: SeededAsk[] = [];
   for (const fixture of fixtures) {
-    const ask = await createAsk(issue.key, { question: fixture.markdown }, asker);
+    const ask = await seedAskWithQuestion(issue.key, { question: fixture.markdown }, asker);
     asks.push({ fixture, id: ask.id });
   }
   return asks;
 }
 
-/** Asserts the page's answers carried a question tree for each ask, each keeping the fixture's
- *  form or its negative values, and answers one tree per ask for the input checks. */
 export async function expectQuestionTrees(
   answers: WatchedAnswers,
   asks: readonly SeededAsk[]
@@ -251,25 +212,18 @@ export async function expectQuestionTrees(
   });
 }
 
-/** One search-origin source a row seeded: its case's name and the id of its hit, and for an ask
- *  answered with a fixture's Markdown rather than an origin case's, that fixture. */
 export interface SeededOrigin {
   readonly name: string;
   readonly id: string;
   readonly answer?: DrawingFixture;
 }
 
-/** The documents of the search-origin cases `names`, each an issue document holding its source's
- *  exact bytes as its latest version, as the capture stored them, and each one a hit of the
- *  keyword search for the origin query before this returns (`searchable`). */
 export async function seedOriginDocuments(names: readonly string[]): Promise<SeededOrigin[]> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const owner = await createIssue({ force: true, project: PROJECT, title: "Search sources" });
   const documents: SeededOrigin[] = [];
   for (const name of names) {
     const created = await createIssueArtifact(owner.key, { content: "", name: `${name}.md` });
-    // An origin's source may hold block HTML, which renders no tree, and an issue document has no
-    // task count to record, so it is stored uncounted.
     await storeUncountedVersion(created.artifact.id, documentSource(originCase(name).source));
     documents.push({ id: created.artifact.id, name });
   }
@@ -277,11 +231,6 @@ export async function seedOriginDocuments(names: readonly string[]): Promise<See
   return documents;
 }
 
-/** One ask for each fixture of `answers`, whose question holds the origin query and whose answer
- *  is the fixture's Markdown, so its hit's answer holds a task form whose task holds the fixture's
- *  block; then the asks of the search-origin cases `names`, written as the capture wrote them:
- *  asked and answered by alice. A row reads them in that order. Each one is a hit of the keyword
- *  search for the origin query before this returns (`searchable`). */
 export async function seedOriginAsks(
   names: readonly string[],
   answers: readonly DrawingFixture[] = []
@@ -299,13 +248,13 @@ export async function seedOriginAsks(
   }
   for (const name of names) {
     const source = askSource(originCase(name).source);
-    const ask = await createAsk(owner.key, {
+    const ask = await seedAskWithQuestion(owner.key, {
       question: source.question,
       ...(source.options === undefined ? {} : { options: [...source.options] }),
     });
     if (source.answer !== undefined) {
       await answerAsk(ask.id, {
-        expected_edited_at: null,
+        expected_edited_at: ask.edited_at ?? null,
         selected: [...source.answer.selected],
         ...(source.answer.text === undefined ? {} : { text: source.answer.text }),
       });
@@ -316,8 +265,6 @@ export async function seedOriginAsks(
   return asks;
 }
 
-/** The forms and negative shapes as published documents, and one issue whose comment names each
- *  of them, which the hover cards of the inline-fragment rows are opened from. */
 export async function seedReferencedDocuments(): Promise<{
   readonly targets: SeededDocument[];
   readonly sourceKey: string;
@@ -340,8 +287,6 @@ export async function seedReferencedDocuments(): Promise<{
   return { sourceKey: source.key, targets };
 }
 
-/** A comment, a message and a broadcast whose body is the first form, each written with the
- *  display tree its write answers. */
 export async function seedBodies(): Promise<{
   readonly fixture: DrawingFixture;
   readonly issueKey: string;
@@ -382,11 +327,8 @@ export async function seedBodies(): Promise<{
   return { fixture, issueKey: issue.key, written };
 }
 
-/** One hit of a search answer, as it was read off the wire. */
 export type SearchHit = Readonly<Record<string, unknown>>;
 
-/** The search hit of `kind` and `id` the page's search answers carried, the last of them, read
- *  once every answer the page has read is in. */
 export async function searchHit(
   answers: WatchedAnswers,
   kind: string,
@@ -405,9 +347,6 @@ export async function searchHit(
   return hit;
 }
 
-/** The trees of an ask hit's latest answer, which `AskHitStatus` draws under the excerpt, labelled
- *  for `expectConsumed`: the answer's text, and each chosen option's label, drawn from its own tree
- *  at its index in `selected_trees`. None for a hit with no answer. */
 export function answerTrees(name: string, hit: SearchHit): Carried[] {
   const ask = hit.ask;
   const answer =
@@ -429,8 +368,6 @@ export function answerTrees(name: string, hit: SearchHit): Carried[] {
   return trees;
 }
 
-/** Asserts a hit keeps the cut pinned main answered for its case, byte for byte: its raw snippet
- *  and its snippet tree (`main.json`). Answers the tree. */
 function expectBaselineCut(name: string, hit: SearchHit): DocumentJSON {
   const { baseline } = originCase(name);
   expect(hit.snippet, `${name}: the raw snippet is pinned main's`).toBe(baseline.snippet);
@@ -440,20 +377,14 @@ function expectBaselineCut(name: string, hit: SearchHit): DocumentJSON {
   return hit.snippet_tree as DocumentJSON;
 }
 
-/** How many exact comments `text` shows. */
 export function commentsShown(text: string): number {
   return text.split(COMMENT).length - 1;
 }
 
-/** The exact comments a cut's tree holds. */
 export function exactComments(tree: DocumentJSON): number {
   return htmlOccurrences(tree).filter((occurrence) => occurrence.ordinal !== null).length;
 }
 
-/** Asserts a head's hit and its drawn option keep the case's contract: pinned main's cut, the
- *  eligible ordinals the producer owes in the response itself (absent reads as none, which the
- *  oracle `task-comments.json` then has to name), the server's match marked, every `html` value
- *  but the eligible comments shown in order, and exactly the eligible comments hidden. */
 export async function expectSearchHit(
   name: string,
   hit: SearchHit,

@@ -25,11 +25,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 const testBrokerURL, testBrokerProxyURL = "https://secrets.internal.example", "http://secrets.internal.example:3128"
 
-// The three broker settings are one group: all unset is no broker, all set is the broker the merge
-// bot's writes take their profiles from, and a partial set, a URL that is no http(s) URL or carries
-// a credential, or a certificate file that holds none, refuses the start naming the setting and
-// never its value. dispatchd-test's stand-in of the identity token's mint beside them is
-// TestMergeBotBrokerStandInIAM's.
 func TestMergeBotBrokerSettings(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -80,9 +75,6 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 	}
 }
 
-// checkMergeBotBroker fails the test unless resolving the boot configuration of env refuses the
-// start, naming refusal and printing no withheld, a part of a value, or, where refusal is "", gives
-// want as the merge bot's broker.
 func checkMergeBotBroker(t *testing.T, env map[string]string, want brokertokens.Config, refusal, withheld string) {
 	t.Helper()
 	boot, err := resolveBootConfig(bootEnvironment(env))
@@ -100,7 +92,6 @@ func checkMergeBotBroker(t *testing.T, env map[string]string, want brokertokens.
 	}
 }
 
-// writeTestAuthority is the path of ca.crt, written in dir with testAuthorityPEM's certificate.
 func writeTestAuthority(t *testing.T, dir string) string {
 	t.Helper()
 	ca := filepath.Join(dir, "ca.crt")
@@ -110,7 +101,6 @@ func writeTestAuthority(t *testing.T, dir string) string {
 	return ca
 }
 
-// testAuthorityPEM is a PEM certificate of an authority of the test's own.
 func testAuthorityPEM(t *testing.T) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

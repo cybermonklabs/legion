@@ -2,28 +2,18 @@ package legion
 
 import "testing"
 
-// TestTreeRootWalksWhileTheIssueAboveIsLegions: the one rule both readers of a tree use — the
-// daemon's own `tree` where a read carried one, and otherwise the topmost issue of the parent
-// chain that the population holds and counts as Legion's.
 func TestTreeRootWalksWhileTheIssueAboveIsLegions(t *testing.T) {
 	t.Parallel()
 	population := map[string]TreeNode{
-		// A chain of four, every one Legion's: a child reaches the top.
-		"ACME-1": {Legion: true},
-		"ACME-2": {Parent: "ACME-1", Legion: true},
-		"ACME-3": {Parent: "ACME-2", Legion: true},
-		// Under a tracking issue the population holds but that carries no Legion work.
-		"ACME-7": {Legion: false},
-		"ACME-8": {Parent: "ACME-7", Legion: true},
-		// A Legion issue over a tracking issue over a Legion issue: the walk stops below the
-		// first issue above it that is not Legion's, rather than climbing over the gap to the
-		// Legion issue above that.
+		"ACME-1":  {Legion: true},
+		"ACME-2":  {Parent: "ACME-1", Legion: true},
+		"ACME-3":  {Parent: "ACME-2", Legion: true},
+		"ACME-7":  {Legion: false},
+		"ACME-8":  {Parent: "ACME-7", Legion: true},
 		"ACME-10": {Legion: true},
 		"ACME-11": {Parent: "ACME-10", Legion: false},
 		"ACME-12": {Parent: "ACME-11", Legion: true},
-		// Under an issue the population does not hold at all.
-		"ACME-9": {Parent: "ACME-404", Legion: true},
-		// A daemon that named the tree itself, from anywhere in the chain.
+		"ACME-9":  {Parent: "ACME-404", Legion: true},
 		"ACME-20": {Tree: "ACME-1", Legion: true},
 	}
 	lookup := func(key string) (TreeNode, bool) {
@@ -46,10 +36,6 @@ func TestTreeRootWalksWhileTheIssueAboveIsLegions(t *testing.T) {
 	}
 }
 
-// TestTreeRootStopsOnACycleRatherThanAtADepthCap: a parent chain that loops, and a `tree` that
-// points back into one, each stop where the walk first meets a key it has already seen. A depth
-// cap would answer differently for a chain longer than the cap, which is what put one issue in
-// two trees when the board and the metrics each held their own walk.
 func TestTreeRootStopsOnACycleRatherThanAtADepthCap(t *testing.T) {
 	t.Parallel()
 	population := map[string]TreeNode{
@@ -58,7 +44,6 @@ func TestTreeRootStopsOnACycleRatherThanAtADepthCap(t *testing.T) {
 		"ACME-3": {Tree: "ACME-4", Legion: true},
 		"ACME-4": {Tree: "ACME-3", Legion: true},
 	}
-	// A chain of 64, longer than any depth cap a reader of this rule has held.
 	deep := map[string]TreeNode{}
 	keys := make([]string, 64)
 	for index := range keys {

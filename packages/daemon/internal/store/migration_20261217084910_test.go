@@ -8,10 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// 20261217084910 adds core_point to the predicate of outbox_project_kind_due, beside the lifecycle
-// lane's kinds. Migrated through the version below it, the index names no core_point; the
-// migration adds it and changes no other index of the outbox; its way back, run twice, leaves the
-// schema of the version below; and the roll forward applies it again, to the upgraded schema.
 func TestTheCorePointDueIndexUpgradeWayBackAndRollForward(t *testing.T) {
 	t.Parallel()
 	const version = 20261217084910

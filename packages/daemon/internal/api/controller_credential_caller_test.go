@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 )
 
-// kindNotingTokens is handoffTokens that notes the caller kind (githubrate.CallerOf) of the context
-// of each mint and each installation read.
 type kindNotingTokens struct {
 	handoffTokens
 	mu    sync.Mutex
@@ -40,10 +38,8 @@ func (k *kindNotingTokens) InstalledOwners(ctx context.Context, role appauth.App
 	return k.handoffTokens.InstalledOwners(ctx, role)
 }
 
-// The controller's GitHub credential route reads the review App's installations and mints the
-// controller's tokens on a context tagged controller_credential, so none of its GitHub calls
-// counts under other.
 func TestTheControllerCredentialCountsUnderItsOwnKind(t *testing.T) {
+	t.Parallel()
 	tokens := &kindNotingTokens{}
 	h := newControllerCredentialHarness(t, tokens, false)
 	if recorder := h.controllerGitHubCredential(h.mintedSecret()); recorder.Code != http.StatusOK {

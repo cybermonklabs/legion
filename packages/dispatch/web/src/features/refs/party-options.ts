@@ -4,48 +4,14 @@ import type { AgentRow } from "./agent-registry";
 import { REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "./ref-picker";
 import { recordedRoles, roleHolders } from "./role-holders";
 
-/**
- * The parties a box can address: the live sessions, the roles their holders carry, and the
- * issue's Legion roles nobody holds now. One list, read by the shared text field's delivery
- * modes (`MentionComposer.tsx`) and by the reference picker's party rows (`useRefPicker.ts`),
- * so a session offered as a mention and the same session offered as a reference can never be
- * two different rules about who is running. The roles are the two sets that make a role known
- * (`role-holders.ts`), which the renderer links a role reference by, so a role offered here is
- * one its mention links: this module adds only each option's words.
- *
- * A module of its own rather than part of the field: the field hosts the picker, so the picker
- * cannot read these from the field without the two importing each other (`noImportCycles`).
- *
- * It costs no read of its own: the pair of sources is a registry read the host holds - the full
- * list while a picker or the mention options are open (`useAgentRows`), else the states of the
- * parties a draft names (`useAgentStates`) - and the issue's collaborators, both already fetched.
- *
- * The host supplies `useCachedAgentText()`, which resolves registry titles without registering
- * candidates before the picker filters them. Drawn references and addressed parties hold their
- * own names.
- */
 export interface MentionOption {
   readonly capabilities: readonly string[];
-  /** The detail line's words, which the filter matches too: a running session's directory, or,
-   *  for a role no live agent holds, the role and that it is not running. */
   readonly detail: string;
-  /** The name of the session the option is, or of the one holding its role, as `useAgentText`
-   *  gives it: the filter matches it, and a role option's detail tooltip names it. */
   readonly holder: string;
-  /** When the session the option names was last seen, ISO (`last_seen` is epoch milliseconds):
-   *  the picker draws it after `detail` as a relative `<Timestamp>`, the exact time on its
-   *  `title` (`RefRowDetail`), and it is no search term. Undefined for a role nobody is running,
-   *  which has no session running to have been seen, and for a live session the states read
-   *  lists, which carries no seen time. */
   readonly lastSeen?: string;
-  /** The session the option is, or, for a role, the session holding it (the newest one for a
-   *  role nobody holds): `AgentName` draws it. */
   readonly sessionId: string;
-  /** That session's title as the agent list gave it: its name when the registry cache has none. */
   readonly sessionTitle: string;
   readonly target: string;
-  /** The text the mention inserts (`@Title`) and the option's accessible name: a role's name, or
-   *  the session's name as `useAgentText` gives it. */
   readonly title: string;
 }
 
@@ -117,23 +83,6 @@ export function mentionOptions(
   ];
 }
 
-/**
- * The picker's "Not running" options: one per Legion role token the issue's collaborators record
- * (`recordedRoles`) that no live agent holds (`roleHolders`, the set the live role options are),
- * addressed `role:<token>` and drawn by the session `recordedRoles` shows the role by, its newest,
- * so a replaced session is never an option of its own. A role whose newest session the live list
- * names but which no longer claims the role is one of them: nobody holds it, and a comment's
- * mention of it is linked and kept for the role's next holder, as of every other role nobody holds.
- *
- * The options keep the server's order, which the collaborators contract states - the registry's
- * agents by role in workflow order, then newest first - each token where the answer first names
- * it (`recordedRoles`), a token every session of which was replaced among them. Each option's
- * detail says, after its role, that nobody running holds it and what the box's write does with
- * it, in the words the picker draws (`RefPickerWords.stoppedRole`): not told, for a message, an
- * ask or an edit; waits for the role's next session, for a comment of the issue (`MentionField`'s
- * `pickerWordsFor`); and the ask card's answer box says its answer and Ask back wait for it
- * (`REF_PICKER_ASK_ANSWER_WORDS`).
- */
 export function stoppedRoleOptions(
   live: readonly OptionRow[],
   collaborators: readonly IssueCollaboratorAgent[],
@@ -144,13 +93,9 @@ export function stoppedRoleOptions(
   return [...recordedRoles(collaborators)]
     .filter(([token]) => !held.has(token))
     .map(([token, agent]) => {
-      // The title the server gives is the registry's, else the session's newest stamped one; the
-      // name is still `useAgentText`'s, as a live option's holder is.
       const storedTitle = agent.title ?? "";
       return {
         capabilities: [],
-        // Not running, so a message to it tells nobody, and a comment's mention and an answer are
-        // kept for its next session: the line says which, in the host's words.
         detail: `${agent.legion.role} · ${notRunning}`,
         holder: text.sessionText(agent.session_id, storedTitle),
         sessionId: agent.session_id,

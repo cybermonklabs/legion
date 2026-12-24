@@ -16,26 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// firstMessageWayBackSQL is the procedure's executable artifact, shared with operators.
 const firstMessageWayBackSQL = "first_message_way_back.sql"
 
-// firstMessageAddedFields is the field the release that starts a role on its first message added
-// to the supervise payload the release before decodes (record.SuperviseRequest.FirstMessage).
 var firstMessageAddedFields = []string{"FirstMessage"}
 
-// The way back of the release that starts a role on its first message takes the firstMessage key
-// off each queued supervise start of the project that rolls back, and nothing else. The release
-// before refuses such a start at every attempt before the way back; after it, that release's
-// strict decode (decodeWithout, without firstMessageAddedFields) takes it, and its validation,
-// which is this release's without the first-message rule (record's validateOutboxPayload), reads
-// the start it was queued as, unmarked. A start of the same project that carries no mark, a marked
-// start of another project, and a marked start of LEGIONX, a project whose key begins with the key
-// of the project that rolls back, keep their payloads byte for byte: each of those daemons stays
-// on this release and still holds its role's phase starts behind its row. The second run changes
-// no row. The block is the SQL artifact beside this file, run for LEGION as an operator runs it.
-//
-// What this cannot show is the earlier daemon running: its binary is not here, so its decode is
-// this release's type without the field and this release's validation.
 func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	if _, ok := reflect.TypeFor[record.SuperviseRequest]().FieldByName("FirstMessage"); !ok {
@@ -89,8 +73,6 @@ func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T)
 		}
 		return start, nil
 	}
-	// The control: the release before refuses the marked start by its unknown key, and takes the
-	// unmarked one, so this test sees the row the way back exists for.
 	if _, err := decodeBefore(read(marked)); err == nil || !strings.Contains(err.Error(), `unknown field "firstMessage"`) {
 		t.Fatalf("decode the marked start before the way back: %v; want the unknown field firstMessage refused", err)
 	}

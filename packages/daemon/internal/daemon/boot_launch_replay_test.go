@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A launch the previous daemon recorded (its claim_launches row) and stopped before its
-// process-start fact applied is replayed at the next boot for a live claim (replayLaunches, a step
-// of the workflow's settle): the fact applies under the supervise source as
-// launch-started:<claim>:<generation>. The claim is held by the operator, so the boot launches it
-// no more, and nothing but the replay applies that generation's fact.
 func TestABootReplaysALiveClaimsLaunchWhoseFactNeverApplied(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

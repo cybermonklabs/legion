@@ -15,31 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// tokenAnswered is what one row of TestEachAnswerToAPersonalTokenCarriesItsExpiry reads of an
-// answer: its status, its headers and, for an answer it recorded, its body.
 type tokenAnswered struct {
 	status int
 	header http.Header
 	body   string
 }
 
-// answeredBy is a recorded answer as a row reads it.
 func answeredBy(response *httptest.ResponseRecorder) tokenAnswered {
 	return tokenAnswered{status: response.Code, header: response.Header(), body: response.Body.String()}
 }
 
-// Each answer to a request a personal token makes carries Dispatch-Token-Expires, the token's
-// expires_at exactly as the token list answers it, and no
-// other answer does. The rows run on a server whose person signs in with a session cookie, the
-// credential a person mints and lists tokens with, beside the shared bearer (newCookieServerOn):
-// a token that writes, on a read of each version, on a write and on a write a later gate refuses
-// 403 (the route's scopes, which a token holding person alone lacks for a mint); a read-only
-// token, on a read and on the write its own gate refuses 403 READ_ONLY_TOKEN; and the GET /ws/live
-// upgrade with a token. No header goes on the answer to the cookie, to the shared token, to a
-// revoked token (401 TOKEN_REVOKED) or to an expired one (401 TOKEN_EXPIRED).
-//
-// Each token is minted naming an expiry 6 days ahead to the microsecond, so the header's text is
-// held to every fractional digit the list answers.
 func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -58,8 +43,6 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 		}
 		return decodeBody[agentTokenResponse](t, minted)
 	}
-	// listedExpiry is expires_at of the token id names, as GET /api/v1/me/agent-tokens answers it:
-	// the text itself, not the instant it names.
 	listedExpiry := func(id string) string {
 		t.Helper()
 		listed := asPerson(http.MethodGet, "/api/v1/me/agent-tokens", nil)
@@ -93,7 +76,6 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
-	// upgrade is the GET /ws/live upgrade with the token, read as the 101 the dial was answered.
 	upgrade := func(t *testing.T, token string) tokenAnswered {
 		t.Helper()
 		conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", withBearer(token))
@@ -110,12 +92,10 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	issueBody := map[string]any{"project": "EXP", "title": "Filed with a token that expires", "actor": sessionActor()}
 
 	for _, row := range []struct {
-		name   string
-		answer func(t *testing.T) tokenAnswered
-		status int
-		// code is the refusal code the answer must carry, and "" when none is checked.
-		code string
-		// expires is the header the answer must carry, and "" for an answer that carries none.
+		name    string
+		answer  func(t *testing.T) tokenAnswered
+		status  int
+		code    string
 		expires string
 	}{
 		{"a token that writes, on a read", func(t *testing.T) tokenAnswered {

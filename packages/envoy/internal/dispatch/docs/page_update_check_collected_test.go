@@ -4,17 +4,12 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// collectedDeletedBlockUpdate is what a Yjs client sends a room that lacks a paragraph the client
-// holds as added and then deleted: the client's state from the room's state vector on, as a
-// provider's SyncStep2 answers a room's SyncStep1. A document that collects deleted content (gc,
-// on by default in Yjs and in ygo) carries that paragraph as deleted content with no type
-// (crdt.ContentDeleted); one that does not carries it as a deleted element. parent names the
-// element the paragraph was added to, "" for the document fragment.
 func collectedDeletedBlockUpdate(t *testing.T, state []byte, parent string, gc bool) []byte {
 	t.Helper()
 	writer := newDocumentCopy(crdt.WithClientID(830), crdt.WithGC(gc))
@@ -45,10 +40,6 @@ func collectedDeletedBlockUpdate(t *testing.T, state []byte, parent string, gc b
 	return crdt.EncodeStateAsUpdateV1(writer, roomState)
 }
 
-// collectedAttributeUpdate is what a Yjs client sends a room that lacks two values the client set
-// in turn on the attribute urgency of the document's ask: the first value, which the second
-// replaced, is deleted, and a document that collects deleted content carries it as deleted content
-// (crdt.ContentDeleted) under that key.
 func collectedAttributeUpdate(t *testing.T, state []byte, gc bool) []byte {
 	t.Helper()
 	writer := newDocumentCopy(crdt.WithClientID(830), crdt.WithGC(gc))
@@ -64,9 +55,6 @@ func collectedAttributeUpdate(t *testing.T, state []byte, gc bool) []byte {
 	return crdt.EncodeStateAsUpdateV1(writer, roomState)
 }
 
-// insertedUnder applies update in a judged apply to a copy of state, and answers the content of
-// each item the apply inserted directly under the node of type parent ("" for the fragment), as
-// the page update check's view (crdt.ApplyView.Inserted) gives it.
 func insertedUnder(t *testing.T, state, update []byte, parent string) []any {
 	t.Helper()
 	items := insertedItemsUnder(t, state, update, func(scratch *crdt.Doc) crdt.SharedType {
@@ -86,8 +74,6 @@ func insertedUnder(t *testing.T, state, update []byte, parent string) []any {
 	return contents
 }
 
-// insertedItemsUnder answers the items a judged apply of update inserts directly under the
-// shared type targetOf finds in a copy of state, as crdt.ApplyView.Inserted gives them.
 func insertedItemsUnder(t *testing.T, state, update []byte, targetOf func(*crdt.Doc) crdt.SharedType) []crdt.InsertedItem {
 	t.Helper()
 	scratch := newDocumentCopy(crdt.WithClientID(831))
@@ -107,4 +93,58 @@ func insertedItemsUnder(t *testing.T, state, update []byte, targetOf func(*crdt.
 		t.Fatal(err)
 	}
 	return items
+}
+
+func TestAPageUpdateCarryingACollectedDeletedBlockApplies(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, seed, parent string
+		gc, step2, value   bool
+	}{
+		{name: "collected paragraph at the top level in an Update", gc: true},
+		{name: "collected paragraph at the top level in a SyncStep2", gc: true, step2: true},
+		{name: "collected paragraph in a requirement in an Update", parent: "requirement", gc: true},
+		{name: "collected paragraph in an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", gc: true, step2: true},
+		{name: "uncollected paragraph at the top level in an Update"},
+		{name: "uncollected paragraph in a requirement in a SyncStep2", parent: "requirement", step2: true},
+		{name: "collected replaced attribute value of an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", gc: true, step2: true, value: true},
+		{name: "uncollected replaced attribute value of an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", step2: true, value: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, room, page, _, logs := pageCheckRoom(t, row.seed)
+			state := crdt.EncodeStateAsUpdateV1(page.doc, nil)
+			var update []byte
+			if row.value {
+				update = collectedAttributeUpdate(t, state, row.gc)
+			} else {
+				update = collectedDeletedBlockUpdate(t, state, row.parent, row.gc)
+			}
+			collected := false
+			for _, content := range insertedUnder(t, state, update, row.parent) {
+				if _, ok := content.(*crdt.ContentDeleted); ok {
+					collected = true
+				}
+			}
+			if collected != row.gc {
+				t.Fatalf("the update carries deleted content under %q as collected content: %t, want %t", row.parent, collected, row.gc)
+			}
+			if row.step2 {
+				page.sendSync(encodeSyncStep2Update(update))
+			} else {
+				page.sendSync(ygsync.EncodeUpdate(update))
+			}
+			page.readTheAnswers("the room's answer to the page's update")
+			if last := len(page.statuses) - 1; page.ended != nil || page.statuses[last] != 1 {
+				t.Fatalf("the room refused an update that inserts nothing: statuses %v, close %v, stateless %q, log %s",
+					page.statuses, page.ended, page.stateless, logs.Lines("dispatch: refuse"))
+			}
+			if lines := logs.Lines("dispatch: refuse"); lines != "" {
+				t.Fatalf("refusal logged: %s", lines)
+			}
+			waitForLandedAppends(t, s, room)
+			if !pageHolds(t, s.srv.GetDoc(room), update) {
+				t.Fatal("the room does not hold the update")
+			}
+		})
+	}
 }

@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// hookAPI is the part of API that only Dispatch's test hooks call: the crafted elements a hook
-// writes into a live document (testhooks.go), the stored version a hook seeds into a document's
-// history (SeedStoredVersionForTest) and the quiesce between browser-test scenarios (Quiesce). The
-// production build's hookAPI is empty.
 type hookAPI interface {
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error

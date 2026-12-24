@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The claimant's copy waited on an unnamed role mention; the attempt's lease lapses while still
-// unpinned and the role still unnamed, so the batch writes a fallback row for the claimant. The
-// fallback pass must not publish that row while the attempt is still owed a resend (Resending),
-// since the resend may pin the claimant.
 func TestAFallbackRowWaitsWhileItsUnnamedMentionIsOwedAResend(t *testing.T) {
 	t.Parallel()
 	const role = "unnamed-by-the-outbox"
@@ -59,8 +55,6 @@ func TestAFallbackRowWaitsWhileItsUnnamedMentionIsOwedAResend(t *testing.T) {
 	t.Logf("after lease: row settled=%v published=%v attempts=%d; event published=%v; claimant got %d",
 		row.settled, row.published, row.attempts, publishedAt(t, rig.database, comment.ID) != nil, len(claimant.received()))
 
-	// The fallback pass, with the attempt still unpinned and owed a resend, and the role still
-	// unnamed by the outbox.
 	bareOutbox(rig.deps(), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
 	row = readHeldCopy(t, rig.database, commentID, contracts.LegacyAgentSubject(holder))
 	got := claimant.receivedNow(t, rig.client)
@@ -79,8 +73,6 @@ func keysOf(items []contracts.Envelope) []string {
 	return keys
 }
 
-// The claimant's copy waits on an unnamed role mention; the owner's next event bound for the
-// claimant must not overtake it.
 func TestAClaimantsWaitingCopyKeepsTheOwnersEventOrder(t *testing.T) {
 	t.Parallel()
 	const role = "unnamed-by-the-outbox"

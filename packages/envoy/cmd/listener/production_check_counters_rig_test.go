@@ -3,25 +3,35 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func metricsScrape(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /metrics answered %d: %s", recorder.Code, recorder.Body.String())
+	}
+	return recorder.Body.String()
+}
 
 var productionCounterNames = map[string]string{
 	"InterestReaperStopped":       "envoy_interest_reaper_stopped_total",
@@ -31,8 +41,6 @@ var productionCounterNames = map[string]string{
 	"KnownSessionChunksCollected": "envoy_known_session_chunks_collected_total",
 }
 
-// stopReportingClock makes the hourly ticker's deferred Stop observable, so a
-// stopped known store proves its held pass returned without releasing the answer.
 type stopReportingClock struct {
 	clock.Clock
 	stopped chan time.Duration
@@ -63,20 +71,6 @@ type productionCounterRig struct {
 	knownClock                                 *stopReportingClock
 	interestWrites, knownWrites, sessionWrites *bucketWriteProbe
 	interests, knownRows, sessions             nats.KeyValue
-}
-
-func (r *productionCounterRig) registrationDeps(t *testing.T) *listenerDeps {
-	t.Helper()
-	delivery, err := connectSessionDelivery([]string{r.client.Conn.ConnectedUrl()}, bus.SessionConsumerInactiveThreshold, r.client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(delivery.close)
-	awaitConsumerDeletesAtEnd(t, delivery)
-	delivery.relay = &recordingRelay{}
-	d := onStillClock(&listenerDeps{client: r.client, registry: r.harness.registry, sessions: r.harness.sessions, known: r.known, consumers: delivery, delivery: &r.harness.config, checkCounters: r.counters}, clocktest.New(r.start))
-	d.consumers.checkCounters = r.counters
-	return d
 }
 
 func productionCounterSamples(t *testing.T, met *metrics.Registry, atStart bool) map[string]int64 {
@@ -145,8 +139,6 @@ func counterFixtureURL(t *testing.T, chunked bool) string {
 
 func counterTopics(chunked bool) []string {
 	if chunked {
-		// The small-payload server needs only 240 topics to lay the record out
-		// in two chunks, without comparing thousands of topics.
 		return kvchunktest.Topics("counter", 240)
 	}
 	return []string{"notifications.team.counter"}
@@ -216,7 +208,6 @@ func (r *productionCounterRig) seedOrphan(t *testing.T, known bool) string {
 	if _, err := kv.Put(key, []byte("a chunk whose writer never sent its manifest")); err != nil {
 		t.Fatal(err)
 	}
-	// Watch delivery is ordered: the later sentinel proves the chunk was delivered too.
 	const id = "ses_collection_sentinel"
 	var value []byte
 	var err error
@@ -252,19 +243,4 @@ func (r *productionCounterRig) interestLoop(t *testing.T) (context.CancelFunc, <
 	r.interestTimers.AwaitArmedAt(t, "the interest collection tick", next)
 	r.interestTimers.Set(next)
 	return cancel, done
-}
-
-// ownTermWeightRig gives an existing rig its machine's durable binding without changing the
-// server its bucket observers read.
-func ownTermWeightRig(t *testing.T, r *termWeightRig) {
-	t.Helper()
-	relays, err := startSessionRelays(r.deps.consumers, r.harness.config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	relays.clock = clocktest.New(r.start)
-	t.Cleanup(func() {
-		testwait.Returns(t, "the counter rig's session relays to stop", func() { relays.stop(testwait.Context(t)) })
-	})
-	relays.setOwned(true)
 }

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// patternMux is a RouteMux that keeps each pattern a server mounts on it and serves nothing.
 type patternMux struct{ patterns []string }
 
 func (m *patternMux) Handle(pattern string, _ http.Handler) {

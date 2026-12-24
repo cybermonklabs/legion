@@ -9,8 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-// TmuxPlace is a session's pane and the window and tmux session holding it, as a presence carries
-// it, in the names every side of the listener's hop uses (listenerwire.TmuxPlace).
 type TmuxPlace struct {
 	Socket      string `json:"socket"`
 	ServerPID   string `json:"server_pid"`
@@ -20,39 +18,27 @@ type TmuxPlace struct {
 	WindowName  string `json:"window_name"`
 	PaneID      string `json:"pane_id"`
 	PaneIndex   uint64 `json:"pane_index"`
-	// Layout is tmux's window_layout, empty where the client dropped it.
-	Layout string `json:"layout,omitempty"`
-	Zoomed bool   `json:"zoomed"`
+	Layout      string `json:"layout,omitempty"`
+	Zoomed      bool   `json:"zoomed"`
 }
 
-// Presence is one client instance's presence in the envoy_presence bucket: the stable instance, or
-// none for a client that sent no instance id (InstanceMissing), the session's metadata of the
-// listener's session record (session.SessionEntry), the plugin and its version. It holds no time:
-// a reader takes a presence's age from the entry's server-stored time. Its key is PresenceKey, and
-// the twins of its codec are packages/contracts' encodeEnvoyPresence and decodeEnvoyPresence.
 type Presence struct {
-	SessionID string
-	// ClientInstanceID is the instance's id, empty for a client that sent none; no code makes one
-	// up for it.
+	SessionID        string
 	ClientInstanceID string
 	Plugin           string
 	PluginVersion    string
-	// MachineID is the listener machine the session registered through, empty for a native
-	// client, and Host the machine the client reports it runs on.
-	MachineID    string
-	Host         string
-	Dir          string
-	Title        string
-	Capabilities []string
-	TmuxPlace    *TmuxPlace
+	MachineID        string
+	Host             string
+	Dir              string
+	Title            string
+	Capabilities     []string
+	TmuxPlace        *TmuxPlace
 }
 
-// InstanceMissing reports whether the client sent no instance id.
 func (p Presence) InstanceMissing() bool {
 	return p.ClientInstanceID == ""
 }
 
-// presenceWire is a presence as the bucket stores it, in its one field order.
 type presenceWire struct {
 	Protocol         int        `json:"protocol"`
 	SessionID        string     `json:"session_id"`
@@ -68,9 +54,6 @@ type presenceWire struct {
 	TmuxPlace        *TmuxPlace `json:"tmux_place,omitempty"`
 }
 
-// PresenceKey is the presence key of a session's client instance: <sid>.<instance>, the instance
-// the base64url encoding without padding of the id's bytes, and <sid>._ for a client that sent no
-// id, which no encoding produces.
 func PresenceKey(sid, clientInstanceID string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
@@ -84,13 +67,10 @@ func PresenceKey(sid, clientInstanceID string) (string, error) {
 	return sid + "." + base64.RawURLEncoding.EncodeToString([]byte(clientInstanceID)), nil
 }
 
-// Key is p's presence key (PresenceKey).
 func (p Presence) Key() (string, error) {
 	return PresenceKey(p.SessionID, p.ClientInstanceID)
 }
 
-// EncodePresence writes p as the bucket stores it. It refuses what DecodePresence refuses, so no
-// writer stores a presence a reader cannot read.
 func EncodePresence(p Presence) ([]byte, error) {
 	capabilities := p.Capabilities
 	if capabilities == nil {
@@ -123,9 +103,6 @@ func EncodePresence(p Presence) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodePresence reads a presence the bucket stores. It refuses an unknown protocol version, a
-// field it does not know (a client timestamp among them), a missing field, a value past its bound,
-// and an instance_missing that does not say whether client_instance_id is empty.
 func DecodePresence(raw []byte) (Presence, error) {
 	r := readRecord("presence", raw, 0)
 	r.keys([]string{"protocol", "session_id", "client_instance_id", "instance_missing", "plugin", "plugin_version", "machine_id", "host", "dir", "title", "capabilities"}, "tmux_place")
@@ -153,8 +130,6 @@ func DecodePresence(raw []byte) (Presence, error) {
 	return p, nil
 }
 
-// decodeCapabilities reads the capability words of a presence: at most PresenceCapabilitiesMax of
-// them, each of capabilityPattern.
 func decodeCapabilities(r *recordReader) []string {
 	values := r.array("capabilities")
 	if len(values) > PresenceCapabilitiesMax {

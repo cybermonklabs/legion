@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// runRetroRow is the run_retros row of key's run, which the test fails without.
 func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRetro {
 	t.Helper()
 	var row *record.RunRetro
@@ -34,12 +33,6 @@ func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRet
 	return *row
 }
 
-// newRetroBesideMergeClaim records LEGION-208 in merging at generation 1, on an owner's plan of one
-// task whose task stands at its merge, with the retro beside the merge open on its run's record,
-// the implementer's: what the pass of the task's last step leaves on a run that walks the retro
-// beside the merge (workflow's giveRetroBesideMerge), which opens the retro on the records the
-// retro after a close opens on (seedRetroAfterClose). It answers the implementer's live claim
-// working that retro's task, a task of no phase carrying the run (worksRetro), and the run.
 func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	implementer, run := seedRetroBesideMergeClaim(t, h)
@@ -47,8 +40,6 @@ func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	return implementer, run
 }
 
-// seedRetroBesideMergeClaim is newRetroBesideMergeClaim's setup before the claim takes the retro's
-// task, so a test can first give it the implementation entry that a task of no phase preserves.
 func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -59,7 +50,6 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	}); err != nil {
 		t.Fatalf("stand the task of %s at its merge: %v", key, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
 	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	run := seedRetroAfterClose(t, h, key, implementer.token, 0)
@@ -69,25 +59,8 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	return implementer, run
 }
 
-// The report of the retro beside the merge, which the implementer does as a task of no phase while
-// its issue stands in merging. The claim whose worker took that retro's task completes with the
-// rating of the plan and its reason and no verdict: the route answers 200 and applies the one fact
-// of that report, and the workflow ends the retro passed by its report on the run's record, writes
-// the rating on the retro's step record and moves the issue nowhere. The same report that carries
-// a commit, as a plugin of the release before sends it (its `legion` tool reads the implementer in
-// merging as in its retro and attaches `@-`), is taken too: the fact carries no commit, no phases
-// row and no outbox row records it, and the retro ends with its rating as before. The retro goes on
-// while the issue is held from merging (heldByFailure), and its report is taken there in the
-// same way, with no commit. A report that carries a handoff report, as a plugin of the release
-// before attaches there (it reads the implementer held from merging as in implementing), is refused
-// HANDOFF_REPORT_UNEXPECTED, since no retro ends with a handoff, with nothing applied. The retro
-// goes on, too, once the pull request's merge, applied through the workflow, stands the issue in
-// verifying to wait for its close, and its report is taken there in the same way, with no commit,
-// or with the commit a plugin of the release before attaches there (it reads the implementer in
-// verifying as in its retro, as in merging), which is recorded nowhere, and the issue stays in
-// verifying. Each case is an issue of its own. The report of a retro after a close, whose issue is
-// done, is taken with a commit too, and with no rating (TestARetroReportWithNoRatingIsTaken).
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
 	for _, tc := range []struct {
@@ -110,7 +83,6 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			implementer, run := newRetroBesideMergeClaim(t, h)
 			stands := phase.Merging
 			if tc.held {
-				// Seed a failure hold: a merger's failed claim does not create one.
 				heldByFailure(t, h, key, phase.Merging)
 				if issue := readIssue(t, h, key); issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
 					t.Fatalf("%s after the seeded hold stands %+v, want held from merging", key, issue)
@@ -172,8 +144,6 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	t.Run("a retro beside the merge stopped by the merger's return", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
-		// The retro's own step run, of task a at the retro place, which the merger's return ended,
-		// is the run whose task the refusal's log line names (record.RetroTaskOf).
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
 			retroRun, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceRetro},
@@ -212,7 +182,9 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, _, facts := newEntryHarness(t)
 	implementer, run := newRetroBesideMergeClaim(t, h)

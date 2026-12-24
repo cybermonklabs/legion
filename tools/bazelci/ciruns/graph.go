@@ -1,13 +1,3 @@
-// Package ciruns reads what the workflows of a repository tree run: the workflows, the workflows
-// they call and the local actions they use, each parsed once, and the test runners that their
-// steps start, through the scripts the steps run.
-//
-// A workflow runs (1) each workflow that one of its jobs calls, (2) each file of each local action
-// that its step text uses, (3) each tracked file whose repository path its step text names and
-// each file under .github/ whose file name it names as a whole word, (4) each file that a command
-// of a step's `run` runs, through interpreters, package scripts, wrappers, shell functions, -c
-// strings and heredocs, and (5) each file that such a file runs by the same rules. Graph.Runs
-// gives items 1 to 3; a Walk follows items 4 and 5 to the test runners they start.
 package ciruns
 
 import (
@@ -19,37 +9,31 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// File is one tracked file: its path from the repository root and its git mode (100644, 100755,
-// 120000).
 type File struct {
 	Path string
 	Mode string
 }
 
-// Tree lists the tracked files of one tree and reads a file's bytes on demand.
 type Tree interface {
 	Files() []File
 	Read(path string) ([]byte, error)
 }
 
-// Graph is the tree with its workflows and actions parsed once.
 type Graph struct {
-	tree    Tree
-	Files   []string
-	Tracked map[string]bool
-	Modes   map[string]string
-	Dirs    map[string]bool
-	texts   map[string]string
-	docs    map[string]map[string]any
-	gh      []string
-	byName  map[string][]string
-	// Workflows are the files under .github/workflows/ that end .yaml or .yml.
+	tree      Tree
+	Files     []string
+	Tracked   map[string]bool
+	Modes     map[string]string
+	Dirs      map[string]bool
+	texts     map[string]string
+	docs      map[string]map[string]any
+	gh        []string
+	byName    map[string][]string
 	Workflows []string
 }
 
 var generic = map[string]bool{"BUILD": true, "BUILD.bazel": true, "action.yml": true, "action.yaml": true, "README.md": true}
 
-// NewGraph indexes the tree's files.
 func NewGraph(tree Tree) *Graph {
 	g := &Graph{tree: tree, Tracked: map[string]bool{}, Modes: map[string]string{}, Dirs: map[string]bool{},
 		texts: map[string]string{}, docs: map[string]map[string]any{}, byName: map[string][]string{}}
@@ -76,7 +60,6 @@ func NewGraph(tree Tree) *Graph {
 	return g
 }
 
-// Text is a tracked file's contents, "" when it cannot be read.
 func (g *Graph) Text(p string) string {
 	if t, ok := g.texts[p]; ok {
 		return t
@@ -86,7 +69,6 @@ func (g *Graph) Text(p string) string {
 	return g.texts[p]
 }
 
-// Doc is a workflow's or an action's parsed YAML, empty when it does not parse.
 func (g *Graph) Doc(p string) map[string]any {
 	if d, ok := g.docs[p]; ok {
 		return d
@@ -99,8 +81,6 @@ func (g *Graph) Doc(p string) map[string]any {
 	return d
 }
 
-// runLines gives, for each job of a workflow ("" for an action's steps), the file line on which
-// each step's run text starts, by step index; 0 for a step with no run text.
 func (g *Graph) runLines(p string) map[string][]int {
 	out := map[string][]int{}
 	var root yaml.Node
@@ -115,7 +95,6 @@ func (g *Graph) runLines(p string) map[string][]int {
 		for i, step := range seq.Content {
 			if run := mapValue(step, "run"); run != nil && run.Kind == yaml.ScalarNode {
 				lines[i] = run.Line
-				// A block scalar's text starts on the line after its | or >.
 				if run.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
 					lines[i]++
 				}
@@ -145,7 +124,6 @@ func mapValue(n *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// Map and List read a YAML value as a mapping or a sequence, nil for anything else.
 func Map(v any) map[string]any {
 	m, _ := v.(map[string]any)
 	return m
@@ -156,7 +134,6 @@ func List(v any) []any {
 	return l
 }
 
-// Str is a YAML scalar as a string ("" for a mapping, a sequence or null).
 func Str(v any) string {
 	switch v := v.(type) {
 	case string:
@@ -172,7 +149,6 @@ func yamlScalar(v any) string {
 	return string(out)
 }
 
-// Events are the triggers of a workflow's `on:`.
 func (g *Graph) Events(wf string) []string {
 	var out []string
 	switch on := g.Doc(wf)["on"].(type) {
@@ -188,8 +164,6 @@ func (g *Graph) Events(wf string) []string {
 	return out
 }
 
-// orderedKeys gives a mapping's keys in the file's order where the mapping is a top-level key of
-// the text, else sorted.
 func orderedKeys(text, key string, m map[string]any) []string {
 	var node yaml.Node
 	if yaml.Unmarshal([]byte(text), &node) == nil && len(node.Content) == 1 {
@@ -212,10 +186,8 @@ func orderedKeys(text, key string, m map[string]any) []string {
 	return keys
 }
 
-// PREvents are the triggers that make a pull-request or merge-group workflow.
 var PREvents = map[string]bool{"pull_request": true, "pull_request_target": true, "pull_request_review": true, "merge_group": true}
 
-// IsPR says whether a workflow runs on a pull request or a merge group.
 func (g *Graph) IsPR(wf string) bool {
 	for _, e := range g.Events(wf) {
 		if PREvents[e] {
@@ -301,8 +273,6 @@ func (g *Graph) pathsIn(t string) []string {
 	return got
 }
 
-// Runs gives each file that workflow root runs by items 1 to 3, with the workflow or action file
-// whose text first named it.
 func (g *Graph) Runs(root string) map[string]string {
 	got := map[string]string{}
 	queue := []string{root}
@@ -402,8 +372,6 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-// normpath is Python's os.path.normpath for a relative path: "" and "." are ".", and a leading
-// ".." stays.
 func normpath(p string) string {
 	if p == "" {
 		return "."

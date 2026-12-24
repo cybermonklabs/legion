@@ -12,18 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// heldValue is one value an ask's node holds now: the value, and the event its tuple carries.
 type heldValue struct {
 	value string
 	event int64
 }
 
-// requireTheAnswerOnTheNode fails unless the node of askID holds the answer state its asks row
-// holds, after the write what names: the row names its node; answer_state is the row's state and
-// carries the newest event of eventType that names the ask; an answer the row holds is on the node
-// as its words (absent for an answer of none), its selection and its time, with answered_by and
-// decided_by at its person, each carrying that event where the write was an answer; no answer
-// leaves none of them; and the resolution likewise.
 func requireTheAnswerOnTheNode(t *testing.T, database *store.Store, what, askID, eventType string) {
 	t.Helper()
 	ctx := context.Background()

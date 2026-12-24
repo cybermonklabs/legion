@@ -870,4 +870,21 @@ run_check "$root"
 check "a Bun archive beside the rule fails" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" "MODULE.bazel:10: names a Bun archive of its own")"
 
+root=$(fixture bazel-included)
+mkdir -p "$root/bazel/bun"
+module_bazel "$root" "//:.bun-version"
+sed -n '/^bun_toolchain = /,$p' "$root/MODULE.bazel" > "$root/bazel/bun/bun.MODULE.bazel"
+printf 'module(name = "fixture")\n\ninclude("//bazel/bun:bun.MODULE.bazel")\n' > "$root/MODULE.bazel"
+run_check "$root"
+check "a bun_toolchain in a file MODULE.bazel includes passes" "$(is "$status" 0)"
+printf 'http_archive(name = "bun_x64", urls = ["https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip"])\n' \
+  >> "$root/bazel/bun/bun.MODULE.bazel"
+run_check "$root"
+check "a Bun archive in an included file fails" "$(is "$status" 1)"
+check "names the included file and the line" "$(contains "$out" "bazel/bun/bun.MODULE.bazel:9: names a Bun archive of its own")"
+rm "$root/bazel/bun/bun.MODULE.bazel"
+run_check "$root"
+check "an included file that is gone fails" "$(is "$status" 1)"
+check "says MODULE.bazel includes it" "$(contains "$out" "MODULE.bazel includes bazel/bun/bun.MODULE.bazel, which is gone")"
+
 summary "check-bun-version.sh"

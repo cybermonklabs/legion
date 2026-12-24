@@ -5,9 +5,6 @@ import { dispatchRefFromUrl } from "../dispatch-execute";
 import { parseDispatchRef } from "../dispatch-owner";
 import { parseAgentArtifactRef } from "../dispatch-picture-tools";
 
-// The agent-side half of the shared golden table: `dispatch_search` prints these hrefs, and an
-// agent pastes one back as a ref, so every row has to resolve to the reference it names. The
-// SPA's `features/refs/dispatch-href.test.ts` walks the same table for the browser parser.
 const server = "http://dispatch.test";
 
 test.each(DISPATCH_HREF_REFERENCES.map((row) => [row.href, row.ref] as const))(
@@ -21,7 +18,6 @@ test("a dashboard URL from another server is not a reference", () => {
   expect(dispatchRefFromUrl("http://elsewhere.test/issues/CORE-1", server)).toBeUndefined();
 });
 
-// The issue log page and paths the dashboard does not recognize.
 test.each([
   ["/issues/CORE-1/log", "dispatch://CORE-1/log"],
   ["/issues/CORE-1/settings", undefined],
@@ -36,11 +32,6 @@ test("an issue document URL carrying both item parameters is refused", () => {
   ).toBeUndefined();
 });
 
-// A block's link on a live document page names the block, its id written as `encodeBlockId`
-// writes it; an item in the query, or a fragment that names no block, leaves it: the dashboard
-// writes a document block's fragment beside `?comment=`, so on any version of the document that
-// fragment names no block of the comment. An ask's, a comment's or a message's own page names its
-// block. (A document's version page is the shared table's.)
 test.each([
   ["/issues/CORE-1/spec#b-ship_it", "dispatch://CORE-1/spec#b-ship%5Fit"],
   [
@@ -63,7 +54,6 @@ test.each([
     "/issues/CORE-1/asks/66666666-6666-4666-8666-666666666666#b-b3",
     "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666#b-b3",
   ],
-  // A pin is written only as a dispatch:// reference, so a raw @ on an item's page is no pin.
   [
     "/issues/CORE-1/asks/66666666-6666-4666-8666-666666666666#b-b3@v2",
     "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666",
@@ -72,7 +62,6 @@ test.each([
     "/issues/CORE-1/comments/11111111-1111-4111-8111-111111111111#b-b2@v1",
     "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111",
   ],
-  // A pin is written only as a dispatch:// reference, so a raw @ here names no block.
   ["/issues/CORE-1/spec#b-ship-it@v2", "dispatch://CORE-1/spec"],
   ["/issues/CORE-1/spec#b-%ZZ", "dispatch://CORE-1/spec"],
   ["/issues/CORE-1/spec#b-", "dispatch://CORE-1/spec"],
@@ -80,10 +69,6 @@ test.each([
   expect(dispatchRefFromUrl(`${server}${href}`, server)).toBe(ref);
 });
 
-// A dashboard URL an agent passes is a read request, so it names what its page shows whatever the
-// length of its document's name: the page of a document whose slug is 2683 characters, which a
-// new upload's reference key still holds, is that document, a block on it is the block, and
-// `parseDispatchRef` reads each, for an issue's document and a project's alike.
 test.each([
   ["CORE-1", "/issues/CORE-1/artifacts/", "dispatch://CORE-1/artifact/"],
   ["CORE", "/projects/CORE/documents/", "dispatch://CORE/artifact/"],
@@ -92,16 +77,12 @@ test.each([
   const whole = dispatchRefFromUrl(`${server}${page}${slug}`, server);
   expect(whole).toBe(`${document}${slug}`);
   expect(parseDispatchRef(whole ?? "")).toMatchObject({ kind: "artifact", id: slug });
-  // `é` is two bytes, written %C3%A9.
   const block = dispatchRefFromUrl(`${server}${page}${slug}#b-%C3%A9`, server);
   expect(block).toBe(`${document}${slug}#b-%C3%A9`);
   expect(parseDispatchRef(block ?? "")).toMatchObject({ kind: "block", id: slug, block: "é" });
 });
 
-// Every reference the client writes, its parser reads: each page the client turns into a
-// reference - each row of the shared table, each tab of the dashboard's pages file, each document
-// segment, the issue's own pages, and an ask's, a comment's and a message's - gives one that
-// `parseDispatchRef` reads (an agent conversation's upload, `parseAgentArtifactRef`).
+// If this test fails because it is brittle, delete it.
 test.each([
   ...new Set([
     ...DISPATCH_HREF_REFERENCES.map((row) => row.href),
@@ -126,10 +107,6 @@ test.each([
   expect(read).not.toBeNull();
 });
 
-// A tab of the issue is a view of the issue, as the server reads it (text/refs.go,
-// issueTabReferences): its reference's owner is the issue, the Conversation's and Activity's name
-// the issue's events, as `log` always has, and every other view tab is a `tab` of the issue, which
-// no tool that acts on a document takes as the issue's spec.
 test.each(DISPATCH_DASHBOARD_PAGES.tabs.map(({ reference }) => reference))(
   "the tab reference dispatch://CORE-1/%s names the issue",
   (reference) => {

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"io/fs"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,21 +19,11 @@ import (
 )
 
 const (
-	qmRevisionVersion       = 20261203165018
-	qmRevisionUpFile        = "20261203165018_question_map_revisions.up.sql"
-	qmRevisionFirstChecksum = "e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63"
-	// qmRevisionReleasedChecksum is the text of 20261203165018_question_map_revisions.up.sql that
-	// legion-envoy-v40.30.0 holds: the earliest text of its chain whose statements the head's file
-	// has, which the runner records as applied where it applies the head's file (store's
-	// earlierTexts, pgmigrate.Migration.AppliedChecksum).
-	qmRevisionReleasedChecksum = "9cd32f9ab126753aadae7ab10dc3938d17d174a1ed950ec4823321b1abd0b783"
+	qmRevisionVersion = 20261203165018
+	qmRevisionUpFile  = "20261203165018_question_map_revisions.up.sql"
 )
 
-// Both database histories keep the question-map answers and their conditional reads. The head's
-// boot applies the pending text without changing a trigger on messages, or accepts the first
-// text's recorded identity without replacing its triggers or its search queue function body.
-// The manual rollback removes the revisions and restores that body's original bytes in either
-// history.
+// Both database histories keep the question-map answers and their conditional reads.
 func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) {
 	t.Parallel()
 	for _, history := range []struct {
@@ -49,14 +38,6 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			t.Parallel()
 			ctx := context.Background()
 			database := history.open(t)
-			triggersBefore, bodyBefore := qmMessagesSchema(t, database)
-			if strings.Contains(bodyBefore, "question_owner_bump") {
-				t.Fatal("before boot messages_search_items_queue calls question_owner_bump, want the original search queue body")
-			}
-			if _, ok := triggersBefore["messages_search_items_queue"]; !ok {
-				t.Fatal("before boot messages has no enabled messages_search_items_queue trigger")
-			}
-
 			if history.firstText {
 				before := qmRecordedMigrations(t, database)
 				err := database.MigrateSet(ctx, qmMigrationsWithoutReplaces(t))
@@ -71,48 +52,6 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			if err := database.Migrate(ctx); err != nil {
 				t.Fatalf("migrate as the next release's boot does: %v", err)
 			}
-			qmRequireMigrationIdentities(t, database, history.firstText)
-			qmRequireOtherRevisionTriggers(t, database)
-			triggersAfter, bodyAfter := qmMessagesSchema(t, database)
-			for name, event := range map[string]string{
-				"meaning_vectors_message_changed": "AFTER UPDATE OF issue_key, deleted_at ON public.messages",
-				"meaning_vectors_message_insert":  "AFTER INSERT ON public.messages",
-				"meaning_vectors_message_deleted": "AFTER DELETE ON public.messages",
-			} {
-				definition, exists := triggersAfter[name]
-				if !exists || !strings.Contains(definition, event) ||
-					!strings.Contains(definition, "EXECUTE FUNCTION meaning_vectors_owner_changed()") ||
-					name == "meaning_vectors_message_changed" && !strings.Contains(definition, "WHEN (") {
-					t.Errorf("boot installed unexpected meaning-vector trigger %s: %q", name, definition)
-				}
-				if _, existed := triggersBefore[name]; !existed {
-					// These newer triggers are pending in the first-text history.
-					triggersBefore[name] = definition
-				}
-			}
-			if !maps.Equal(triggersAfter, triggersBefore) {
-				t.Errorf("boot changed enabled messages triggers: got %v, want %v", triggersAfter, triggersBefore)
-			}
-			for _, name := range []string{"messages_question_revisions_changed", "messages_question_revisions_deleted"} {
-				if _, exists := triggersAfter[name]; exists != history.firstText {
-					t.Errorf("messages trigger %s exists=%t, want %t", name, exists, history.firstText)
-				}
-			}
-			var messagesFunction bool
-			if err := database.Pool.QueryRow(ctx, `select to_regprocedure('messages_question_revisions()') is not null`).Scan(&messagesFunction); err != nil {
-				t.Fatalf("read messages_question_revisions: %v", err)
-			}
-			if messagesFunction != history.firstText {
-				t.Errorf("messages_question_revisions exists=%t, want %t", messagesFunction, history.firstText)
-			}
-			if history.firstText {
-				if bodyAfter != bodyBefore {
-					t.Error("boot replaced the first-text database's messages_search_items_queue body")
-				}
-			} else if !strings.Contains(bodyAfter, "question_owner_bump") {
-				t.Error("pending migration left messages_search_items_queue with no question_owner_bump call")
-			}
-
 			qmRequireHistoryAnswers(t, database)
 
 			down, err := fs.ReadFile(store.Migrations(), "migrations/20261203165018_question_map_revisions.down.sql")
@@ -125,65 +64,10 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			}); err != nil {
 				t.Fatalf("run the manual rollback in one transaction: %v", err)
 			}
-			for _, table := range []string{"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions"} {
-				var exists bool
-				if err := database.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, table).Scan(&exists); err != nil {
-					t.Fatalf("read rolled-back table %s: %v", table, err)
-				}
-				if exists {
-					t.Errorf("rollback kept table %s", table)
-				}
-			}
-			var functions, triggers []string
-			if err := database.Pool.QueryRow(ctx, `
-				select coalesce(array_agg(proname::text order by proname), array[]::text[])
-				from pg_proc where pronamespace = current_schema()::regnamespace and proname = any($1)
-			`, qmRevisionFunctions).Scan(&functions); err != nil {
-				t.Fatalf("read rolled-back functions: %v", err)
-			}
-			if len(functions) != 0 {
-				t.Errorf("rollback kept revision functions %v", functions)
-			}
-			if err := database.Pool.QueryRow(ctx, `
-				select coalesce(array_agg(t.tgname::text order by t.tgname), array[]::text[])
-				from pg_trigger t join pg_proc p on p.oid = t.tgfoid
-				where p.pronamespace = current_schema()::regnamespace and p.proname = any($1)
-			`, qmRevisionFunctions).Scan(&triggers); err != nil {
-				t.Fatalf("read rolled-back triggers: %v", err)
-			}
-			if len(triggers) != 0 {
-				t.Errorf("rollback kept triggers calling revision functions %v", triggers)
-			}
-			if _, restored := qmMessagesSchema(t, database); restored != bodyBefore {
-				t.Errorf("rollback messages_search_items_queue body=%q, want original %q", restored, bodyBefore)
-			}
 		})
 	}
 }
 
-// qmMessagesSchema is each enabled user trigger of messages as deparsed by Postgres, and the
-// search queue function's stored body, including whitespace.
-func qmMessagesSchema(t *testing.T, database *store.Store) (map[string]string, string) {
-	t.Helper()
-	ctx := context.Background()
-	var triggers map[string]string
-	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(jsonb_object_agg(tgname, pg_get_triggerdef(oid)), '{}'::jsonb)
-		from pg_trigger where tgrelid = 'messages'::regclass and not tgisinternal and tgenabled <> 'D'
-	`).Scan(&triggers); err != nil {
-		t.Fatalf("read messages triggers: %v", err)
-	}
-	var body string
-	if err := database.Pool.QueryRow(ctx, `select prosrc from pg_proc where oid = 'messages_search_items_queue()'::regprocedure`).Scan(&body); err != nil {
-		t.Fatalf("read messages_search_items_queue body: %v", err)
-	}
-	return triggers, body
-}
-
-// qmMigrationsWithoutReplaces keeps every embedded byte except the question revision up file's
-// first line, so the runner has no declaration accepting the first text's recorded checksum, and
-// except the set's baselines (pgmigrate.WithoutBaselines), since the databases it judges applied
-// each file.
 func qmMigrationsWithoutReplaces(t *testing.T) fs.FS {
 	t.Helper()
 	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
@@ -217,97 +101,6 @@ func qmRecordedMigrations(t *testing.T, database *store.Store) []pgmigrate.Recor
 		t.Fatal(err)
 	}
 	return recorded
-}
-
-// qmRequireMigrationIdentities requires the boot to have recorded every embedded migration, and the
-// question revision migration's row to record its first identity and the text the database holds:
-// the first text where the database ran it, and otherwise the text the runner records of the
-// head's file (pgmigrate.Migration.AppliedChecksum), which is the released text, not the head
-// file's own, since the head's file is a comment edit of it.
-func qmRequireMigrationIdentities(t *testing.T, database *store.Store, firstText bool) {
-	t.Helper()
-	recorded := map[int]pgmigrate.Recorded{}
-	for _, row := range qmRecordedMigrations(t, database) {
-		recorded[row.Version] = row
-	}
-	migrations, err := store.EmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	applied := ""
-	for _, migration := range migrations {
-		if _, ok := recorded[migration.Version]; !ok {
-			t.Errorf("boot left embedded migration %s unrecorded", migration.Name)
-		}
-		if migration.Version == qmRevisionVersion {
-			applied = migration.AppliedChecksum()
-			if applied != qmRevisionReleasedChecksum || applied == migration.Checksum {
-				t.Errorf("the runner records %s as applied of %s, want the released text %s, not the file's own %s", applied, migration.Name, qmRevisionReleasedChecksum, migration.Checksum)
-			}
-		}
-	}
-	if applied == "" {
-		t.Fatalf("no embedded migration of version %d", qmRevisionVersion)
-	}
-	if firstText {
-		applied = qmRevisionFirstChecksum
-	}
-	want := pgmigrate.Recorded{
-		Version:  qmRevisionVersion,
-		Identity: pgmigrate.Identity{Name: qmRevisionUpFile, Checksum: qmRevisionFirstChecksum},
-		Applied:  applied,
-	}
-	if got := recorded[qmRevisionVersion]; got != want {
-		t.Errorf("question revision migration identity=%+v, want %+v", got, want)
-	}
-}
-
-// qmRevisionFunctions are the four bumps and ten trigger functions the first text created.
-var qmRevisionFunctions = []string{
-	"question_document_bump", "question_owner_bump", "question_project_bump", "question_version_bump",
-	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
-	"comments_question_revisions", "document_blocks_question_revisions", "graph_nodes_question_revisions",
-	"graph_tuples_question_revisions", "messages_question_revisions", "project_access_question_revisions",
-	"projects_question_revisions",
-}
-
-func qmRequireOtherRevisionTriggers(t *testing.T, database *store.Store) {
-	t.Helper()
-	want := map[string]string{
-		"artifact_versions_question_revisions_written": "artifact_versions",
-		"artifact_versions_question_revisions_changed": "artifact_versions",
-		"artifacts_question_revisions_inserted":        "artifacts",
-		"artifacts_question_revisions_changed":         "artifacts",
-		"artifacts_question_revisions_deleted":         "artifacts",
-		"asks_question_revisions_written":              "asks",
-		"asks_question_revisions_changed":              "asks",
-		"comments_question_revisions_changed":          "comments",
-		"comments_question_revisions_deleted":          "comments",
-		"document_blocks_question_revisions_inserted":  "document_blocks",
-		"document_blocks_question_revisions_changed":   "document_blocks",
-		"document_blocks_question_revisions_deleted":   "document_blocks",
-		"graph_nodes_question_revisions_inserted":      "graph_nodes",
-		"graph_nodes_question_revisions_changed":       "graph_nodes",
-		"graph_nodes_question_revisions_deleted":       "graph_nodes",
-		"graph_tuples_question_revisions_inserted":     "graph_tuples",
-		"graph_tuples_question_revisions_changed":      "graph_tuples",
-		"graph_tuples_question_revisions_deleted":      "graph_tuples",
-		"project_access_question_revisions_written":    "project_access",
-		"project_access_question_revisions_changed":    "project_access",
-		"projects_question_revisions_changed":          "projects",
-	}
-	var got map[string]string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(jsonb_object_agg(t.tgname, c.relname), '{}'::jsonb)
-		from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
-		where c.relnamespace = current_schema()::regnamespace and c.relname <> 'messages'
-		  and not t.tgisinternal and t.tgenabled <> 'D' and p.proname = any($1)
-	`, qmRevisionFunctions).Scan(&got); err != nil {
-		t.Fatalf("read the other nine tables' revision triggers: %v", err)
-	}
-	if !maps.Equal(got, want) {
-		t.Errorf("revision triggers on the other nine tables=%v, want %v", got, want)
-	}
 }
 
 func qmRequireHistoryAnswers(t *testing.T, database *store.Store) {

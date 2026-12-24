@@ -1,11 +1,5 @@
 package main
 
-// Regression test from the final review of cybermonklabs/legion#4160. At 17da83d280 it failed
-// with EXPLOIT: an unlisted account's genuine Google identity token, re-sent as JWS JSON with a
-// forged claim set between dots, was admitted as a listed account (204, no refusal line). It
-// passes now that the Google branch reads every claim from the verified payload and only the
-// compact serialization verifies.
-
 import (
 	"bytes"
 	"encoding/base64"
@@ -24,10 +18,10 @@ func TestRedTeamUnlistedGoogleIdentityAsJWSJSON(t *testing.T) {
 	t.Parallel()
 	google := newGoogleStandIn(t, listenerGoogleAccount)
 	cluster := newClusterIssuer(t)
-	genuine := google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience) // unlisted account
+	genuine := google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience)
 	parts := strings.Split(genuine, ".")
 	forgedClaims, _ := json.Marshal(map[string]any{
-		"iss":            google.issuer.URL(), // production: "https://accounts.google.com"
+		"iss":            google.issuer.URL(),
 		"email":          listenerGoogleAccount,
 		"email_verified": true,
 	})

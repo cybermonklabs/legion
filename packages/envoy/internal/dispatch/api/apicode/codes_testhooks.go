@@ -7,7 +7,6 @@ import (
 	"slices"
 )
 
-// hookCodes is the codes this file declares, in declaration order.
 var hookCodes []Code
 
 // HookCodes is the codes only Dispatch's test hooks answer, in declaration order. The testhooks
@@ -15,8 +14,6 @@ var hookCodes []Code
 // public documents list All (x-refusal-codes), and the hooks' own document lists these.
 func HookCodes() []Code { return slices.Clone(hookCodes) }
 
-// hookBoth is a test hook's code that both versions answer with one name and one status, as both
-// is the others'.
 func hookBoth(name string, status int) Code {
 	code := bothCode(name, status)
 	hookCodes = append(hookCodes, code)

@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// writes is a writer that keeps each write it is given as one entry, and fails each with err when
-// err is set.
 type writes struct {
 	got [][]byte
 	err error
@@ -21,9 +19,6 @@ func (w *writes) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// A write reaches the writer under Writer in one write, with every URL's query and userinfo
-// removed, and is answered with its own length; a write the rule leaves alone reaches it byte for
-// byte; an error of the writer is the write's.
 func TestWriterGivesEachWriteThroughTheURLRule(t *testing.T) {
 	refused := errors.New("the log is closed")
 	for _, tc := range []struct {
@@ -70,8 +65,6 @@ func TestWriterGivesEachWriteThroughTheURLRule(t *testing.T) {
 	}
 }
 
-// Writer of nil is nil, so a caller that reads nil as no output still reads it; Writer of a
-// writer Writer made is that writer.
 func TestWriterOfNilIsNil(t *testing.T) {
 	if got := Writer(nil); got != nil {
 		t.Fatalf("Writer(nil) = %#v, want nil", got)

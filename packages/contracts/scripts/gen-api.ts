@@ -4,41 +4,8 @@ import { dirname, resolve } from "node:path";
 import openapiTS, { astToString, type OpenAPI3 } from "openapi-typescript";
 import { assembleOpenAPI } from "./openapi-files";
 
-// The Go route table emits one committed file per path and component under
-// schemas/dispatch-openapi/, dispatch-openapi-v2/ and dispatch-openapi-test-hooks/.
-// The public documents have no test hooks; only the testhooks build emits the third.
-// This script assembles all three ignored JSON documents before rendering their
-// ignored TypeScript modules. A default developer root install runs this script as
-// its postinstall; CI installs pass --ignore-scripts and run explicit producers
-// before readers. Every consuming package's typecheck runs it too. No Go toolchain
-// is needed: the Go drift checks hold the entries to the route table
-// (`go run -tags testhooks ./cmd/dispatch openapi --check` checks all three).
-// Direct tsc/editor runs read the last render, so run bun run gen:api here after a
-// pull or branch switch. Only type checks read the modules: each barrel uses
-// `export type *`, which Bun erases. On a failed developer postinstall the root
-// recipe removes all three aggregates and modules; a failed explicit producer stops
-// its reader rather than letting it consume types from an earlier successful render.
-
-// A schema name reaches the file as an exported alias, so it has to be spellable as one.
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-// The shapes whose exported type the hand-written split owns, as `z.output` of the zod schema
-// that reads them, because the two spellings are the same type: a `tsc` probe over both
-// directions says each of these is mutually assignable with the alias this file would render, so
-// taking the type from the schema moves no consumer and no route answer. `dispatch-api.ts`
-// re-exports this module and the split together, and one name cannot come from both, so the
-// alias is left out here rather than shadowed there.
-//
-// A name is added here only with that probe run both ways: where the two differ - `Actor`, whose
-// schema reads `kind` as a literal union while the document says `string`, and the shapes with a
-// field the bus takes as optional - the document's reading is the one the route table answers
-// with and the alias stays.
-//
-// A probe run once says nothing about the next regeneration, which is why this list is rendered
-// into the generated module as `SplitOwnedSchemaName` as well: `dispatch-api-owned.ts` answers
-// that union with the schema reading each of these names, and asserts the two assignable both
-// ways at compile time. So a Go change that moves one of these shapes reds the typecheck by the
-// name it moved, instead of leaving the split's reading quietly wrong.
 const OWNED_BY_THE_SPLIT: Record<string, true> = {
   ActorOrigin: true,
   AgentInterruptNoAnswerResponse: true,
@@ -55,14 +22,6 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
   Suggestion: true,
 };
 
-// The documents `envoy-dispatch openapi` writes, one per version of the API and the test hooks'
-// own, and the module each renders into. Each is a module of its own because the documents share
-// schema names (`Issue`, `Actor`, `ErrorBody`, ...): `/api/v1`'s is re-exported by the
-// `dispatch-api.ts` barrel with the hand-written split, `/api/v2`'s by `dispatch-api-v2.ts`, under
-// the subpath export `@legion/contracts/dispatch-api-v2`, and the test hooks' by
-// `dispatch-api-test-hooks.ts`, under `@legion/contracts/dispatch-api-test-hooks`, so no
-// `export type *` of one name meets another (TS2308). Only `/api/v1`'s module has a split beside
-// it, so only it leaves the split's names out and renders `SplitOwnedSchemaName`.
 const MODULES = [
   {
     document: "schemas/dispatch-openapi.json",
@@ -81,8 +40,6 @@ const MODULES = [
   },
 ] as const;
 
-// One exported alias per schema, sorted by name, so a consumer imports `Issue` rather than
-// indexing `components["schemas"]["Issue"]`.
 function renderAliases(document: OpenAPI3, split: boolean) {
   const names = Object.keys(document.components?.schemas ?? {}).sort();
   const unspellable = names.filter((name) => !IDENTIFIER.test(name));
@@ -97,9 +54,6 @@ function renderAliases(document: OpenAPI3, split: boolean) {
     .join("\n");
 }
 
-// The split's list as a union, for the assertion in `dispatch-api-owned.ts`. A name of the list
-// the document does not declare is left out here as it is left out of the aliases, so the union
-// always names shapes this module's `components` holds.
 function renderOwnedUnion(document: OpenAPI3) {
   const owned = Object.keys(document.components?.schemas ?? {})
     .sort()
@@ -108,13 +62,10 @@ function renderOwnedUnion(document: OpenAPI3) {
   return `/** Every schema name whose exported type the hand-written split owns, which\n * \`dispatch-api-owned.ts\` holds to the shape this module declares for it. */\nexport type SplitOwnedSchemaName = ${union};`;
 }
 
-/** Renders one document into TypeScript without writing a file, so tests can pass a document of their own. */
 export async function renderModuleSource(
   document: OpenAPI3,
   module: {
-    /** The document's path, written in the generated header so readers know its source. */
     document: string;
-    /** Whether the handwritten split owns some aliases instead of the generated module. */
     split: boolean;
   }
 ) {
@@ -126,9 +77,6 @@ ${renderAliases(document, module.split)}
 ${owned}`;
 }
 
-// A module that already holds its render is left alone, so an install that changed nothing
-// leaves the file's time where it was and a type checker watching it has nothing to redo.
-// The image input checker builds into scratch and receives the actual schema entries read.
 export async function buildApi(outputDir: string): Promise<string[]> {
   const reads: string[] = [];
   for (const module of MODULES) {
@@ -151,9 +99,6 @@ export async function buildApi(outputDir: string): Promise<string[]> {
   return reads;
 }
 
-// `bun gen-api.ts [<root>]`: with a root, the outputs go under <root>/packages/contracts, at their
-// paths from the repository's root, which is how //packages/contracts:api_generated builds them
-// once for every target that reads them (bazel/bun/defs.bzl's API_GENERATED).
 if (import.meta.main) {
   const root = process.argv[2];
   await buildApi(root ? resolve(root, "packages/contracts") : resolve(import.meta.dir, ".."));

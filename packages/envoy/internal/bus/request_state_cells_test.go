@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// replyArrives: the answer is the reply.
 func (c *stateCell) replyArrives(t *testing.T) {
 	got := testwait.Receive(t, "the answer of the request", c.ask(c.own, c.rig.at))
 	if got.err != nil || string(got.value) != stateValue {
@@ -20,10 +19,6 @@ func (c *stateCell) replyArrives(t *testing.T) {
 	}
 }
 
-// replyAlreadyQueued: a responder of the cell's own answers the request, and the request is held as
-// its reply wait begins (replyWaitBegins) until that reply is queued in its inbox and the client's
-// reconnect hook has seen the reconnect a ForceReconnect made. The answer is the queued reply, not
-// the loss.
 func (c *stateCell) replyAlreadyQueued(t *testing.T) {
 	client := c.rig.client
 	conn := c.rig.at.conn
@@ -77,8 +72,6 @@ func (c *stateCell) replyAlreadyQueued(t *testing.T) {
 	awaitFact("request to begin reply wait", waiting)
 	awaitFact("responder to answer request", responded)
 
-	// The server delivers the responder's reply before answering the client's flush,
-	// so the reply bytes are queued in the request's inbox once both flushes pass.
 	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush responder reply: %v", err)
 	}
@@ -113,10 +106,6 @@ func (c *stateCell) replyAlreadyQueued(t *testing.T) {
 	}
 }
 
-// dropWithTheReconnectHeld: the request waits for its withheld reply, and the hold drops the
-// connection and refuses every reconnect (Cut) until the cell has the answer, the loss: it closes
-// each connection an attempt of nats.go's makes as it accepts it, so each attempt fails at its
-// handshake's first read, and nats.go's connection lock is free between attempts.
 func (c *stateCell) dropWithTheReconnectHeld(t *testing.T) {
 	reports := watchStatus(t, c.rig.at.conn)
 	answers := c.waitingForItsReply(t, c.own)
@@ -125,9 +114,6 @@ func (c *stateCell) dropWithTheReconnectHeld(t *testing.T) {
 	_, _ = c.requireLost(t, answers, reports, "the drop")
 }
 
-// dropWithTheCallbacksHeld is dropWithTheReconnectHeld with nats.go's callback goroutine held
-// (holdCallbacks) from the drop's disconnect callback on, so neither the disconnect nor anything
-// queued behind it reaches the client before the answer.
 func (c *stateCell) dropWithTheCallbacksHeld(t *testing.T) {
 	reports := watchStatus(t, c.rig.at.conn)
 	holdCallbacks(t, c.rig.at.conn)
@@ -137,11 +123,6 @@ func (c *stateCell) dropWithTheCallbacksHeld(t *testing.T) {
 	_, _ = c.requireLost(t, answers, reports, "the drop")
 }
 
-// reconnectInPlace: the request waits for its withheld reply, the proxy holds the handshake of each
-// connection made from then on (Freeze), and the hold drops the connection, which nats.go then
-// dials again through the hold, its handshake held (heldAttempts). Once the cell has the answer,
-// the loss at the drop, the proxy lets the handshake through and nats.go reconnects the connection
-// in place.
 func (c *stateCell) reconnectInPlace(t *testing.T) {
 	conn := c.rig.at.conn
 	reports := watchStatus(t, conn)
@@ -157,11 +138,6 @@ func (c *stateCell) reconnectInPlace(t *testing.T) {
 	}
 }
 
-// forceReconnect: the request waits for its withheld reply, the proxy holds the handshake of each
-// connection made from then on (Freeze), and the connection's ForceReconnect drops it, the
-// reconnect that follows, which nats.go dials at once, held (heldAttempts). Once the cell has the
-// answer, the loss, the proxy lets the handshake through and the connection is back, reconnected
-// in place.
 func (c *stateCell) forceReconnect(t *testing.T) {
 	conn := c.rig.at.conn
 	reports := watchStatus(t, conn)
@@ -177,10 +153,6 @@ func (c *stateCell) forceReconnect(t *testing.T) {
 	testwait.Receive(t, "nats.go's report of the connection back after the ForceReconnect", reports.back)
 }
 
-// replacement: the request waits for its withheld reply, and the client severs its connection
-// (Client.Sever), which resets its socket, closes it and dials its replacement, none of it held.
-// The answer is the loss, and the cell logs its time after nats.go's report of the connection lost
-// and after the client's report of the replacement (negative when the answer came first).
 func (c *stateCell) replacement(t *testing.T) {
 	old := c.rig.at.conn
 	reports := watchStatus(t, old)
@@ -193,10 +165,6 @@ func (c *stateCell) replacement(t *testing.T) {
 	t.Logf("the request through %s answered %s after the client reported the replacement: %v", c.form.name, at.Sub(replacedAt), err)
 }
 
-// closeOfARunningClientsConnection: the request waits for its withheld reply, the proxy holds the
-// handshake of each connection made from then on (Freeze), so the client's replacement waits, and
-// the connection is closed under the running client. The answer is the loss, and does not match
-// nats.ErrConnectionClosed, and comes before the client has installed a replacement.
 func (c *stateCell) closeOfARunningClientsConnection(t *testing.T) {
 	old := c.rig.at.conn
 	reports := watchStatus(t, old)
@@ -213,9 +181,6 @@ func (c *stateCell) closeOfARunningClientsConnection(t *testing.T) {
 	}
 }
 
-// ownStop: the request waits for its withheld reply and the client stops (Client.Close). The
-// request the stop cut off, and one made on the stopped client, each answer
-// nats.ErrConnectionClosed and not the loss (closedNotLost).
 func (c *stateCell) ownStop(t *testing.T) {
 	answers := c.waitingForItsReply(t, c.own)
 	c.rig.client.Close()
@@ -227,13 +192,6 @@ func (c *stateCell) ownStop(t *testing.T) {
 	}
 }
 
-// closeAnswerInTheRequestsOwnRun: the client severs its connection (Client.Sever) and replaces it,
-// and the request goes out on a handle of the connection it replaced, whose close nats.go answers
-// it with at once, while the client's connection, the replacement, stays connected and does not
-// reconnect. A KeyValue's own call (callsAKeyValue) answers the loss, unsent and not
-// nats.ErrConnectionClosed, which Reconnected matches (watchedOn): its caller retries on a handle
-// its recovery moves to the client's connection. A JetStream context's request on that connection
-// answers nats.ErrConnectionClosed, not the loss (closedNotLost).
 func (c *stateCell) closeAnswerInTheRequestsOwnRun(t *testing.T) {
 	old := c.rig.at
 	c.rig.client.Sever()
@@ -258,17 +216,10 @@ func (c *stateCell) closeAnswerInTheRequestsOwnRun(t *testing.T) {
 	}
 }
 
-// callsAKeyValue reports whether f's request is a call of a KeyValue's own on the handle it is
-// given, which BoundedOn and BoundedOnConnection wait for (on.kv.Get); RequestOnConnection's goes
-// through the handle's JetStream context (on.js).
 func callsAKeyValue(f requestForm) bool {
 	return f.name == "BoundedOn" || f.name == "BoundedOnConnection"
 }
 
-// flushFailedByADrop: the hold withholds both the request's reply and the PONG of its flush
-// (HoldFlush), so the request waits in that flush, and then drops the connection and refuses every
-// reconnect (Cut), which fails the flush. Once the cell has the answer, the loss, the hold lets the
-// connection back.
 func (c *stateCell) flushFailedByADrop(t *testing.T) {
 	reports := watchStatus(t, c.rig.at.conn)
 	c.rig.hold.Hold(stateSubject)
@@ -280,13 +231,6 @@ func (c *stateCell) flushFailedByADrop(t *testing.T) {
 	_, _ = c.requireLost(t, answers, reports, "the drop that failed the flush")
 }
 
-// madeWhileDown: the hold drops the connection and refuses every reconnect (Cut), and once nats.go
-// has reported the drop the request is made: it has begun once it has read its context
-// (contextRead), as each form does first. The proxy holds back every send of the request
-// (Withhold) and the hold lets the connection back. The request waits for the connection within its
-// own deadline: nothing it sends reaches the server while the connection is down, and its send is
-// held back once the connection is back, before the request has answered; once that send is let
-// through, the answer is the reply, and the server has had that one send.
 func (c *stateCell) madeWhileDown(t *testing.T) {
 	reports := watchStatus(t, c.rig.at.conn)
 	c.rig.hold.Cut()
@@ -313,8 +257,6 @@ func (c *stateCell) madeWhileDown(t *testing.T) {
 	}
 }
 
-// contextEndsFirst: the request waits for its withheld reply and its caller cancels its context.
-// The answer is context.Canceled, and not the loss.
 func (c *stateCell) contextEndsFirst(t *testing.T) {
 	ctx, cancel := context.WithCancel(c.own)
 	defer cancel()

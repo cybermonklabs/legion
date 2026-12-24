@@ -1,25 +1,3 @@
-/**
- * Two editors of one shared document read a table cell whose column aligns nowhere alike, as no
- * alignment (`"none"`): the editor that loads the table from Markdown (`setMarkdown`), which stores
- * `"none"` in each such cell, and the editor that reads the same cells from the Yjs document.
- *
- * Where the two readings differ, an edit writes an alignment nobody chose. y-prosemirror writes an
- * editor's reading of each cell that editor changed into the Yjs document, so a text edit stores
- * the reading of the cell it is typed into. And `@milkdown/preset-gfm`'s `keepTableAlignPlugin`
- * gives each body cell of a table that a change reaches the alignment of its column's header
- * cell, which y-prosemirror writes into the Yjs document with the editor's next transaction, a
- * selection alone included. Such a write reaches the other editor as a change it did not make,
- * which empties that editor's local Redo.
- *
- * A cell that stores the document service's `"none"`, its value for a column with no alignment,
- * reads as `"none"` in both editors, and a text edit leaves it stored as it is.
- *
- * An editor built from an earlier release reads a cell that stores no alignment as `"left"`, and
- * its next edit of such a cell's text stores that reading. A table cell that a paste brings in
- * with no alignment of its own stores `"none"`, which such an editor reads, and keeps through its
- * edits, as no alignment.
- */
-
 import { expect, test } from "bun:test";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type * as Y from "yjs";
@@ -59,8 +37,6 @@ import { type Room, withTwoEditors } from "./two-editors";
 const header = (...texts: string[]) => texts.map((text) => `table_header:${text}`);
 const row = (...texts: string[]) => texts.map((text) => `table_cell:${text}`);
 
-/** A table whose columns align nowhere (`---`), and the alignment each cell of each of its rows
- *  holds once an editor has loaded it from Markdown or read it from Yjs. */
 interface TableFixture {
   name: string;
   markdown: string;
@@ -82,18 +58,14 @@ const SHORT_ROWS: TableFixture = {
   name: "a table with short rows",
 };
 
-/** The table whose cells `1` to `6` the clipboard holds. */
 const COPIED_TABLE = "| p | q |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n";
 
-/** The clipboard a reader's copy of the cells `1` to `6` of `COPIED_TABLE` writes
- *  (`clipboardOfCells`), made once. */
 let copied: Required<Clipboard> | undefined;
 async function theClipboard(): Promise<Required<Clipboard>> {
   copied ??= await clipboardOfCells(COPIED_TABLE, "1", "6");
   return copied;
 }
 
-/** The headless engine the simulation parses with (`createHeadlessProof`), built once. */
 let engine: Promise<HeadlessProofEditor> | undefined;
 
 function headlessProof(): Promise<HeadlessProofEditor> {
@@ -101,16 +73,11 @@ function headlessProof(): Promise<HeadlessProofEditor> {
   return engine;
 }
 
-/** `SHORT_ROWS` after a paste of the clipboard with the caret at the end of `x`, and after one
- *  Undo of that paste (tests/table-short-row-paste.test.ts). */
 const PASTED = [header("h1", "h2"), row("1", "2"), row("3", "4"), row("5", "6")];
 const UNDONE = [header("h1", "h2"), row("x", ""), row("y", "")];
 
-/** The value the document service stores for a column with no alignment (`live("none")`,
- *  packages/envoy/internal/dispatch/pmdoc/attrs.go). */
 const SERVER_NONE = "none";
 
-/** One editor of the room: its view, its handle and its replica of the shared document. */
 interface Peer {
   doc: Y.Doc;
   handle: ProofEditorHandle;
@@ -125,18 +92,11 @@ function peer(room: Room, name: PeerName): Peer {
     : { doc: room.bobDoc, handle: room.bobHandle, view: room.bob };
 }
 
-/** Who loads the table by `setMarkdown` and who reads it from the Yjs document. Every row runs
- *  with each editor in each role. */
 const ROLES = [
   { loader: "Bob", reader: "Alice" },
   { loader: "Alice", reader: "Bob" },
 ] as const;
 
-/**
- * Has `first` and then `second` each type `WORD` at the end of a header cell's text and then of a
- * body cell's text of `REGULAR`, relaying each word before the next, and checks that each word
- * reaches the other editor.
- */
 function typeIntoEachCell(room: Room, first: Peer, second: Peer): void {
   const turns = [
     { text: "a", typist: first },
@@ -179,8 +139,6 @@ for (const { loader, reader } of ROLES) {
         const pasting = peer(room, reader);
         loading.handle.setMarkdown(SHORT_ROWS.markdown);
         room.sync();
-        // Focused, as the reader who pastes is, so that the cursor plugin publishes the caret
-        // after each step as it does in a browser.
         pasting.view.dom.focus();
         placeCaret(pasting.view, endOfText(pasting.view.state.doc, "x"));
         withDomGlobals(DOM_GLOBALS, () => pasteHtml(pasting.view, clipboard.html, clipboard.text));
@@ -201,8 +159,6 @@ for (const { loader, reader } of ROLES) {
         const written = updatesOf(loading.doc);
         placeCaret(loading.view, endOfText(loading.view.state.doc, "h1"));
         room.sync();
-        // The table repair writes a repair of a remote change back to Yjs with a transaction it
-        // dispatches in a microtask (src/table-repair.ts), which this lets run.
         await Promise.resolve();
         await endOfTask();
         room.sync();
@@ -249,8 +205,6 @@ for (const [first, second] of [
       REGULAR.markdown,
       (room) => {
         const none = [REGULAR.alignments];
-        // The document service's write: it stores the value in each cell of the shared document,
-        // and the relay brings the change to both editors.
         storeNone(room.server);
         room.sync();
         expect(storedAlignments(room.server)).toEqual(none);
@@ -266,13 +220,9 @@ for (const [first, second] of [
   });
 }
 
-/** A table whose cells set no alignment, as a page outside the editor writes one. */
 const UNALIGNED_TABLE_HTML = "<table><tr><th>A</th></tr><tr><td>B</td></tr></table>";
 
 test(`a table pasted with no alignment stores "none" in each cell, which an editor of an earlier release reads as "none" and keeps through its typing`, async () => {
-  // The simulation: Bob's schema alone fills in a missing alignment with the earlier release's
-  // "left". A table written to the shared document as the headless engine reads it stores no
-  // alignment in its cells, which Bob reads as left-aligned and Alice as "none".
   const headless = await headlessProof();
   await withTwoEditors(
     "",

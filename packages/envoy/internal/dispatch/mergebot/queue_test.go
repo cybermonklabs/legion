@@ -38,9 +38,6 @@ func TestCumulativeMembersPreservesQueueOrderAndPrefixAppendIsolation(t *testing
 	}
 }
 
-// A queue read keeps every entry with no merge group in one group where the first of them stands
-// (delivery's recordQueueRead), so the queue [U0, A in merge group g, C] is stored as the groups
-// [U0, C] and [A]: C stands behind g, and g's members are U0 and A.
 func TestCumulativeMembersFollowsTheQueuePlacesAcrossTheGroupWithNoMergeGroup(t *testing.T) {
 	t.Parallel()
 	u0 := mergebot.QueueEntry{Number: 10, Head: "h10", Position: 1}
@@ -59,13 +56,11 @@ func TestCumulativeMembersFollowsTheQueuePlacesAcrossTheGroupWithNoMergeGroup(t 
 	}
 }
 
-// A read torn across pages while the queue moved repeats or skips a place. By the merge window's
-// rule it gets no order, and so no merge group gets members from it.
 func TestQueueOrderGivesNoOrderToARepeatedOrSkippedPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		places []int // of #1 and #2 in merge group g1, and #3 in g2
+		places []int
 	}{
 		{name: "a repeated place", places: []int{1, 2, 2}},
 		{name: "a skipped place", places: []int{1, 2, 4}},

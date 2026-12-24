@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// TestAListenerWakeRetainsTheStoredMessageVerdict holds that the listener's kept mark on a wake
-// report (its kept field) reaches the wake fact (ListenerWake.Kept), which a first message's start
-// is queued on.
 func TestAListenerWakeRetainsTheStoredMessageVerdict(t *testing.T) {
 	t.Parallel()
 	const role = "legion-legion-legion-208-tester"

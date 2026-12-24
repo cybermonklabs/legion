@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// rulesClean is RuleFaults.clean of the close core's Lean model (Cores/Close/Faults/RuleFaults.lean):
-// an issue merged as m1 into main of o/r, entered in generation 2 at second 1, whose read of
-// generation 2 at second 5 lists no check and holds no approval. Its close waits for nothing.
 func rulesClean(t *testing.T) CloseFacts {
 	t.Helper()
 	return CloseFacts{Repo: "o/r", Merge: Merge{Number: 1, Head: "h1", SHA: "m1", Base: "main", Repo: "o/r"},
@@ -19,7 +16,6 @@ func rulesClean(t *testing.T) CloseFacts {
 		Read: &CheckRead{Generation: 2, ReadAt: time.Unix(5, 0), Answer: rulesAnswer(t, CheckReadAnswer{})}}
 }
 
-// rulesAnswer is answer as the close read stores it.
 func rulesAnswer(t *testing.T, answer CheckReadAnswer) json.RawMessage {
 	t.Helper()
 	encoded, err := json.Marshal(answer)
@@ -29,11 +25,6 @@ func rulesAnswer(t *testing.T, answer CheckReadAnswer) json.RawMessage {
 	return encoded
 }
 
-// The ten cases of the close core's Cores/Close/RuleCases.lean, each over the Go judge: the facts
-// of each Lean case written as record.CloseFacts, and the answer the ruled judge
-// (Close.Rules.closeWaitOf) gives them. Each rule case changes the answer of today's judge but
-// CL-24's two, which hold that moving the replaced-assessment filter into the production term
-// changes nothing.
 func TestTheCloseJudgeMeetsTheRuleCases(t *testing.T) {
 	t.Parallel()
 	block := dispatch.DocumentBlock{ID: "c1", Type: CheckBlockType, Text: "t"}
@@ -151,10 +142,6 @@ func TestTheCloseJudgeMeetsTheRuleCases(t *testing.T) {
 	}
 }
 
-// CL-27's exceptions and CL-1's mark. An open check row whose check the answer lists, counted and
-// passing, holds nothing: the read answers it. So does an open production row while production
-// checking is on and its term holds nothing. A read that does not count tells nothing and keeps the
-// told mark. Each control beside it holds, so the case can fail.
 func TestTheCloseJudgeAnswersARowItsTermAnswers(t *testing.T) {
 	t.Parallel()
 	passing := dispatch.CheckBlock{BlockID: "c9", When: "after_merge",

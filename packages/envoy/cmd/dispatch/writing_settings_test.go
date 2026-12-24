@@ -15,18 +15,11 @@ import (
 
 const (
 	rewriteDefineModel = "DISPATCH_REWRITE_DEFINE_MODEL_"
-	// gatewayEndpoint is the model gateway as a pod reaches it, over plain HTTP to a cluster
-	// Service.
-	gatewayEndpoint = "http://model-gateway.model-gateway.svc.cluster.local:4000"
+	gatewayEndpoint    = "http://model-gateway.model-gateway.svc.cluster.local:4000"
 )
 
-// rewriteDefineGroup is Rewrite and Define's model group of a resolved boot.
 func rewriteDefineGroup(w writingSettings) modelGroup { return w.RewriteDefineModel }
 
-// standInGroup is a model group under prefix as a dispatchd-test process sets it beside the
-// stand-in model (DISPATCH_TEST_MODEL_URL): its kind, its deployment and its ceiling. The
-// production build refuses the stand-in setting, so only a test of dispatchd-test, in process or
-// started as a process, resolves it.
 func standInGroup(prefix, kind string, overrides map[string]string) map[string]string {
 	return withOverrides(map[string]string{
 		"DISPATCH_TEST_MODEL_URL":    "http://127.0.0.1:9040",
@@ -36,8 +29,6 @@ func standInGroup(prefix, kind string, overrides map[string]string) map[string]s
 	}, overrides)
 }
 
-// azureGroup is a whole azure model group under prefix, with the shared Azure sign-in beside it,
-// which the group reads with no azure embedder or answerer.
 func azureGroup(prefix string, overrides map[string]string) map[string]string {
 	return withOverrides(withOverrides(map[string]string{
 		prefix + "KIND":              "azure",
@@ -47,7 +38,6 @@ func azureGroup(prefix string, overrides map[string]string) map[string]string {
 	}, azureFederated), overrides)
 }
 
-// anthropicGroup is a whole anthropic model group under prefix, at a gateway over plain HTTP.
 func anthropicGroup(prefix string, overrides map[string]string) map[string]string {
 	return withOverrides(map[string]string{
 		prefix + "KIND":              "anthropic",
@@ -58,11 +48,8 @@ func anthropicGroup(prefix string, overrides map[string]string) map[string]strin
 	}, overrides)
 }
 
-// noAzureSignIn unsets the shared Azure sign-in, for a configuration with no azure model, so
-// the refusal of a sign-in no one reads does not come first.
 var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
 
-// A whole group of either kind parses into the group the server's model clients are built from.
 func TestAWholeModelGroupParses(t *testing.T) {
 	if got, want := resolveWith(t, azureGroup(rewriteDefineModel, nil)).Writing.RewriteDefineModel, (modelGroup{
 		Kind: "azure", Endpoint: "https://models.example/models", Deployment: "grok-4.7",
@@ -79,8 +66,6 @@ func TestAWholeModelGroupParses(t *testing.T) {
 	}
 }
 
-// A group set in part refuses the boot, naming each setting it is missing: its kind, its endpoint,
-// its deployment and its ceiling, and an anthropic group's key file.
 func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 	const prefix = rewriteDefineModel
 	for _, field := range []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"} {
@@ -88,22 +73,15 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 		refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + field: " "}), prefix+field+" missing")
 	}
 	refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "KEY_FILE": ""}), prefix+"KEY_FILE missing")
-	// One setting alone names every one the group still needs.
 	refusedWith(t, map[string]string{prefix + "DEPLOYMENT": "grok-4.7"},
 		prefix+"DEPLOYMENT set, but "+prefix+"KIND, "+prefix+"ENDPOINT, "+prefix+"TOKENS_PER_MINUTE missing")
 }
 
-// leastCharged is the least a call of Rewrite and Define's group is charged under the default rule
-// sets, as the boot weighs it: the pacer's charge (modelpace.Charge) of the shortest system prompt
-// of the rewrites and the definitions, with their reply bound. A test model, which a request names
-// in place of that group, sends the same calls, so it is charged the same least.
 func leastCharged(t *testing.T) (least, bound int) {
 	t.Helper()
 	return leastChargedUnder(t, reviewer.DefaultRules), reviewer.DefaultOutputTokens
 }
 
-// leastChargedUnder is the least a call of Rewrite and Define's group is charged under rules: the
-// shortest system prompt of its calls and its reply bound.
 func leastChargedUnder(t *testing.T, rules []reviewer.RuleSet) int {
 	t.Helper()
 	runes, err := reviewer.LeastSystemPromptRunes(rules, reviewer.PurposeRewrite, reviewer.PurposeDefine)
@@ -113,22 +91,11 @@ func leastChargedUnder(t *testing.T, rules []reviewer.RuleSet) int {
 	return modelpace.Charge(runes, reviewer.DefaultOutputTokens)
 }
 
-// Each call is charged its prompt's estimated tokens and its whole reply bound before it is sent,
-// and no call's prompt is shorter than the shortest system prompt of the calls the group sends, so
-// a minute's quota not more than that charge could serve no call. Rewrite and Define's ceiling at
-// that charge refuses the boot, naming the setting, its value, the group's calls, the charge and
-// the bound, and a ceiling one token more starts. The rule sets of DISPATCH_REVIEWER_RULES set the
-// shortest prompt, so a ceiling that fits the phrases rule set alone is refused under the default
-// ones. So it is with the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment,
-// and a quota for a deployment no group names is not judged by this rule. A group beside the
-// stand-in model and the test models, dispatchd-test's alone, are held the same
-// (TestATestModelsMinutesQuotaNoCallFitsRefusesBoot).
 func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 	const (
 		quotas = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
 		why    = ": each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
 	)
-	// starts fails the test where the boot refuses env.
 	starts := func(t *testing.T, what string, env map[string]string) {
 		t.Helper()
 		if _, err := resolveBootConfig(bootEnvironment(env)); err != nil {
@@ -155,7 +122,6 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 		starts(t, "a ceiling over the charge of the phrases rule set alone", anthropicGroup(prefix, map[string]string{ceiling: strconv.Itoa(fits), "DISPATCH_REVIEWER_RULES": "phrases"}))
 		refusedWith(t, anthropicGroup(prefix, map[string]string{ceiling: strconv.Itoa(fits)}), ceiling+"="+strconv.Itoa(fits)+" is not more than "+charged+why)
 
-		// anthropicGroup's deployment is claude-haiku-4-5-20251001, and grok-4.7 is no group's.
 		const deployment = "claude-haiku-4-5-20251001"
 		refusedWith(t, anthropicGroup(prefix, map[string]string{quotas: deployment + "=" + at}),
 			quotas+" names "+deployment+"="+at+", not more than "+charged+", which go to that deployment ("+prefix+"DEPLOYMENT)"+why)
@@ -166,14 +132,6 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 	})
 }
 
-// The boot refuses the quota of the command bar's deployment exactly where the pacer would refuse
-// a card's call for good. The command bar's group is set with DISPATCH_MODEL_DEPLOYMENT_QUOTAS
-// naming its deployment at the least a card's call is charged, and one token more. The boot is
-// asked first. Then the group joins a pacer as main joins it (newAnswerer, modelGroup.pace), at
-// the quota the boot was asked about, and is charged what every card's call sends with no reply
-// bound (going.LeastCallChars) and a question of one token, as each call is
-// (modelpace.Caller.Reserve): the pacer refuses it for good where the boot refuses, and serves it
-// where the boot starts.
 func TestTheBootRefusesTheCommandBarsQuotaWhereThePacerRefusesTheCall(t *testing.T) {
 	least := modelpace.Charge(going.LeastCallChars(), 0)
 	const deployment = "claude-haiku-4-5-20251001"
@@ -188,7 +146,6 @@ func TestTheBootRefusesTheCommandBarsQuotaWhereThePacerRefusesTheCall(t *testing
 			if _, err := resolveBootConfig(bootEnvironment(env(row.quota))); (err != nil) != row.refused {
 				t.Errorf("the boot: %v, want refused %t", err, row.refused)
 			}
-			// The settings resolve with the quota over the charge, and it is set to the row's after.
 			boot := resolveWith(t, env(least+1))
 			boot.Writing.DeploymentQuotas[deployment] = row.quota
 			pace, err := boot.Writing.CommandBarModel.pace(modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas}))
@@ -206,10 +163,6 @@ func TestTheBootRefusesTheCommandBarsQuotaWhereThePacerRefusesTheCall(t *testing
 	}
 }
 
-// An anthropic group's call carries its key, so its endpoint is http only to a host inside the
-// machine or the cluster: localhost, a loopback address, or a cluster Service's name. http to any
-// other host refuses the boot, naming the setting, and https to it starts. The anthropic test
-// models, dispatchd-test's alone, are held the same (TestAnAnthropicTestModelCallsPlainHTTPOnlyInsideTheCluster).
 func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
 	for _, endpoint := range []string{
 		gatewayEndpoint, "http://model-gateway.model-gateway.svc:4000", "http://localhost:4000", "http://127.0.0.1:4000",

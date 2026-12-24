@@ -9,15 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// laterKeystrokeText is what alice types over the refused keystroke's text, once the refusal has
-// been lifted.
 const laterKeystrokeText = "typed once the refusal was lifted"
 
-// storedRowsOf is how many of artifactID's stored updates insert items of client. The items are
-// read off each update without integrating it (crdt.ContentIDsFromUpdateV1), so an update whose
-// items build on items the store never took counts as well: a state vector read from an update
-// counts a client only from its clock zero (crdt.EncodeStateVectorFromUpdate), which such an
-// update's items do not start at.
 func storedRowsOf(t *testing.T, database *store.Store, artifactID string, client crdt.ClientID) int {
 	t.Helper()
 	holding := 0
@@ -33,10 +26,6 @@ func storedRowsOf(t *testing.T, database *store.Store, artifactID string, client
 	return holding
 }
 
-// requireNothingOfAliceStored fails unless no stored update of the document holds anything alice
-// typed, and then that, once the refused instance's close has run, alice's socket is ended and a
-// browser that opens the document next loads the text the store holds, which holds neither of
-// her keystrokes.
 func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
 	t.Helper()
 	artifactID := parked.artifactID
@@ -51,5 +40,5 @@ func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
 	if strings.Contains(stored, refusedKeystrokeText) || strings.Contains(stored, laterKeystrokeText) {
 		t.Fatalf("the store renders %q, which holds a keystroke of alice's", stored)
 	}
-	connectWithScope(t, parked.serverURL, artifactID, "bob", "read-write", stored)
+	connectCurrentPage(t, parked.database, parked.serverURL, artifactID, "bob", "read-write", stored)
 }

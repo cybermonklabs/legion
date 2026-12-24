@@ -1,27 +1,12 @@
-# The schema checks build.sh runs, as `jq -n --arg command <command> --slurpfile old <file>
-# --slurpfile new <file> ... -f schema.jq`.
-#
-# compare (old: the stock release's schema, new: the fresh one; --arg stock_version, --arg version,
-# --argjson shown): each parsed, with every description string removed. Two differences pass: the
-# version, each the one its release names, and the failureThreshold correction, the one entry
-# Computed adds to the custom-health config type's requiredOutputs. It prints a report whose
-# problems and structuralDifferences are empty only when nothing else differs, and whose
-# descriptionDifferences lists the paths whose descriptions differ, which decide nothing.
-#
-# same (old: the schema prepare embedded, new: the schema a built binary returns; --argjson shown):
-# prints the paths at which the two differ, parsed, in full: [] when they are the same.
-
 def corrected_type: "aws:servicediscovery/ServiceHealthCheckCustomConfig:ServiceHealthCheckCustomConfig";
 def corrected_output: "failureThreshold";
 
-# A member named description whose value is an object is a property of that name, and stays.
 def description_paths: [paths(strings) | select(.[-1] == "description")];
 def descriptions: . as $doc | reduce description_paths[] as $p ({}; .[$p | tojson] = ($doc | getpath($p)));
 def stripped: delpaths(description_paths);
 
 def required_outputs: .language.nodejs.requiredOutputs // [];
 
-# The paths at which $a and $b differ, depth first.
 def diffs($a; $b; $p):
   if $a == $b then empty
   elif ($a | type) != ($b | type) then $p
@@ -45,7 +30,6 @@ def correction_problems($stock; $fresh):
     else []
     end;
 
-# The fresh schema with the correction taken out, once correction_problems found none.
 def undo_correction($stock):
   ($stock.types[corrected_type]) as $st
   | ($st | required_outputs) as $outputs

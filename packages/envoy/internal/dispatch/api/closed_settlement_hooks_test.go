@@ -1,0 +1,75 @@
+//go:build testhooks
+
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.T) {
+	t.Parallel()
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
+	ctx := context.Background()
+	issue := createInteractionIssue(t, handler, "TEST", "An ask block across a close", "Context\n")
+	spec := issue.PrimaryArtifactID
+	settleNow(t, documentService, database, spec, settles)
+	peer := connectBrowserPeer(t, documentService, spec)
+	closeArtifactIssue(t, handler, issue.Key)
+
+	settleNow(t, documentService, database, spec, settles)
+	stored := storedUpdateCount(t, database, spec)
+	peer.appendParagraph(t, ":::ask{#closed-decision urgency=\"med\" multiple=\"false\"}\nAsked while the issue is closed?\n:::\n")
+	peer.barrier(t)
+	awaitStoredUpdates(t, database, spec, stored+1)
+	author := model.Actor{Kind: "user", ID: "alice"}
+	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
+		t.Fatalf("resume the closed issue's owed settlements: %v", err)
+	}
+	version := awaitSettledVersionHolding(t, handler, database, spec, "#closed-decision", settles)
+	if id := findBlockAsk(t, handler, issue.Key, spec, "closed-decision"); id != "" {
+		t.Fatalf("the block written on the closed issue is ask %s, want no ask while the issue is closed", id)
+	}
+	requireNoAnswerAttributes(t, "the saved version", version)
+	if !strings.Contains(version, `#closed-decision urgency="med" multiple="false"}`) {
+		t.Fatalf("the saved version reads:\n%s\nwant the block saved with no state: an ask's state is held on its node alone", version)
+	}
+	if recorded, ok := recordedAskAuthor(t, database, spec, "closed-decision"); !ok || !recorded.SameAs(author) {
+		t.Fatalf("the block's recorded author is %+v (recorded %t), want %+v, whose browser wrote it", recorded, ok, author)
+	}
+	requireLiveText(t, handler, spec, `#closed-decision state="resolved"`+"\n")
+	live := liveTree(t, documentService, spec)
+
+	updates := storedUpdateCount(t, database, spec)
+	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
+		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
+	}
+	if after := liveTree(t, documentService, spec); after == "" || after != live {
+		t.Fatalf("the reopen's ask-state write changed the document:\n%s\nwant it as it was:\n%s", after, live)
+	}
+	if after := storedUpdateCount(t, database, spec); after != updates {
+		t.Fatalf("the reopen's ask-state write stored %d updates, want none", after-updates)
+	}
+	if !documentOwesSettlement(t, database, spec) {
+		t.Fatal("the reopen left the document owing no settlement, so nothing opens the block's ask")
+	}
+
+	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
+		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
+	}
+	opened := awaitSettledOn(t, "the reopened issue's settlement to open the block's ask (the ask last read)", func() (model.Ask, bool) {
+		var ask model.Ask
+		if id := findBlockAsk(t, handler, issue.Key, spec, "closed-decision"); id != "" {
+			ask = readBlockAsk(t, handler, id)
+		}
+		return ask, ask.State == "open"
+	}, settles)
+	if !opened.Author.SameAs(author) {
+		t.Fatalf("the block's ask is credited to %+v, want %+v, its recorded author", opened.Author, author)
+	}
+	requireLiveText(t, handler, spec, `#closed-decision state="open"`)
+}

@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestATokensTieAndListedReachAnnounceThemselves: the tie a broker-issued token records
-// (TieSession) and the private projects it lists (RecordListedReach) each announce their write on
-// events.SessionAccessChannel, on which the document sockets' access epoch moves; the same call
-// again, which writes no row, announces nothing, and neither does a list naming only a public
-// project. Each silence is checked by order: a marker notification sent after it is the next one
-// heard, as Postgres delivers notifications in commit order. The first write of each is the
-// control: the listener hears it, so the silences after it are silences.
 func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

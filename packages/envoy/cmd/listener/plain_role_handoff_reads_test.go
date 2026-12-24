@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// leaderReadCount is a bucket handle that counts the reads it is asked to make from the bucket
-// stream's leader (bus.LeaderReads) and makes each through leader, the handle it stands in for,
-// so every read answers as the bucket does. Every other call is the bucket's own.
 type leaderReadCount struct {
 	natsgo.KeyValue
 	leader bus.KeyValue
@@ -29,8 +26,6 @@ func (kv leaderReadCount) NewestFromLeader(ctx context.Context, key string) (nat
 	return kv.leader.NewestFromLeader(ctx, key)
 }
 
-// countLeaderReads has d read the role bucket and the session bucket through a leaderReadCount
-// each, from here on, and answers the count both add to.
 func countLeaderReads(t *testing.T, d *listenerDeps) *atomic.Int64 {
 	t.Helper()
 	reads := &atomic.Int64{}
@@ -42,10 +37,6 @@ func countLeaderReads(t *testing.T, d *listenerDeps) *atomic.Int64 {
 	return reads
 }
 
-// legionRegistryConsumerCalls is how many of calls, the JetStream API calls one connection sent
-// (jetStreamAPIProbe), were consumer calls on the Legion agent registry's bucket: what each scan
-// of a role token or an issue sends (legionagents.Store's listings, kvwatch.ScanExistingKeys), and
-// no other read of the registry does.
 func legionRegistryConsumerCalls(calls []string) int {
 	made := 0
 	for _, call := range calls {
@@ -56,28 +47,13 @@ func legionRegistryConsumerCalls(calls []string) int {
 	return made
 }
 
-// A role publish that finds no live holder pays the reads its hand-off makes - the buckets' stream
-// leaders' confirmation of its miss (roleSend.missConfirmed) and the Legion agent registry's scan
-// of the role token for its newest session (answeringAgent) - only where its message can be handed
-// to a stopped Legion agent's daemon: the token is a Legion workflow role's
-// (legionHandoff.mayHandOff) and the project it names last said it answers. A plain Envoy role's
-// token names no Legion agent, so its publish makes neither, whether nobody claims the role or its
-// holder has no record; and a Legion role of a project that has stated no answering record makes
-// neither, since the hand-off reads that project's flag before both. Before, such a publish
-// confirmed the miss from the leaders and scanned the registry before the token or the flag turned
-// the hand-off down. Each publish asks keep false, so no kept lane handover runs beside it, and is
-// answered 404. Control: the same publishes to a Legion workflow role of the project infra, which
-// answers, that the registry holds no entry for make the confirmation's leader reads and the
-// registry's scan, which the counts see.
 func TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		role    string
 		claimed bool
-		// reads is whether the publish pays the hand-off's reads: the confirmation from the
-		// leaders and the registry's scan.
-		reads bool
+		reads   bool
 	}{
 		{"a plain role nobody claims", "plain-reads-unclaimed", false, false},
 		{"a plain role whose holder has no record", "plain-reads-lapsed", true, false},

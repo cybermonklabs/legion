@@ -1,11 +1,6 @@
-// writers-span-marks.ts - the marks the Proof editor writes as a span, in a pmdoc document as
-// compare-writers.ts reads them: the nodes that carry one, copies of a document with them taken
-// off, and each textblock's characters with the span marks over each.
 import type * as Live from "@legion/proof-editor";
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
 
-/** The marks the Proof editor writes as a `<span>` around their words: Proof's authorship, flag,
- *  approval, comment and suggestion, and Dispatch's ask. */
 const SPAN_MARKS = new Set([
   "proofAuthored",
   "proofFlagged",
@@ -15,7 +10,6 @@ const SPAN_MARKS = new Set([
   "dispatchAsk",
 ]);
 
-/** Whether `node`, or a node anywhere inside it, carries a span mark. */
 export function holdsSpanMark(node: DocumentJSON): boolean {
   return (
     (node.marks ?? []).some((mark) => SPAN_MARKS.has(mark.type)) ||
@@ -23,8 +17,6 @@ export function holdsSpanMark(node: DocumentJSON): boolean {
   );
 }
 
-/** `node` with each mark that `drop` picks, given the node that carries it, taken off that node,
- *  and every other mark kept. */
 function withoutMarks(
   node: DocumentJSON,
   drop: (mark: DocumentMarkJSON, carrier: DocumentJSON) => boolean
@@ -40,19 +32,11 @@ function withoutMarks(
   };
 }
 
-/**
- * `node` with the span marks taken off each node that carries one, and every other mark kept. It
- * writes no span, and the head may change nothing but the words of a span and the bytes their width
- * sizes, so this copy must be written alike at base and head.
- */
 export const neutralized = (node: DocumentJSON) =>
   withoutMarks(node, (mark) => SPAN_MARKS.has(mark.type));
 
-/** A mark as one key: its type and attributes. */
 const markKey = (mark: DocumentMarkJSON) => `${mark.type} ${JSON.stringify(mark.attrs ?? {})}`;
 
-/** Each run of a span mark in `node`: the mark's key (markKey) and the inline nodes side by side
- *  in one textblock that carry it, which the writer writes as one span. */
 function spanMarkRuns(
   node: DocumentJSON,
   runs: { key: string; nodes: Set<DocumentJSON> }[] = []
@@ -77,13 +61,6 @@ function spanMarkRuns(
   return runs;
 }
 
-/**
- * For each run of a span mark in `node` (spanMarkRuns), a copy of `node` with that mark taken off
- * that run and every other mark kept: the head writes the words of each span in the bytes it writes
- * for them in the copy without the span's own mark. A Proof mark writes an ask inside it as the
- * ask's words alone (withoutAsks, packages/proof-editor/src/proof-mark-writer.ts), so a Proof
- * mark's run has a second copy, with each ask on that run's nodes taken off them too.
- */
 export function withoutEachSpanMark(node: DocumentJSON): DocumentJSON[] {
   return spanMarkRuns(node).flatMap(({ key, nodes }) => {
     const own = (mark: DocumentMarkJSON, carrier: DocumentJSON) =>
@@ -102,11 +79,8 @@ export function withoutEachSpanMark(node: DocumentJSON): DocumentJSON[] {
   });
 }
 
-/** A character of a textblock: the span marks over it, each its type and attributes, and every
- *  mark over it as one key. An inline node other than text is one character. */
 type Character = { char: string; spans: string[]; marks: string };
 
-/** Each textblock of `doc`, in order, as its characters. */
 export function characters(doc: Live.ProseMirrorNode): Character[][] {
   const blocks: Character[][] = [];
   doc.descendants((node) => {
@@ -125,9 +99,6 @@ export function characters(doc: Live.ProseMirrorNode): Character[][] {
   return blocks;
 }
 
-/** The characters of `source` and `read` that their longest common subsequence pairs, as pairs of
- *  indices; the characters before the first difference and after the last are paired as they
- *  stand. */
 function paired(source: Character[], read: Character[]): [number, number][] {
   let start = 0;
   while (start < source.length && start < read.length && source[start].char === read[start].char)
@@ -141,7 +112,6 @@ function paired(source: Character[], read: Character[]): [number, number][] {
     end++;
   const pairs: [number, number][] = [];
   for (let at = 0; at < start; at++) pairs.push([at, at]);
-  // longest[i * width + j]: the longest common subsequence of the differing middles from i and j.
   const rows = source.length - start - end;
   const width = read.length - start - end + 1;
   const longest = new Int32Array((rows + 1) * width);
@@ -162,19 +132,6 @@ function paired(source: Character[], read: Character[]): [number, number][] {
   return pairs;
 }
 
-/**
- * Whether `read`, the textblocks of the head's writing of a block as the head's reader reads it,
- * holds each span mark over the characters over which `source`, the block's own textblocks, holds
- * it, so that no span was added, dropped or moved over other words, whatever bytes the words
- * around and inside the spans take. Each textblock's characters are paired by `paired`: one that a
- * lossy writing outside this comparison drops or adds pairs with none and is not compared. A
- * paired character carries no span mark that the source does not, and carries each one the source
- * does but in two writings of the same source that move no span over words: whitespace that
- * Milkdown's serializer moves out of a mark where the marks over the text change, which is
- * whitespace whose run holds or touches such a change or the textblock's edge; and an ask inside
- * a Proof mark, written as its words alone (proofMarkHandler,
- * packages/proof-editor/src/proof-mark-writer.ts), whose characters keep the Proof mark.
- */
 export function spansKept(source: Character[][], read: Character[][]): boolean {
   if (source.length !== read.length) return false;
   return source.every((block, index) => {

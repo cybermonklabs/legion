@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// newRewriteDefine builds a person's Rewrite and Define (api.RewriteDefine), or
-// nil where their model group (DISPATCH_REWRITE_DEFINE_MODEL_*) is unset, which it logs: their
-// routes then answer that no model is set. They are on whenever the group is set, because a
-// person chooses to use them. Their calls are charged to the group's share of its deployment on
-// pacer, the process's one pacer, read the rule sets of DISPATCH_REVIEWER_RULES, and, in
-// dispatchd-test, point at the stand-in under DISPATCH_TEST_MODEL_URL. It is built from settings
-// resolveWritingSettings has already checked, so an error here is a shape that check missed; it
-// calls nothing and reads no file.
 func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*api.RewriteDefine, error) {
 	group := cfg.RewriteDefineModel
 	if group.Kind == "" {

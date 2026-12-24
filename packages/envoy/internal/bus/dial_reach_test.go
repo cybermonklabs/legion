@@ -13,8 +13,6 @@ import (
 
 func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	t.Parallel()
-	// The proxy makes a remote name reach only this test's local NATS. A proxy is
-	// remote reach under the existing policy, even if the URL itself is loopback.
 	parsed, err := url.Parse(testnats.URL(t))
 	require.NoError(t, err)
 	proxy := testsocks5.Start(t, parsed.Host)

@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// fillCoverageCounts fills the coverage counts as the counts loop's first run does
-// (embedqueue.FillCoverage), which no test server runs of its own: until a fill ends, the route
-// answers 503 SEARCH_COVERAGE_NOT_FILLED. A test runs it once after its seed, and the triggers of
-// every write after it keep the counts.
 func fillCoverageCounts(t testing.TB, database *store.Store) {
 	t.Helper()
 	if err := embedqueue.FillCoverage(context.Background(), database); err != nil {
@@ -26,9 +22,6 @@ func fillCoverageCounts(t testing.TB, database *store.Store) {
 	}
 }
 
-// searchCoverageResponse reads GET /api/v1/search/coverage as alice and holds its body to
-// model.SearchCoverage's own encoding, byte for byte: every field present, null where the model
-// says null.
 func searchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCoverage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
@@ -46,7 +39,6 @@ func searchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCove
 	return report
 }
 
-// coverageKinds names each kind's counts in a report, for a check that runs over every kind.
 func coverageKinds(report model.SearchCoverage) map[string]model.SearchCoverageCounts {
 	return map[string]model.SearchCoverageCounts{
 		"issue":          report.Kinds.Issue,
@@ -57,11 +49,6 @@ func coverageKinds(report model.SearchCoverage) map[string]model.SearchCoverageC
 	}
 }
 
-// requireEveryKindCovered checks that every kind holds an item of what seedSearchCorpus wrote -
-// the issue, and the windows of its spec's blocks, of the comment's, of the message's and of the
-// ask's parts - and that the total is the kinds' sum. A kind's items are counted rather than
-// named: the spec's long paragraph is cut into pieces, so the number of windows is the
-// windowing's to decide, not this test's. It returns that total.
 func requireEveryKindCovered(t *testing.T, report model.SearchCoverage) int64 {
 	t.Helper()
 	var total int64
@@ -92,8 +79,6 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	embedder := &fakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	seedSearchCorpus(t, handler)
-	// The corpus's writes record their blocks and leave the windows to the block-index tick,
-	// which the coverage report counts (INFRA-988).
 	windowOwedOwners(t, deps)
 	fillCoverageCounts(t, database)
 	if _, err := database.Pool.Exec(context.Background(), "delete from embeddings where kind = 'issue'"); err != nil {
@@ -141,7 +126,6 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	// Each window of the item, which a short comment, message or ask has exactly one of.
 	for _, statement := range []struct {
 		why, sql, owner string
 	}{
@@ -191,6 +175,7 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 
 // Coverage admits an agent bearer token and a browser session cookie when each can read every
 // project, and refuses a request with no credential.
+// If this test fails because it is brittle, delete it.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

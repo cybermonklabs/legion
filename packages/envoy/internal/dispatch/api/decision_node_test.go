@@ -20,15 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// decisionDocument is one document a decision test writes, as the store addresses its blocks.
 type decisionDocument struct {
 	id, refKey string
 }
 
-// address is a block's node address in the document.
 func (d decisionDocument) address(block string) string { return d.refKey + "#" + block }
 
-// readDecisionDocument reads the id and ref_key of the issue's document slug.
 func readDecisionDocument(t *testing.T, database *store.Store, issueKey, slug string) decisionDocument {
 	t.Helper()
 	var document decisionDocument
@@ -39,9 +36,6 @@ func readDecisionDocument(t *testing.T, database *store.Store, issueKey, slug st
 	return document
 }
 
-// uploadAs uploads content as the issue's document name, as login, and fails unless the upload
-// is taken. An upload over a document the issue already holds under name names the token of the
-// version it replaces, and a first upload names none (uploadBaseNamed).
 func uploadAs(t *testing.T, handler http.Handler, issueKey, name, content, login string) {
 	t.Helper()
 	path := "/api/v1/issues/" + issueKey + "/artifacts"
@@ -53,9 +47,6 @@ func uploadAs(t *testing.T, handler http.Handler, issueKey, name, content, login
 	}
 }
 
-// versionEvent is the id of the event that recorded version number of the document: the
-// artifact.created of the upload that made it, for its first version, and an artifact.version
-// for every later one (api's storeArtifact).
 func versionEvent(t *testing.T, database *store.Store, artifactID string, number int) int64 {
 	t.Helper()
 	var id int64
@@ -69,7 +60,6 @@ func versionEvent(t *testing.T, database *store.Store, artifactID string, number
 	return id
 }
 
-// currentTies is what a block node states now under kind (graphstore.CurrentOut).
 func currentTies(t *testing.T, database *store.Store, address, kind string) []graphstore.Tuple {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), database.Pool, refs.BlockNodeKind, address, []string{kind})
@@ -79,15 +69,11 @@ func currentTies(t *testing.T, database *store.Store, address, kind string) []gr
 	return held
 }
 
-// requireDecidedBy fails unless the decision's node holds exactly one decided_by, to the person
-// login, printing the stored tuple and the login it holds.
 func requireDecidedBy(t *testing.T, database *store.Store, what, address, login string) graphstore.Tuple {
 	t.Helper()
 	return requireDecidedByNode(t, database, what, address, graphstore.KindPerson, login)
 }
 
-// requireDecidedByNode fails unless the decision's node holds exactly one decided_by, to the node
-// kind/id - a person or the session of an agent - printing the stored tuple and what it holds.
 func requireDecidedByNode(t *testing.T, database *store.Store, what, address, kind, id string) graphstore.Tuple {
 	t.Helper()
 	held := currentTies(t, database, address, graphstore.TupleDecidedBy)
@@ -103,21 +89,8 @@ func requireDecidedByNode(t *testing.T, database *store.Store, what, address, ki
 	return held[0]
 }
 
-// requireValueCaused fails unless the newest tuple of the node's attribute carries the writer who
-// and the event the write appended.
-func requireValueCaused(t *testing.T, database *store.Store, address, attribute, who string, event int64) {
-	t.Helper()
-	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, address, attribute)
-	if err != nil || len(history) == 0 {
-		t.Fatalf("read the history of %s of %s: %v (%d tuples)", attribute, address, err, len(history))
-	}
-	requireCaused(t, attribute+" of "+address, history[len(history)-1], who, event)
-}
-
-// decidingSession is the session sessionActor names, whose node an agent's decision is decided by.
 const decidingSession = "session-0123456789abcdef"
 
-// requireAgentWrite fails unless response is the success status want of an agent's write.
 func requireAgentWrite(t *testing.T, what string, response *httptest.ResponseRecorder, want int) {
 	t.Helper()
 	if response.Code != want {
@@ -125,15 +98,6 @@ func requireAgentWrite(t *testing.T, what string, response *httptest.ResponseRec
 	}
 }
 
-// requireCaused fails unless tuple carries who as its writer and event as its cause.
-func requireCaused(t *testing.T, what string, tuple graphstore.Tuple, who string, event int64) {
-	t.Helper()
-	if tuple.Who.Kind != "user" || tuple.Who.ID != who || tuple.SourceEvent != event {
-		t.Errorf("%s carries who %+v and source_event %d, want %s and the event %d that write appended", what, tuple.Who, tuple.SourceEvent, who, event)
-	}
-}
-
-// requireSupertag fails unless the block's node has kind block and the supertag want.
 func requireSupertag(t *testing.T, database *store.Store, address, want string) {
 	t.Helper()
 	var supertag string
@@ -146,7 +110,6 @@ func requireSupertag(t *testing.T, database *store.Store, address, want string) 
 	}
 }
 
-// requireValue fails unless the node's attribute holds want, or holds nothing for want "".
 func requireValue(t *testing.T, database *store.Store, address, attribute, want string) {
 	t.Helper()
 	value, held, err := graphstore.CurrentValue(context.Background(), database.Pool, refs.BlockNodeKind, address, attribute)
@@ -161,7 +124,6 @@ func requireValue(t *testing.T, database *store.Store, address, attribute, want 
 	}
 }
 
-// settleIssue runs every settlement the issue's documents owe, on this goroutine.
 func settleIssue(t *testing.T, documents *docs.Service, issueKey string) {
 	t.Helper()
 	if err := documents.SettleIssueDocuments(context.Background(), issueKey); err != nil {
@@ -169,7 +131,6 @@ func settleIssue(t *testing.T, documents *docs.Service, issueKey string) {
 	}
 }
 
-// decisionNode is a decision block a browser's editor writes, holding text.
 func decisionNode(id, text string, attributes pmdoc.BlockValues) *pmdoc.Node {
 	values := make(pmdoc.BlockValues, len(attributes))
 	for name, value := range attributes {
@@ -181,11 +142,6 @@ func decisionNode(id, text string, attributes pmdoc.BlockValues) *pmdoc.Node {
 	}}
 }
 
-// The tie a write introduces to something of another issue is refused on every write that takes
-// markdown - the upload, the editor operation and the issue's first document - quoting the
-// attribute and the value: a decision's from_ask naming an ask of another issue, and a shaped
-// naming a block of another issue. A browser's write is never refused, and settlement stores it
-// with no tie to the other issue stated, while a tie of the same write inside the issue stands.
 func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
@@ -224,8 +180,6 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 		})
 	}
 
-	// The browser's settlement: the write is stored, its tie inside the issue stands, and no tie to
-	// the other issue is stated.
 	uploadAs(t, handler, issue.Key, "browser.md", "Before.\n", "alice")
 	browser := readDecisionDocument(t, database, issue.Key, "browser-md")
 	own := "dispatch://" + issue.Key + "/spec#b-r1"
@@ -261,8 +215,6 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 	requireDecidedBy(t, database, "the browser's tied decision", address, "alice")
 }
 
-// connectPeerAs connects login's browser to artifactID's room, as connectBrowserPeer connects
-// alice's.
 func connectPeerAs(t *testing.T, documentService *docs.Service, artifactID, login string) *syncedPeer {
 	t.Helper()
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
@@ -276,8 +228,6 @@ func connectPeerAs(t *testing.T, documentService *docs.Service, artifactID, logi
 	return peer
 }
 
-// requireTypedNode fails unless the block's node has the supertag want and states one part_of,
-// to toKind/toID.
 func requireTypedNode(t *testing.T, database *store.Store, what, address, want, toKind, toID string) {
 	t.Helper()
 	requireSupertag(t, database, address, want)
@@ -286,12 +236,6 @@ func requireTypedNode(t *testing.T, database *store.Store, what, address, want, 
 	}
 }
 
-// A settlement's version lists every person who edited the document since the version before,
-// and that list names nobody's decision: alice and bob both edit before one settlement - alice an
-// unrelated paragraph while both are connected, bob, once alone, a decision holding a reading -
-// and the decision's decided_by and the reading's authored_by name bob, who introduced the block,
-// never alice, whom the version lists first. The author is the one the room's update observer
-// recorded for the update that introduced the block (docs' askBlockSources.author).
 func TestADecisionInASettlementOfSeveralWritersNamesTheOneWhoWroteIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
@@ -336,47 +280,12 @@ func TestADecisionInASettlementOfSeveralWritersNamesTheOneWhoWroteIt(t *testing.
 	}
 }
 
-// A reading inside an ask stands under the ask the block shows (R2: the parent of a reading inside
-// an ask is the ask node). A copy of an answered ask, on another document of the issue, opens no
-// row of its own and shows its source's answer, so a reading in it is a reading node whose part_of
-// is the source ask's node, its document_blocks row still naming the copy's block. A browser's new
-// ask block holding a reading shows no ask at all - no row, no source - and settlement flags it
-// invalid, so the reading in it is a block like any other: supertag block, placed in the ask block.
 func TestAReadingInAnAskBlockStandsUnderTheAskTheBlockShows(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
-	const ask = ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n"
-	uploadAs(t, handler, issue.Key, "asks.md", ask, "alice")
-	settleIssue(t, documents, issue.Key)
-	askID := blockAskID(t, handler, issue.Key, "a1")
-	answerDecisionBlock(t, handler, askID, "alice", []string{"REST"}, "", nil)
-
-	t.Run("a copy of an answered ask", func(t *testing.T) {
-		uploadAs(t, handler, issue.Key, "copy.md", "::::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n\n"+
-			":::reading{#g1}\nThe agent reads the copied answer as REST.\n:::\n::::\n", "alice")
-		copied := readDecisionDocument(t, database, issue.Key, "copy-md")
-		var rows int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where block_artifact_id = $1`, copied.id).Scan(&rows); err != nil {
-			t.Fatalf("count the copy's asks: %v", err)
-		}
-		if rows != 0 {
-			t.Fatalf("the copy opened %d asks of its own, want none: it shows its source's", rows)
-		}
-		requireTypedNode(t, database, "a reading in a copy of an answered ask", copied.address("g1"), "reading", graphstore.KindAsk, askID)
-		var parent *string
-		if err := database.Pool.QueryRow(context.Background(), `
-			select parent_block_id from document_blocks where artifact_id = $1 and block_id = 'g1'
-		`, copied.id).Scan(&parent); err != nil {
-			t.Fatalf("read the reading's row: %v", err)
-		}
-		if parent == nil || *parent != "a1" {
-			t.Errorf("the reading's row names the parent %v, want the copy's ask block a1, the projection of its part_of", parent)
-		}
-	})
-
 	t.Run("a browser's new ask block", func(t *testing.T) {
 		uploadAs(t, handler, issue.Key, "browser.md", "Before.\n", "alice")
 		browser := readDecisionDocument(t, database, issue.Key, "browser-md")

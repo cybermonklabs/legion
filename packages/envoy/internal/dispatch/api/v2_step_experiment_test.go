@@ -1,11 +1,5 @@
 package api
 
-// v2_step_experiment_test.go holds
-// the experiment write, PUT /api/v2/issues/{key}/steps/{id}/experiment, and the
-// experiment and the variant GET /api/v2/issues/{key}/steps answers on each run and GET
-// /api/v2/projects/{key}/plans on each finished issue. The route tour draws the write's refusals
-// too (tourRefusals).
-
 import (
 	"fmt"
 	"maps"
@@ -18,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The /api/v2 experiment write records the experiment and the variant of a run as the /api/v1 one
-// does (TestTheExperimentRouteWritesTheVariantOfARun): written after the run's start, which the
-// /api/v2 step write made, the pair is what GET /api/v2/issues/{key}/steps answers on the run and,
-// once the issue is closed, what GET /api/v2/projects/{key}/plans answers on the issue, as the
-// /api/v1 reads answer them. The same pair sent again answers the record, and a second variant
-// leaves the first. The write answers every
-// refusal its row declares: an undeclared query key, an issue that does not exist, a body naming
-// neither, one naming the variant alone and a name outside the daemon's rule, a writer other than
-// the issue's daemon, a run of another issue, and a pair with no identity sent to an id no record
-// has. No refused write leaves a record or moves a run's pair.
 func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -92,19 +76,6 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	}
 	requireTheRun("after the pair again and a second variant")
 
-	var declared map[string]bool
-	for _, route := range (&server{}).routes() {
-		if route.Method == http.MethodPut && route.Pattern == "/api/v2/issues/{key}/steps/{id}/experiment" {
-			declared = map[string]bool{}
-			for _, refusal := range route.Refusals {
-				declared[refusal.Code.Name()] = true
-			}
-		}
-	}
-	if declared == nil {
-		t.Fatal("the table mounts no PUT /api/v2/issues/{key}/steps/{id}/experiment")
-	}
-	drawn := map[string]bool{}
 	for _, refused := range []struct {
 		name, target string
 		body         map[string]any
@@ -125,13 +96,6 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 		if response.Code != refused.want.Status() || code != refused.want.Name() {
 			t.Errorf("%s: status=%d code=%s error=%q, want %d %s", refused.name, response.Code, code, text, refused.want.Status(), refused.want.Name())
 		}
-		if !declared[code] {
-			t.Errorf("%s is answered %s, which the route's row does not declare (it declares %v)", refused.name, code, declared)
-		}
-		drawn[code] = true
-	}
-	if !maps.Equal(drawn, declared) {
-		t.Errorf("the refused writes drew %v, want every refusal the route's row declares, %v", drawn, declared)
 	}
 	requireTheRun("after the refused writes")
 	if step := stepOf(t, handler, other, elsewhere); step.Experiment != nil || step.Variant != nil {

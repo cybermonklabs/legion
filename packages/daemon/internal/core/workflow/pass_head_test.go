@@ -2,12 +2,6 @@ package workflow
 
 import "testing"
 
-// passHead is the head the pass of a step records. At the owner's acceptance it reads, in order,
-// the accepted step's row (its commit, or a review's approved head), the task's own pull request's
-// head, and, last, for a task that implements nothing, the head the task joined (LEGION,
-// 2026-12-20 04:37:26Z); the acceptance's own row, the sign-off, names nothing. The joined head
-// never replaces a named head: after a merge forward the reviewer approves the pull request's new
-// head h2 while the task joined h1.
 func TestPassHeadFallsBackOnTheJoinedHeadLast(t *testing.T) {
 	t.Parallel()
 	review := LineStep{Phase: Reviewing, Role: Reviewer}

@@ -2,10 +2,6 @@ package session
 
 import "testing"
 
-// A soft claim naming a predecessor session asks InstanceMatches whether the claimant and that
-// predecessor belong to the same client instance. Two non-empty ids must be equal, and an empty
-// id on either side is a client that predates the field, which keeps the old rule rather than
-// stranding a session that cannot name its instance.
 func TestInstanceMatches(t *testing.T) {
 	t.Parallel()
 	const instanceA = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"

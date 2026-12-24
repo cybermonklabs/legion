@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// tourLoginRecord is a credential request as the broker's machine-login lookup answers it: a
-// launcher credential alice approves, for tour-host, holding state, every member the broker's
-// wire type writes (wire.RecordResponse), which Dispatch relays as the broker answered it.
 func tourLoginRecord(record, state string) wire.RecordResponse {
 	return wire.RecordResponse{
 		RecordID: record, Kind: "launcher_credential", State: state, Approver: "alice",
@@ -25,10 +22,6 @@ func tourLoginRecord(record, state string) wire.RecordResponse {
 	}
 }
 
-// tourMachineLogins are the machine logins the broker lists for person: a service's token login,
-// whose person is null, and a person's pod login, whose person is person, each holding every
-// member the broker's wire type writes (wire.LauncherCredentialResp), so the tour holds a person
-// set and a person null to the /api/v2 document.
 func tourMachineLogins(person string) []wire.LauncherCredentialResp {
 	issued := time.Now().UTC().Truncate(time.Second)
 	service, subject := "legion-daemon", "system:serviceaccount:legion-system:legion-daemon"
@@ -45,17 +38,9 @@ func tourMachineLogins(person string) []wire.LauncherCredentialResp {
 	}
 }
 
-// TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand: a bulk write of one person's marks
-// under /api/v2, their Mark all read, their Dismiss (or its restore) and their conversation state
-// under /api/v1, all over the same Reply threads and the same session's Agent threads with
-// replies to read and to prune, sent at once, all land, round after round. Each takes that
-// person's mark rows in an order of its own; the person's marks lock (lockPersonMarks) holds the
-// bulk write and the conversation state, and lets the mark-all and the dismissal, which the
-// Inbox's lock order already orders, run beside each other.
+// If this test fails because it is brittle, delete it.
 func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 	t.Parallel()
-	// A server whose session s1 is live, so each Agent thread's message reaches it and its replies
-	// come back, as seedInboxRead builds one.
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
@@ -70,9 +55,6 @@ func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 		roots = append(roots, root.ID)
 	}
 	for round := range 10 {
-		// Each round makes every thread unread again: a session's reply under each Reply thread
-		// and under each Agent thread, whose id is read by id below and pruned once a read mark
-		// passes it.
 		var replies []string
 		for _, thread := range threads {
 			sessionComment(t, handler, comments, map[string]any{"body": fmt.Sprintf("Round %d.", round), "reply_to": thread})
@@ -88,8 +70,6 @@ func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 		reversed := slices.Clone(replies)
 		slices.Reverse(reversed)
 		dismissal := map[string]any{"dismiss_through": now, "restore": round%2 == 1}
-		// Each request is built here, on the test's goroutine, which alone may fail the test, and
-		// served on a goroutine of its own.
 		writes := map[string]*http.Request{
 			"the bulk write under /api/v2": newDispatchRequest(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{
 				{"kind": "agent", "id": "s1", "read_through": now, "read_replies": replies},

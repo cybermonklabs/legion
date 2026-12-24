@@ -13,22 +13,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// The table takes only its family's keys: Dispatch's store only Dispatch's two durables, a
-// daemon's store only legion-go-<project>-<kind> of its own project, and the session store a key
-// CheckKey passes or the DurableKey of a listener's own durable (listener-<machine id>). So
-// FamilyNaming, CheckFamily and OwnsFamily refuse any other key as ErrInvalidKey, naming it, before
-// they judge a record or a consumer: the fence and the owner check judge by the key's own prefix and
-// fixed name, so a record of daemon/p keyed by the listener's durable, an open replace of that
-// durable, passed both, and so did the durable itself; and a session-store key DurableKey made of a
-// daemon's or Dispatch's durable did the same for that durable. The control is each family's own
-// keys, which pass. Before, FamilyNaming took any key for Dispatch's and the daemons' stores and any
-// key without DurableKey's prefix for the session store, and an empty Dispatch key got an empty
-// prefix; at ef39a215be the session store still took DurableKey of any durable.
 func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	consumer := func(name, logical string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: map[string]string{LogicalMetadataKey: logical}}}
 	}
-	// replace is an open replace of old by a fresh name of prefix.
 	replace := func(old, prefix string) Record {
 		return Record{Start: 3, Op: &Op{Kind: OpReplace, Old: old, Candidate: prefix + "~C", ReservedAt: testEpoch}}
 	}
@@ -93,17 +81,6 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	}
 }
 
-// A reader's Names built from the table deletes no consumer of a key outside its family. A store
-// holds a planted record keyed by another family's durable: an open replace of that durable, its
-// fixed name, with a saved start, while the server holds the durable. In daemon/p's store the key is
-// listener-m, the listener's durable; in the session store it is DurableKey of q's daemon durable or
-// of Dispatch's. A reader that builds its Names from FamilyNaming of the planted key is refused the
-// key; one that built its Names for its own key has the family's key rule in it, so its Cleanup of
-// the planted key is ErrInvalidKey. Neither sends a delete, and the server still holds the durable.
-// The control is the same reader's Cleanup of its own key over the same record shape, which deletes
-// the fixed name as Step 0 does. Before, each reader's Cleanup deleted the other family's live
-// durable: the listener's in daemon/p's store until 97925b0d3d, and q's or Dispatch's in the session
-// store until the session store's durable keys were held to the listener's.
 func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) {
 	ctx := context.Background()
 	reader := func(h *harness, naming Naming) *Names {
@@ -113,8 +90,6 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 		cfg.StreamID = func(context.Context) (string, error) { return "stream-1", nil }
 		return New(cfg)
 	}
-	// plant puts a record of key holding an open replace of fixed with a saved start, while the
-	// server holds fixed.
 	plant := func(t *testing.T, key, fixed string) *harness {
 		t.Helper()
 		h := newHarness()

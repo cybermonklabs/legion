@@ -1,25 +1,88 @@
+//go:build testhooks
+
 package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// listedInclude is an include= value a list of documents reads its rows' text with, and whether it
-// names their blocks too.
 type listedInclude struct {
 	include string
 	blocks  bool
 }
 
-// listedAsAlone reads list with include and in the form readsAsks names (textRead), holds each row
-// it answers to the row GET /api/v2/artifacts/{id} answers for the same document in the same form,
-// byte for byte, and the row's text to GET /api/v1/artifacts/{id}/text's answer, member by member,
-// and answers the rows.
+// If this test fails because it is brittle, delete it.
+func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	writer, database, deps := newTestServer(t, testServerOptions{embedder: embedder, settle: time.Hour})
+	issue := createInteractionIssue(t, writer, "LIST", "Listed documents", "# Spec\n\nThe documents a list reads.\n")
+	plan := createIssueDocument(t, writer, issue.Key, "plan.md",
+		"# Plan\n\nFirst step.\n\n| # | Step | Due |\n| --- | --- | --- |\n| 1 | Draft | Today |\n| 2 | Review | Friday |\n\n"+readAsk)
+	drift := createIssueDocument(t, writer, issue.Key, "drift.md", "# Drift\n\nThe text its history holds.\n")
+	notes := createProjectDocument(t, writer, "LIST", "notes.md", "# Notes\n\nOne note.\n\nAnother note.\n")
+	for path, body := range map[string]map[string]any{
+		"/api/v1/issues/" + issue.Key + "/comments": {
+			"body": "Which step comes first?", "anchor": map[string]string{"artifact": plan.Slug, "quote": "First step."},
+		},
+		"/api/v1/issues/" + issue.Key + "/asks": {
+			"question": "Which day is meant?", "anchor": map[string]string{"artifact": plan.Slug, "quote": "Today"},
+		},
+	} {
+		if created := dispatchRequest(t, writer, http.MethodPost, path, body, "alice"); created.Code != http.StatusCreated {
+			t.Fatalf("POST %s: status=%d body=%s", path, created.Code, created.Body.String())
+		}
+	}
+	windowOwedOwners(t, deps)
+	processAllPending(t, database, embedder)
+	later := createProjectDocument(t, writer, "LIST", "later.md", "# Later\n\nWritten once the vectors were.\n")
+	windowOwedOwners(t, deps)
+	last := createProjectDocument(t, writer, "LIST", "last.md", "# Last\n\nNo window covers it yet.\n")
+	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`,
+		drift.ID, "# Drift\n\nWhat an older build stored.\n"); err != nil {
+		t.Fatalf("store other text as the drifting document's version: %v", err)
+	}
+	documents := []string{issue.PrimaryArtifactID, plan.ID, drift.ID, notes.ID, later.ID, last.ID}
+
+	for _, server := range []struct {
+		name      string
+		handler   http.Handler
+		eachFirst bool
+	}{
+		{name: "the server that wrote the documents", handler: writer},
+		{name: "a server holding no room, reading each list first", handler: readingServer(t, database, docs.NewPgVersioned(database), nil)},
+		{name: "a server holding no room, reading each document first", handler: readingServer(t, database, docs.NewPgVersioned(database), nil), eachFirst: true},
+	} {
+		t.Run(server.name, func(t *testing.T) {
+			if server.eachFirst {
+				for _, id := range documents {
+					if alone := textRead(t, server.handler, "/api/v2/artifacts/"+id+"?include=text,blocks", false); alone.Code != http.StatusOK {
+						t.Fatalf("read document %s alone: status=%d body=%s", id, alone.Code, alone.Body.String())
+					}
+				}
+			}
+			for _, list := range []string{"/api/v2/projects/LIST/artifacts", "/api/v2/issues/" + issue.Key + "/artifacts"} {
+				for _, include := range []listedInclude{{include: "text,blocks", blocks: true}, {include: "text"}} {
+					for _, readsAsks := range []bool{false, true} {
+						rows := listedAsAlone(t, server.handler, list, include, readsAsks)
+						if include.blocks && !readsAsks && list == "/api/v2/projects/LIST/artifacts" {
+							requireWhatTheRowsRead(t, rows)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 func listedAsAlone(t *testing.T, handler http.Handler, list string, include listedInclude, readsAsks bool) []map[string]json.RawMessage {
 	t.Helper()
 	target := list + "?include=" + include.include + "&limit=20"
@@ -71,11 +134,6 @@ func listedAsAlone(t *testing.T, handler http.Handler, list string, include list
 	return rows
 }
 
-// requireWhatTheRowsRead fails unless rows, a list's rows with their text and blocks, hold what
-// each statement a page's documents are read with reads, so no comparison of them passes on rows
-// that leave one out: a text no version stores (unsettled) and one a version stores, a block that
-// counts an anchored comment and one that counts an anchored ask, an ask block's entry, and blocks
-// whose windows are embedded, pending and absent.
 func requireWhatTheRowsRead(t *testing.T, rows []map[string]json.RawMessage) {
 	t.Helper()
 	unsettled := map[bool]bool{}

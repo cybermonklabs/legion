@@ -14,15 +14,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// smallBuffer is the size setSmallBuffer asks for. Linux doubles it, to 16 KiB, so the proxy's
-// receive buffer and the client's send buffer hold at most 32 KiB together, half of one 64 KiB
-// publish. It is not the kernel's smallest: with a 2,304-byte receive buffer, Linux at times sends
-// no window update once the proxy reads again, and the client's bytes then move only at its
-// zero-window probes.
 const smallBuffer = 8 << 10
 
-// setSmallBuffer asks for smallBuffer bytes of conn's socket buffer option (SO_RCVBUF or
-// SO_SNDBUF), and the size being set, the kernel sizes it no more itself.
 func setSmallBuffer(conn syscall.Conn, option int) error {
 	raw, err := conn.SyscallConn()
 	if err != nil {
@@ -37,10 +30,6 @@ func setSmallBuffer(conn syscall.Conn, option int) error {
 	return set
 }
 
-// setSmallSendBuffer asks for a send buffer of smallBuffer bytes on the socket under conn
-// (setSmallBuffer). It reads nats.go's connection (the Conn's conn field, nats.go
-// v1.56.1-0.20261214110948-3817e088bf1f nats.go:675) under lock, conn's connection lock, and the
-// socket under it through the wrappers a dialer put around it (socketOf).
 func setSmallSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
 	lock.RLock()
 	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
@@ -57,8 +46,6 @@ func setSmallSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
 	return setSmallBuffer(socket, syscall.SO_SNDBUF)
 }
 
-// socketOf returns the socket under c, through at most four wrappers: c itself when it is one
-// (syscall.Conn), else the socket under the connection a wrapper holds (wrappedConn).
 func socketOf(c net.Conn) (syscall.Conn, error) {
 	start := c
 	for wrappers := 0; ; wrappers++ {
@@ -76,10 +63,6 @@ func socketOf(c net.Conn) (syscall.Conn, error) {
 	}
 }
 
-// wrappedConn is the connection the wrapper c holds: its field socket when it has a net.Conn of
-// that name, which the bus's severable connection keeps its TCP socket in beside the net.Conn it
-// embeds, and else the net.Conn it embeds, as testnats' deadlineConn does. A wrapper of any other
-// shape is its error, naming its type, so no other field of a wrapper is taken for the socket.
 func wrappedConn(c net.Conn) (net.Conn, error) {
 	value := reflect.ValueOf(c)
 	if value.Kind() != reflect.Pointer || value.IsNil() || value.Elem().Kind() != reflect.Struct {

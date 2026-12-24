@@ -75,10 +75,10 @@ import datetime
 import json
 import sys
 
-# The one message every paced lane writes when its wake runs: a role process launch ("launch"),
-# the relaunch of a process whose plugin is stale ("plugin-refresh"), and the catch-up notice an
-# outbox row holds ("catch-up"). All three write the same fields, so one pass over the log reads
-# every lane.
+
+
+
+
 MESSAGE = "supervise: wake ran"
 
 
@@ -212,8 +212,8 @@ def print_windows(wakes, by_claim, window):
             continue
         print(session, wake["at"].isoformat(), (wake["at"] + window).isoformat())
         printed += 1
-        # The wakes are in time order, so the first window printed opens the span and the last
-        # closes it: the two times to give gateway-uncached-by-organization.py.
+
+
         first = first or wake["at"]
         last = wake["at"] + window
     if printed:

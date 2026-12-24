@@ -1,0 +1,17 @@
+["TestARelayWithRootsTrustsNoSystemRoot"]	300
+["TestAnInactiveTokenIsDroppedAndTradedAgain"]	300
+["TestRewriteRouteMovesEveryProviderToTheRelay"]	300
+["TestRewriteRoutePreservesModelSettingsAndCatalogOverrides"]	300
+["TestRewriteRouteRefusesAProviderWithNoBaseURL"]	300
+["TestRewriteRouteRefusesRoutesThatCannotShareTheRelay"]	300
+["TestServeReleasesItsListenerWhenCanceled"]	300
+["TestTheDefaultTokenTransportDoesNotUseGatewayRefusals"]	300
+["TestTheDoorsNameIsTrustedOnlyThroughItsCA"]	300
+["TestTheRelayDialsOnlyItsUpstream"]	300
+["TestTheRelayDoesNotWarnAfterCallerCancellation"]	300
+["TestTheRelayPresentsTheSessionsCredentialWithAProof"]	300
+["TestTheRelayRefusesANonLoopbackListen"]	300
+["TestTheRelayRefusesMissingOrPlainHTTPOrigins"]	300
+["TestTheRelayReportsForwardingFailuresWithoutLoggingCredentials"]	300
+["TestTheRelayStreams"]	300
+["TestTheRelayStripsTheAgentsCredentialHeaders"]	300

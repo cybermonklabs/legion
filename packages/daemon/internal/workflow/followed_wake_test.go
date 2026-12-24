@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A followed report wakes the role that kept the named session. If the report omits the topic,
-// the session is also the detail the task tells the role.
 func TestAFollowedTopicMessageWakesTheReleasedSession(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -18,8 +16,6 @@ func TestAFollowedTopicMessageWakesTheReleasedSession(t *testing.T) {
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows (`"+session+"`)")
 }
 
-// Every daemon reads the followed report, but a daemon that does not hold the session takes
-// no wake and queues no start.
 func TestAFollowedTopicMessageForAnotherDaemonsSessionWakesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

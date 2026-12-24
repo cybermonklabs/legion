@@ -4,11 +4,8 @@ package docs
 
 import "github.com/reearth/ygo/crdt"
 
-// commitHooks is empty: production keeps no room commit, delivery, queue or read callbacks.
-// The testhooks build's twin holds the hooks a test installs.
 type commitHooks struct{}
 
-// commitNotes is empty: production records no test's commit-note JSON.
 type commitNotes struct{}
 
 func (*roomRendering) noted(*commitNote) {}

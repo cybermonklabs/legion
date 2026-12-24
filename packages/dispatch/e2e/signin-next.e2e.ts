@@ -12,7 +12,6 @@ test("sign-in returns a signed-out reader to their ask", async ({ page }) => {
   const ask = await createAsk(issue.key, { question });
   const address = `/issues/${issue.key}/asks/${ask.id}?source=push%26email`;
 
-  // The local server has no Google issuer. Keep the link's actual destination through dev sign-in.
   await page.route(
     (url) => url.pathname === "/auth/start",
     async (route) => {
