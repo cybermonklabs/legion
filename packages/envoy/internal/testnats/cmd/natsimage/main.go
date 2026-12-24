@@ -6,6 +6,16 @@
 // and a test binary starts it at most once, on its first container, and keeps it until the binary
 // ends (packages/daemon/internal/testnats, container.go).
 //
+// It serves the helper package's service over its standard input and output, which removes every
+// container it started when that input ends or the command is signalled. A container is the
+// release's image (imageOf), with the NATS module's JetStream and debug and protocol trace, its
+// monitoring endpoint, its configuration at /etc/nats.conf when the start gives one, capped at one
+// CPU and 512 MiB, its server's log written to the start's Log file as it comes; a start answers
+// once the server has logged that it is ready. A release whose binary
+// TESTNATS_SERVER_<release> names runs as a process of that binary instead (serverOf,
+// startProcess), with the same JetStream, trace, monitoring endpoint and configuration, on a
+// machine that has no Docker.
+//
 // It is a test fixture: nothing deployed runs it, and it lives under internal/testnats so nothing
 // outside this module imports it.
 package main
@@ -14,12 +24,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
-	"regexp"
 	"strings"
-	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
@@ -27,7 +33,6 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/internal/containerhelper/containerlog"
-	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
@@ -48,10 +53,7 @@ func imageOf(release string) (string, bool) {
 	return image, true
 }
 
-var (
-	clientListening  = regexp.MustCompile(`Listening for client connections on (\S+:\d+)`)
-	monitorListening = regexp.MustCompile(`Starting http monitor on (\S+:\d+)`)
-)
+const monitorPort = "8222/tcp"
 
 func main() { os.Exit(helper.Run(startRelease)) }
 
@@ -68,13 +70,11 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 		return helper.StartReply{}, nil, fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29 and 2.15.4", args.Release)
 	}
 	options := []testcontainers.ContainerCustomizer{
-		testcontainers.WithCmdArgs("-a", "127.0.0.1", "-p", "-1", "-m", "-1"),
+		testcontainers.WithCmdArgs("-m", "8222"),
 		testcontainers.WithHostConfigModifier(func(config *container.HostConfig) {
-			config.NetworkMode = "host"
 			config.NanoCPUs = 1_000_000_000
 			config.Memory = 512 << 20
 		}),
-		testbridge.NoPublish(),
 		testcontainers.WithLogConsumers(containerlog.To(log)),
 		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
 	}
@@ -85,52 +85,13 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 	var reply helper.StartReply
 	if err == nil {
 		reply.Container = ctr.GetContainerID()
-		reply.URL, reply.Monitor, err = reached(ctx, ctr, args.Deadline)
+		reply.URL, err = ctr.ConnectionString(ctx)
+	}
+	if err == nil {
+		reply.Monitor, err = ctr.PortEndpoint(ctx, monitorPort, "http")
 	}
 	if err != nil {
 		return helper.StartReply{}, nil, errors.Join(fmt.Errorf("start nats-server %s (%s): %w", args.Release, image, err), testcontainers.TerminateContainer(ctr))
 	}
 	return reply, func() error { return testcontainers.TerminateContainer(ctr) }, nil
-}
-
-func reached(ctx context.Context, ctr testcontainers.Container, deadline time.Time) (string, string, error) {
-	logs, err := ctr.Logs(ctx)
-	if err != nil {
-		return "", "", fmt.Errorf("read the server's log: %w", err)
-	}
-	defer logs.Close()
-	text, err := io.ReadAll(logs)
-	if err != nil {
-		return "", "", fmt.Errorf("read the server's log: %w", err)
-	}
-	var bound [2]string
-	for i, line := range []*regexp.Regexp{clientListening, monitorListening} {
-		found := line.FindAllSubmatch(text, -1)
-		if len(found) == 0 {
-			return "", "", fmt.Errorf("the server logged no line %q; its log:\n%s", line, text)
-		}
-		bound[i] = string(found[len(found)-1][1])
-	}
-	monitor := "http://" + bound[1]
-	if !deadline.IsZero() {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline)
-		defer cancel()
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, monitor+"/varz", nil)
-	if err != nil {
-		return "", "", err
-	}
-	answer, err := http.DefaultClient.Do(request)
-	if err != nil && errors.Is(err, context.DeadlineExceeded) && !deadline.IsZero() {
-		return "", "", fmt.Errorf("%s/varz did not answer by %s, the caller's test's deadline less its margin: %w", monitor, deadline.Format(time.RFC3339Nano), err)
-	}
-	if err != nil {
-		return "", "", fmt.Errorf("%s could not be reached from this process (%v): the NATS container runs on its Docker daemon's network (--network host), so the test must run in that network namespace, as with CI's test Docker, the job's own Docker or a rootful Docker on this Linux machine", monitor, err)
-	}
-	_ = answer.Body.Close()
-	if answer.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("%s/varz answered %s", monitor, answer.Status)
-	}
-	return "nats://" + bound[0], monitor, nil
 }

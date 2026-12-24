@@ -1,13 +1,3 @@
-//	loopbackhost -owner PID          claim an address for PID and print it
-//	loopbackhost -owner PID -release ADDRESS
-//	                                 remove PID's claim on ADDRESS
-//
-// The owner is the script's own process id ($$), since a claim whose owner no longer runs is free
-// again: a script that ends without releasing costs the next one nothing. On Linux the address is
-// one testport.LoopbackIP draws, never 127.0.0.1, and is bound once on port 0 before it is printed,
-// so an address that is not up fails here and names itself. Elsewhere it is 127.0.0.1.
-//
-// It imports the standard library and testport alone, so a script builds it in a second.
 package main
 
 import (

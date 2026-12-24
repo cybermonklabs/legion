@@ -19,28 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// The invariant of print: after each run, each file is within the bound, each node stands in
-// exactly one file, no file is empty, the judgment of tree finds no problem, the files hold each
-// node that they held before the run as yaml.v3 reads it, each node of the run as its approved
-// document, and no other node, each check that the run wrote is in the block of its statement, and
-// a second run changes no byte; a refused run writes nothing. The test runs print's own path after
-// its arguments (printApproved, with a bound of 4,096 bytes, no wait for the lock and a sync that
-// does not flush, noFlushFS) over random approved sets: printSeeds seeds, each a parallel subtest of
-// seeds named by its number, of up to 40 runs of 1 to 5 nodes on a directory of its own, with a new
-// approved version of a node between runs. Before one run in four it plants a fault in one file
-// (plantFault): the same nodes with other line breaks, a term in front whose name holds a line
-// break of YAML 1.1, or a fault of the YAML after the documents. The plan of no run loses a node,
-// and print refuses a run over a file whose reading stops, by its name. It replays each run with
-// Layout.Place to name the answer that each node got, and requires each answer that print can give
-// to occur: W (written at home), M (moved to the next file of its series) and T (refused, its block
-// over the bound) for each kind of node, new and replaced, and S and P (refused, its statement or
-// its parent not in the files).
-//
-// The proof of the rule itself is TestPlace, a row for each cell of its table; this test proves
-// that print follows the rule. Over the seeds 1 to 2,000 of the generator before it planted faults,
-// the last answer to occur first occurred at seed 92 (term replaced T), so the default is five times
-// that, 460 seeds, and the test requires each answer at that count. SPEC_CHECK_PRINT_SEEDS raises
-// the count, for example to 2000 for a longer run.
 func TestPrintKeepsTheInvariant(t *testing.T) {
 	t.Parallel()
 	const limit = 4096

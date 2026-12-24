@@ -7,9 +7,9 @@ A target that still reads the job's server is tagged `external`, and its server 
 On a development box, run the test under Bazel: `bazel test <the test's target>`, whose postgres service (`services = ["postgres"]` in its `BUILD.bazel`) starts one and sets the variable, as the daemon's skip message says (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 A daemon test skips with that message where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows; in a Legion pod, its `legion-testpg` line starts the pod's own server and names it in the variable.
 No test starts a Postgres container that publishes a port Docker chooses ([A container a test starts publishes no host port that Docker chooses](a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)).
-The rows of `daemon_nats_grant_servers_test` and the session-database rows of `tmux_test`, whose targets start their server (`services = ["postgres"]`), call `testdb.RequireUnderBazel` first: where Bazel runs them without the variable, it fails them instead of letting them skip, since there a missing `LEGION_TEST_PG_DSN` means the target lost its server, and a skip would report the target passed with the test not run.
-On GitHub Actions (`GITHUB_ACTIONS=true`) a daemon test that would skip with the skip message fails with it instead (`testdb.ServerDSN`):
-every CI target that runs it starts its server, so a skip there would be a pass that tested nothing, and the remote cache would keep it.
+Under Bazel (`TEST_SRCDIR` is set) or on GitHub Actions (`GITHUB_ACTIONS=true`), `testdb.ServerDSN` fails the test if `LEGION_TEST_PG_DSN` is unset.
+The broker contract tests also fail if `BROKER_TEST_DATABASE_URL` is unset in either environment.
+Otherwise a missing server could make the test pass without running, and Bazel could cache that result.
 
 In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1
 ([A test database in the pod](../kubernetes/a-test-database-in-the-pod.md#a-test-database-in-the-pod)).

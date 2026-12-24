@@ -66,6 +66,14 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
   It does not see an open for reading, which shows the reader nothing, and it does not keep a plain open for reading from waiting for a writer: a row whose code must refuse a fifo that it opens keeps the fifo bare and waits for the refusal with `testwait.Receive`, and where the code writes the fifo's path with `programfile.Write`, which holds the fork lock while an open waits, the row's wait is bounded and then gives the fifo both ends, so a regression fails that row and not every later fork (`returnsWithoutAWriter`, `packages/daemon/internal/leakguard/install_scratch_test.go`).
 
+- A test that must show the code under test never opened a path, or opened it, watches it with `packages/envoy/testopen`, which `packages/daemon` imports through its `replace` of `packages/envoy`.
+  `Watch(t, paths...)` puts an inotify watch on the file each path names, and `Opened` answers whether any was opened since the watch began or since it last answered true, from the kernel's own record of the open (an open through another name of the same file counts), whether or not a read then succeeded.
+  It exists on Linux alone; a test that also runs elsewhere makes its other checks there and leaves out the open check (`packages/daemon/internal/config`'s `opensOf`).
+  It counts opens only (`IN_OPEN`), not reads, writes or a stat, and it does not say which path was opened.
+  Once a watched file is moved (the watch then follows the file and no longer the path), its last name goes with nothing holding it open, its file system is unmounted, or the kernel drops events, `Opened` answers an error that names why from then on, never "no open".
+  It follows the file, not the path, so a path that comes to name another file with none of those events goes unseen with no error: an unlink while another name or an open descriptor still holds the file, a parent directory renamed, a symlink re-pointed, or a mount over the path.
+  So a test keeps a control that opens each watched path by name after the code under test ran (`TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles` opens each of its four).
+
 - A fixture that runs git or jj takes its runner and its `init` argv from `packages/daemon/internal/fixturegit`.
   `Runner` holds the test and the child's whole environment — `Isolated(t, home)` is the usual one — and runs one command four ways: `Run` trimmed, `Raw` untrimmed, `Out` for standard output alone, and `Try` for a caller that keeps the error.
   `InitBare`, `InitWorkTree` and `JJInit` build the whole argv, and the semantic axes stay the call site's: bare or not, the initial branch, and colocation, with only the quiet spelling normalised.
@@ -145,8 +153,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()`, in `packages/envoy` and in `packages/daemon` alike: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
-  So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start in its process: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and, in `packages/envoy`, the client listener of a NATS container on the host's network (`-a` at a `testport.LoopbackIP` address, `-p -1`), so a leftover client cannot reach it, whichever port it gets.
-  The daemon's release containers (`internal/testnats/cmd/natsimage`) run on the host's network at `127.0.0.1`, on ports the kernel chooses; there the leak check (`leakcheck.go`) is what fails the test that leaves a client behind.
+  So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start in its process: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and, in `packages/envoy`, a container's published client port, so a leftover client cannot reach it, whichever port it gets.
+  The daemon's containers run through Testcontainers, which publishes their ports on the host; there the leak check (`leakcheck.go`) is what fails the test that leaves a client behind.
   `internal/testnats/cmd/natsd` serves the scripts and TypeScript stacks.
   Without `-a`, it selects its loopback address through `testport.Claim`.
   On Linux, its ownership record reserves that address.
@@ -168,7 +176,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The event store helper (`internal/eventstoreimage`) runs the store's NATS, ClickHouse and reader on a Docker network of the store's own, publishing nothing, and the test dials each at its address there (`testbridge.Address`).
 
 - Three listeners keep their own addresses, each for its own reason.
-  `internal/smoke`'s NATS container is on a Docker network of the test's own and publishes no port: the listener container reaches it there by its alias, and the test process dials it at its address on that network (`testbridge.Address`) before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`), and from `TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503`, which creates and narrows the stream there before the listener starts, then subscribes there and reads the stream to see that a refused send leaves nothing.
+  `internal/smoke`'s NATS container is on a Docker network of the test's own and publishes no port:
+  the listener container reaches it there by its alias, and the test process dials it at its address on that network (`testbridge.Address`)
+  before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`).
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
   A test closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too: a client left open, a bus client among them, keeps dialing its server's address after its test has ended, and reaches the test server of any binary that later gets that port.

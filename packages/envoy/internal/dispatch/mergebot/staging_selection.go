@@ -12,16 +12,10 @@ type StagingSelection struct {
 	Matched     bool
 	Members     []Member
 	ReadHeads   []int
-	CoolingDown bool // only active cooldowns, not durable stored filters, empty this selection
-	// Drops is each candidate the selection left out of Members, with its cause (StagingDrop). A
-	// beyond-size candidate it keeps, to read its head again, is no drop.
-	Drops []StagingDrop
+	CoolingDown bool
+	Drops       []StagingDrop
 }
 
-// SelectStagingCandidates owns stored admission, exclusions, stack closure and
-// holds. Matched distinguishes obsolete heads from a matching but emptied half.
-// It does not mutate the candidates or the recorded group. Each candidate it leaves
-// out is a drop, with its cause (StagingSelection.Drops).
 func SelectStagingCandidates(candidates []Member, group Group, excluded map[int][]string, holds []StagingMemberHold) StagingSelection {
 	var out StagingSelection
 	for _, m := range candidates {
@@ -75,9 +69,6 @@ type StagingSelectionReader interface {
 	ExcludedHeads(context.Context, string, []Member) (map[int][]string, error)
 }
 
-// ReadStagingSelection prepares keyed reads from current matching candidates.
-// The same pure selector runs before and after those reads in both consumers; the answer's drops
-// are both runs'.
 func ReadStagingSelection(ctx context.Context, source StagingSelectionReader, repo string, candidates []Member, group Group) (StagingSelection, error) {
 	preview := SelectStagingCandidates(candidates, group, nil, nil)
 	if len(preview.Members) == 0 {

@@ -1,6 +1,7 @@
 // Package helper is the service the natsimage command serves, internal/containerhelper's with
 // natsimage's arguments:
 //
+//	Helper.Start(StartArgs{Release, Config, Log}) StartReply{Container, URL, Monitor}
 //	Helper.Stop(container id) bool
 //
 // containerhelper says how a start, a stop and the end of the process's input remove what each
@@ -9,17 +10,14 @@
 // runs containers through the Testcontainers NATS module.
 package helper
 
-import (
-	"time"
+import "github.com/sjawhar/envoy/internal/containerhelper"
 
-	"github.com/sjawhar/envoy/internal/containerhelper"
-)
-
+// StartArgs is what Helper.Start runs: the release, the server's whole configuration file or ""
+// for none, and the file the server's log goes to.
 type StartArgs struct {
-	Release  string
-	Config   string
-	Log      string
-	Deadline time.Time
+	Release string
+	Config  string
+	Log     string
 }
 
 // LogPath is the file the server's log goes to.

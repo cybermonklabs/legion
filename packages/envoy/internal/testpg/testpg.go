@@ -32,14 +32,10 @@ func URL(t testing.TB) string {
 	return databaseOn(t, server)
 }
 
-// databaseOn creates a database of this test's own on the server raw names, and drops it when the
-// test ends: testdb.DatabaseOn over that server's postgres database, as storetest's admin
-// connection uses it.
 func databaseOn(t testing.TB, raw string) string {
 	t.Helper()
 	server, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatalf("%s does not parse", databaseURLEnv)
 	}
 	server.Path = "/postgres"
