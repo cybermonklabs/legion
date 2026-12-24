@@ -12,26 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// The reader reads at most 16 MiB of each JSON file of a scenario, the bound that fileBound's doc
-// states, and at most notes.MaxFileSize, 1 MiB, of each spec file, the bound past which `spec-check
-// tree` and Dispatch's importer refuse a spec file, so that the reader refuses each spec file that
-// they refuse. It refuses a file over its bound, naming the file and the bound, before it decodes or
-// parses any of it, so a file that grew past any use cannot take the memory of the process. Each
-// row writes one file of a scenario past its bound with white space at its end, which leaves the
-// file's text a value of its form, so that the bound alone refuses it: each JSON file of carry, by
-// each of the readers that read them (ReadApproved, ReadFixtureHistory, ReadCommitTies, and the
-// reader of the array files and of uncited.json), a spec file of carry, and wait-cycle's
-// units.json. The controls write results.json and the spec file to their bounds exactly, which
-// reads. Each row is a parallel subtest, named by its file, its scenario and its size, and a
-// control's name starts with "control"; each JSON file that a row writes is its bytes, then line
-// ends to the row's size, made in one allocation of that size.
 func TestAFileOfAScenarioOverTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	const jsonBound, specBound = 16 << 20, notes.MaxFileSize
 	for _, row := range []struct {
 		scenario, file string
-		bound          int // the bound of the file
-		size           int // the size that the row writes the file to
+		bound          int
+		size           int
 	}{
 		{"carry", "approved.json", jsonBound, jsonBound + 1},
 		{"carry", "subjects.json", jsonBound, jsonBound + 1},
@@ -42,8 +29,8 @@ func TestAFileOfAScenarioOverTheBoundIsRefused(t *testing.T) {
 		{"carry", "jobs.json", jsonBound, jsonBound + 1},
 		{"carry", "uncited.json", jsonBound, jsonBound + 1},
 		{"wait-cycle", "units.json", jsonBound, jsonBound + 1},
-		{"carry", "results.json", jsonBound, jsonBound},       // a control
-		{"carry", "files/c2/spec.yaml", specBound, specBound}, // a control
+		{"carry", "results.json", jsonBound, jsonBound},
+		{"carry", "files/c2/spec.yaml", specBound, specBound},
 	} {
 		name := fmt.Sprintf("%s of %s, %d bytes", row.file, row.scenario, row.size)
 		if row.size <= row.bound {

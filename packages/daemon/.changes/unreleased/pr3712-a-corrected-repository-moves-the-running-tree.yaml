@@ -29,5 +29,6 @@ body: |-
   a `state_dir` that holds a line break, since under tmux the line names a directory under it. A
   task an earlier release composed and kept across the upgrade holds the line after its continue
   line, where the send finds it as before, and a title that repeats that continue line's own
-  ending can still hide the line in such a task; where the directory a send would write holds a
-  full stop followed by a space, the send leaves such a task's line as it was kept.
+  ending can still hide the line in such a task; the send finds that line's directory up to the
+  one `/<issue key>.` that ends it, and leaves the line as it was kept where the line holds more
+  than one.

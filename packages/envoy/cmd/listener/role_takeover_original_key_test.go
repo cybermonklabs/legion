@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A takeover's copy carries a minted dedupe key of its own, and an exception about it - the kept
-// lane's walk refusing its forward for the holder's delivery mode - names the message's own key,
-// which the copy's message id on the kept lane keeps: the Legion daemon's re-hold
-// (packages/daemon/internal/daemon/notice_exceptions.go, record.ParseOutboxKey) identifies the
-// notice by that key and ignores a key it cannot parse. The controls are a kept copy that is no
-// takeover copy, which keeps its key, and a minted-looking key whose message id names no frame.
 func TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey(t *testing.T) {
 	t.Parallel()
 	const role = "architect"
@@ -36,12 +30,6 @@ func TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey(t *testing.T) {
 	}
 }
 
-// A takeover's copy is classified by its own key and its own source event id (bus.ClassifyKeptCopy),
-// which keep the publish route's marker and the post a delivery names: a copy of a frame the
-// publish route forwarded for source dispatch is the listener's, as the frame was, and a copy of a
-// delivery of a Dispatch post is that delivery, after one takeover and after a second that copies
-// the copy; the control is a copy of a frame Dispatch's outbox forwarded under its own key, which
-// is the outbox's at both. Each copy key is in the minted form, so every walk forwards it by its key.
 func TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove(t *testing.T) {
 	t.Parallel()
 	const role = "architect"
@@ -70,16 +58,9 @@ func TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove(t *testing.T) {
 	}
 }
 
-// The claim route's warning for a refused takeover keeps a role only while its last line is
-// younger than takeoverWarningForget: the next warning forgets a role whose line is older, with the
-// lines it held back. The control is a role whose line is a minute old, which stays.
+//nolint:paralleltest // it writes and asserts on entries of the package variable takeoverUnrecordedWarnings (warn-old, warn-recent, warn-now).
 func TestTheTakeoverWarningForgetsRolesItHasNotWarnedOfLately(t *testing.T) {
-	// Not parallel: it writes and asserts on entries of the package variable
-	// takeoverUnrecordedWarnings (warn-old, warn-recent, warn-now).
 	w := &takeoverUnrecordedWarnings
-	// The refusal's moment is the one the row hands warnTakeoverUnrecorded as its route's clock's
-	// now, and each line's age is set back from that same moment, so the two ages are the ones it
-	// weighs.
 	now := time.Now()
 	w.mu.Lock()
 	w.last["warn-old"], w.held["warn-old"] = now.Add(-takeoverWarningForget-time.Second), 3

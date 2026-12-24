@@ -23,7 +23,6 @@ func TestJudgeLineOrdersTheLineByTheLastRankDecision(t *testing.T) {
 		{Key: first, Tree: first, Project: testProject, Status: "todo", Phase: phase.Admitted, HandedOver: true},
 		{Key: second, Tree: second, Project: testProject, Status: "todo", Phase: phase.Admitted, HandedOver: true},
 	}
-	// Both roots wait for a slot alone: nothing holds them back.
 	decision := record.RankDecision{Project: testProject, Setting: record.BoardRankAlone, ReadAt: now.Add(-time.Minute),
 		Bands: []record.RankBand{{Band: "all", Starting: []string{second, first}}}, First: second, Waiting: []string{first, second},
 		ReadSet: record.RankReadSet{Issues: map[string]int64{first: 17, second: 2}, Projects: map[string]int64{testProject: 1}}}
@@ -44,8 +43,6 @@ func TestJudgeLineOrdersTheLineByTheLastRankDecision(t *testing.T) {
 	left.Bands = []record.RankBand{{Band: "all", Starting: []string{second, first, "LEGION-3"}}}
 	unranked := decision
 	unranked.Bands = []record.RankBand{{Band: "all", Starting: []string{second}}}
-	// since is the start of the wait a judgement reports where no unread state is stored: taken
-	// from the stored decision (its deadline once expired, else its read), and zero with none.
 	for _, tc := range []struct {
 		name    string
 		state   record.RankState
@@ -71,7 +68,6 @@ func TestJudgeLineOrdersTheLineByTheLastRankDecision(t *testing.T) {
 			ranked: 2, order: []string{second, first, "LEGION-3"}},
 		{name: "a line key the decision does not rank", state: record.RankState{Decision: &unranked}, reason: "line changed",
 			since: unranked.ReadAt, waiting: []string{second, first}, ranked: 1, order: []string{second}},
-		// A decision is expired at its deadline, the judgement's own moment here.
 		{name: "at expiry", state: record.RankState{Decision: &atExpiry}, reason: "hidden inputs", since: now,
 			waiting: []string{second, first}, ranked: 2},
 		{name: "past expiry", state: record.RankState{Decision: &expired}, reason: "hidden inputs", since: now.Add(-time.Second),

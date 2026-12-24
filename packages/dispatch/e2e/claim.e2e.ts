@@ -5,9 +5,6 @@ import { claimIssue, createIssue, createProject, getIssue, mintAgentToken } from
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// A session title is free text of any length, and the claim chip renders it on the issue
-// header, so a long holder name must not widen the page. The long-payload shape is
-// labels.e2e.ts's; the width assertion is the one above.
 test("a long holder name never widens the issue page", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Claimed by a long name" });
@@ -32,7 +29,6 @@ test("a long holder name never widens the issue page", async ({ browser }, testI
       const chip = page.getByTestId("issue-claim");
       await expect(chip).toBeVisible();
       await expect(chip).toHaveAttribute("title", /Claimed by Implementer whose session/);
-      // The holder ellipsizes inside the chip; the page itself never grows a scrollbar.
       const pageWidths = await page.evaluate(() => ({
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,
@@ -52,8 +48,6 @@ test("a long holder name never widens the issue page", async ({ browser }, testI
   }
 });
 
-// Release sits beside the claim chip in the header's Attention group, at every width, and a
-// press of it frees the issue on the server and takes the chip and the control off the page.
 test("Release beside the claim on today's issue header frees the issue", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Claimed, then released" });
@@ -75,7 +69,6 @@ test("Release beside the claim on today's issue header frees the issue", async (
     const release = attention.getByRole("button", { name: `Release the claim on ${issue.key}` });
     await expect(chip).toBeVisible();
     await expect(release).toBeVisible();
-    // The chip and its Release share a line.
     const [chipBox, releaseBox] = await Promise.all([chip.boundingBox(), release.boundingBox()]);
     expect(
       Math.abs(
