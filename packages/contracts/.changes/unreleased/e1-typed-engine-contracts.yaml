@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Daemon API entry 20261223075606 (`typed-engine-waits`) adds typed A2 waits with a `waitId` and a nonempty `endsOn` list. Legacy wait requests keep their existing shape.
+  Entry 20261223090528 (`engine-attempt-state`) adds `engineAttempts` to project state for each A2 issue's current run.
+time: 2026-12-24T02:15:25Z
+custom:
+    Issue: INFRA-3570
