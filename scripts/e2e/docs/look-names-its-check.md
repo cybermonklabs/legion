@@ -8,7 +8,6 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 This proof builds and boots the whole daemon and a real Dispatch of this checkout, on databases of the caller's PostgreSQL server and a `nats-server` of its own.
 It needs Linux, Go, Git, jj, Bun after `bun install`, awk and Python 3, as [`owner-steps-client.sh`](./owner-steps-client.md#owner-steps-clientsh) does.
 `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR` keeps its evidence.
-GitHub-hosted CI runs its row in `.github/e2e-scripts.json` by manual dispatch and each night.
 
 `TestLookNamesItsCheckLive`, built with `-tags e2e`, walks one issue to its merge under `production_check: tester`.
 The issue waits in `verifying` while the check is open.
