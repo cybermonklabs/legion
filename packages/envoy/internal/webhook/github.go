@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -153,7 +154,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		publishCopy := func() (copied, ok bool) {
 			input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
-			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, func(key string) func(topic string, duplicate, resent bool) {
+			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			})
 		}
@@ -298,7 +299,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			TraceID:  id.New(),
 		}
 		if options.bodies {
-			input.Raw = body
+			projection, err := githubbody.Project(event, body)
+			if err != nil {
+				failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
+				return
+			}
+			input.BodyProjection = projection
 		}
 		items := contracts.GithubEnvelopes(input, trigger)
 		carried := &deliveryBody{input: input, size: len(body)}
