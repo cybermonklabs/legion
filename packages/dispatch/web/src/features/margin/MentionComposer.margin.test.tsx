@@ -6,6 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
@@ -28,7 +29,7 @@ import {
   useMargin,
 } from "./margin-context";
 import { issue, specArtifact, stubDocumentBridge } from "./margin-fixture";
-import type { MarginOwner } from "./useMarginItems";
+import { issueMarginCommentsKey, type MarginOwner } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -537,10 +538,10 @@ function renderMarginCompose(
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
   const view = render(

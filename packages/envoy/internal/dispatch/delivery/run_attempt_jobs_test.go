@@ -152,7 +152,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1))); err != nil {
 		t.Fatalf("store attempt 1's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(1), "after attempt 1's complete listing")
@@ -183,7 +183,7 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	if err := UpsertRun(ctx, pool, attemptRun(2, false)); err != nil {
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
-	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), true)
+	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
 	if !errors.Is(err, ErrRunAttemptMoved) {
 		t.Fatalf("attempt 1's late jobs write answered %v; want ErrRunAttemptMoved", err)
 	}
@@ -257,7 +257,7 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(2, true)); err != nil {
 		t.Fatalf("store attempt 2: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), ListedAfterEnd(new(2))); err != nil {
 		t.Fatalf("store attempt 2's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(2), "after attempt 2's complete listing")

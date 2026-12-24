@@ -2521,6 +2521,46 @@ func TestGetCommentReturnsReplyChain(t *testing.T) {
 	}
 }
 
+func TestScopedCommentPageReturnsReplyChain(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Scoped comment thread", "before")
+	artifact := "spec"
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "root", "actor": sessionActor(),
+		"anchor": map[string]string{"artifact": artifact, "quote": "before"},
+	})
+	wantStatus(t, "create anchored root", response, http.StatusCreated)
+	root := decodeBody[model.Comment](t, response)
+	response = sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "reply", "actor": sessionActor(), "reply_to": root.ID,
+	})
+	wantStatus(t, "create first reply", response, http.StatusCreated)
+	reply := decodeBody[model.Comment](t, response)
+	var nested string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into comments (issue_key, author, body, reply_to)
+		select issue_key, author, 'nested reply', id from comments where id = $1
+		returning id::text
+	`, reply.ID).Scan(&nested); err != nil {
+		t.Fatalf("seed nested reply: %v", err)
+	}
+	path := "/api/v1/issues/" + issue.Key + "/comments?limit=100&order=activity&artifact=" + root.Anchor.ArtifactID
+	page := decodeBody[struct {
+		Threads []struct {
+			Comment model.Comment   `json:"comment"`
+			Replies []model.Comment `json:"replies"`
+		} `json:"threads"`
+	}](t, wantStatus(t, "read scoped page", dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	if len(page.Threads) != 1 || page.Threads[0].Comment.ID != root.ID {
+		t.Fatalf("want the anchored root, got %#v", page.Threads)
+	}
+	replies := page.Threads[0].Replies
+	if len(replies) != 2 || replies[0].ID != reply.ID || replies[1].ID != nested || replies[1].ReplyTo == nil || *replies[1].ReplyTo != reply.ID {
+		t.Fatalf("want the original reply chain, got %#v", replies)
+	}
+}
+
 func TestGetCommentReturnsNotFound(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

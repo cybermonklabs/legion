@@ -47,11 +47,14 @@ type asOfQuery struct {
 type issueArtifactsQuery struct {
 	IncludeDeleted bool   `query:"include_deleted"`
 	AsOf           string `query:"as_of"`
+	Versions       string `query:"versions" enum:"latest"`
 }
 
 type issueReadQuery struct {
 	AsOf              string `query:"as_of"`
 	ReferencedByCount string `query:"referenced_by_count" enum:"none"`
+	Artifacts         string `query:"artifacts" enum:"documents"`
+	Versions          string `query:"versions" enum:"latest"`
 }
 
 type projectArtifactsQuery struct {
@@ -159,6 +162,7 @@ type referencesQuery struct {
 	From  string `query:"from"`
 	Kind  string `query:"kind"`
 	Since int64  `query:"since"`
+	View  string `query:"view" enum:"node"`
 }
 
 type referenceQuestionsQuery struct {

@@ -139,9 +139,11 @@ func (p *prefetchPush) clone(t *testing.T, filter bool, remote, prelude string) 
 
 func (p *prefetchPush) lacked(t *testing.T, repo string, ids ...string) int {
 	t.Helper()
-	argv := append([]string{"sh", "-c", `printf '%s\n' "$@" | git cat-file --batch-check`, "_"}, ids...)
-	answer := p.fixture.With("GIT_NO_LAZY_FETCH=1").Raw(repo, argv...)
-	return strings.Count(answer, " missing\n")
+	lacked, err := New(Options{Env: p.fixture.Env}).lackedObjects(t.Context(), repo, ids)
+	if err != nil {
+		t.Fatalf("the listing of the objects %s lacks: %v", repo, err)
+	}
+	return len(lacked)
 }
 
 type prefetchRun struct {

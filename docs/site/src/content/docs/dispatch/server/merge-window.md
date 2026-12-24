@@ -33,8 +33,10 @@ So at its cutover a repository's other pull requests hold no read of the check: 
 When adding pull request draft or stack fields, roll their listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
-With the window off, or for a repository outside it, the delivery intake does not decode a review or a checks settlement (`intakeKey`), so neither holds one of its in-flight slots.
-It decodes a merge group of a repository that `DISPATCH_MERGE_WINDOW_REPOS` or `DISPATCH_MERGE_GROUP_CANCELS` names [Merge-group cancel](/legion/dispatch/server/merge-group-cancel/), and records the window's facts of a merge group only for a repository of the window.
+The delivery intake decodes reviews only for repositories in the window (`intakeKey`).
+In legacy serving it also reads the listener's check settlements for those repositories.
+After [`ci-lane serve`](/legion/dispatch/server/ci-lane/), the window uses Dispatch's CI record instead.
+The delivery intake decodes a merge group of a repository that `DISPATCH_MERGE_WINDOW_REPOS` or `DISPATCH_MERGE_GROUP_CANCELS` names [Merge-group cancel](/legion/dispatch/server/merge-group-cancel/), and records the window's facts of a merge group only for a repository of the window.
 
 Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
 
@@ -56,8 +58,8 @@ Other tables hold the window's observations.
 `pull_request_window_facts` holds draft, fork, stack, queue, closed-head and head/base mergeability observations.
 With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`):
 the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
-Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that a checks settlement asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
-`pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
+Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that the CI intake's view of the head asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
+`pull_request_window_checks` holds the window's view of a head's checks (below) by pull request and head.
 `merge_window_repositories` holds the default branch, its head, its required check names, the App each rule pins a required check to and whether a merge_queue rule applies (`required_check_apps` and `merge_queue`, migration `20261218084107`), and the pull_request rules' review requirements (migration `20261219115016`).
 It records the highest required approval count and whether any rule requires a code owner's review, approval of the last push, all threads resolved or, through a `required_reviewers` entry, at least one approval.
 It also holds the time of the last complete read and whether it found the repository private (`private`, migration `20261222135801`; null where no read of this release recorded it, which the check reads as public).
@@ -109,6 +111,8 @@ An exhausted allowance opens again one hour after its last admitted request.
 A partially read list stays unread and starts over when it can be read again.
 The allowance does not apply to normal file reads for new heads or retargets.
 Dispatch records a list only if GitHub still reports the expected head and base branch name after listing.
+For lists below GitHub's 3,000-entry cap, as for lists at the cap, Dispatch checks that the number of distinct file names matches GitHub's changed-file count.
+A mismatch fails the read and leaves the list to be read again, except when the list reaches the cap and GitHub reports more than 3,000 files.
 A pass forgets the files and failed file reads of a pull request that is no longer open.
 Each page of the list is read within 16 MiB, the bound of the other large GitHub listings.
 A page of 100 files past that bound is read again from the first page as pages of 10.
@@ -162,8 +166,14 @@ The omitted case includes an approval from an account that cannot write.
 
 A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed.
 The last observed membership stays unread until a queue read answers it at the current head.
-The listener's CI record and settlements share one ordering rule: the newest run of each check, the generation for equal attempts, and the creation time for statuses.
-A sparse record preserves failed checks it omits.
+In legacy serving, the window reads the listener's settlements and key-value CI record; a sparse settlement preserves failed checks it omits.
+In event serving the window's view of a head's checks (`cievents.WindowView`) comes from Dispatch's CI record, which the [CI intake](/legion/dispatch/server/ci-intake/) builds from GitHub's events.
+Each check name's newest run, the highest id across every workflow and App, decides: a pass, a failure or a run not completed, once the verdict rule has left out a `tester`, `architect` or `legion-verdict` run that `DISPATCH_VERDICT_APP_ID` does not admit.
+Each context's newest commit status, in any state, merges with the runs of its name: a failure or an error fails the name, a `pending` status runs a name nothing failed, and a success passes a name no run decides and leaves every other name as its runs decide it.
+A name that a gap of the record touches reads unread, never passed, whatever its runs and status say, and the window's own checks are left out (`windowOwnCheck`).
+The rules of the selection that the results routes and the check states settler apply (`cichecks.Select`) do not apply to the window.
+After each batch it commits, the CI intake records the view of each head of a window repository whose record the batch changed, for each open pull request whose current head that is (`delivery.CIWindow.RecordHead`); the reconcile records it again when it reads the head (`WindowReconcile.readChecks`).
+Both read the committed record, and a view replaces the one held only where its generation, the stream sequence of the record's newest row, is not lower.
 A push moves the recorded base only from the commit it extends.
 A stack's chain of base branches steps onto no fork's pull request, since a fork's head branch can share a layer's name.
 
@@ -191,11 +201,11 @@ Both a complete pass and a refresh repair stale mergeability for live print-mode
 [`readStaleMergeability`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_mergeable.go) bounds each batch, orders stale heads by the later of their last read and last repair attempt, and sends each repository's batch in the order of its first selected head, so omitted aliases and a slow repository cannot keep other heads from their turn.
 A batch that leaves more candidates schedules another attempt without a notification, unless an earlier complete pass is due.
 A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit ends that repository's reads and marks unread each approval of it the refresh did not read, and the refresh goes on to the next repository; the refresh's deadline ends it and marks unread each approval it did not read; and any other failure leaves its other reads to run.
-In a repository in check mode, a checks settlement at the head of a pull request's facts that names a run of the approval check asks a refresh for one direct read of that pull request (`approval_check_asked`, `askWindowApprovalCheckRead`) where the run's id is greater than any asked for before, and the read stored at that head holds neither a newer run nor this run, completed where the settlement says it completed; so the run counts within a refresh, not at the next complete pass.
+In a repository in check mode, a view the CI intake records whose newest run of the approval check is not the run the held view holds, by id, status and conclusion, asks a refresh for one direct read of that pull request (`approval_check_asked`, `askWindowApprovalCheckRead`) where the run's id is greater than any asked for before, and the read stored at that head holds neither a newer run nor this run, completed where the view says it completed; so the run counts within a refresh, not at the next complete pass.
 Each run id asks at most once and a newer one asks again, so a run of that name by another App, which no read returns, asks at most once.
 No read writes `approval_check_asked`, so a read that stored a run still running stops no ask of that run's completion.
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
-An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, with that pull request's own answer or failure as its reason, never another pull request's (`answerApprovalCheckAsks`), and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
+An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, with that pull request's own answer or failure as its reason, never another pull request's (`answerApprovalCheckAsks`), and no wake repeats the read of that run: a view of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
@@ -264,23 +274,20 @@ An App has one check suite at a commit unless it creates more, and the runs' fil
 An answer GitHub refused a part of, one whose last commit is not the head, or one with more than two suites or two runs is no read: it marks the check unread, never that no run counts.
 The read is written with the other facts under the same event fence, at the head it read, and the window reads it only at the head row's head.
 In check mode a pull request with no read of the check at its head has it unread where its head's checks name a run of the check's name, or its last read found a run at another head; with neither, it has no run of the check.
-One with a read at its head has it unread while its head's checks name a run of the check's name that no read has answered: one whose id is greater than the read's run and every id a read has answered, such as a newer run of the trusted App's, or the read's own run with another conclusion than the read holds: one that completed after the read, one whose App changed its conclusion, or one the read holds completed while the listener's CI record still holds it running.
-A settlement asks no read of a changed conclusion of the read's own run once the read holds that run completed, nor of any run id asked for before, so the next pass that reads the repository whole reads the change.
+One with a read at its head has it unread while its head's checks name a run of the check's name that no read has answered: one whose id is greater than the read's run and every id a read has answered, such as a newer run of the trusted App's, or the read's own run with another conclusion than the read holds: one that completed after the read, one whose App changed its conclusion, or one the read holds completed while Dispatch's CI record still holds it running.
+A view asks no read of a changed conclusion of the read's own run once the read holds that run completed, nor of any run id asked for before, so the next pass that reads the repository whole reads the change.
 A read answers each run the head's checks named before it began only where the head's checks did not change during the read, so a run of another App's is unread until one such read.
-The listener's CI record names only the newest run id of each check name among a head's checks; the older concluded run it can keep beside a skipped or unfinished one (`cistore.Check.Concluded`) is no check the window reads.
-So where another App's run of the check's name is newer than the trusted App's run at the same head, the head's checks no longer name the trusted App's run: no settlement asks a read of a later change of that run, and the window takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
+The window's view names only the newest run of each check name among a head's checks (`cievents.WindowChecks.Runs`), with its id, status and conclusion and no App.
+So where another App's run of the check's name is newer than the trusted App's run at the same head, the head's checks no longer name the trusted App's run: no view asks a read of a later change of that run, and the window takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
 The bound is that pass, which reaches `readRetained`: a complete pass starts every `WindowReconcileInterval` (5 minutes) and takes at most `windowPassMost` (4 minutes 45 seconds), and a pass that a rate limit, its deadline or a failed read stops does not read the repository whole.
 Where no pass reads it whole, the window gives way `mergewindow.GitHubReadBound` (15 minutes) after the last complete read began, and then holds no head ([`BuildSnapshot`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/snapshot.go)).
-In a repository in check mode the complete pass also reads directly each open pull request whose head's checks name a run of the check that the last read at that head does not hold, or holds with another conclusion than the checks give it, each whose check is unread, and each whose last read found a run at another head: the listener's CI record keys runs by name and names no App, so GitHub's answer decides.
+In a repository in check mode the complete pass also reads directly each open pull request whose head's checks name a run of the check that the last read at that head does not hold, or holds with another conclusion than the checks give it, each whose check is unread, and each whose last read found a run at another head: the window's view keeps the newest run of each name by each App, and GitHub's answer for the approval App's run decides.
 A run of that name by another App is read again at each pass while the head's checks name it, since no read holds it.
 Approval-check repair adds no reads in review mode or with no check configured, and without that configuration its selection remains the selection of a window without the check.
 The mergeability repair is independent of approval-check mode.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
-It also supplies the checks of a head with a run of the approval check read there.
-In reconciliation a request for a CI record has a deadline of ten seconds or the remaining time in the pass, whichever is shorter.
-A timed-out reconcile read has the same retry waits and attempt limit as a GitHub read.
-Dispatch does not retry an absent, expired or malformed record, and neither that nor a read that still fails establishes readiness.
+Reconcile takes the checks of approved heads, and of heads with a run of the approval check, from the listener's CI bucket in legacy serving or Dispatch's CI record in event serving, without a GitHub check rollup.
+A head with no usable record, or a failed read of that record, does not establish readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.
@@ -315,7 +322,6 @@ A call that cannot take its slot within 20 seconds, or within the caller's earli
 The merge window does not sleep after a query.
 The pass and refresh log slot acquisition time as `wait` and the HTTP request time as `github_time`.
 On an explicit secondary refusal from GitHub, Dispatch records the installation's backoff and pauses installation GraphQL across the App for GitHub's indicated wait as a precaution.
-A process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) also keep their own share, [`cireconcile.RollupGraphQLTimePerMinute`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
 The live driver observed one primary point per queue query and per list query without the approval check's selection.
 On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of cybermonklabs/legion at 1 primary point, without the approval check's selection.
@@ -397,7 +403,7 @@ It judges each run by its own conclusion.
 When no rule pins the check, the newest run from each App and each same-name commit status must pass.
 An older run from another App that failed still fails an unpinned check beside a newer run that passed.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
-A required check that failed, is still running, or has no run from a required App leaves the pull request not ready.
+A required check that failed, is still running, is left unread by a gap of the record, or has no run from a required App leaves the pull request not ready.
 The verdict names the check and how it stands.
 The window's and bot's own check runs do not hold readiness, as [`requiredChecksRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/ready.go) defines.
 No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
@@ -407,7 +413,7 @@ In a repository in check mode, approval is only a run of the approval check by i
 An approving review alone, a run of the same name by another App and a run at an older head supply no approval, and no approval check counts across a merge of the base: the check's writer posts the check at the resulting head.
 A run still in progress, one that concluded otherwise, or none at the head leaves the pull request not ready, and the verdict names the check and how it stands; an approval check that was not read leaves readiness unread.
 The window reads the configured approval App directly from GitHub.
-It judges other pins for that check name from the CI record.
+It judges other pins for that check name from its view of the CI record.
 A pull request in the merge queue stays ready by its place there in both modes.
 
 The conflict worker returns both `forward_merge_only` and `base_merges_only`.
@@ -461,9 +467,13 @@ Dispatch can update that check's summary, but cannot create a new success or tre
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
 The window replays each assignment of the unread facts relevant to a verdict through the same rules as a fully read snapshot.
-A fact is relevant if it can affect the subject's run, a possible conflicting holder, or a candidate that can contend for the same scarce queue places. A rank on a head that cannot enter the queue and cannot affect a hold does not count.
-One assignment supplies one value to each distinct fact. The window keeps a pass or wait only if all assignments agree. If they disagree, it reports Not judged on the facts that change the outcome.
-The window tries at most four relevant unread facts and sixteen assignments for a subject. If either limit would be exceeded, it reports Not judged on those facts without trying a partial set.
+A fact is relevant if it can affect the subject's run, a possible conflicting holder, or a candidate that can contend for the same scarce queue places.
+A rank on a head that cannot enter the queue and cannot affect a hold does not count.
+One assignment supplies one value to each distinct fact.
+The window keeps a pass or wait only if all assignments agree.
+If they disagree, it reports Not judged on the facts that change the outcome.
+The window tries at most four relevant unread facts and sixteen assignments for a subject.
+If either limit would be exceeded, it reports Not judged on those facts without trying a partial set.
 A request still needs its own rank and approval facts to post a new successful check, with or without a queue cap; replay can still show what those unread facts mean for other requests.
 A hypothetical pass does not add a request to the merge bot's admission list when the published verdict is Not judged and no admission was already recorded.
 A conflict with the default branch counts in every outcome once the worker finds it for a change on the same base and lower layer.
@@ -476,12 +486,14 @@ A change on a read non-default trunk does not hold by rank; if it conflicts and 
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
 In a replay, a lender's readiness and rank come from the same assignment as the verdict of its own head.
-An unread rank is tried at distinct positions relative to the other relevant ranks, including ties. Ranks that cannot change the verdict do not create new replay positions.
+An unread rank is tried at distinct positions relative to the other relevant ranks, including ties.
+Ranks that cannot change the verdict do not create new replay positions.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
 Under a queue cap, the window considers it as a possible contender if its existing base branches form a run to the default branch.
-It tries no stack, relevant stacks on the default branch, and distinct new stack identities. The stack only enters or lends rank in readings that establish it.
+It tries no stack, relevant stacks on the default branch, and distinct new stack identities.
+The stack only enters or lends rank in readings that establish it.
 Only a selected in-repository branch defines each lower layer.
 Members of a valid stack do not hold one another.
 
@@ -493,7 +505,8 @@ A pull request the recorded queue names whose move waits for a read, a dequeue o
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
 A head kept as published reserves places for its other members that the window frees, before the cap ranks other requests.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
-When a head might pass in a replay, its uncharged members can take places. The recorded queue still counts a member only once.
+When a head might pass in a replay, its uncharged members can take places.
+The recorded queue still counts a member only once.
 The replay applies the ordinary cap order, including stack prerequisites and the places taken before ranked candidates.
 It also considers unread readiness times at positions where the order of equal-rank candidates can change.
 With fewer places, the pull requests ready for priority take them first: highest effective delivery rank, then highest own issue rank.
@@ -566,7 +579,8 @@ The sum of the queue's length and these three place counts is more than the cap,
 The count waiting above includes each pull request that waits for the cap before it.
 It also includes each layer that waits for layers below it that each wait for the cap or are so counted.
 That layer takes a place right after them.
-A layer that waits for a lower layer that cannot enter the queue does not add to the count. A lower head that is Not judged can enter only in a possible allocation, not in the published wait counts.
+A layer that waits for a lower layer that cannot enter the queue does not add to the count.
+A lower head that is Not judged can enter only in a possible allocation, not in the published wait counts.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
 
 For `merge-window`, a head whose conclusion changes, whose posted run is not confirmed, or that has no posted run gets a new run.
@@ -581,9 +595,17 @@ A wait's summary can change with the queue's length, places taken first, places 
 The window patches that summary while the head's conclusion and title stay the same.
 A change of the pull requests at a head can change both its places needed and its title.
 A new title with the same conclusion is patched too, on a confirmed run, as above.
-Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below, then every repository's patches, every patch but those of a wait's numbers first, failures first (a hold, a wait for a layer below it, and a queue stay's patch whatever the title of the run it keeps, all on the whole of each limit), then the patches of a wait's numbers, the head whose run was posted longest ago first across the repositories.
-A patch of a wait's numbers reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 240, half of each limit below, so new runs always keep at least half of each limit and post first in a pass; a patch the half refuses waits, as any refused post does, until an attempt frees.
-While the half and the limits allow, waiting heads' numbers refresh stalest first across the repositories, at no more than 240 patches an hour; when new runs alone fill a limit, as when every head is posted again after a deploy, the numbers wait and the titles stay right.
+Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below.
+It then posts every repository's patches: first those on the whole of each limit (a queue stay's patch, whatever the title of the run it keeps, and a merge group's patch); then the other patches, on the half, the run posted longest ago first across the repositories.
+Each limit below has two shares:
+
+- The half: a patch that keeps its run's conclusion and changes only its title or summary, outside a live merge group, and not a queue stay's, reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 240, half of each limit, however long it has waited.
+
+- The whole: new runs, conclusion changes, queue stays' patches and merge groups' writes use the whole of each limit, so the other half is theirs alone.
+
+A patch the half refuses waits, as any refused post does, until an attempt frees; a repository's posting ends at that refusal, after every write of its pass on the whole of each limit.
+Under a backlog where new runs hold the half, a title or summary can stay stale until the installation's attempts of the hour fall under 240; then the stalest runs are patched first.
+
 A temporary patch failure retains the run; the window forgets it when GitHub says it is gone, or when a 403 `Invalid app_id` is followed by a read that proves another App owns it.
 `merge_window_verdicts` keeps the run each head was last given, written only once GitHub has answered or once a read finds the run of a create whose answer was lost or came back to a pass that had lost its lease (below); a row of a head the window no longer judges goes after seven days.
 GitHub's check-run API takes no idempotency key, so each create sends `external_id` `<head>:<attempt>`, where `<attempt>` is the id of the attempt's row in `merge_window_post_attempts`.
@@ -622,15 +644,17 @@ A repository the pass does not plan holds back nothing of the others.
 
 Patches post after all new runs and use `Evaluator.patch`'s separate order, without merge-group or queue-position priority:
 
-1. Patches other than a wait's numbers go first.
+1. Patches on the whole of each limit go first: a queue stay's and a merge group's.
 
-2. Within each class, failures go first.
+2. Then the patches on the half, the run posted longest ago first (its recorded posting time, which every replica reads from the database).
 
-3. Patches of a wait's numbers use the oldest recorded posting time first.
+3. Among the patches on the whole of each limit, which posting time does not order, and among patches on the half posted at the same time, those other than a wait's numbers go first.
 
-4. Ties use configured repository order.
+4. Within each class, failures go first.
 
-5. Remaining ties use the head.
+5. Ties use configured repository order.
+
+6. Remaining ties use the head.
 
 Deferred writes wait until both limits allow them.
 Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the budget stays exhausted.
@@ -655,7 +679,7 @@ The `plan` is `planned_create`, `planned_patch`, `keep` (no write planned for a 
 `kept` marks the queue cap's decision to keep the published run as it is; groups carry `queue_position`, 0 where none is recorded.
 A planned create or patch is not a confirmed write: `dispatch: merge window: posted the check run`, with `check_run_id`, records a successful GitHub answer after the publication journal accepts it.
 Each line of one post carries its `head`, `create`, `conclusion`, `title` and `group`, and a group's `queue_position`.
-A post the check-write limits refuse logs `dispatch: merge window: check-write budget refused`, with `retry_at`, the moment the limits next allow an attempt.
+A post the check-write limits refuse logs `dispatch: merge window: check-write budget refused`, with `retry_at`, the moment the limits next allow an attempt, and `minute_attempts` and `hour_attempts`, the installation's attempts of the last minute and of the last hour that the reservation read found.
 Each pass of the evaluator logs one line for each repository it judges (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the installation lookups, the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
 It also carries the queue's length (`queue_entries`), its effective cap (`queue_cap`, 0 when no cap is configured or the recorded base-branch required checks omit the exact name `merge-window`), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
@@ -691,10 +715,10 @@ The run has the check's own name, so the caller gives each named check a name di
 If an existing current-App run has a changed conclusion or is unconfirmed, the publisher completes that run in place with the intended conclusion and output.
 If only the title or summary of a confirmed run changes, it patches the output.
 If the conclusion and output of a confirmed run are unchanged, it makes no GitHub write and records only a changed decision revision, after checking that a success is still current.
-Conclusion updates, output patches, and new runs on active merge groups can use the full shared limit.
-A new run outside an active merge group, including a run replacing another App's, can use only half of each limit.
-New merge-group runs go first, then updates and output patches, then other new runs.
-Within each group of new runs, successes go first, while among updates and output patches, failures go first.
+Conclusion updates, and new runs and output patches on active merge groups, can use the full shared limit.
+An output patch outside an active merge group, and a new run outside one, including a run replacing another App's, can use only half of each limit, however long they wait.
+New merge-group runs go first, then updates and a merge group's output patches, then the other output patches, the run posted longest ago first, then the other new runs, so a refused half-limit write never stops a write the full limit allows.
+Within each group of new runs, successes go first, while among updates and among output patches, failures go first.
 
 The publisher uses the window's recovery rules above for lost creates and their `external_id`, lost-lease receipts, runs GitHub says are gone or owned by another App, send deadlines, settling attempts, and read backoff, with its own attempt table.
 A head that leaves the batch keeps its unresolved attempts and any hold.
@@ -732,8 +756,9 @@ A plan that lists nothing is a `200` whose `refused` says why, and a repository 
 ### The decision journal
 
 The window journals each event that can change a verdict in a repository it serves in `merge_window_events`, at the event's own time.
-The delivery intake writes a row for each GitHub event of a pull request (a push, a close or reopen, a draft change, an approval given or dismissed, a review submitted that asks for changes, a queue entry or exit, a label change and a change of base branch), each push to the default branch and each completed run, at an open pull request's head, of a required check other than the window's and the bot's own, with GitHub's time: `updated_at`, the push's `pushed_at`, the review's `submitted_at`, the run's `completed_at`, and, for a queue move, the time of its event in the pull request's timeline, which the intake reads as the envelope arrives and without which it writes no row.
-A dismissal, a push to the default branch whose listener forwarded no `pushed_at`, and a run whose CI record the intake cannot read, take the time the row is written.
+The delivery intake writes a row for each GitHub event of a pull request (a push, a close or reopen, a draft change, an approval given or dismissed, a review submitted that asks for changes, a queue entry or exit, a label change and a change of base branch) and each push to the default branch, with GitHub's time: `updated_at`, the push's `pushed_at`, the review's `submitted_at`, and, for a queue move, the time of its event in the pull request's timeline, which the intake reads as the envelope arrives and without which it writes no row.
+A dismissal and a push to the default branch whose listener forwarded no `pushed_at` take the time the row is written.
+The CI intake writes a row for the newest concluded run of each required check other than the window's and the bot's own at an open pull request's current head, as it records the view of that head (`journalWindowCheckRuns`), with the run's `completed_at` as Dispatch's CI record holds it, or the time the row is written where the record holds none.
 A change of an issue's rank, issue link or results, of its plan or of a run of one of its acceptance steps (a change of results), and of its design gates (`design_gate_changes`), is recorded by its own write's trigger in `merge_window_dispatch_changes`, which reads only whether the window has read a repository (`merge_window_repositories`), so that write does not depend on the window's other tables and a Dispatch whose window never ran records none; each pass of the evaluator turns those records into a row for each open pull request they touch, with Dispatch's time, before it reads the journal.
 The start and end of a merge-bot staging write their rows directly, with the staging's time.
 Each pass that judges a repository fills the rows written before its snapshot with its verdict of the row's pull request (`held`, `free` or `unread`), whether it changed, its holders and its time, in one transaction with `merge_window_decisions`, the verdicts it decided, of which it writes only those that changed, and `merge_window_decision_inputs`, the completed input they are of; a pass whose input did not change fills new rows from those.

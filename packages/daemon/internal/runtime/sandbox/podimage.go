@@ -101,6 +101,10 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	if err != nil || u == nil {
 		return false
 	}
+	return r.keepsIssueVolume(u, since)
+}
+
+func (r *Runtime) keepsIssueVolume(u *unstructured.Unstructured, since time.Time) bool {
 	if !storedOwnsKeptVolume(u) || !u.GetCreationTimestamp().Time.Before(since.Truncate(time.Second)) {
 		return false
 	}

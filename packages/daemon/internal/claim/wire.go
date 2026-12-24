@@ -104,6 +104,7 @@ type TurnOutcomeRequest struct {
 	HTTPStatus int    `json:"httpStatus,omitempty"`
 	Unprompted bool   `json:"unprompted,omitempty"`
 	Code       string `json:"code,omitempty"`
+	Carried    string `json:"carried,omitempty"`
 }
 
 func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {

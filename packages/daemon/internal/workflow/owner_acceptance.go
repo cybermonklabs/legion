@@ -60,6 +60,7 @@ type owedStep struct {
 	step standing
 	run  record.Run
 	task string
+	head string
 }
 
 func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
@@ -96,11 +97,11 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
+	task, head, err := e.resumeTaskNaming(ctx, tx, s, nil, taskPull{})
 	if err != nil {
 		return owedStep{}, false, err
 	}
-	return owedStep{step: step, run: runs[open], task: task}, true, nil
+	return owedStep{step: step, run: runs[open], task: task, head: head}, true, nil
 }
 
 func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {

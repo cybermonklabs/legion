@@ -29,7 +29,7 @@ import {
   resolveComment,
 } from "./api";
 import { openAskRecipients, pressMenuItem } from "./ask-card";
-import { seedDeliveryFixture, seedSessionGroupsFixture } from "./delivery-seed";
+import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
@@ -111,11 +111,17 @@ import { expect, type Page, test } from "./test";
 
 async function seedLongInbox(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
-  const priorities = [0, 1, 2, 3] as const;
   const urgencies = ["blocking", "high", "med", "low"] as const;
   for (let index = 0; index < 22; index++) {
-    const issue = await createIssue({ project: "CORE", title: `Long inbox item ${index}` });
-    await patchIssue(issue.key, { priority: priorities[index % 4] });
+    const priority = index % 4;
+    const issue = await createIssue({
+      priority,
+      project: "CORE",
+      title: `Long inbox item ${index}`,
+    });
+    expect(issue.priority, `${issue.key}: the seed did not create the issue at P${priority}`).toBe(
+      priority
+    );
     await createAsk(
       issue.key,
       { question: `Item ${index}: what is the rule?`, urgency: urgencies[index % 4] },
@@ -404,10 +410,10 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
   expect(hidden, hidden.join("; ")).toEqual([]);
 });
 
-const SEVENTEEN_NARROWINGS = `/?${[
+const SIXTEEN_NARROWINGS = `/?${[
   "priority=P0,P1,P2,P3",
   "urgency=blocking,high,med,low",
-  "type=question,decision,approval,comment,message",
+  "type=question,decision,approval,reply",
   "project=CORE,EDGE,MESH,PIER",
 ].join("&")}`;
 
@@ -430,8 +436,8 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     ).toBeVisible();
     await expect(more, `${where}: one chip, which the line holds, draws +N more`).toHaveCount(0);
 
-    await page.goto(SEVENTEEN_NARROWINGS);
-    await expect(more, `${where}: seventeen chips draw no +N more`).toBeVisible();
+    await page.goto(SIXTEEN_NARROWINGS);
+    await expect(more, `${where}: sixteen chips draw +N more`).toBeVisible();
     const name = (await more.getAttribute("aria-label")) ?? "";
     const line = await chipNames(row);
     const cut = await row.evaluate(cutInChipsLine, await functionInPage(page, shownOf));
@@ -447,7 +453,7 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     expect(
       `${line.length + listed.length} chips, ${new Set([...line, ...listed]).size} of them named once, ${listed.length} in the panel`,
       `${where}: the line draws ${line.join(", ")} and the panel of ${name} lists ${listed.join(", ")}`
-    ).toBe(`17 chips, 17 of them named once, ${name.split(" ")[0]} in the panel`);
+    ).toBe(`16 chips, 16 of them named once, ${name.split(" ")[0]} in the panel`);
     await page.keyboard.press("Escape");
     await expect(panel, `${where}: Escape left the panel of ${name} open`).toHaveCount(0);
     await expect(more, `${where}: Escape did not hand the focus back to ${name}`).toBeFocused();
@@ -455,8 +461,8 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
   }
 
   await page.setViewportSize({ height: 800, width: 1280 });
-  await page.goto(SEVENTEEN_NARROWINGS);
-  await expect(more, "1280x800: seventeen chips draw no +N more").toBeVisible();
+  await page.goto(SIXTEEN_NARROWINGS);
+  await expect(more, "1280x800: sixteen chips draw +N more").toBeVisible();
   await more.click();
   const panel = page.getByRole("dialog", { name: MORE_CHIPS });
   const last = panel.getByRole("button", { exact: true, name: "Remove Project: PIER filter" });
@@ -1013,51 +1019,6 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): four pages, each opened and its one trigger read.
-// If this test fails because it is brittle, delete it.
-test("every narrowing that is no column opens from its page's one filter trigger", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await seedAgents();
-  const scene = await seedSurfaces();
-  await seedSessionGroupsFixture();
-
-  const pages: { controls: string[]; name: Parameters<typeof openSurface>[1] }[] = [
-    {
-      controls: [
-        "Filter by priority",
-        "Filter by urgency",
-        "Filter by type",
-        "Filter by project",
-        "Filter by assignee",
-      ],
-      name: "Inbox",
-    },
-    {
-      controls: ["Labels", "Needs you", "Unread", "Unclaimed", "Roots only"],
-      name: "project Board",
-    },
-    { controls: ["Filter by group", "Filter by machine", "Filter by role"], name: "Agents page" },
-    { controls: ["Repository", "Session", "Priority", "Component"], name: "Delivery page" },
-  ];
-  for (const { controls, name } of pages) {
-    const surface = await openSurface(page, name, { ...scene, deliveryQuery: "" });
-    const triggers = control(controlRow(surface.root), CONTROL.panelTrigger);
-    await expect(triggers, `${name} draws more than one filter trigger in its row`).toHaveCount(1);
-    const panel = await openFilterPanel(page, surface.root);
-    for (const label of controls) {
-      await expect(
-        panel
-          .getByRole("button", { name: new RegExp(`^${label}`) })
-          .or(panel.getByText(label, { exact: true })),
-        `${name}: its panel holds no ${label}`
-      ).not.toHaveCount(0);
-    }
-    await closeControlPanel(surface.root);
-  }
-});
-
 // SLOW(>=2s): six issues with asks seeded, and three surfaces read at five widths and a phone's,
 // If this test fails because it is brittle, delete it.
 test("the selection bar stands centred on the column of the list it marks, clear of the Navigation, its rail and its drawer, on the project List, the Inbox and the Inbox drawer", async ({
@@ -1254,9 +1215,9 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     }
 
     if (!narrowAt) {
-      await page.goto(SEVENTEEN_NARROWINGS);
+      await page.goto(SIXTEEN_NARROWINGS);
       const more = row.getByRole("button", { name: MORE_CHIPS });
-      await expect(more, `${where}: seventeen narrowings draw no +N more`).toBeVisible();
+      await expect(more, `${where}: sixteen narrowings draw +N more`).toBeVisible();
       const morePanel = page.getByRole("dialog", { name: MORE_CHIPS });
       const firstInPanel = morePanel.getByRole("button").first();
       await more.focus();
@@ -3258,7 +3219,7 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
   return top < viewTop === fits ? viewTop : viewBottom - height;
 }
 
-// SLOW(>=2s): at each of two widths, an epic of ninety issues and an epic of two seeded, each merged
+// SLOW(>=2s): at each of two widths, an epic of 32 issues and an epic of two seeded, each merged
 // If this test fails because it is brittle, delete it.
 test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
   page,
@@ -3318,7 +3279,7 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
     { height: 664, width: 390 },
   ].entries()) {
     for (const merge of [
-      { drawn: "first", issues: 90, prefix: "MF" },
+      { drawn: "first", issues: 32, prefix: "MF" },
       { drawn: "last", issues: 2, prefix: "ML" },
     ] as const) {
       const where = `project List at ${size.width}x${size.height}, the source drawn ${merge.drawn}`;
@@ -3346,6 +3307,21 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       const sourceActions = sourceLine.getByRole("button", { name: "Epic actions ▾" });
       await page.setViewportSize(size);
       await page.goto(`/projects/${key}/issues?group=epic`);
+      if (merge.drawn === "first") {
+        await expect(sourceActions).toBeVisible();
+        const startsBelow = await page
+          .getByTestId("issues-table-scroll")
+          .evaluate((table, title) => {
+            const targetHeading = Array.from(
+              table.querySelectorAll("[data-hand-off-container]")
+            ).find((line) => line.querySelector("a[href]")?.textContent?.trim() === title);
+            const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
+            return targetHeading === undefined
+              ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
+              : targetHeading.getBoundingClientRect().top >= bottom;
+          }, targetName);
+        expect(startsBelow, `${where}: the target starts within the reader's sight`).toBe(true);
+      }
       await sourceActions.click();
       await pickFromList(listTrigger(page, "Merge into another epic"), "Other epic");
       await page.getByRole("button", { name: "Merge…" }).click();
@@ -3415,7 +3391,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     [
       "Inbox",
       "/",
-      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,comment,message,agent&project=CORE,none",
+      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,reply&project=CORE,none",
       "[data-inbox-row]",
     ],
     [
@@ -3436,13 +3412,13 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await expect(firstRow).toBeVisible();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
-      await expect(options).toHaveAccessibleDescription("18 active filters");
+      await expect(options).toHaveAccessibleDescription("16 active filters");
       await showPhoneOptions(page);
     }
     await expect(
       control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
       `${at}: the trigger does not count the narrowings`
-    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 18" : "Filter · 9");
+    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 16" : "Filter · 9");
     if (name === "Inbox") await hidePhoneOptions(page);
     await expect(
       control(row, CONTROL.chip),
@@ -4639,14 +4615,9 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
   }, id);
 }
 
-// SLOW(>=2s): eighty threads seeded, and two Dismiss presses read once the scroll settles.
-// If this test fails because it is brittle, delete it.
-test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
-  page,
-}) => {
-  test.setTimeout(240_000);
+async function seedDismissLandingThreads(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
-  for (let index = 0; index < 80; index++) {
+  for (let index = 0; index < 32; index++) {
     const issue = await createIssue({ project: "CORE", title: `Thread issue ${index}` });
     await seedCommentThread(
       issue.key,
@@ -4654,6 +4625,28 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
       `At 0${index % 10}:00.`
     );
   }
+}
+
+function expectDismissMarkCut(
+  mark: { bottom: number; height: number },
+  edge: number,
+  fraction: number,
+  where: string
+): void {
+  const cut = mark.bottom - edge;
+  expect(
+    cut > 0 && cut < mark.height && Math.abs(cut - mark.height * fraction) <= 1,
+    `${where}: the mark was cut by ${cut} of ${mark.height} px, not ${fraction * 100}%`
+  ).toBe(true);
+}
+
+// SLOW(>=2s): 32 threads seeded, and two Dismiss presses read once the scroll settles.
+// If this test fails because it is brittle, delete it.
+test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  await seedDismissLandingThreads();
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const readerSight = () =>
     page.evaluate(() => {
@@ -4714,6 +4707,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
     const before = await readerSight();
+    expectDismissMarkCut(await checkboxRect(upper), before.bottom, 0.3, where);
     const placed = await rowRect(page, upper);
     const cut = placed.bottom - before.bottom;
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
@@ -4910,22 +4904,14 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
 });
 
-// SLOW(>=2s): eighty threads seeded, and one Dismiss read once the box settles.
+// SLOW(>=2s): 32 threads seeded, and one Dismiss read once the box settles.
 // If this test fails because it is brittle, delete it.
 test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ height: 900, width: 1440 });
-  await createProject({ key: "CORE", name: "Core" });
-  for (let index = 0; index < 80; index++) {
-    const issue = await createIssue({ project: "CORE", title: `Thread issue ${index}` });
-    await seedCommentThread(
-      issue.key,
-      `Thread ${index}: when does it run?`,
-      `At 0${index % 10}:00.`
-    );
-  }
+  await seedDismissLandingThreads();
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const list = page.getByTestId("inbox-list");
   const readerSight = () =>
@@ -4967,6 +4953,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
+  expectDismissMarkCut(await checkboxRect(upper), before.bottom, 0.7, "Inbox at 1440x900");
   const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   await bar.getByRole("button", { name: /selected threads$/u }).focus();

@@ -98,14 +98,11 @@ func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (
 	if len(ids) == 0 {
 		return "", nil, nil, nil
 	}
-	var shas strings.Builder
-	for _, sha := range ids {
-		shas.WriteString(sha)
-		shas.WriteByte(' ')
-		shas.WriteString(sha)
-		shas.WriteByte('\n')
+	shas := make([]string, len(ids))
+	for i, sha := range ids {
+		shas[i] = sha + " " + sha
 	}
-	types, err := g.gitFed(ctx, child{dir: dir, env: env, stdin: strings.NewReader(shas.String())}, nil, "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)")
+	types, err := g.batchCheck(ctx, dir, env, "%(objectname) %(objecttype) %(rest)", shas)
 	if err != nil {
 		return "", nil, nil, err
 	}

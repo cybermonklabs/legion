@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "buckets.go",
         "callout.go",
+        "callout_image.go",
         "campaign.go",
         "catchup_callout.go",
         "catchup_cluster.go",
@@ -24,6 +25,7 @@ go_library(
         "grant.go",
         "handshake_hold.go",
         "hooks.go",
+        "image.go",
         "leader_reads.go",
         "legacykeys.go",
         "lost_at_the_drop.go",
@@ -207,6 +209,18 @@ go_library(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+filegroup(
+    name = "forced_order_v2_10_29_hooks",
+    testonly = True,
+    srcs = [
+        "testdata/hooked/v2.10.29/server.patch",
+        "testdata/hooked/v2.10.29/zz_measure_write.go",
+        "testdata/hooked/zz_measure.go",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 go_test(

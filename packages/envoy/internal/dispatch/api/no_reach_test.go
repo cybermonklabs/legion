@@ -449,8 +449,10 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
 
-	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v1/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v1/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
 
 	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
 	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",

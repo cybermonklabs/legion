@@ -5,6 +5,8 @@ depends_on: [dispatch-asks]
 paths:
   - packages/envoy/internal/dispatch/outbox/copyrule
   - packages/envoy/internal/dispatch/model/posts_model.go
+  - packages/envoy/internal/dispatch/api/apicode/posts_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/posts_conditions.go
   - packages/envoy/dispatchbody
   - packages/envoy/dispatchwire/posts
   - packages/envoy/dispatchwire/events/posts.go

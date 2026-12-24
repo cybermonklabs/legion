@@ -112,6 +112,11 @@ func wantModels(t *testing.T, rig *testModelRig, from int, send func() *httptest
 	if response.Code != status {
 		t.Fatalf("status %d %s, want %d", response.Code, response.Body.String(), status)
 	}
+	if len(want) != 0 {
+		pollUntil(t, 10*time.Second, "the model receives the request", func() bool {
+			return len(rig.modelsSince(from)) >= len(want)
+		})
+	}
 	got := rig.modelsSince(from)
 	if len(got) != len(want) {
 		t.Fatalf("requests to the model = %v, want %v", got, want)
