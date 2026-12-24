@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tokenHoldOptions are the options of a hold whose token writes a test makes: the hold renews on a
-// fake clock the test never moves, so only the test's statements write the row.
 func tokenHoldOptions(token string) duty.HoldOptions {
 	return duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Token: token, Clock: clocktest.New(tickDue)}
 }
@@ -38,23 +36,6 @@ func faultedTokenWrites(t *testing.T, database *store.Store) (*commitfaulttest.F
 	return fault, faulted.Pool
 }
 
-// A token write the holder gave up on must not replace what the hold wrote after it: a try of a
-// delivery intake's record of its deliver subject that ran out of its bound while its statement was
-// on its way, and then the record of a take-over's start. Had the late write replaced the start,
-// the next holder would read no start and create its durable after the stream's last message.
-// SetToken runs each write in a transaction it commits only once the write has answered, so a write
-// it gave up on before it sent the commit commits nothing later, but a commit that ended with an
-// error may have landed, or may land later; the row sends the late statement itself, with the guard
-// and the id the given-up write went out with, as a write that carries an older guard does. The
-// hold's first write loses its commit on the way (commitfaulttest.Unsent), so the hold answers an
-// error and its next guard holds that write's id (TokenGuard); the row then makes the later writes
-// and sends the late statement last. In the second row the later write puts back the very token the
-// hold took with, as a take-over does when a binding's every record got no answer and the take-over
-// after it computes the same start (d.recorded is not advanced): a late write that compared tokens
-// by value would still find a token it expected.
-//
-// The control is setHoldToken without its write-id guard (token_write = any($4)): the late
-// statement names the hold's holder, lands, and the row fails at its read of the token.
 func TestATokenWriteAHoldGaveUpLeavesTheTokenItWroteLater(t *testing.T) {
 	t.Parallel()
 	const took = "deliver.old start=3"
@@ -104,16 +85,6 @@ func TestATokenWriteAHoldGaveUpLeavesTheTokenItWroteLater(t *testing.T) {
 	}
 }
 
-// A token write tried again after a try that got no answer lands, whether or not that try reached
-// the database first: a delivery intake's record of its deliver subject is tried again after a try
-// that ran out of its bound, and the try may have landed while its answer was on its way. The test
-// loses the answer to the hold's first write's commit once Postgres has committed it
-// (commitfaulttest.LostAnswer), and then writes the next token, which must land and expect the first
-// write's id beside the last answered one's.
-//
-// The control is SetToken's guard without the ids of its writes whose commit ended with an error
-// (Hold.unanswered): the next write finds the first write's id, answers ErrHoldLost, and the row
-// fails at that write.
 func TestATokenWriteTriedAgainAfterATryThatGotNoAnswerButLandedLands(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -138,10 +109,6 @@ func TestATokenWriteTriedAgainAfterATryThatGotNoAnswerButLandedLands(t *testing.
 	}
 }
 
-// A token write of a hold whose row has lapsed, and which nobody has taken since, lands: the token
-// is what the next holder reads, so a delivery intake's record of a lost durable's start sent as
-// its hold runs out must reach the row rather than leave it recording no start. The test lapses the
-// row on the database's clock.
 func TestATokenWriteToItsOwnLapsedRowLands(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -7,7 +7,6 @@ import tarfile
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
-# Preserve the image's relative paths so Fontconfig can use the extracted tree as its sysroot.
 TREES = tuple(map(PurePosixPath, (
     "etc/fonts", "usr/share/fontconfig", "usr/share/fonts", "usr/local/share/fonts",
 )))

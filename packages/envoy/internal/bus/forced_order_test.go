@@ -503,7 +503,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_removed")
-		r.RemoveFromOutside(t, r.conn, Stream, s.name)
+		r.RemoveFromOutside(t, r.conn, Stream, s.name, testnats.MaxWait(t))
 		mark := r.Hooks.Mark()
 		ctx := testwait.Context(t)
 		var again SessionConsumerStart
@@ -543,7 +543,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMet
 		t.Fatalf("register %s: %v", id, err)
 	}
 	meta, reads := r.HoldTheMetaLeaderBeforeTheRemoval(t, r.conn, Stream, start.Name)
-	r.RemoveFromOutside(t, r.conn, Stream, start.Name)
+	r.RemoveFromOutside(t, r.conn, Stream, start.Name, testnats.MaxWait(t))
 	var again SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		again, err = r.consumers.Ensure(ctx, id, []string{agent}, 0)

@@ -6,6 +6,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -13,9 +18,11 @@ import (
 
 // A settle whose read of a head's CI record lost the read of the bucket's MaxAge with its
 // connection (cistore.Reader.bucketMaxAge, under the settler's Reader.Head) takes the failure as
-// one a later read may mend (ciReadSettles): it publishes k3 unknown for read_failed and leaves one
-// mark, counting one failure, due the schedule's retry on (computed.retry). The settler's loop,
-// which holds no other mark, settles that mark once it falls due, and that settle's read of the
+// one a later read may mend (legacyCheckStatesCI): it publishes k3 unknown for read_failed and
+// leaves one mark, counting one failure, due the schedule's retry on (computed.retry). The settler
+// reads the listener's record only with staged CI while event evidence is not serving, so it runs
+// so. The settler's loop, which holds no other mark, settles that mark once it falls due, and that
+// settle's read of the
 // record, which reads the MaxAge again since the lost read kept none, publishes k3 yes. The hold
 // withholds the MaxAge read's reply, cuts the reader's connection and refuses every reconnect until
 // the settle has ended, so a settle that waited for its connection never ends and the test gives
@@ -30,7 +37,19 @@ import (
 func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
-	hold := testnats.StartReplyHold(t, rig.ci.uri)
+	_, uri := testnats.Start(t)
+	direct := bustest.Fixture(testnats.Connect(t, uri))
+	testcleanup.Add(t, direct.Close)
+	ctx := testnats.Context(t)
+	listener, err := cistore.Open(ctx, direct, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	if err != nil {
+		t.Fatalf("open the listener's CI store: %v", err)
+	}
+	testcleanup.Add(t, listener.StopWatch)
+	if err := listener.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("wait for the listener's CI cache: %v", err)
+	}
+	hold := testnats.StartReplyHold(t, uri)
 	t.Cleanup(hold.Restore)
 	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
@@ -38,7 +57,15 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
-	served, _ := newSettlerServer(t, rig.database, settlerServerOptions{ciRecords: rig.ci.open(conn)})
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("bind the settler reader's JetStream: %v", err)
+	}
+	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup())
+	if err != nil {
+		t.Fatalf("open the settler's CI reader: %v", err)
+	}
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database, stagedCI: true, ciRecords: reader})
 	leases, err := rig.callers.For("check states retry")
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
@@ -48,7 +75,11 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	schedule.rounds = 1
 	settler := newCheckStatesSettler(served.deps, leases, schedule, checkStatesHooks{})
 	owner, name, _ := strings.Cut(ciJobRepository, "/")
-	rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
+	if err := listener.Record(ctx, contracts.CIObservation{Owner: owner, Repo: name, Number: "70", SHA: eachHeadH1,
+		CheckName: contracts.CheckNameKey(checkStatesJob), CheckRunID: 901, Status: "completed", Conclusion: "success",
+		ObservedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatalf("record the run of %s#70: %v", ciJobRepository, err)
+	}
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 
 	after := lastEventID(t, rig.database)

@@ -12,41 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// SessionResumeSubjectPrefix begins the listener's resume lane (SessionResumeSubject).
 const SessionResumeSubjectPrefix = NotificationTopicPrefix + "envoy.resume."
 
-// SessionResumeSubject is the lane the listener records session sessionID's consumer resume floor
-// on before it deletes that consumer (SessionConsumers.Delete), one message per session, read back
-// when the consumer is created again, both for a create with no start and for one from a caller's
-// start (SessionConsumers.Ensure, SessionConsumers.create): a create with no start of its own
-// starts at the record's floor plus one, and a caller's start above that is lowered to it. A
-// create at a pending start a restart left reads none. Without a record, a session that comes
-// back with no resume point of its own may start at the stream's end and miss what was published
-// while it was away, unless its stored interest row was stopped (SessionConsumers.create).
-// A session that comes back with a resume point past the stream's end, which a
-// consumer created at a clamped start leaves its client holding, would be clamped again, to the
-// stream's first sequence, and handed again every message the stream holds on its filters, the
-// ones it acked included.
-//
-// The record expires with the stream's own MaxAge (streamDuplicateWindow, 72 hours), which is the
-// stream's retention, so a floor older than that named a sequence the stream no longer holds.
-//
-// The listener alone publishes under the prefix and reads it, no session may register a topic
-// reaching it (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers
-// one: the stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
 func SessionResumeSubject(sessionID string) string {
 	return SessionResumeSubjectPrefix + sessionID
 }
 
-// SessionResumeRecord is the body of a session's resume record (SessionResumeSubject): the stream
-// sequence up to which the session's consumer had every message acked when that consumer was
-// deleted (ackFloor), or the sequence before the stream's first where that floor was past the
-// stream's end (recordResumeFloorAt), and the identity of the stream those sequences belong to
-// (StreamIDMetadataKey). A consumer created again for the session with no start of its own starts
-// at Floor + 1, one created from a caller's start above Floor + 1 starts at Floor + 1 instead
-// (SessionConsumers.create), and a record naming another stream's identity is ignored by both,
-// since its sequences name messages of a stream this one is not.
 type SessionResumeRecord struct {
 	Floor    uint64 `json:"floor"`
 	StreamID string `json:"stream_id"`

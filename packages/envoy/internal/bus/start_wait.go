@@ -21,7 +21,6 @@ const (
 	afterOpen
 )
 
-// String is the step's name in a wait's error.
 func (s streamStep) String() string {
 	switch s {
 	case afterCreate:

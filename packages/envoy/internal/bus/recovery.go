@@ -143,25 +143,6 @@ func (c *Client) closeStopped(nc *nats.Conn) {
 	}
 }
 
-// AddReconnectHook registers recovery for state that is attached to NATS but not represented by
-// Client subscriptions, such as KV watchers. After each connection event, a reconnect in place or a
-// connection the client dials to replace a closed one, a run of the hooks on the client's connection
-// begins that covers it, whatever restoring the subscriptions returned. A run covers every event
-// counted before it began, so an event that lands between runs gets a run of its own and a burst of
-// events that land before one begins gets one. Runs take turns, never two at once, and a run that
-// fails is run again by a recovery, the only way an event gets a second run. No run is on nats.go's
-// callback goroutine (onReconnect, recover), so a hook may ask the server and wait for its answer;
-// a disconnect's hooks may run while it waits, and a hook that then fails leaves the hooks due.
-//
-// A hook is given the run's context (whileConnected), which ends when conn leaves CONNECTED or the
-// client stops, and waits on nothing past it: it makes each request it can under it, and waits for
-// one nats.go gives no context (the legacy bucket lookup, a previous watcher's consumer delete)
-// only until it ends. A request sent on a connection that then drops gets no answer, and one that
-// waited out its own bound (10 s for most) there would keep the next reconnect's run behind this
-// one (TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest). A hook whose context
-// has ended returns, with the context's error or its request's. Under that context Reconnected
-// answers false for a loss of a call on a bucket handle a hook has yet to move (inHookRun), rather
-// than wait for the end of the run it is part of.
 func (c *Client) AddReconnectHook(hook func(ctx context.Context, conn *nats.Conn) error) {
 	if hook == nil {
 		return
@@ -171,13 +152,6 @@ func (c *Client) AddReconnectHook(hook func(ctx context.Context, conn *nats.Conn
 	c.reconnectHooksMu.Unlock()
 }
 
-// AddDisconnectHook registers what state attached to NATS, such as a KV watcher's cache, does when
-// the client's connection is lost. nats.go reconnects forever and keeps a watcher's subscription
-// open through the outage, so the watcher never ends and nothing else says its cache has stopped
-// following the bucket. The hooks run on every disconnect of the client's connection, in the order
-// they were added, on nats.go's callback goroutine and so before the reconnect hooks of the
-// reconnect that follows, and at once: no reconnect hook holds that goroutine (queueReconnect).
-// A hook returns at once: it runs inside that callback.
 func (c *Client) AddDisconnectHook(hook func()) {
 	if hook == nil {
 		return
@@ -197,23 +171,6 @@ func (c *Client) onDisconnect() {
 	}
 }
 
-// AddDrainHook registers an end Drain gives to state attached to NATS that the client does not
-// subscribe for itself, such as KV watchers, while the connection still carries requests. Drain
-// runs every hook once, all at once, after the delivery subscriptions have drained or run out
-// their share of the timeout, and waits for every one to return before the connection's own
-// drain, with ctx ending at Drain's deadline, or as soon as the connection is lost, with
-// ErrConnectionLost as its cause. The hooks have no order of execution, whatever the order they
-// were added in: a hook that waits, such as a KV watcher's end on a read of its bucket's stream
-// still in flight, holds back none of the others' requests, and a hook whose steps must come in
-// an order holds both steps itself. A drain of a connection that is reconnecting runs every hook
-// on a context that has already ended that way, then closes the connection at once, since nothing
-// it sent would reach the server.
-//
-// The connection's own drain cannot end a KV watcher cleanly. nats.go deletes the ordered
-// consumer it created for the watcher once it has removed the watcher's subscription
-// (checkDrained), so the connection's drain, which waits only for its subscriptions, reaches its
-// publishes, refuses the delete as "connection draining" or closes under it, depending on the
-// scheduler. A hook that stops the watcher sends that delete itself, as a request it waits for.
 func (c *Client) AddDrainHook(hook func(ctx context.Context)) {
 	if hook == nil {
 		return
@@ -223,11 +180,6 @@ func (c *Client) AddDrainHook(hook func(ctx context.Context)) {
 	c.reconnectHooksMu.Unlock()
 }
 
-// ErrConnectionLost is the cause of a drain hook's context (context.Cause) when the connection
-// was lost while the hooks ran. nats.go then refuses a request with the reconnect buffer off
-// ("outbound buffer limit exceeded"), and a request already sent gets no answer, so what a hook
-// had still to ask the server is left to the server: an ordered consumer whose interest is gone is
-// deleted by its inactive threshold.
 var ErrConnectionLost = errors.New("bus: the connection was lost during the drain")
 
 func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
@@ -340,14 +292,6 @@ func (c *Client) runReconnectHooks(conn *nats.Conn) error {
 	return hookErr
 }
 
-// RunEnded reports whether the reconnect hooks' run that gave a hook ctx and conn is over: its
-// context (whileConnected) ended, or conn is not CONNECTED. It is the one rule for that, which
-// runSuperseded and every hook that decides on its own whether a failure is a failure read, so the
-// two cannot disagree. The status is read beside the context because the context is cancelled by
-// a goroutine of its own: nats.go sets RECONNECTING before that goroutine hears of it, and a
-// request made in between fails at once ("outbound buffer limit exceeded", the bus buffers nothing
-// while it reconnects), so a hook can see that failure while the context still reads live
-// (TestARunWhoseConnectionLeftConnectedIsSuperseded).
 func RunEnded(ctx context.Context, conn *nats.Conn) bool {
 	return ctx.Err() != nil || conn == nil || conn.Status() != nats.CONNECTED
 }

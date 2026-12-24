@@ -112,15 +112,10 @@ func snapshot(ctx context.Context, nc *nats.Conn, stream string) (int64, error) 
 	}
 }
 
-// SubjectShape is a form of subject that a subject-index fill writes.
 type SubjectShape string
 
 const (
-	// IntakeDelivery is intake's delivery subject: a 32-character hex token and an attempt part,
-	// which a longer length pads with zeros before its 1.
-	IntakeDelivery SubjectShape = "envoy.intake.deliveries.github.<token>.<attempt>"
-	// NotificationAgent is an agent's notification topic, whose id is 16 hex characters that a
-	// longer length pads with zeros after them.
+	IntakeDelivery    SubjectShape = "envoy.intake.deliveries.github.<token>.<attempt>"
 	NotificationAgent SubjectShape = "notifications.agent.<id>"
 )
 

@@ -12,15 +12,11 @@
 #   CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]
 #
 # With no answer id it attempts every confirming-listener answer in its list, retaining
-# mismatches and continuing to later answers. Two answers are attempted only when named:
-# 504-receipt-timeout, an older listener's answer, which waits for its holder's receipt, and
-# 503-maybe-stored-unacknowledged, a later listener's answer to a send whose window ends after a
-# forward the stream left unanswered, which a confirming listener such as 1917c68c answers with
-# the 504:
+# mismatches and continuing to later answers. 504-receipt-timeout is an older listener's answer
+# and is attempted only when named:
 #
 #   capture.sh 69d535656cbbd4b0138e0e5fd0f265ccd727a8bf 413-forward-too-large 413-forward-relay-room
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
-#   capture.sh e5375e6a912fe64418c26a4eb388bb0b069423e1 503-maybe-stored-unacknowledged
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
 # once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl,
@@ -108,10 +104,9 @@ mkdir -p "$bin" "$logs" "$work/setup" "$out"
 # the main listener's and those of the listeners started beside it, cluster_ids the frozen
 # cluster's and full_ids the full stream's, which together, confirming, are every answer of a
 # listener that confirms a role message before it answers and 400-forward-refused, which the run
-# tries (forward_refused); unacknowledged_ids the main listener's answer that a later listener
-# alone gives, and receipt_ids the older listener's, each made only when named. Which answers the
-# route gives, and what each must hold, is the test's list (capturedAnswerRules), which judges each
-# fixture and refuses one of an id it does not hold.
+# tries (forward_refused); and receipt_ids the older listener's. Which answers the route gives,
+# and what each must hold, is the test's list (capturedAnswerRules), which judges each fixture and
+# refuses one of an id it does not hold.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
 	403-publish-denied 413-forward-too-large 413-forward-relay-room 400-forward-refused

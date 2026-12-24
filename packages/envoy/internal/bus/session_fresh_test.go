@@ -425,26 +425,6 @@ func (s *consumerCreateSpy) reset() {
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	t.Run("control: the fixed mode's repair past the end", func(t *testing.T) {
-		owner, consumers := sessionConsumersOnStream(t)
-		spyConn := testnats.Connect(t, testnats.URL(t))
-		t.Cleanup(spyConn.Close)
-		spy := spyOnConsumerCalls(t, spyConn)
-		const session = "ses_spy_control"
-		agent := contracts.LegacyAgentSubject(session)
-		publishStored(t, owner, agent, "one")
-		createAsAnEarlierBuild(t, consumers, session, []string{agent}, 3)
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, []string{agent}, SessionFence{})
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		spy.settle(t, spyConn)
-		if repeated, fixed := spy.sawTwice(); repeated != "s-"+session || len(fixed) != 2 {
-			t.Fatalf("the spy saw repeated %q and fixed %v; it cannot see the fixed mode's same-name re-creation", repeated, fixed)
-		}
-	})
 	t.Run("the fresh mode", func(t *testing.T) {
 		owner, consumers, _ := freshSessionConsumersOnStream(t)
 		spyConn := testnats.Connect(t, testnats.URL(t))

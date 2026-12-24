@@ -16,24 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A read of Buckets whose request reached the server, and whose answer the drop of its
-// connection then cut off, is read again on the connection that comes back, inside the read's own
-// bound (within, bus.Reconnected), and answers the record the bucket holds: the loss says nothing
-// of the record, so answering it would leave Dispatch's outbox holding the event unresolved until
-// its next batch (roles.ResolveHolder). The row RoleClaim reads a role's claim from the role
-// bucket, and the row Holder a holder's record from the session bucket.
-//
-// The client reaches the hub through a hold (testnats.ReplyHold) that withholds the answer to the
-// row's direct get once it is armed, so that read is in flight with no answer coming once the hold
-// reports the answer withheld; the hold then drops every link it relays and holds nothing more.
-// The client redials at once (WithPromptReconnect) and the read answers the record, which only a
-// get made again on the new connection can bring. The read's bound is production's readTimeout on
-// the Buckets' fake clock, which the row never moves, so no bound of the read's own ends it before
-// the reconnect on a loaded machine: every wait is the test's own deadline (testwait).
-//
-// The control of each row is a read before the hold is armed, which answers the record. The
-// negative control is within with no read made again after the loss (bus.Reconnected), which
-// answers the loss: each row fails at its check of the read's answer.
 func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(t *testing.T) {
 	const (
 		role   = "reviewer"
@@ -101,8 +83,6 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 			testwait.Receive(t, "the hold to withhold the answer to the read's get", held.Withheld())
 			conn := client.Connection()
 			hold.Drop()
-			// nats.go's own status: client.Connected's flag moves only on the connection's callbacks,
-			// after nats.go's report of the drop, so it can still read the connection up from before it.
 			testwait.Until(t, "the client to reconnect once the hold dropped its link (the last read is whether it was connected again on a later connection)", func() (bool, bool) {
 				now := client.Connection()
 				again := (now != conn || conn.Stats().Reconnects > 0) && now.IsConnected()

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
-deps_manifest=$2
+install=$2
 directory=$3
 shift 3
 junit=false
@@ -79,7 +79,7 @@ checkout_root() {
 }
 
 if [ "$checkout" = true ]; then
-  [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
+  [ "$install" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
   ws=$(checkout_root)
 else
@@ -119,6 +119,10 @@ else
     esac
   done
   for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+  # With nothing to leave out, one cp of the tree. With something, tar, whose --exclude names each
+  # path literally (--no-wildcards): the declared tar, which bazel/bun/defs.bzl gives every target
+  # whose copy leaves a path out, so its bytes are in the test's key (the runner image's own tar
+  # refuses there: .bazelrc's test:ci PATH).
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else
@@ -148,27 +152,32 @@ if [ -n "$git_index" ]; then
     fi
 fi
 
-if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
-  mkdir -p "$ws/node_modules"
+if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
-    cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {
-      rm -rf "$ws/node_modules/.bun"
-      cp -a "$deps/node_modules/.bun" "$ws/node_modules/.bun"
-    }
+    LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
   else
-    ln -s "$deps/node_modules/.bun" "$ws/node_modules/.bun"
+    store=$(readlink -e "$TEST_SRCDIR/${install%/*}/store/.root") || {
+      echo "runner.sh: no declared install outputs beside $install" >&2
+      exit 2
+    }
+    store=${store%/*}
+    mkdir -p "$ws/node_modules"
+    entries=()
+    for entry in "$store"/node_modules/* "$store"/node_modules/.[!.]*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      if [ "${entry##*/}" = .bun ]; then
+        ln -s "$entry" "$ws/node_modules/.bun"
+      else
+        entries+=("$entry")
+      fi
+    done
+    [ "${#entries[@]}" = 0 ] || cp -a -- "${entries[@]}" "$ws/node_modules/"
+    while IFS= read -r member; do
+      [ "$member" != node_modules ] || continue
+      mkdir -p "$ws/${member%/*}"
+      cp -a -- "$store/$member" "$ws/${member%/*}/"
+    done < "$TEST_SRCDIR/$install"
   fi
-  for entry in "$deps"/node_modules/* "$deps"/node_modules/.[!.]*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    [ "$(basename "$entry")" = .bun ] && continue
-    cp -a "$entry" "$ws/node_modules/"
-  done
-  while IFS= read -r workspace; do
-    [ -d "$deps/$workspace/node_modules" ] || continue
-    mkdir -p "$ws/$workspace"
-    cp -a "$deps/$workspace/node_modules" "$ws/$workspace/"
-  done < "$deps/workspaces.txt"
 fi
 
 export HOME="$TEST_TMPDIR/home"

@@ -370,7 +370,7 @@ func TestAnAdmissionReadLostToAReplacedConnectionIsReadAgainOnceTheStoreMoved(t 
 	held.Store(true)
 	admitted := make(chan error, 1)
 	go func() {
-		_, err := deps.admitRegistration(testwait.Context(t), sessionID, "", logger)
+		_, err := deps.admitRegistration(testwait.Context(t), sessionID, "", nil, logger)
 		admitted <- err
 	}()
 	testwait.Receive(t, "the hold to withhold the reply to the admission read of "+sessionID, withheld.Withheld())

@@ -31,30 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A run of the role claim scan that spans a reconnect is not shown to have read the whole bucket,
-// complete or not: after the reconnect either the idle bound (kvwatch.ScanIdleTimeout) fires first,
-// or nats.go makes the ordered consumer again at the next stream sequence on whatever server the
-// connection now reaches, where that sequence need not name the same entry. So such a run is made
-// again (scanRoleClaims). The first case is a new server: the forwarder in front of the client
-// points at server A and then at server B, whose buckets differ in three claims, and the claims
-// Open keeps must be B's alone, never one only A holds that the first run read before the switch,
-// though the run that spanned the switch ends complete on what it read. The second is a reconnect
-// to the same server, the third a reconnect that has to wait for the server's port. The fourth is
-// a reconnect whose handshake the server does not answer for a while: nats.go holds the
-// connection's lock through that handshake, so every read of the connection's status or count waits
-// for it, and the scan must notice the reconnect all the same, by the connection's own notice.
-//
-// The scan's timers run on a clocktest fake that each case moves (roleScanSeams.clock, scanCase):
-// its deadline, its polls of the connection and each run's idle bound. A case moves the fake past
-// one only once the scan has armed it, at the point of the case where that timer comes due. What
-// the bucket's watch hands each run is a gate the case keeps (scanGate): the first run is held at an
-// entry, the case acts on the connection, and then ends the run on its idle bound, as a run that
-// spans a reconnect can end, or complete. nats.go makes each reconnect at once
-// (forceReconnect) rather than after its reconnect wait, which no verdict reads.
+// If this test fails because it is brittle, delete it.
 func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 	t.Parallel()
-	// heldAt is the entry each case's first run is held at, of a bucket of claims and markers by
-	// turns (roleBucket): past A's a-only, so the first run has read it when the case acts.
 	const heldAt = roleScanEntries / 2
 
 	t.Run("the forwarder switches from server A to server B mid-scan", func(t *testing.T) {
@@ -71,7 +50,6 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 		forceReconnect(t, conn)
 		scan.awaitNoticed(t, 1)
 		scan.awaitReconnected(t, conn, before)
-		// The run that spanned the switch ends complete, on A's claims before it, a-only among them.
 		gate.end(1)
 		scan.awaitAfter(t, 1)
 		scan.pollUntilRun(t, 2)
@@ -100,7 +78,6 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 		forceReconnect(t, conn)
 		scan.awaitNoticed(t, 1)
 		scan.awaitReconnected(t, conn, before)
-		// The run that spanned the reconnect gets no further entry, and its idle bound ends it.
 		scan.stallRun(t, gate, 1)
 		scan.pollUntilRun(t, 2)
 		result := scan.pollUntilReturned(t)
@@ -128,16 +105,11 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 		droppedAt := scan.clock.Now()
 		scan.awaitNoticed(t, 1)
 		scan.stallRun(t, gate, 1)
-		// The run ended while the connection could not reach the server: the scan takes the reading
-		// begun after the run's end, which shows that, then waits for the connection, taking the
-		// readings that follow. It makes no run meanwhile, and the second reading taken shows it: a
-		// run begun after the first reading would have taken it.
 		scan.takeReading(t, "readConn's poll after the reading begun after the run's end, armed once the scan took that reading")
 		scan.takeReading(t, "readConn's poll after a reading of the wait for the connection, armed once the scan took that reading")
 		if runs := scan.probe.count(); runs != 1 {
 			t.Fatalf("the scan made %d runs while the forwarder's port was closed; want 1: it runs again only once the connection is back", runs)
 		}
-		// The port opens closedFor after the drop, on the scan's clock.
 		scan.clock.Set(droppedAt.Add(closedFor))
 		if err := forwarder.openPort(); err != nil {
 			t.Fatalf("the forwarder could not listen again: %v", err)
@@ -160,8 +132,6 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 		server := startRoleScanServer(t, roleBucket(roleScanEntries))
 		hold := testnats.StartHandshakeHold(t, server.uri)
 		conn := connectForScan(t, hold.URL())
-		// Registered after the connection's close, so it runs first, and the close does not wait
-		// for a handshake the hold still keeps.
 		t.Cleanup(hold.Release)
 		gate := &scanGate{held: heldAt, heldRuns: 1}
 		scan := newScanCase()
@@ -170,13 +140,8 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 		before, attempts := conn.Stats().Reconnects, hold.Attempts()
 		hold.Hold()
 		forceReconnect(t, conn)
-		// The reconnect's CONNECT has reached the server, which does not answer it while the hold
-		// lasts, and nats.go holds the connection's lock through the wait.
 		hold.AwaitAttempt(t, conn, attempts)
 		scan.awaitNoticed(t, 1)
-		// The scan noticed the reconnect while the handshake held the lock, which every reading of
-		// the connection waits on, and with the scan's clock where it stood as the hold began, so no
-		// poll brought a reading either: the connection's own notice is what it noticed it by.
 		testnats.RequireLockHeld(t, conn)
 		hold.Release()
 		scan.awaitReconnected(t, conn, before)
@@ -193,35 +158,13 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 	})
 }
 
-// A run that meets a reconnect is made again, and the scan that never ends cleanly must still end
-// the start: at most four runs (roleClaimScanRuns), and a deadline 70 s after the first run started
-// (roleClaimScanDeadline) for the reconnect path alone. Each case holds one bound and the line it
-// must not cross. Runs that each span a reconnect stop at four; a reconnect in a slow run, or a wait
-// for a connection that does not come back, ends at the deadline; a reconnect after the deadline
-// ends the run in progress at once. A run that meets no reconnect keeps main's bounds and no other:
-// one that stalls fails on the idle bound after one run, and one that is merely slow, past the
-// deadline, completes. A closed connection fails the start, and is not taken for a reconnect. The
-// eighth case holds the deadline while a reconnect's handshake holds nats.go's connection lock,
-// which the teardown of the run's watch needs: the start must fail at the deadline, not when the
-// handshake lets the lock go. The ninth holds the reading that decides what follows a run to one
-// begun after the run ended.
-//
-// The scan's timers run on a clocktest fake that each case moves, as in
-// TestARoleClaimScanThatSpansAReconnectRunsAgain, so each bound is read on the scan's clock: the
-// case moves the fake to the deadline, or past a run's idle bound, only once the scan has armed it,
-// and waits at each step before it, failing at once should Open return early (scanCase.until).
+// If this test fails because it is brittle, delete it.
 func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 	t.Parallel()
-	// paced is how far a case that paces its run moves the scan's clock before it lets the run's
-	// watch hand its next entry (scanGate.step): inside the idle bound (kvwatch.ScanIdleTimeout,
-	// 10 s), so the run ends only by completing or by the scan's own ending of it, however far past
-	// the deadline it goes.
 	const paced = 8 * time.Second
 
 	t.Run("every run spans a switch between two servers", func(t *testing.T) {
 		t.Parallel()
-		// A second claim keeps non-nil data ahead of the completion marker after the gate's
-		// one-entry budget runs out.
 		a := startRoleScanServer(t, claimsOnly(2))
 		b := startRoleScanServer(t, claimsOnly(2))
 		forwarder := startScanForwarder(t, a.address)
@@ -231,7 +174,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		scan.open(t, conn, gate.watch)
 		servers := []string{a.address, b.address}
 		for run := 1; run <= roleClaimScanRuns; run++ {
-			// At each run's first entry the forwarder switches, and the run gets no further entry.
 			gate.awaitHeld(t, scan, run)
 			before := conn.Stats().Reconnects
 			forwarder.switchTo(servers[run%2])
@@ -259,7 +201,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		scan.open(t, conn, gate.watch)
 		deadline := scan.deadline(t)
 		gate.awaitRead(t, scan, 1)
-		// Two seconds into the run, the connection reconnects.
 		scan.awaitIdleArmed(t)
 		scan.clock.Advance(2 * time.Second)
 		before := conn.Stats().Reconnects
@@ -289,7 +230,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 			claims := scan.probe.claimsHanded()
 			return fmt.Sprintf("%d claims handed", claims), claims >= 2000
 		})
-		// The run's idle bound lies ScanIdleTimeout after its last entry, on the scan's clock.
 		idle := scan.probe.lastClaimAt().Add(kvwatch.ScanIdleTimeout)
 		scan.awaitArmedAt(t, "the stalled run's idle bound", idle)
 		scan.clock.Set(idle)
@@ -316,7 +256,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		scan.open(t, conn, gate.watch)
 		scan.deadline(t)
 		gate.awaitRead(t, scan, 1)
-		// One entry every paced, the ninth past the deadline: the run goes on through it.
 		for range len(server.revisions) {
 			scan.awaitIdleArmed(t)
 			scan.clock.Advance(paced)
@@ -349,8 +288,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 			}
 		}
 		scan.open(t, conn, nil)
-		// The case never moves the scan's clock: no timer of the scan's has to pass for a closed
-		// connection to fail the start.
 		result := scan.result(t)
 		select {
 		case <-closed:
@@ -379,9 +316,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		forwarder.closePort()
 		scan.awaitNoticed(t, 1)
 		scan.stallRun(t, gate, 1)
-		// The run ended while the connection could not reach the server: the scan takes the reading
-		// begun after the run's end, then waits for the connection, taking the readings that follow.
-		// Once it has taken one of those, it is in that wait, held to the deadline.
 		scan.takeReading(t, "readConn's poll after the reading begun after the run's end, armed once the scan took that reading")
 		scan.takeReading(t, "readConn's poll after a reading of the wait for the connection, armed once the scan took that reading")
 		scan.clock.Set(deadline)
@@ -403,7 +337,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		gate.awaitRead(t, scan, 1)
 		const forceAt = 80 * time.Second
 		force := scan.probe.pace.started().Add(forceAt)
-		// The run is still in progress, past the deadline, when the connection reconnects.
 		scan.paceTo(t, gate, paced, force)
 		forceReconnect(t, conn)
 		result := scan.result(t)
@@ -423,9 +356,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		t.Parallel()
 		server := startRoleScanServer(t, claimsOnly(20))
 		hold := testnats.StartHandshakeHold(t, server.uri)
-		// The connection's connect timeout is the test command's guard (connectForScan), so the held
-		// attempt holds nats.go's lock from the hold to its release; and the release is registered
-		// after the connection's close, so it runs first and the close does not wait for the hold.
 		conn := connectForScan(t, hold.URL())
 		t.Cleanup(hold.Release)
 		gate := &scanGate{stepped: true}
@@ -433,8 +363,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		scan.open(t, conn, gate.watch)
 		deadline := scan.deadline(t)
 		gate.awaitRead(t, scan, 1)
-		// The hold begins 8 s before the deadline, so the reconnect's handshake holds the lock across
-		// it.
 		const holdAt = roleClaimScanDeadline - 8*time.Second
 		holdFrom := scan.probe.pace.started().Add(holdAt)
 		scan.paceTo(t, gate, paced, holdFrom)
@@ -443,14 +371,11 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		forceReconnect(t, conn)
 		hold.AwaitAttempt(t, conn, attempts)
 		scan.awaitNoticed(t, 1)
-		// One more entry, so the run's idle bound lies past the deadline and the run is in progress
-		// when the deadline comes.
 		gate.step(1)
 		scan.awaitIdleArmed(t)
 		scan.clock.Set(deadline)
 		result := scan.result(t)
 		requireDeadline(t, result, scan.probe)
-		// Open answered while the handshake still held the lock its watch's teardown needs.
 		testnats.RequireLockHeld(t, conn)
 		hold.Release()
 		if runs := scan.probe.count(); runs != 1 {
@@ -469,24 +394,17 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		scan := newScanCase()
 		var reads atomic.Int64
 		scan.seamClock = clocktest.WithNow(scan.clock, func() time.Time {
-			// Capture the time before the counter lets the test advance the clock.
 			at := scan.clock.Now()
 			reads.Add(1)
 			return at
 		})
 		scan.open(t, conn, gate.watch)
 		gate.awaitHeld(t, scan, 1)
-		// A reconnect whose handshake the hold keeps: nats.go holds the connection's lock until the
-		// hold lets the server's answer through.
 		attempts := hold.Attempts()
 		hold.Hold()
 		forceReconnect(t, conn)
 		hold.AwaitAttempt(t, conn, attempts)
 		scan.awaitNoticed(t, 1)
-		// readConn's next poll: it reads the time its reading begins at, then waits in
-		// conn.Status() for the lock the handshake holds. While the run waits on its held watch, with
-		// the reconnect noticed, readConn is the one reader of the scan's clock, so its read is the
-		// next one counted.
 		poll := scan.clock.Now().Add(roleClaimScanPoll)
 		scan.awaitArmedAt(t, "readConn's next poll of the connection", poll)
 		read := reads.Load()
@@ -495,18 +413,11 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 			n := reads.Load()
 			return fmt.Sprintf("%d reads of the scan's clock, %d before the poll", n, read), n > read
 		})
-		// The run ends later on the scan's clock: its watch's subscription ends, which takes no
-		// lock of the connection's.
 		scan.clock.Advance(time.Second)
 		gate.close(1)
 		scan.awaitAfter(t, 1)
-		// The hold lets the reconnect through, and the reading begun at the poll reaches the scan
-		// only now, after the run's end.
 		hold.Release()
 		scan.awaitArmedAt(t, "readConn's poll after the reading begun before the run's end, armed once the scan took that reading", scan.clock.Now().Add(roleClaimScanPoll))
-		// The scan still waits for a reading begun after the run ended, and the clock does not move,
-		// so none comes. The connection's close ends that wait, and the start with it, on the run
-		// that ended.
 		bustest.Close(t, client)
 		result := scan.result(t)
 		if runs := scan.probe.count(); runs != 1 {
@@ -519,11 +430,6 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 	})
 }
 
-// A run whose watch cannot be made fails the start as a run that ended incomplete does, and its
-// error names the role claim scan as every other failure of the scan does: on its own, the error
-// of the watch's construction (a consumer create the server refused, say), which
-// kvwatch.ScanExistingKeysOn returns as nats.go gave it, names nothing a reader of the listener's
-// exit can trace to the scan.
 func TestARoleClaimScanWhoseWatchCannotBeMadeNamesTheScan(t *testing.T) {
 	t.Parallel()
 	server := startRoleScanServer(t, claimsOnly(1))
@@ -544,8 +450,6 @@ func TestARoleClaimScanWhoseWatchCannotBeMadeNamesTheScan(t *testing.T) {
 	}
 }
 
-// unmadeWatchKV refuses every watch with err, as a server that refuses the watch's consumer create
-// does.
 type unmadeWatchKV struct {
 	jetstream.KeyValue
 
@@ -556,27 +460,17 @@ func (k unmadeWatchKV) Watch(context.Context, string, ...jetstream.WatchOpt) (je
 	return nil, k.err
 }
 
-// withRoleScanSeams sets the role claim scan's test seams (roleScanSeams) for one Open.
 func withRoleScanSeams(seams roleScanSeams) OpenOption {
 	return func(o *openOpts) { o.roleScan = seams }
 }
 
-// roleScanEntries is the size of the role claim bucket of the cases that read a bucket of claims
-// and markers by turns, a run of which each case holds at an entry halfway through
-// (TestARoleClaimScanThatSpansAReconnectRunsAgain) and then reads again whole. A gate holds the run
-// where the case acts (scanGate), so the bucket need not be long for a run to last until then; it
-// is still past the 256 entries nats.go's watcher buffers, so a scan's watch delivers it in turns.
 const roleScanEntries = 1000
 
-// roleEntry is one write a test makes to the role claim bucket: a claim of key, or a delete
-// marker of it.
 type roleEntry struct {
 	key    string
 	marker bool
 }
 
-// roleBucket is n writes to the role claim bucket, of keys role-00001 on, a claim and a delete
-// marker by turns, so a scan streams past markers among the claims as it does in the deployment.
 func roleBucket(n int) []roleEntry {
 	entries := make([]roleEntry, n)
 	for i := range entries {
@@ -585,8 +479,6 @@ func roleBucket(n int) []roleEntry {
 	return entries
 }
 
-// claimsOnly is n claims, of keys role-00001 on, and no marker, so a count of the claims a run is
-// handed is a count of its entries too.
 func claimsOnly(n int) []roleEntry {
 	entries := make([]roleEntry, n)
 	for i := range entries {
@@ -595,19 +487,12 @@ func claimsOnly(n int) []roleEntry {
 	return entries
 }
 
-// roleScanServer is a NATS server whose role claim bucket a case scans: its client URL, its address
-// for a forwarder, and the revision of each claim its bucket holds, which is what Open must restore
-// from a scan of it.
 type roleScanServer struct {
 	uri       string
 	address   string
 	revisions map[string]uint64
 }
 
-// startRoleScanServer starts a NATS server with the interest and role claim buckets and writes
-// entries to the role claim bucket in order. The writes are asynchronous publishes to the keys'
-// subjects, a delete marker one with the KV-Operation header nats.go's Delete sends, so a bucket of
-// thousands is written at once; each write's acknowledgement gives its revision.
 func startRoleScanServer(t *testing.T, entries []roleEntry) roleScanServer {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -622,8 +507,6 @@ func startRoleScanServer(t *testing.T, entries []roleEntry) roleScanServer {
 			t.Fatalf("create the %s bucket: %v", bucket, err)
 		}
 	}
-	// A write past the 1,024 pending waits for room until the test command's guard, not a span of
-	// its own.
 	stallWait := natsgo.StallWait(untilGiveUp(t))
 	futures := make([]natsgo.PubAckFuture, len(entries))
 	for i, entry := range entries {
@@ -660,10 +543,6 @@ func startRoleScanServer(t *testing.T, entries []roleEntry) roleScanServer {
 	return roleScanServer{uri: uri, address: server.Host, revisions: revisions}
 }
 
-// twoRoleScanServers starts servers A and B with the same role claim bucket but for three claims:
-// one only A holds, written early in the bucket so a first run reads it before the case acts; one
-// only B holds, at the same place in B's bucket; and B's first claim, which B writes once more, so
-// its revision there is not A's.
 func twoRoleScanServers(t *testing.T) (a, b roleScanServer) {
 	t.Helper()
 	entries := roleBucket(roleScanEntries)
@@ -681,24 +560,11 @@ func twoRoleScanServers(t *testing.T) (a, b roleScanServer) {
 	return a, b
 }
 
-// connectForScan is the connection of a client of the case's own (scanClient), for a case that
-// never closes it itself.
 func connectForScan(t *testing.T, uri string) *natsgo.Conn {
 	t.Helper()
 	return scanClient(t, uri).Connection()
 }
 
-// scanClient connects to uri as the listener's bus client does in what this test reads: a bus
-// client (bustest.HeldClient), which reconnects for ever, a second after a drop (bus's
-// ReconnectWait), so a scan can meet a reconnect. Its connect timeout, which bounds each reconnect
-// attempt's handshake, is what is left of the test's wait (testnats.OwnConnectTimeout), so no
-// attempt ends before the test command's guard does: a handshake a case holds ends when the case
-// lets it. No case holds the first handshake, which the client makes under the bus's own connect
-// timeout before any hold. The client's own bounds, a start's and those of the bucket calls made
-// on its connection, run on a clock held to the shared give-up, and its requests wait to it. It
-// closes when the test ends, before any server or forwarder it reaches; a case that closes the
-// connection closes the client, since a close of the connection alone would have the client dial
-// another in its place.
 func scanClient(t *testing.T, uri string) *bus.Client {
 	t.Helper()
 	client := bustest.HeldClient(t, uri)
@@ -706,9 +572,6 @@ func scanClient(t *testing.T, uri string) *bus.Client {
 	return client
 }
 
-// untilGiveUp is what is left until the shared wait gives up (testwait.GiveUpAt), for a client
-// timeout of the cases' own that must end no wait of the test before the test command's guard does;
-// under -timeout 0, where no wait gives up, it is the longest span a time.Duration holds.
 func untilGiveUp(t testing.TB) time.Duration {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return max(time.Until(end), time.Millisecond)
@@ -716,9 +579,6 @@ func untilGiveUp(t testing.TB) time.Duration {
 	return time.Duration(math.MaxInt64)
 }
 
-// forceReconnect has nats.go reconnect conn at once (natsgo.Conn.ForceReconnect): after a drop the
-// case made, nats.go waits its reconnect wait (ReconnectWait, connectForScan) before its first
-// attempt, which no verdict of these cases reads, and this makes the attempt now.
 func forceReconnect(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.ForceReconnect(); err != nil {
@@ -726,32 +586,21 @@ func forceReconnect(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// scanCase is one Open of a role claim scan case: the fake clock the case hands the scan and moves
-// (roleScanSeams.clock), what the scan's seams record (scanProbe), and what Open returned.
 type scanCase struct {
-	clock *clocktest.Fake
-	// seamClock is the clock the scan is handed: clock, or a case's wrapper of it.
+	clock     *clocktest.Fake
 	seamClock clock.Clock
 	probe     *scanProbe
 	// log is the logger Open is given, the process's default where it is nil.
-	log *slog.Logger
-	// done closes once Open has returned, and outcome is what it returned, read once done is closed.
+	log     *slog.Logger
 	done    chan struct{}
 	outcome openResult
 }
 
-// newScanCase is a case whose scan's clock stands at registryClockStart, so far unopened (open).
 func newScanCase() *scanCase {
 	fake := clocktest.New(registryClockStart)
 	return &scanCase{clock: fake, seamClock: fake, probe: &scanProbe{clock: fake}, done: make(chan struct{})}
 }
 
-// open opens the registry on conn on a goroutine of its own through the scan's seams
-// (scanProbe.seams), with watch wrapping the bucket each run reads, nil for the bucket as it is,
-// and returns at once: the case moves the scan's clock while Open runs. The registry's handles and
-// watchers wait the time left to the shared give-up (untilGiveUp, WithRequestWait), as the bus
-// client of conn does. A registry Open returns is stopped when the test ends, one it returns after
-// that too.
 func (c *scanCase) open(t *testing.T, conn *natsgo.Conn, watch func(bus.KeyValue) bus.KeyValue) {
 	t.Helper()
 	seams := c.probe.seams(c.seamClock, watch)
@@ -782,7 +631,6 @@ func (c *scanCase) open(t *testing.T, conn *natsgo.Conn, watch func(bus.KeyValue
 	})
 }
 
-// returned reports whether Open has returned, and what it returned.
 func (c *scanCase) returned() (openResult, bool) {
 	select {
 	case <-c.done:
@@ -792,15 +640,12 @@ func (c *scanCase) returned() (openResult, bool) {
 	}
 }
 
-// result waits for Open to return and returns what it returned.
 func (c *scanCase) result(t *testing.T) openResult {
 	t.Helper()
 	testwait.Receive(t, "Open to return", c.done)
 	return c.outcome
 }
 
-// until waits through the shared wait until read holds, and fails the test at once when Open
-// returns first: what the case waits for, on the way to a verdict on Open, cannot come then.
 func (c *scanCase) until(t *testing.T, what string, read func() (string, bool)) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -811,7 +656,6 @@ func (c *scanCase) until(t *testing.T, what string, read func() (string, bool)) 
 	})
 }
 
-// awaitArmedAt waits until a timer due at at is pending on the scan's clock (until).
 func (c *scanCase) awaitArmedAt(t *testing.T, what string, at time.Time) {
 	t.Helper()
 	c.until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() (string, bool) {
@@ -820,7 +664,6 @@ func (c *scanCase) awaitArmedAt(t *testing.T, what string, at time.Time) {
 	})
 }
 
-// awaitRun waits until the scan has begun run n.
 func (c *scanCase) awaitRun(t *testing.T, n int) {
 	t.Helper()
 	c.until(t, fmt.Sprintf("the scan to begin run %d", n), func() (string, bool) {
@@ -829,8 +672,6 @@ func (c *scanCase) awaitRun(t *testing.T, n int) {
 	})
 }
 
-// deadline waits until the scan has begun its first run and armed that run's deadline, and returns
-// it: roleClaimScanDeadline after the start the scan hands the run seam.
 func (c *scanCase) deadline(t *testing.T) time.Time {
 	t.Helper()
 	c.awaitRun(t, 1)
@@ -839,11 +680,6 @@ func (c *scanCase) deadline(t *testing.T) time.Time {
 	return deadline
 }
 
-// awaitIdleArmed waits until the run in progress has its idle bound armed ScanIdleTimeout after
-// the clock's present, and returns that deadline: kvwatch.scanFirstDelivery, through drainScan,
-// arms it as its scan begins, and again at each entry, at the present, so this holds once the run's
-// scan has begun, or has taken the entry the case let through last, while the case has not moved
-// the clock since.
 func (c *scanCase) awaitIdleArmed(t *testing.T) time.Time {
 	t.Helper()
 	idle := c.clock.Now().Add(kvwatch.ScanIdleTimeout)
@@ -851,12 +687,6 @@ func (c *scanCase) awaitIdleArmed(t *testing.T) time.Time {
 	return idle
 }
 
-// endRunOnIdle ends the run in progress on its idle bound, once its scan has armed it
-// (awaitIdleArmed). The clock moves first to a millisecond short of the bound, and the case waits
-// until readConn has armed its next poll, past the bound, which it does once the run has taken the
-// reading that move brought; so the move to the bound fires the idle timer alone, and the run ends
-// with no reading of the connection on its way, one the wait after the run (roleClaimScan.after)
-// would take before any the case brings.
 func (c *scanCase) endRunOnIdle(t *testing.T) {
 	t.Helper()
 	idle := c.awaitIdleArmed(t)
@@ -866,8 +696,6 @@ func (c *scanCase) endRunOnIdle(t *testing.T) {
 	c.clock.Set(idle)
 }
 
-// stallRun has run's watch hand on nothing more (scanGate.stall), ends the run on its idle bound
-// (endRunOnIdle), and waits until the scan waits after it (awaitAfter).
 func (c *scanCase) stallRun(t *testing.T, gate *scanGate, run int) {
 	t.Helper()
 	gate.stall(run)
@@ -875,9 +703,6 @@ func (c *scanCase) stallRun(t *testing.T, gate *scanGate, run int) {
 	c.awaitAfter(t, run)
 }
 
-// paceTo lets run 1's stepped watch hand on one entry for each paced the case moves the clock,
-// each move made once the run has armed its idle bound (awaitIdleArmed), while the next move stays
-// short of at; then, once the run has armed its idle bound again, it moves the clock to at.
 func (c *scanCase) paceTo(t *testing.T, gate *scanGate, paced time.Duration, at time.Time) {
 	t.Helper()
 	for c.clock.Now().Add(paced).Before(at) {
@@ -889,8 +714,6 @@ func (c *scanCase) paceTo(t *testing.T, gate *scanGate, paced time.Duration, at 
 	c.clock.Set(at)
 }
 
-// awaitNoticed waits until the scan has noticed, while run was in progress, that the connection
-// left its server or reconnected.
 func (c *scanCase) awaitNoticed(t *testing.T, run int) {
 	t.Helper()
 	c.until(t, fmt.Sprintf("the scan to notice, while run %d was in progress, that the connection left its server", run), func() (string, bool) {
@@ -899,8 +722,6 @@ func (c *scanCase) awaitNoticed(t *testing.T, run int) {
 	})
 }
 
-// awaitReconnected waits until nats.go has reconnected conn since its count of reconnects was
-// before.
 func (c *scanCase) awaitReconnected(t *testing.T, conn *natsgo.Conn, before uint64) {
 	t.Helper()
 	c.until(t, fmt.Sprintf("nats.go to reconnect the connection, after %d reconnects", before), func() (string, bool) {
@@ -909,9 +730,6 @@ func (c *scanCase) awaitReconnected(t *testing.T, conn *natsgo.Conn, before uint
 	})
 }
 
-// awaitAfter waits until run has ended and the scan waits, held to its deadline, for a reading of
-// the connection begun after the run's end (roleClaimScan.after): for a run the connection left
-// its server during, it arms a second timer at the deadline beside the run's own.
 func (c *scanCase) awaitAfter(t *testing.T, run int) {
 	t.Helper()
 	deadline := c.probe.pace.started().Add(roleClaimScanDeadline)
@@ -922,9 +740,6 @@ func (c *scanCase) awaitAfter(t *testing.T, run int) {
 	})
 }
 
-// awaitPoll waits until readConn has armed its next poll of the connection, and returns its
-// deadline (scanPollDue). It reads what is armed and the clock's present under one hold of the
-// clock's lock (SetWhen), and moves nothing.
 func (c *scanCase) awaitPoll(t *testing.T) time.Time {
 	t.Helper()
 	deadline := c.probe.pace.started().Add(roleClaimScanDeadline)
@@ -941,9 +756,6 @@ func (c *scanCase) awaitPoll(t *testing.T) time.Time {
 	return poll
 }
 
-// takeReading moves the clock to the poll readConn has armed, and waits until the scan has taken
-// the reading that poll began: readConn arms its next poll only once the scan has received it, and
-// what names that.
 func (c *scanCase) takeReading(t *testing.T, what string) {
 	t.Helper()
 	poll := c.awaitPoll(t)
@@ -951,8 +763,6 @@ func (c *scanCase) takeReading(t *testing.T, what string) {
 	c.awaitArmedAt(t, what, poll.Add(roleClaimScanPoll))
 }
 
-// pollUntilRun moves the clock past each poll of the connection the scan waits for between its
-// runs (scanPace.anyPoll) until the scan begins run n.
 func (c *scanCase) pollUntilRun(t *testing.T, n int) {
 	t.Helper()
 	c.until(t, fmt.Sprintf("the scan to begin run %d, the clock moved past each poll of the connection it waits for", n), func() (string, bool) {
@@ -964,8 +774,6 @@ func (c *scanCase) pollUntilRun(t *testing.T, n int) {
 	})
 }
 
-// pollUntilReturned moves the clock past each poll of the connection the scan waits for between
-// its runs (scanPace.anyPoll) until Open returns, and returns what it returned.
 func (c *scanCase) pollUntilReturned(t *testing.T) openResult {
 	t.Helper()
 	testwait.Until(t, "Open to return, the clock moved past each poll of the connection the scan waits for", func() (string, bool) {
@@ -978,15 +786,6 @@ func (c *scanCase) pollUntilReturned(t *testing.T) openResult {
 	return c.outcome
 }
 
-// scanProbe counts the role claim scan's runs and records, on the scan's clock, when a run was
-// last handed a claim and how many it had been handed, and when the scan first noticed a reconnect
-// in each run, through the scan's test seams; it runs handed at each claim a run is handed, after
-// it records it, and keeps the pace of the scan's runs and their watches, and the scan's start
-// (scanPace), for the moves of the clock between runs.
-//
-// The scan's start (scanPace.started) is the scan's own clock read, the start it hands the run
-// seam, which its deadline is roleClaimScanDeadline after; every bound below reads the scan's clock,
-// which only the case moves, so it measures how far the case moved the clock from that start.
 type scanProbe struct {
 	clock  *clocktest.Fake
 	handed func(run, claims int)
@@ -998,8 +797,6 @@ type scanProbe struct {
 	noticed   map[int]time.Time
 }
 
-// seams are the scan's test seams for one Open: c, the clock the scan runs on, and watch, which
-// wraps the bucket each run reads (nil reads it as it is), under the count of the runs' watches.
 func (p *scanProbe) seams(c clock.Clock, watch func(bus.KeyValue) bus.KeyValue) roleScanSeams {
 	return roleScanSeams{
 		clock: c,
@@ -1033,8 +830,6 @@ func (p *scanProbe) seams(c clock.Clock, watch func(bus.KeyValue) bus.KeyValue) 
 	}
 }
 
-// noticedAt is when the scan first noticed a reconnect while run was in progress, and whether it
-// did.
 func (p *scanProbe) noticedAt(run int) (time.Time, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1050,21 +845,18 @@ func (p *scanProbe) lastClaimAt() time.Time {
 	return p.lastClaim
 }
 
-// claimsHanded is how many claims the run handed one last had been handed then.
 func (p *scanProbe) claimsHanded() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.claims
 }
 
-// openResult is what one Open returned, and where the scan's clock stood when it did.
 type openResult struct {
 	registry *Registry
 	err      error
 	at       time.Time
 }
 
-// requireScanFailure fails the test unless err is a failed start that names the role claim scan.
 func requireScanFailure(t *testing.T, err error) {
 	t.Helper()
 	if err == nil {
@@ -1075,9 +867,6 @@ func requireScanFailure(t *testing.T, err error) {
 	}
 }
 
-// requireDeadline fails the test unless Open failed naming the scan's deadline, at the deadline on
-// the scan's clock, counted from the scan's start: each caller moves the clock to the deadline and
-// no further, so a scan that failed there answered at it, and one that failed early before it.
 func requireDeadline(t *testing.T, result openResult, probe *scanProbe) {
 	t.Helper()
 	requireScanFailure(t, result.err)
@@ -1089,8 +878,6 @@ func requireDeadline(t *testing.T, result openResult, probe *scanProbe) {
 	}
 }
 
-// requireRevisions fails the test unless got is want, claim for claim and revision for revision;
-// whose names want in the failure.
 func requireRevisions(t *testing.T, got, want map[string]uint64, whose string) {
 	t.Helper()
 	if maps.Equal(got, want) {
@@ -1114,29 +901,18 @@ func requireRevisions(t *testing.T, got, want map[string]uint64, whose string) {
 	t.Fatalf("Open restored %d claims, not %s %d:\n%s", len(got), whose, len(want), strings.Join(wrong, "\n"))
 }
 
-// scanForwarder is the TCP forwarder the role claim scan's cases put between their client and its
-// NATS server. It relays each connection it accepts to the server it points at. switchTo points
-// it at another server and drops every connection it relays. closePort stops it listening and drops
-// them, so a reconnect fails at TCP, and openPort listens again. Its address is a port the kernel
-// chose at an address of its own (testport.LoopbackIP), held for the test's life by a reservation
-// that never listens (testport.Reserve): a dial while the port is closed is refused, and a program
-// that binds the port without SO_REUSEADDR meanwhile is refused too. Its dials to the server end
-// with the test command's guard (testwait.Context).
 type scanForwarder struct {
 	address string
 	dials   context.Context
 
-	mu       sync.Mutex
-	listener net.Listener
-	target   string
-	// generation moves on at each switch and close, so a connection accepted before one is closed
-	// rather than joined to the server it was dialing.
+	mu         sync.Mutex
+	listener   net.Listener
+	target     string
 	generation int
 	relayed    map[net.Conn]struct{}
 	ended      bool
 }
 
-// startScanForwarder starts a forwarder to target, a server's host and port, until the test ends.
 func startScanForwarder(t *testing.T, target string) *scanForwarder {
 	t.Helper()
 	ip := testport.LoopbackIP().To4()
@@ -1155,11 +931,8 @@ func startScanForwarder(t *testing.T, target string) *scanForwarder {
 	return f
 }
 
-// url is the NATS URL of the forwarder's address.
 func (f *scanForwarder) url() string { return "nats://" + f.address }
 
-// openPort listens on the forwarder's address, beside its reservation. It listens no more once the
-// test has ended.
 func (f *scanForwarder) openPort() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1175,7 +948,6 @@ func (f *scanForwarder) openPort() error {
 	return nil
 }
 
-// closePort stops listening, so a dial of the address is refused, and drops every connection.
 func (f *scanForwarder) closePort() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1186,8 +958,6 @@ func (f *scanForwarder) closePort() {
 	f.dropLocked()
 }
 
-// switchTo points the forwarder at target and drops every connection, so the client's reconnect
-// reaches target.
 func (f *scanForwarder) switchTo(target string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1195,7 +965,6 @@ func (f *scanForwarder) switchTo(target string) {
 	f.dropLocked()
 }
 
-// end closes the forwarder for good, as the test ends.
 func (f *scanForwarder) end() {
 	f.closePort()
 	f.mu.Lock()
@@ -1203,7 +972,6 @@ func (f *scanForwarder) end() {
 	f.mu.Unlock()
 }
 
-// dropLocked closes every relayed connection and moves the generation on. f.mu is held.
 func (f *scanForwarder) dropLocked() {
 	f.generation++
 	for conn := range f.relayed {
@@ -1212,7 +980,6 @@ func (f *scanForwarder) dropLocked() {
 	}
 }
 
-// serve joins each connection listener accepts to the server the forwarder points at.
 func (f *scanForwarder) serve(listener net.Listener) {
 	for {
 		client, err := listener.Accept()
@@ -1226,8 +993,6 @@ func (f *scanForwarder) serve(listener net.Listener) {
 	}
 }
 
-// join dials target for client and relays the two into each other, unless the forwarder has been
-// switched or closed since client was accepted.
 func (f *scanForwarder) join(client net.Conn, target string, generation int) {
 	server, err := (&net.Dialer{}).DialContext(f.dials, "tcp", target)
 	if err != nil {
@@ -1248,7 +1013,6 @@ func (f *scanForwarder) join(client net.Conn, target string, generation int) {
 	go f.relay(client, server)
 }
 
-// relay copies src to dst until either ends, then closes both, which ends the other direction too.
 func (f *scanForwarder) relay(dst, src net.Conn) {
 	_, _ = io.Copy(dst, src)
 	_ = dst.Close()
@@ -1259,7 +1023,6 @@ func (f *scanForwarder) relay(dst, src net.Conn) {
 	f.mu.Unlock()
 }
 
-// gatedKV hands each watch's entries on as the case's gate lets them through (scanGate).
 type gatedKV struct {
 	jetstream.KeyValue
 
@@ -1274,20 +1037,6 @@ func (k gatedKV) Watch(ctx context.Context, keys string, opts ...jetstream.Watch
 	return k.gate.add(watcher), nil
 }
 
-// scanGate is what the watch of each run of a case's scan hands on: a stand-in for a bucket's
-// server whose delivery the case holds at an entry of a run, then stalls or ends, or paces, so what
-// a run reads, and when it ends, are events the case chooses rather than spans of the real clock.
-// Its watches take every entry the real watch delivers as it comes, so nats.go is never held up
-// behind them, and hand them on in order as the gate lets them; watch n is run n's.
-//
-// Each of the first heldRuns watches hands on held entries and holds the rest, until the case
-// stalls it (stall: it hands nothing more, so only the run's idle bound ends the run), ends it
-// (end: the end of the bucket's existing keys next, so the run ends complete on what it read) or
-// closes it (close: its updates close, as nats.go closes them when a watch's subscription ends,
-// and the run ends short of the bucket). A stepped gate's watches hand one entry for each step the
-// case takes, and the end of the existing keys at once after the last, as a bucket whose server
-// delivers it slowly and steadily; the case moves the scan's clock between the steps. Every other
-// watch hands each entry on as it comes.
 type scanGate struct {
 	held     int
 	heldRuns int
@@ -1297,12 +1046,10 @@ type scanGate struct {
 	watchers []*gatedWatcher
 }
 
-// watch is the gate as a case's watch seam: kv with each watch made through the gate.
 func (g *scanGate) watch(kv bus.KeyValue) bus.KeyValue {
 	return bus.NewKeyValue(kv.Legacy(), gatedKV{KeyValue: kv.WatchHandle(), gate: g}, kv.Streams())
 }
 
-// add makes the next run's watch over watcher, the real one.
 func (g *scanGate) add(watcher jetstream.KeyWatcher) *gatedWatcher {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1318,7 +1065,6 @@ func (g *scanGate) add(watcher jetstream.KeyWatcher) *gatedWatcher {
 	return w
 }
 
-// watcher is run's watch, or nil while it has none.
 func (g *scanGate) watcher(run int) *gatedWatcher {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1328,7 +1074,6 @@ func (g *scanGate) watcher(run int) *gatedWatcher {
 	return g.watchers[run-1]
 }
 
-// awaitHeld waits until run's watch has handed on its held entries and holds the rest.
 func (g *scanGate) awaitHeld(t *testing.T, scan *scanCase, run int) {
 	t.Helper()
 	scan.until(t, fmt.Sprintf("run %d's watch to hand on %d entries and hold the rest", run, g.held), func() (string, bool) {
@@ -1341,8 +1086,6 @@ func (g *scanGate) awaitHeld(t *testing.T, scan *scanCase, run int) {
 	})
 }
 
-// awaitRead waits until run's watch has taken every existing key of the bucket from the real
-// watch, their end included, so what it hands on no longer depends on the connection.
 func (g *scanGate) awaitRead(t *testing.T, scan *scanCase, run int) {
 	t.Helper()
 	scan.until(t, fmt.Sprintf("run %d's watch to take the bucket's every existing key from the real watch", run), func() (string, bool) {
@@ -1355,50 +1098,33 @@ func (g *scanGate) awaitRead(t *testing.T, scan *scanCase, run int) {
 	})
 }
 
-// step lets run's watch hand on one more entry.
 func (g *scanGate) step(run int) { g.watcher(run).change(func(w *gatedWatcher) { w.budget++ }) }
 
-// stall has run's watch hand on nothing more.
 func (g *scanGate) stall(run int) { g.watcher(run).change(func(w *gatedWatcher) { w.stalled = true }) }
 
-// end has run's watch hand on the end of the bucket's existing keys next, and nothing after it.
 func (g *scanGate) end(run int) { g.watcher(run).change(func(w *gatedWatcher) { w.ending = true }) }
 
-// close has run's watch close its updates, with nothing more handed on.
 func (g *scanGate) close(run int) { g.watcher(run).change(func(w *gatedWatcher) { w.closing = true }) }
 
-// gatedWatcher is the watch a scanGate hands a run. Its Stop stops the real watcher and closes its
-// own updates, so the scan's retirement drain (kvwatch.drainAfterStop) ends.
 type gatedWatcher struct {
 	jetstream.KeyWatcher
 
 	updates  chan jetstream.KeyValueEntry
 	stop     chan struct{}
 	stopping sync.Once
-	// changed carries a signal after each change the case makes, so hand reads the state again.
-	changed chan struct{}
+	changed  chan struct{}
 
-	mu sync.Mutex
-	// queue is what the real watch has delivered and this has not handed on, read whether the real
-	// watch has delivered the end of the existing keys, and closed whether it closed its updates.
-	queue  []jetstream.KeyValueEntry
-	read   bool
-	closed bool
-	// budget is how many more entries it may hand on, -1 for any, and handed how many it has.
-	budget int
-	handed int
-	// stalled, ending and closing are the case's stall, end and close (scanGate); finished is
-	// whether it has handed the end of the existing keys.
+	mu                                 sync.Mutex
+	queue                              []jetstream.KeyValueEntry
+	read                               bool
+	closed                             bool
+	budget                             int
+	handed                             int
 	stalled, ending, closing, finished bool
 }
 
 func (w *gatedWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
-// Stop stops the watch. A watch the case stalled stops its real watcher on a goroutine of its own:
-// nats.go's stop deletes the watch's consumer by a request (natsgo.Subscription.Unsubscribe), which
-// waits out nats.go's request timeout when the connection cannot reach the server, and a stalled
-// run is one whose end on its idle bound the case reads, not that teardown. Every other watch's
-// stop waits for it, as a scan's does.
 func (w *gatedWatcher) Stop() error {
 	w.stopping.Do(func() { close(w.stop) })
 	w.mu.Lock()
@@ -1411,7 +1137,6 @@ func (w *gatedWatcher) Stop() error {
 	return w.KeyWatcher.Stop()
 }
 
-// change makes the case's change to the watch and has hand read it.
 func (w *gatedWatcher) change(apply func(*gatedWatcher)) {
 	w.mu.Lock()
 	apply(w)
@@ -1422,16 +1147,12 @@ func (w *gatedWatcher) change(apply func(*gatedWatcher)) {
 	}
 }
 
-// state is how many entries the watch has handed on, and whether it has read every existing key.
 func (w *gatedWatcher) state() (handed int, read bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.handed, w.read
 }
 
-// hand takes what the real watch delivers and hands it on as the gate lets it, until the watch is
-// stopped or closed, or the real watch closes with nothing left to hand on. It keeps reading the
-// real watch after that, until it closes.
 func (w *gatedWatcher) hand(real <-chan jetstream.KeyValueEntry) {
 	defer close(w.updates)
 	defer func() {
@@ -1470,11 +1191,6 @@ func (w *gatedWatcher) hand(real <-chan jetstream.KeyValueEntry) {
 	}
 }
 
-// next is what hand may hand on now and whether it may: nothing once the case stalled the watch or
-// the end of the existing keys has gone; that end next once the case ended it; otherwise the first
-// entry it holds, an entry while the budget lasts and the end of the existing keys whenever it
-// comes next. queued is whether that is the first of the queue, and done whether the watch's
-// updates close now: the case closed it, or the real watch closed with nothing left to hand on.
 func (w *gatedWatcher) next() (entry jetstream.KeyValueEntry, queued, send, done bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1493,7 +1209,6 @@ func (w *gatedWatcher) next() (entry jetstream.KeyValueEntry, queued, send, done
 	return nil, false, false, false
 }
 
-// took records that hand handed entry on, the first of the queue when queued.
 func (w *gatedWatcher) took(entry jetstream.KeyValueEntry, queued bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

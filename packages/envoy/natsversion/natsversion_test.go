@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// Every release before v2.14.0 is refused, naming its version and the fixed releases: the 2.11 and
-// 2.12 releases whose scan reads every filter (v2.11.12 and later, v2.12.4 and later) have no
-// consumer reset API. Every release from v2.14.0 is taken, and a version that cannot be read is
-// refused, since a server nobody can place is not known to be fixed. A prerelease comes before its
-// release, so every candidate of v2.14.0 is refused, while a candidate of a later patch, which is
-// after v2.14.0, is taken.
 func TestRefusalNamesEveryServerBeforeTheFloor(t *testing.T) {
 	t.Parallel()
 	for version, fixed := range map[string]bool{
@@ -66,9 +60,6 @@ func TestRefusalNamesEveryServerBeforeTheFloor(t *testing.T) {
 	}
 }
 
-// Parse reads a version only when the whole of it is one, by the grammar Parse's doc states.
-// prerelease is true exactly when the prerelease part is there. Any other text is no version,
-// however much of a release it starts with, so Parse does not read it.
 func TestParseReadsCompleteServerVersions(t *testing.T) {
 	t.Parallel()
 	type reading struct {
@@ -78,7 +69,7 @@ func TestParseReadsCompleteServerVersions(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		version string
-		read    *reading // nil for a version Parse must not read
+		read    *reading
 	}{
 		{name: "reads 2.15.3", version: "2.15.3", read: &reading{2, 15, 3, false}},
 		{name: "reads v2.15.3", version: "v2.15.3", read: &reading{2, 15, 3, false}},
@@ -118,9 +109,6 @@ func TestParseReadsCompleteServerVersions(t *testing.T) {
 	}
 }
 
-// A version Parse cannot read is refused as one that cannot be read, naming the version as the
-// server reported it and the fixed releases, even when it starts with a fixed release: text after
-// the patch, a sign and a leading zero make a version no release has.
 // If this test fails because it is brittle, delete it.
 func TestRefusalRejectsMalformedServerVersions(t *testing.T) {
 	t.Parallel()

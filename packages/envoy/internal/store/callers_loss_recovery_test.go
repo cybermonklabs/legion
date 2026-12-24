@@ -41,7 +41,7 @@ func newStoreLossRig(t *testing.T) *storeLossRig {
 	}
 	t.Cleanup(reg.StopWatch)
 	testwait.Until(t, "the interest cache to finish its first read", func() (bool, bool) { return reg.watcher.Following(), reg.watcher.Following() })
-	reg.StopWatch() // No periodic probe may consume a reply intended for this caller.
+	reg.StopWatch()
 	return &storeLossRig{client: client, hold: hold, registry: reg, ctx: testwait.Context(t), logs: logs}
 }
 
@@ -61,7 +61,6 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 		return false, false
 	})
 	if readBack {
-		// SetRoleWithPrevious reads its landed claim back on the new connection.
 		r.hold.Drop()
 	} else {
 		r.hold.Cut()
@@ -74,14 +73,7 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 	return err
 }
 
-// A lost request ends the read, write or reaper pass, not the request's whole
-// timeout. The next caller sees what landed. A claim's lost acknowledgement is
-// instead read back by SetRoleWithPrevious, and the claimant is answered success. A role claim
-// reaper pass whose scan of the bucket lost its read of the stream (roleClaimsUntil, kvwatch's
-// drainScan) answers that loss, naming the read, and the next pass, which the reaper's loop runs
-// at its next tick whatever a pass answered (StartRoleClaimReaper, everyInterval), scans again.
-// That case's control is drainScan answering a failed read of the stream's state as a scan of
-// nothing: the pass answers no error and the case fails at its check of the answer.
+// If this test fails because it is brittle, delete it.
 func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"ReapRoleClaims", "ReapRoleClaims' scan", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "readRoleRecordFromLeader", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim"} {
@@ -227,19 +219,6 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 	}
 }
 
-// Each of the collector's three stream reads, and its purge, has an independent
-// loss. Request gates select the exact read without sleeps or a competing probe. The scan
-// between the first and second read reads the stream too (kvwatch.ScanExistingKeys), and a pass
-// whose scan did not complete collects nothing and answers no error, so the gates of the second
-// read and of the purged stream's read are armed after the scan, through the pass's hook. The
-// scan's own read of the stream's state is lost too: the pass answers no error, its WARN says its
-// scan did not complete and names that read (kvwatch's drainScan) and the loss, and the next pass,
-// which the collector's loop runs at its next tick whatever a pass answered
-// (interestMarkerCollector.run), scans again and collects.
-//
-// The control of the scan's read is drainScan answering a failed read of the stream's state as a
-// scan of nothing: the pass then fails at its second read and the row fails at its check of the
-// WARN.
 func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"first read", "scan's stream read", "second read", "purged stream read", "purge"} {

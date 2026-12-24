@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -143,10 +143,6 @@ var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be 
 // ErrNoStreamID is returned for a stream that carries no StreamIDMetadataKey metadata (StreamID).
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
 
-// SessionConsumerName is the name of session sessionID's consumer on the stream, s-<sessionID>, and
-// whether it has one: a session id that is empty or holds a `.`, `*`, `>`, whitespace, `/` or `\`
-// would make no valid consumer name, or one that reaches into another API subject, so such a session
-// gets no consumer.
 func SessionConsumerName(sessionID string) (string, bool) {
 	if !consumerNameToken(sessionID) {
 		return "", false
@@ -155,7 +151,7 @@ func SessionConsumerName(sessionID string) (string, bool) {
 }
 
 func consumerNameToken(s string) bool {
-	return s != "" && !strings.ContainsAny(s, `.*>/\`) && !strings.ContainsFunc(s, unicode.IsSpace)
+	return !strings.ContainsAny(s, `/\`) && native.ValidSubjectToken(s)
 }
 
 func sessionConsumerNameOf(sessionID string) (string, error) {
@@ -1129,7 +1125,7 @@ func ackFloor(info *jetstream.ConsumerInfo) uint64 {
 // That consumer is not reconciled on nats-server v2.15.1, then: it reports the floor it had before
 // the loss, above the stream's last sequence, and this reads that floor as it is (neither case
 // above reads below the floor the server reports), so the consumer's next sequence is past the
-// stream's end. RestartAtFloor repairs it, deleting it and creating it again through create, which clamps
+// stream's end. RestartAtFloor does not keep it but creates it again through create, which clamps
 // that start to the stream's first sequence, and KeepListed answers not kept for it, so the session
 // is handed the messages the stream stores after the loss
 // (TestRestartAtFloorRestartsAConsumerAWholeLossLeftUnreconciledAtTheStreamsFirstSequence). The
@@ -1262,12 +1258,12 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 // The stream read begins after this call, and so after the list that read info, so it cannot trail
 // the consumer as listed the way atFloor's joined read can. It can still come from a server
 // whose copy of the stream trails the consumer's; KeepListed then answers not kept, and the
-// restart the caller makes reads the stream again until it catches up (pastStreamEnd) and does
-// not repair the consumer. The caller holds the session's lock, as for RestartAtFloor.
+// restart the caller makes reads the stream again until it catches up (pastStreamEnd) and keeps
+// the consumer there. The caller holds the session's lock, as for RestartAtFloor.
 //
 // A consumer whose ack floor, as the server reports it (AckFloor.Stream), is above the stream's
-// last sequence, the stream's sequences having gone back (RestartAtFloor), needs no check of
-// its own: ackFloor reads no lower than that floor, so the consumer's next sequence is past the
+// last sequence, the stream's sequences having gone back (RestartAtFloor), needs no check of its
+// own: ackFloor reads no lower than that floor, so the consumer's next sequence is past the
 // sequence after the stream's last, and KeepListed answers not kept for it on that next sequence.
 func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, subjects []string, info *jetstream.ConsumerInfo) (SessionConsumerStart, bool, error) {
 	if s.fresh != nil {
