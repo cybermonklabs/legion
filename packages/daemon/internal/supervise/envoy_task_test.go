@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -482,6 +483,37 @@ func TestAnIdleWorkerGetsItsTaskOnceWhenThePublishAnswerIsLost(t *testing.T) {
 	h.wantPrompts(2)
 	if got := h.budgets(); got != before {
 		t.Fatalf("retrying an unknown publish charged the worker: before %+v, after %+v", before, got)
+	}
+}
+
+func TestAnUnknownTaskPublishWarnsOnlyOnceWhileItRetries(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	before := h.budgets()
+	h.tasks.answerWith(func(taskPublish) (string, error) {
+		return "", notify.ErrUnreadAnswer
+	})
+	h.must(askedDelivery)
+	h.advance(testRPC)
+	h.advance(testRPC)
+
+	tried := h.tasks.all()
+	if len(tried) != 3 || tried[0].DedupeKey == "" ||
+		tried[1].DedupeKey != tried[0].DedupeKey || tried[2].DedupeKey != tried[0].DedupeKey {
+		t.Fatalf("unknown publishes = %+v; want three attempts with one key", tried)
+	}
+	h.tasks.answerWith(nil)
+	h.advance(testRPC)
+	tried = h.tasks.all()
+	if len(tried) != 4 || tried[3].DedupeKey != tried[0].DedupeKey || tried[3].Answer.EventID == "" {
+		t.Fatalf("publishes after Envoy recovered = %+v; want a receipt for the same key", tried)
+	}
+	if got := h.budgets(); got != before {
+		t.Fatalf("retrying an unknown publish charged the worker: before %+v, after %+v", before, got)
+	}
+	want := []slog.Level{slog.LevelWarn, slog.LevelDebug, slog.LevelDebug}
+	if got := h.records.levels("supervise: the task publish outcome is unknown; the delivery waits"); !slices.Equal(got, want) {
+		t.Fatalf("unknown publish log levels = %v; want %v", got, want)
 	}
 }
 

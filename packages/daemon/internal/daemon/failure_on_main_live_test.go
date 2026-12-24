@@ -129,7 +129,7 @@ func newMainFailureLive(t *testing.T, c mainFailureCase) *mainFailureLive {
 func (r *mainFailureLive) testerWorksItsTask() {
 	t := r.t
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	if status, failure := r.imp.complete("implemented it", mainFailureHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}

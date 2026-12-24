@@ -117,8 +117,9 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     }
     expect(reads.sent(AGENTS), `step 1: ${describeReads(reads.sent(AGENTS))}`).toEqual([]);
 
+    const lastSeen = (builder.last_seen ?? seeded) + HEARTBEAT_MS;
     await setLiveSessions([builder, reviewer, joining]);
-    await setSessionLastSeen(builder.session_id, (builder.last_seen ?? seeded) + HEARTBEAT_MS);
+    await setSessionLastSeen(builder.session_id, lastSeen);
     await setSessionLastSeen(reviewer.session_id, (reviewer.last_seen ?? seeded) + HEARTBEAT_MS);
     await reads.settle([STATES]);
     const changed = reads.mark();
@@ -141,8 +142,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       await expect.poll(() => markReading(agent)).toBe("Running");
     }
 
-    const lastSeen = Math.floor((Date.now() - 6 * 60_000) / 10) * 10;
-    await setSessionLastSeen(builder.session_id, lastSeen);
     await setSessionState(builder.session_id, "unresponsive");
     await reads.settle([STATES]);
     const stalled = reads.mark();

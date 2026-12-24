@@ -46,19 +46,21 @@ import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
-import {
-  heartbeatRetryDelayMs,
-  REGISTRATION_SETTLE_MS,
-  SHUTDOWN_SETTLE_MS,
-} from "@legion/envoy-client/envoy-settings"
+import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
 import {
   inboundRestoredNoticeText,
   inboundUnavailable,
   inboundUnavailableNoticeText,
+  UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { machineID } from "@legion/envoy-client/machine"
+import {
+  type RegistrationSend,
+  registrationLane,
+  settledWithin,
+} from "@legion/envoy-client/registration-lane"
 import { refusedTopicsNoticeText, registerWithRelay } from "@legion/envoy-client/relay-registration"
 import {
   type SessionConfigFile,
@@ -93,6 +95,7 @@ import {
   createEnvoyClient,
   EnvoyApiError,
   type EnvoyClient,
+  EnvoyUnreachedError,
   expandSubscriptionTopics,
   holderStateOf,
   isBusUnanswered,
@@ -1265,33 +1268,25 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     return result
   }
 
-  let registrationInFlight: Promise<void> | undefined
-
   const settleMs = options.registrationSettleMs ?? REGISTRATION_SETTLE_MS
 
   const shutdownSettleMs = Math.min(settleMs, SHUTDOWN_SETTLE_MS)
-
-  const settledOrGivenUp = async (settling: Promise<unknown>, ms = settleMs): Promise<void> => {
-    const { promise, resolve } = Promise.withResolvers<void>()
-    const timer = setTimeout(resolve, ms)
-    try {
-      await Promise.race([settling.catch(() => undefined), promise])
-    } finally {
-      clearTimeout(timer)
-    }
-  }
 
   const deregister = async (
     sessionID: string,
     settleFor = settleMs,
     timeoutMs?: number,
   ): Promise<void> => {
-    if (registrationInFlight !== undefined) await settledOrGivenUp(registrationInFlight, settleFor)
-    await options.client.unregisterSession({
+    await registrations.deregister(
       sessionID,
-      clientInstanceID: options.clientInstanceID,
-      ...(timeoutMs === undefined ? {} : { timeoutMs }),
-    })
+      () =>
+        options.client.unregisterSession({
+          sessionID,
+          clientInstanceID: options.clientInstanceID,
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        }),
+      settleFor,
+    )
   }
 
   const dedupe = createDeliveryDedupe()
@@ -1561,7 +1556,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       owner.subscription = undefined
       owner.stopped = { error }
       if (shuttingDown || relay !== owner) return
-      serialized(register).catch(() => {
+      registrations.register().catch(() => {
         registrationFailed = true
       })
     }
@@ -1630,10 +1625,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const renewRelayEpoch = (): void => {
     if (shuttingDown || relay === undefined) return
     relay.delivery.beginEpoch()
-    serialized(register).catch((error: unknown) => {
+    registrations.register().catch((error: unknown) => {
       if (shuttingDown) return
       sessionStderr(
-        `envoy-channel: could not register again after a reconnect (${messageFor(error)}); the next heartbeat retries\n`,
+        `envoy-channel: could not register again after a reconnect (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
     })
   }
@@ -1708,8 +1703,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const inboundOutage = inboundUnavailable(
     (outage) => {
       const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
-      sessionStderr(line(outage.why))
-      showNotice(inboundUnavailableNoticeText(outage)).catch((noticeError: unknown) => {
+      const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
+      sessionStderr(line(outage.why, retrying))
+      showNotice(inboundUnavailableNoticeText(outage, retrying)).catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
         )
@@ -1730,10 +1726,27 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   )
   options.reportOutagesTo?.(inboundOutage)
 
+  const registrations = registrationLane<SubscribeResult | undefined>({
+    session: () => identity.id,
+    register: (sent) => register(sent),
+    serialize: serialized,
+    schedule:
+      options.scheduleRetry ??
+      ((run, delayMs) => {
+        const timer = setTimeout(run, delayMs)
+        return () => {
+          clearTimeout(timer)
+        }
+      }),
+    extraTick: () => {
+      void heartbeat(true)
+    },
+  })
+
   let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
   let stampFailureReported = false
 
-  const register = async (): Promise<SubscribeResult | undefined> => {
+  const register = async (sent: RegistrationSend): Promise<SubscribeResult | undefined> => {
     if (shuttingDown) return
     if (handoffDeliveryPending && connectionLost === undefined) {
       await followSession?.()
@@ -1787,8 +1800,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       followed: () => followedTopics.topics(),
       roles: heldRole === undefined ? [] : [heldRole],
       outage: inboundOutage,
-      send: (topics, deliveryRequest) => {
-        const registering = options.client.subscribe({
+      counts: sent.counts,
+      send: (topics, deliveryRequest) =>
+        options.client.subscribe({
           sessionID,
           directory: identity.directory,
           topics,
@@ -1800,17 +1814,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
           delivery: deliveryRequest,
-        })
-        const settled = registering.then(
-          () => undefined,
-          () => undefined,
-        )
-        registrationInFlight = settled
-        void settled.then(() => {
-          if (registrationInFlight === settled) registrationInFlight = undefined
-        })
-        return registering
-      },
+          fenced: sent.fenced,
+        }),
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(sessionID, asking, result)
       },
@@ -1830,7 +1835,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         })
       },
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
-      stopping: () => shuttingDown,
+      stopping: () => shuttingDown || sent.fenced(),
     })
   }
 
@@ -1964,11 +1969,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
   }
 
-  const adoptHandoff = async (): Promise<void> => {
-    if (handoffFile === undefined) return
+  const adoptHandoff = async (): Promise<string | undefined> => {
+    if (handoffFile === undefined) return undefined
     const next = await readSessionHandoff(handoffFile)
-    if (next === undefined || next === identity.id) return
-    if (connectionLost !== undefined) return
+    if (next === undefined || next === identity.id) return undefined
+    if (connectionLost !== undefined) return undefined
     const previous = identity.id
     const previousSubject = directSubject
     const nextSubject = legacyAgentSubject(next)
@@ -1981,7 +1986,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       )
       if (shuttingDown) {
         followedTopics.unfollow([nextSubject])
-        return
+        return undefined
       }
       await deregister(previous)
     } catch (error) {
@@ -1990,7 +1995,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     if (shuttingDown) {
       followedTopics.unfollow([nextSubject])
-      return
+      return undefined
     }
     identity.set(next)
     forgetTaskInputs(previous)
@@ -2003,9 +2008,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     followedTopics.unfollow([previousSubject])
     await restoreTurns()
     roleTransferFrom ??= previous
-    await register()
-    await transferRole()
-    sessionStderr(`envoy: session id changed ${previous} -> ${next}; re-registered\n`)
+    return previous
   }
 
   let interestsRead = false
@@ -2058,36 +2061,34 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   let heartbeatRequested = false
   let outageReported = false
   let registrationFailed = false
-  let retryArmed = false
-  let dropRetry: (() => void) | undefined
-  const scheduleRetry: NonNullable<ChannelSessionOptions["scheduleRetry"]> =
-    options.scheduleRetry ??
-    ((run, delayMs) => {
-      const timer = setTimeout(run, delayMs)
-      return () => {
-        clearTimeout(timer)
-      }
-    })
-  const clearRetry = (): void => {
-    retryArmed = false
-    dropRetry?.()
-    dropRetry = undefined
-  }
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (shuttingDown) return
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
+    const settleHeartbeat = registrations.heartbeatBegan()
+    let registrationReachedNothing = false
     try {
+      const handedOffFrom = await serialized(async () => {
+        if (shuttingDown) return undefined
+        const previous = await adoptHandoff()
+        await resubscribeRelay()
+        return previous
+      })
+      try {
+        await registrations.register()
+      } catch (error) {
+        registrationFailed = true
+        registrationReachedNothing = error instanceof EnvoyUnreachedError
+        throw error
+      }
       await serialized(async () => {
         if (shuttingDown) return
-        await adoptHandoff()
-        await resubscribeRelay()
-        try {
-          await register()
-        } catch (error) {
-          registrationFailed = true
-          throw error
+        if (handedOffFrom !== undefined) {
+          await transferRole()
+          sessionStderr(
+            `envoy: session id changed ${handedOffFrom} -> ${identity.id}; re-registered\n`,
+          )
         }
         if (shuttingDown) return
         await reassertRole(registrationFailed)
@@ -2097,18 +2098,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       })
       registrationFailed = false
       outageReported = false
-      clearRetry()
+      settleHeartbeat()
     } catch (error) {
       if (shuttingDown) return
-      const retryIn = fromRetry ? undefined : armRetry()
+      if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing)
       if (outageReported) return
       outageReported = true
-      const retrying =
-        retryIn === undefined
-          ? "retrying at the next heartbeat"
-          : `retrying once in ${Math.round(retryIn / 1000)} s, then every heartbeat`
       sessionStderr(
-        `envoy-channel: registry heartbeat failed (${messageFor(error)}); ${retrying}\n`,
+        `envoy-channel: registry heartbeat failed (${messageFor(error)}); ${registrations.retryingText("retrying at the next heartbeat")}\n`,
       )
     } finally {
       heartbeatInFlight = false
@@ -2117,18 +2114,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         void heartbeat()
       }
     }
-  }
-  const armRetry = (): number | undefined => {
-    if (retryArmed || shuttingDown) return undefined
-    retryArmed = true
-    const delayMs = heartbeatRetryDelayMs()
-    dropRetry = scheduleRetry(() => {
-      if (!retryArmed) return
-      retryArmed = false
-      dropRetry = undefined
-      void heartbeat(true)
-    }, delayMs)
-    return delayMs
   }
   const requestHeartbeat = (): void => {
     if (heartbeatInFlight) heartbeatRequested = true
@@ -2154,13 +2139,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (options.startSignal?.aborted === true) throw new Error(START_STOPPING)
     connectionClosed(connection, closeError ?? closedBeforeFlush.error)
   }
+  await registrations.register().catch((error: unknown) => {
+    registrationFailed = true
+    sessionStderr(
+      `envoy-channel: the first registration failed (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
+    )
+  })
   await serialized(async () => {
-    await register().catch((error: unknown) => {
-      registrationFailed = true
-      sessionStderr(
-        `envoy-channel: the first registration failed (${messageFor(error)}); the next heartbeat retries\n`,
-      )
-    })
     try {
       roleTransferFrom = (await restoreRole(identity.id)) === "pending" ? identity.id : undefined
     } catch (error) {
@@ -2204,7 +2189,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     sessionStderr(
       `envoy-channel: the NATS connection closed for good (${lostConnectionReason(connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
     )
-    serialized(register).catch(() => {
+    registrations.register().catch(() => {
       registrationFailed = true
     })
     reopenConnection()
@@ -2245,7 +2230,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     reopened.reportOutagesTo?.(inboundOutage)
     if (relay !== undefined && !handoffDeliveryPending) subscribeRelay(relay)
     watchConnection(live)
-    await serialized(async () => {
+    const reconnected = await serialized(async () => {
       await withTimeout(
         live.flush(),
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
@@ -2255,14 +2240,16 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: could not confirm the relay subscription on the new NATS connection — ${natsFailureReason(error)}\n`,
         )
       })
-      if (shuttingDown || live !== connection || live.isClosed()) return
+      if (shuttingDown || live !== connection || live.isClosed()) return false
       connectionLost = undefined
       relay?.delivery.beginEpoch()
-      await register()
-    }).catch((error: unknown) => {
+      return true
+    })
+    if (!reconnected) return
+    await registrations.register().catch((error: unknown) => {
       registrationFailed = true
       sessionStderr(
-        `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); the next heartbeat retries\n`,
+        `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
     })
   }
@@ -2306,7 +2293,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       let registrationError: string | undefined
       try {
         if (!connection.isClosed()) await connection.flush()
-        const answer = await serialized(register)
+        const answer = await registrations.register()
         if (answer !== undefined) warnings = warningsForNamedTopics(answer, topics)
       } catch (error) {
         registrationError = messageFor(error)
@@ -2346,10 +2333,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
     capabilitiesChanged() {
       if (shuttingDown) return
-      serialized(register).catch((error: unknown) => {
+      registrations.register().catch((error: unknown) => {
         if (shuttingDown) return
         sessionStderr(
-          `envoy-channel: could not advertise this session's delivery modes (${messageFor(error)}); the next heartbeat retries\n`,
+          `envoy-channel: could not advertise this session's delivery modes (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
         )
       })
     },
@@ -2376,11 +2363,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       forgetTaskInputs(identity.id)
       turnStopLifetime?.abort()
       clearInterval(heartbeatTimer)
-      clearRetry()
+      registrations.stop()
       if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
       closeRelay()
       const settleBy = Date.now() + shutdownSettleMs
-      const deregistered = settledOrGivenUp(registryWrites, shutdownSettleMs)
+      const deregistered = settledWithin(registryWrites, shutdownSettleMs)
         .then(async () => {
           const retain = await retainRegistration?.().catch((error: unknown) => {
             process.stderr.write(
@@ -2400,7 +2387,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           () => undefined,
           (error: unknown) => ({ error }),
         )
-      await settledOrGivenUp(
+      await settledWithin(
         Promise.all(Array.from(closingRelays.values(), ({ closed }) => closed)),
         Math.max(0, settleBy - Date.now()),
       )

@@ -8,6 +8,7 @@ go_library(
         "bot_view.go",
         "check_write_budget.go",
         "checkrun.go",
+        "ci_gate.go",
         "codeowners.go",
         "completion.go",
         "completion_rank.go",
@@ -77,6 +78,7 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "head_checks_test.go",
+        "held_label_files_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
         "main_test.go",
@@ -104,6 +106,7 @@ go_test(
         "stack_lending_test.go",
         "tail_test.go",
         "title_patch_test.go",
+        "verdict_label_test.go",
         "verdict_test.go",
         "verdict_time_test.go",
         "version_repair_test.go",
@@ -118,7 +121,11 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//:.github/workflows/ci.yaml",  # keep
+        "//.github/scripts:ci-targets/gate.py",  # keep
+        "//.github/scripts:ci-targets/pr-state.sh",  # keep
+    ],
     embed = [":mergewindow"],
     services = ["postgres"],
     shards = 4,  # keep

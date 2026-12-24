@@ -245,6 +245,7 @@ exports_files(
 
 exports_files(
     [
+        "daemon-go-events.jq",
         "daemon-go-job-envoy.py",
         "daemon-go-job-run.sh",
         "daemon-go-skip-report.jq",

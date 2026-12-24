@@ -1168,6 +1168,9 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		m.recoverable = p.ID
 	}
 	level := slog.LevelWarn
+	if unknown {
+		level = slog.LevelDebug
+	}
 	message := "supervise: the task publish outcome is unknown; the delivery waits"
 	if holderRefused {
 		message = "supervise: the task was not published; the delivery waits"
