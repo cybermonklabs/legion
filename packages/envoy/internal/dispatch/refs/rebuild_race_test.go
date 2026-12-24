@@ -162,16 +162,14 @@ func (g *readGate) rebuild(t *testing.T, ctx context.Context, database *store.St
 		_, err := RebuildAll(ctx, gated, testOrigins)
 		rebuilt <- err
 	}()
-	testwait.Until(t, "the rebuild to read the text this row edits", func() (string, bool) {
-		select {
-		case <-g.read:
-			return "read", true
-		case err := <-rebuilt:
-			t.Fatalf("the rebuild ended before it read the text this row edits: %v", err)
-		default:
-		}
-		return "running, and not yet at its read of the text", false
-	})
+	bound := testwait.Context(t)
+	select {
+	case <-g.read:
+	case err := <-rebuilt:
+		t.Fatalf("the rebuild ended before it read the text this row edits: %v", err)
+	case <-bound.Done():
+		t.Fatalf("wait for the rebuild to read the text this row edits: %v", bound.Err())
+	}
 	return rebuilt
 }
 
