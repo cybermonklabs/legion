@@ -12,6 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -176,7 +178,7 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t, bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())), bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())))
 	r := openBindingRegistry(t, client)
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	unknownAfter := func(t *testing.T, sessionID, key string) string {
