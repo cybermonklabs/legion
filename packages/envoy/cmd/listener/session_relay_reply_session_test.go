@@ -36,6 +36,8 @@ type sessionUser struct {
 	id, seed, public string
 	mu               sync.Mutex
 	refused          []string
+	// The plant of control 5200-notfound: while set, refusals() shows none of the refusals it records.
+	hidden atomic.Bool
 }
 
 func newSessionUser(t *testing.T, prefix string) *sessionUser {
@@ -90,6 +92,9 @@ func (s *sessionUser) connect(t *testing.T, uri string) *natsgo.Conn {
 }
 
 func (s *sessionUser) refusals() []string {
+	if s.hidden.Load() {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.refused)
@@ -227,6 +232,18 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s", ownFrame.msg.Reply, heldFrame.msg.Reply)
 
 	refusedSubject := heldFrame.msg.Reply
+	// The forcing of control 5200-notfound: s2's consumer is deleted before s1's first forged done,
+	// so the wait below reads it before the server's refusal of that done can end the wait, and that
+	// read finds no consumer: the relay's restart fails while the consumer is missing, which it stays
+	// until s2 registers again.
+	notfoundFrom := len(listener.Output.String())
+	if name, ok := bus.SessionConsumerName(s2.id); !ok {
+		t.Fatalf("the consumer name of %s", s2.id)
+	} else if err := publisher.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete the consumer of %s: %v", s2.id, err)
+	}
+	t.Log("FORCED 5200-notfound")
+	s1.hidden.Store(true)
 	one.reply(heldFrame, bus.RelayReplyDone)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the server to refuse s1's done on "+refusedSubject, func() ([]string, bool) {
@@ -240,6 +257,9 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		})
 		if gaveUp != nil {
 			t.Logf("the read of s2's consumer at the give-up had no answer: %v", gaveUp)
+		}
+		if s1.hidden.Swap(false) {
+			t.Logf("the plant of control 5200-notfound held s1's refusals from the wait until its first read of s2's consumer returned")
 		}
 		return refusals, false
 	})
@@ -291,6 +311,23 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
 		testwait.Receive(t, "an epoch-1 frame held before the stand-in queues it", frameHeld)
 	}
+	// The consumer deleted outside a relay restart stays missing until the session's next
+	// registration (sessionRelays.restartFailed): s2 registers again in the same epoch, as its
+	// plugin does at its heartbeat, so the listener creates the consumer again and the relay sends
+	// the frame again under a new token.
+	// The plant of control 5200-notfound: an unchanged heartbeat recreates the deleted consumer only
+	// once the relay has met the loss, so the plant registers after the relay's pause.
+	testwait.Until(t, "the relay to pause "+s2.id+" for its deleted consumer", func() (string, bool) {
+		output := listener.Output.String()[notfoundFrom:]
+		for line := range strings.SplitSeq(output, "\n") {
+			if strings.Contains(line, `"msg":"session relay paused: the session has no consumer; its next registration creates one"`) &&
+				strings.Contains(line, `"session_id":"`+s2.id+`"`) {
+				return line, true
+			}
+		}
+		return output, false
+	})
+	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
 
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
