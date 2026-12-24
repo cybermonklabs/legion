@@ -3023,6 +3023,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				payload = started
 			}
 		}
+		if payload.OwnerStep != nil {
+			runs, err := r.ownerStepRuns(ctx, issue.Key, *payload.OwnerStep)
+			if err != nil {
+				return err
+			}
+			if !runs {
+				r.log.Info("outbox start of an owner step whose acceptance no longer runs; finished without acting", "row", row.ID, "issue", issue.Key,
+					"run", *payload.OwnerStep, "role", payload.Role)
+				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
+		}
 		if payload.Entry > 0 && payload.Phase != "" {
 			var entry int64
 			if entry, roleRun, err = r.startEntry(ctx, issue, payload.Role, token); err != nil {
@@ -3246,7 +3257,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
+			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: payload.MinPluginContract,
+				Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
@@ -3254,6 +3266,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				StartAt: startAt}
 			if payload.CheckLook > 0 {
 				task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
+			}
+			if step := payload.OwnerStep; step != nil {
+				run := supervise.OwnerStepRun(*step)
+				task.OwnerStep = &run
 			}
 			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
 				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&
@@ -3426,7 +3442,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}
 		}
-		if !payload.FirstMessage && !payload.News && !payload.RetroWake && supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
+		if !payload.FirstMessage && !payload.News && !payload.RetroWake && payload.OwnerStep == nil &&
+			supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {
 				return err
 			}

@@ -8,8 +8,6 @@ import (
 
 type NoticeKind string
 
-const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
-
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
