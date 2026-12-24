@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -82,23 +83,30 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	versions := readVersions(t)
 	taken := map[string]int{}
 	writtenDuringCopy, embeddedBeforePark := 0, 0
-	for _, trace := range traces {
-		var w *world
-		if !t.Run(trace.Name, func(t *testing.T) {
-			w = newWorld(t, versions)
-			modelreplay.Replay(t, trace, w.step)
-		}) {
-			return
+	var tally sync.Mutex
+	// Each trace replays on a database of its own, so the traces run side by side and the replay
+	// fits the target's 60 s deadline.
+	if !t.Run("traces", func(t *testing.T) {
+		for _, trace := range traces {
+			t.Run(trace.Name, func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, versions)
+				modelreplay.Replay(t, trace, w.step)
+				tally.Lock()
+				defer tally.Unlock()
+				for action, count := range w.taken {
+					taken[action] += count
+				}
+				if w.writtenDuringCopy {
+					writtenDuringCopy++
+				}
+				if w.embeddedBeforePark {
+					embeddedBeforePark++
+				}
+			})
 		}
-		for action, count := range w.taken {
-			taken[action] += count
-		}
-		if w.writtenDuringCopy {
-			writtenDuringCopy++
-		}
-		if w.embeddedBeforePark {
-			embeddedBeforePark++
-		}
+	}) {
+		return
 	}
 	// A replay that never took an action compares none of its SQL.
 	for _, action := range []string{"write", "fire", "commit", "drain", "embed", "copyStart", "copyEnd",
