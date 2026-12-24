@@ -439,6 +439,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	if p.partition == 0 {
 		authority := p.cfg.Authority
 		authority.Stored = state.Authority
+		authority.Partitions = p.cfg.Partitions
 		if p.authority, err = owner.AuthorityWriter(authority); err != nil {
 			return nil, err
 		}

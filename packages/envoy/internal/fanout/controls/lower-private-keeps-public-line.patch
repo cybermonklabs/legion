@@ -1,0 +1,18 @@
+Control lower-private-keeps-public-line of fanout-v-eligibility: partition 0's authority writer keeps
+a project's public line where Dispatch answers the project private at a lower revision, rather than
+emptying it.
+It must fail TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -135,8 +135,7 @@
+ 	case p.emptied:
+ 		return protocol.ProjectVisibility{}, nil
+ 	case p.written.Visibility == native.ProjectVisibilityPublic && answer.Visibility == native.ProjectVisibilityPrivate:
+-		p.emptied = true
+-		return protocol.ProjectVisibility{}, nil
++		// Control lower-private-keeps-public-line: a lower private answer keeps a public line.
+ 	}
+ 	if p.applied == nil {
+ 		return p.written, nil

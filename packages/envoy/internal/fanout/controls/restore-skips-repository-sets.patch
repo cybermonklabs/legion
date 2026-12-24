@@ -1,0 +1,18 @@
+Control restore-skips-repository-sets of fanout-v-eligibility: partition 0's authority writer keeps
+the time it last stored every set when it adopts a restored ENVOY_NOTIFICATIONS, so its next pass
+stores no repository set in force again.
+It must fail TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -392,7 +392,8 @@
+ 
+ // forgetLocked is Forget under a.mu.
+ func (a *AuthorityWriter) forgetLocked() {
+-	a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
++	// Control restore-skips-repository-sets: a restore keeps the time every set was last stored.
++	a.proved, a.index, a.indexed = false, 0, false
+ 	a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
+ 	a.controlTip, a.controlTipped = 0, false
+ 	for _, standing := range a.standing {

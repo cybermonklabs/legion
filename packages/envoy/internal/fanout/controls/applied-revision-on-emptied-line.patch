@@ -1,0 +1,23 @@
+Control applied-revision-on-emptied-line of fanout-v-eligibility: partition 0's authority writer puts
+fanout_applied_revision on a line its lagging rule empties, which catch-up's decoder refuses beside
+no visibility_revision.
+It must fail TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -132,11 +132,12 @@
+ 		return protocol.ProjectVisibility{}, nil
+ 	case p.written.Visibility == native.ProjectVisibilityUnknown || answer.Revision >= p.written.Revision:
+ 		p.written, p.emptied = answer, false
++	// Control applied-revision-on-emptied-line: an emptied line names the applied revision.
+ 	case p.emptied:
+-		return protocol.ProjectVisibility{}, nil
++		return protocol.ProjectVisibility{}, p.applied
+ 	case p.written.Visibility == native.ProjectVisibilityPublic && answer.Visibility == native.ProjectVisibilityPrivate:
+ 		p.emptied = true
+-		return protocol.ProjectVisibility{}, nil
++		return protocol.ProjectVisibility{}, p.applied
+ 	}
+ 	if p.applied == nil {
+ 		return p.written, nil

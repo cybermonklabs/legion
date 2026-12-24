@@ -1,0 +1,19 @@
+Control applied-revision-before-every-partition of fanout-v-eligibility: partition 0's authority
+writer confirms a pass record's revisions applied once its own partition's checkpoint passes the
+record, reading no other partition's checkpoint, though another partition's is still behind it.
+It must fail TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -190,7 +190,9 @@
+ // notifications.
+ func (a *AuthorityWriter) lowestCheckpoint(ctx context.Context, notifications string) (uint64, error) {
+ 	lowest := uint64(math.MaxUint64)
+-	for partition := range a.cfg.Partitions {
++	// Control applied-revision-before-every-partition: partition 0's own checkpoint confirms a
++	// record, and no other partition's is read.
++	for partition := range min(a.cfg.Partitions, 1) {
+ 		msg, err := a.owner.h.client.LastBySubject(ctx, stateStream, stateSubject(listenerwire.CheckpointKey(partition)))
+ 		switch {
+ 		case errors.Is(err, bus.ErrNoMessage):
