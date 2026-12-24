@@ -2795,18 +2795,10 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	owed := owedStartsByIssue(owedRows)
 	for _, standing := range members {
 		member := standing.issue
-		if !policy.ranked && member.Key != root.Key {
-			if member.FlowRestartOwed {
-				continue
-			}
-			if policy.gate.ranksMemberRestart(member) && slices.ContainsFunc(standing.owners, func(owner workflow.OpenStepWorker) bool {
-				return workflow.StartFor(runs[owner.Token], root, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase)
-			}) {
-				if err := a.store.SetFlowRestartOwed(ctx, tx, member.Key, true); err != nil {
-					return err
-				}
-				continue
-			}
+		if deferStart, err := a.deferFlowMemberRestart(ctx, tx, policy, root, member, standing.owners, runs); err != nil {
+			return err
+		} else if deferStart {
+			continue
 		}
 		if member.Key != root.Key {
 			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranchOf(member), now); err != nil {

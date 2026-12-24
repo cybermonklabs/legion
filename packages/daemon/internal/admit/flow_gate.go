@@ -11,10 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type flowConfig struct {
@@ -290,6 +292,23 @@ func (a *Admission) startRankedMember(ctx context.Context, tx pgx.Tx, gate *flow
 		return fmt.Errorf("restart member %s: tree root %s is missing from the admission line's read", issue.Key, issue.Tree)
 	}
 	return a.startMidPhaseMembers(ctx, tx, root, []record.Issue{issue}, facts.OwedRows, false, now, memberReturnPolicy{gate: gate, ranked: true})
+}
+
+func (a *Admission) deferFlowMemberRestart(ctx context.Context, tx pgx.Tx, policy memberReturnPolicy, root, member record.Issue,
+	owners []workflow.OpenStepWorker, runs map[claim.Token]record.RoleRun,
+) (bool, error) {
+	if policy.ranked || member.Key == root.Key {
+		return false, nil
+	}
+	if member.FlowRestartOwed {
+		return true, nil
+	}
+	if !policy.gate.ranksMemberRestart(member) || !slices.ContainsFunc(owners, func(owner workflow.OpenStepWorker) bool {
+		return workflow.StartFor(runs[owner.Token], root, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase)
+	}) {
+		return false, nil
+	}
+	return true, a.store.SetFlowRestartOwed(ctx, tx, member.Key, true)
 }
 
 func (a *Admission) FlowPendingVersion() uint64 {
