@@ -139,6 +139,7 @@ type bootReadsServer struct {
 	activatedAt                          time.Time
 	short, partial, unplaced             bootReadsRerun
 	restartSeq                           uint64
+	repairFloor                          uint64
 	firstMetrics                         string
 	readsBeforeResults, readsAfterWindow []string
 	preBindSeq                           uint64
@@ -161,19 +162,15 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	for _, change := range changes {
 		t.Logf("the hub's topology: %s", change)
 	}
-	bustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{
-		Environment: func(name string) (string, bool) {
-			return "true", name == bus.NotificationsAllowMsgTTLEnvVar
-		},
-	})
+	bustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	if _, err := js.ConsumerInfo(bus.Stream, bus.DispatchCIDurable); !errors.Is(err, nats.ErrConsumerNotFound) {
-		t.Fatalf("dispatch-ci before the server starts: %v, want %v: the server's intake must make it", err, nats.ErrConsumerNotFound)
+	if _, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}
-	s.lane = &bootReadsLane{t: t, js: js}
+	s.lane = &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
 	s.preBindSeq = s.lane.checkRun("completed", bootReadsRunObject(bootReadsH1, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
 		s.base, s.base.Add(time.Minute), "success"))
 	s.github = newBootReadsGitHub(t)
@@ -260,7 +257,7 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "success", 9101, s.base, bootReadsTrustedSender())))
 	var checkpoint, epoch int64
 	if err := s.database.Pool.QueryRow(t.Context(), `select last_applied_seq, stream_epoch from ci_event_positions
-		where durable = $1 and worker = 0`, bus.DispatchCIDurable).Scan(&checkpoint, &epoch); err != nil {
+		where durable = $1 and worker = 0`, bus.DispatchCICopiesPosition).Scan(&checkpoint, &epoch); err != nil {
 		t.Fatalf("read the durable checkpoint before the purge: %v", err)
 	}
 	s.firstMetrics = bootReadsMetrics(t, first)
@@ -274,7 +271,12 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	grouped := s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "failure", 9102, s.base.Add(time.Minute), bootReadsTrustedSender()))
 	s.sendRun(bootReadsRunObject(bootReadsH1, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2,
 		s.base.Add(time.Minute), s.base.Add(3*time.Minute), "success"))
-	msg, err := s.lane.js.GetLastMsg(bus.Stream, contracts.GithubSubject(bootReadsOwner, bootReadsName, "ci.receipt"))
+	notice, err := s.lane.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.repairFloor = notice.State.LastSeq
+	msg, err := s.lane.js.GetLastMsg(cievidence.ReceiptsStream, cievidence.ReceiptsSubjectPrefix+bootReadsOwner+"."+bootReadsName+".check_run.completed")
 	if err != nil {
 		t.Fatalf("get the listener's R2 receipt: %v", err)
 	}
@@ -297,19 +299,19 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	if rows := s.gapRows(); len(rows) != 1 || rows[0].first > failure || rows[0].last != raw || !rows[0].closed || rows[0].counted {
 		t.Fatalf("ci_event_gaps holds %+v after the purge, want one closed row not yet counted holding sequences %d to %d", rows, failure, raw)
 	}
-	stream, err := s.lane.js.StreamInfo(bus.Stream)
+	stream, err := s.lane.js.StreamInfo(cievidence.CopiesStream)
 	if err != nil {
 		t.Fatalf("read stream after the purge: %v", err)
 	}
 	if epoch == 0 || bus.StreamEpoch(stream.Created) != epoch || checkpoint < 0 || uint64(checkpoint)+1 >= stream.State.FirstSeq ||
-		stream.State.FirstSeq != cutoff || msg.Sequence < stream.State.FirstSeq {
+		stream.State.FirstSeq != cutoff || receipt.RawEpoch != epoch {
 		t.Fatalf("want same-epoch lost prefix ending at %d with receipt %d retained: checkpoint %d/%d, stream epoch %d %+v",
 			raw, msg.Sequence, epoch, checkpoint, bus.StreamEpoch(stream.Created), stream.State)
 	}
-	if _, err := s.lane.js.GetMsg(bus.Stream, raw); !errors.Is(err, nats.ErrMsgNotFound) {
+	if _, err := s.lane.js.GetMsg(cievidence.CopiesStream, raw); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("read purged raw sequence %d: %v, want message not found", raw, err)
 	}
-	if _, err := s.lane.js.GetMsg(bus.Stream, msg.Sequence); err != nil {
+	if _, err := s.lane.js.GetMsg(cievidence.ReceiptsStream, msg.Sequence); err != nil {
 		t.Fatalf("read retained receipt %d: %v", msg.Sequence, err)
 	}
 	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
@@ -657,7 +659,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	})
 
 	t.Run("the lane answer covers R2's receipt, and only it, and the record uses that answer", func(t *testing.T) {
-		repairs := s.lane.repairs(s.restartSeq)
+		repairs := s.lane.repairs(s.repairFloor)
 		if len(repairs) != 1 {
 			t.Fatalf("the lane holds %d repair answers after the purge, want exactly one for R2", len(repairs))
 		}
@@ -694,7 +696,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			if row.seq <= int64(s.restartSeq) || row.epoch != s.lostRunEpoch {
 				t.Fatalf("%s carries %+v, want a retained copy published after the purge", key, row)
 			}
-			msg, err := s.lane.js.GetMsg(bus.Stream, uint64(row.seq))
+			msg, err := s.lane.js.GetMsg(cievidence.CopiesStream, uint64(row.seq))
 			if err != nil {
 				t.Fatalf("get the copy that wrote %s: %v", key, err)
 			}

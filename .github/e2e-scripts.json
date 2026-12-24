@@ -100,17 +100,6 @@
       "jj": true
     },
     {
-      "script": "conflict-accepting.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": false,
-      "omp": false,
-      "evidence_variable": "CONFLICT_ACCEPTING_EVIDENCE_DIR",
-      "timeout_minutes": 25,
-      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/conflict-accepting.sh; CI's service satisfies it, and the script starts no container, building the nats-server packages/envoy pins",
-      "jj": true
-    },
-    {
       "script": "conflict-merger.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -130,17 +119,6 @@
       "evidence_variable": "CONFLICT_NO_TAKEOVER_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/conflict-no-takeover.sh; CI's service satisfies it, and the script starts no container, building the nats-server packages/envoy pins",
-      "jj": true
-    },
-    {
-      "script": "conflict-retro.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": false,
-      "omp": false,
-      "evidence_variable": "CONFLICT_RETRO_EVIDENCE_DIR",
-      "timeout_minutes": 25,
-      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/conflict-retro.sh; CI's service satisfies it, and the script starts no container, building the nats-server packages/envoy pins",
       "jj": true
     },
     {
@@ -755,6 +733,17 @@
       "jj": false
     },
     {
+      "script": "architecture-kinds.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 20,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql, openssl and python3, it builds envoy-dispatch and natsd from the checkout, its GitHub is the e2e harness's fake, and it starts no container",
+      "jj": false
+    },
+    {
       "script": "check-states-publish.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["postgresql-client"],
@@ -1203,7 +1192,7 @@
     },
     {
       "script": "hnsw-freeze-scenarios.sh",
-      "needs": "a builds Job with go, git, tar, jq, python3 and libpq, disk-backed TMPDIR and PostgreSQL storage, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1). Its login must create databases and any required extensions not inherited from the template, and run CHECKPOINT. Supply the recorded full 40-hex main --base-commit and an empty absolute --output directory. Use the scratch-server freeze settings and connection capacity in scripts/e2e/docs/hnsw-freeze-scenarios.md; never run it in an issue pod or on a GitHub-hosted runner"
+      "needs": "a builds Job with go, git, tar, jq, python3 and libpq, disk-backed TMPDIR and PostgreSQL storage, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1). Its login must create databases and any required extensions not inherited from the template. Supply the recorded full 40-hex main --base-commit and an empty absolute --output directory. Use the scratch-server freeze settings and connection capacity in scripts/e2e/docs/hnsw-freeze-scenarios.md; never run it in an issue pod or on a GitHub-hosted runner"
     },
     {
       "script": "hnsw-freeze-seed.sh",

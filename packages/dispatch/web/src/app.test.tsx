@@ -39,6 +39,38 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+test.each([200, 401])(
+  "the former address links to the canonical Dispatch on whoami %i",
+  async (status) => {
+    const canonical = "https://new.example.test";
+    const address = { former: true as const, origins: [canonical, "https://old.example.test"] };
+    const user = { event_head: "0", kind: "user" as const, login: "alice", ...address };
+    const refusal = { code: "NO_IDENTITY", error: "sign in", ...address };
+    const whoami = spyOn(api, "whoAmI").mockImplementation(async () => {
+      if (status === 401) throw new ApiError(401, refusal);
+      return user;
+    });
+    const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queries}>
+          <AuthGate />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      expect(await screen.findByRole("heading", { name: "Dispatch moved" })).toBeVisible();
+      expect(screen.getByRole("link", { name: canonical })).toHaveAttribute("href", canonical);
+      expect(screen.queryByRole("link", { name: "Sign in with Google" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      liveSocketFor(queries).close();
+      queries.clear();
+      whoami.mockRestore();
+    }
+  }
+);
+
 test("signing out shows the sign-in page without a reload and ends the event feed's socket", async () => {
   const user = userEvent.setup();
   const originalMatchMedia = window.matchMedia;
