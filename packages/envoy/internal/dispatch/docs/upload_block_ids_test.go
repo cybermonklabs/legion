@@ -316,7 +316,7 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 		fmt.Fprintf(&code, "```lang%d\nsame code\n```\n\n", index)
 	}
 	unique := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d with words of its own.", index) })
-	twice := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d written twice.", index/2) })
+	twice := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d written twice.", index%3_000) })
 	most := mostShortParagraphs(t)
 	short := numberedParagraphs(most, shortParagraph)
 	tbd := numberedParagraphs(most, func(index int) string {
