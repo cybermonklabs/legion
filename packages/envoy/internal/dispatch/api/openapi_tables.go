@@ -6,6 +6,7 @@
 package api
 
 import (
+	"maps"
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -177,11 +178,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(updateIssueInput{}), "needs"}:                 rawField{Fragment: openAPIUpdateIssueDependencies},
 	{reflect.TypeOf(projectControllerInput{}), "session"}:         rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
 	{reflect.TypeOf(projectControllerInput{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
-	{reflect.TypeOf(jsonArtifactUpload{}), "primary"}: rawField{Fragment: map[string]any{
-		"type": "boolean",
-		"description": "refused whenever present, JSON or multipart (400 ARTIFACT_INPUT): " +
-			"an artifact is made the issue's spec at issue creation and never by an upload",
-	}},
+	{reflect.TypeOf(jsonArtifactUpload{}), "primary"}:             uploadPrimaryField,
+	{reflect.TypeOf(jsonAgentArtifactUpload{}), "primary"}:        uploadPrimaryField,
 	{reflect.TypeOf(createBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{
 		"type": "string",
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
@@ -252,37 +250,60 @@ var (
 		},
 		"description": "the value the edit began from, or a list of the values the write may go over",
 	}
+
+	uploadPrimaryField = rawField{Fragment: map[string]any{
+		"type": "boolean",
+		"description": "refused whenever present, JSON or multipart (400 ARTIFACT_INPUT): " +
+			"an artifact is made the issue's spec at issue creation and never by an upload",
+	}}
 )
 
 var openAPIMultipartSchema = map[string]any{
-	"type": "object",
-	"properties": map[string]any{
-		"file": map[string]any{
-			"type": "string", "format": "binary",
-			"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
-		},
-		"name": map[string]any{
-			"type":        "string",
-			"description": "the artifact's name, trimmed",
-		},
-		"summary": map[string]any{
-			"type":        "string",
-			"description": "what this version changed, trimmed",
-		},
-		"actor": map[string]any{
-			"type":        "string",
-			"description": "the acting session as one JSON object, as the JSON body's `actor` field",
-		},
-		"precondition": map[string]any{
-			"type": "string",
-			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
-				"`precondition` field",
-		},
-		contracts.DispatchUploadSourceField: map[string]any{
-			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
-		},
+	"type":       "object",
+	"properties": openAPIMultipartProperties,
+	"required":   []any{"file"},
+}
+
+var openAPIMultipartProperties = map[string]any{
+	"file": map[string]any{
+		"type": "string", "format": "binary",
+		"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
 	},
-	"required": []any{"file"},
+	"name": map[string]any{
+		"type":        "string",
+		"description": "the artifact's name, trimmed",
+	},
+	"summary": map[string]any{
+		"type":        "string",
+		"description": "what this version changed, trimmed",
+	},
+	"actor": map[string]any{
+		"type":        "string",
+		"description": "the acting session as one JSON object, as the JSON body's `actor` field",
+	},
+	"precondition": map[string]any{
+		"type": "string",
+		"description": "the base this upload replaces as one JSON object, as the JSON body's " +
+			"`precondition` field",
+	},
+	contracts.DispatchUploadSourceField: map[string]any{
+		"type": "string",
+		"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+			"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
+	},
+}
+
+func openAPIMultipartSchemaFor(writesContent bool) map[string]any {
+	if !writesContent {
+		return openAPIMultipartSchema
+	}
+	properties := maps.Clone(openAPIMultipartProperties)
+	properties["delete_count"] = map[string]any{
+		"type": "integer", "minimum": 0,
+		"description": "the document's count of deletes the file was made at, as the JSON body's " +
+			"`delete_count` field",
+	}
+	schema := maps.Clone(openAPIMultipartSchema)
+	schema["properties"] = properties
+	return schema
 }

@@ -41,7 +41,9 @@ import {
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_CAPABILITIES_HEADER,
   readGitHubSnippetMetadata,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts/dispatch-api-limits";
 import type {
   BlockReadiness,
@@ -706,6 +708,8 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
     | { readonly file?: undefined; readonly uploadSource?: never }
   );
 
+/**
+ *  the field `delete_count`, which the form sends as the number's text. */
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
@@ -713,6 +717,7 @@ function artifactUploadBody(
     return {
       actor: input.actor,
       content: input.content,
+      delete_count: input.delete_count,
       name: input.name,
       precondition: input.precondition,
       summary: input.summary,
@@ -725,6 +730,9 @@ function artifactUploadBody(
   }
   if (input.precondition !== undefined) {
     form.set("precondition", JSON.stringify(input.precondition));
+  }
+  if (input.delete_count !== undefined) {
+    form.set("delete_count", String(input.delete_count));
   }
   if (input.actor !== undefined) {
     form.set("actor", JSON.stringify(input.actor));
@@ -1046,6 +1054,7 @@ export class DispatchApiClient {
         ...new Headers(init.headers),
         ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
+        [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITY_DOCUMENT_DELETE],
       ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
@@ -2041,11 +2050,15 @@ export class DispatchApiClient {
     );
   }
 
-  rebuildArtifact(id: string, markdown: string | undefined, bounds: WriteBounds) {
+  rebuildArtifact(
+    id: string,
+    source: { readonly markdown: string; readonly deleteCount: number | undefined } | undefined,
+    bounds: WriteBounds
+  ) {
     return this.post(
       "/api/v1/artifacts/{id}/rebuild",
       { id },
-      markdown === undefined ? {} : { markdown },
+      source === undefined ? {} : { delete_count: source.deleteCount, markdown: source.markdown },
       bounds
     );
   }

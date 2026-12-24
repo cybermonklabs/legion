@@ -353,6 +353,14 @@ type liveWritePauseQuery struct {
 	Wait string `query:"wait"`
 }
 
+type socketPauseQuery struct {
+	Wait string `query:"wait"`
+}
+
+type writePauseQuery struct {
+	Wait string `query:"wait"`
+}
+
 func (shape routeShape) stated() bool { return shape.Status != 0 }
 
 func shapelessRoutes(routes []apiRoute) []string {

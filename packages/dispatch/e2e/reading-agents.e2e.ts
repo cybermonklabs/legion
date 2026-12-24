@@ -1,24 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) over the agents' world: the
- * two surfaces of the Agents page that show a stored message, the text and reasoning in a live
- * turn, the heading and body of a live event, the header's line quoting the session's answer to
- * a switch, and the viewer's own message the live view holds while Dispatch has not made it.
- * Each row puts `readingText` where its surface shows it and holds that surface to R6.
- *
- * The event heading and body show the characters as written and link nothing. The other hosts
- * allow links (`ReferenceHost` "record"): none sits inside a link or button. A live turn and
- * a message Dispatch has not made yet are not records of the reference graph. They cannot
- * resolve `#id`, but the other forms draw as they do in a stored body. The session's answer to
- * a switch is a message on no issue and belongs to no document, so its `#id` names nothing either.
- *
- * An Agents row shows a message sent to its session on an issue and one sent to it alone, on no
- * issue, which is each row's `direct-message` arm: such a message, and a reply to it, is a
- * record of no document, so its `#id` names nothing, and its driver holds the other five forms.
- *
- * The text names the session whose row and live view show it as its party, which is the one
- * session the reading world lists.
- *
- * @stack real the Agents rows write a message and a session's reply and read back what the server
+/** @stack real the Agents rows write a message and a session's reply and read back what the server
  * stored and threaded, for a session the fake registry lists, and the live rows open on a view the
  * relay builds from the session's replay; every key and address reads the title the server holds
  * for its issue
