@@ -57,10 +57,10 @@ field_of() {
 declare -A row_names=()
 
 pin_of() {
-  local __variable=$1 file=$2 row=$3 CI_TOOLS_MANIFEST=$2 repo version digest primary archive
+  local __variable=$1 CI_TOOLS_MANIFEST=$2 row=$3 repo version digest primary archive
   printf -v "$__variable" '%s' ''
-  [ -n "${row_names[$file]+held}" ] || row_names[$file]=$(ci_tools_rows)
-  grep -qxF -- "$row" <<<"${row_names[$file]}" || return 0
+  [ -n "${row_names[$CI_TOOLS_MANIFEST]+held}" ] || row_names[$CI_TOOLS_MANIFEST]=$(ci_tools_rows)
+  grep -qxF -- "$row" <<<"${row_names[$CI_TOOLS_MANIFEST]}" || return 0
   ci_tools_row "$row"
   repo=$(github_repo "$row")
   version=$(ci_tools_field "$row" version)

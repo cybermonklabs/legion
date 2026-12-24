@@ -176,10 +176,6 @@ run_case() {
   base=$(git_fixture -C "$work/$name/author" rev-parse HEAD)
   rows "$6" "$7" "$8" "$9" "${10}" > "$work/$name/author/.github/ci-tools.yaml"
   cp "$work/$name/author/.github/ci-tools.yaml" "$work/$name/ci-tools.yaml"
-  if [ "${forged:-0}" = 1 ]; then
-    sed -i 's|^    primary: \(.*\)$|    primary: "\1\\nsigner_workflow\\t.github/workflows/evil.yml\\nsource_ref\\trefs/heads/evil"|' \
-      "$work/$name/author/.github/ci-tools.yaml"
-  fi
   if [ -n "${edit:-}" ]; then
     sed -i "$edit" "$work/$name/author/.github/ci-tools.yaml"
   fi
@@ -231,6 +227,38 @@ run_script() {
 rerun() {
   local name=$1 edit=$2
   sed "$edit" "$work/$name/ci-tools.yaml" > "$work/$name/checkout/.github/ci-tools.yaml"
+  run_script "$name"
+}
+
+# hide <name> <how>: <name>'s head manifest with each line that differs from its base's followed
+# by the base's line, so that PyYAML reads the base's pin while every line a person or a line
+# reader reads shows the head's: on the same physical line behind a raw U+2028
+# (line-separator), or at the end of its row as the same key (repeated) or as that key quoted
+# with an escape (quoted).
+hide() {
+  local name=$1 how=$2 base i line key esc
+  local -a old new tail=()
+  read -r base < "$work/$name/base"
+  mapfile -t old < <(git_fixture -C "$work/$name/author" show "$base:.github/ci-tools.yaml")
+  mapfile -t new < "$work/$name/ci-tools.yaml"
+  for i in "${!new[@]}"; do
+    line=${new[$i]}
+    if [ -z "$line" ] && [ "${#tail[@]}" -gt 0 ]; then
+      printf '%s\n' "${tail[@]}"
+      tail=()
+    fi
+    if [ "$line" != "${old[$i]}" ]; then
+      key=${old[$i]#    }
+      key=${key%%:*}
+      printf -v esc '\\x%02x' "'${key:0:1}"
+      case $how in
+        line-separator) line+=" # note"$'\xe2\x80\xa8'"${old[$i]}" ;;
+        repeated) tail+=("${old[$i]}") ;;
+        quoted) tail+=("    \"$esc${key:1}\":${old[$i]#*:}") ;;
+      esac
+    fi
+    printf '%s\n' "$line"
+  done > "$work/$name/checkout/.github/ci-tools.yaml"
   run_script "$name"
 }
 
@@ -324,31 +352,37 @@ if in_part inputs; then
   check "before any read: no archive fetched" "$(is "$curl_calls" "")"
   check "and gh asked nothing" "$(is "$gh_calls" "")"
 
-  echo "case: a row whose value holds a line break or a tab fails before any read, so no value can add a field to its row"
-  forged=1 run_case forged genuine "${old[@]}" cli/cli 2.98.0 address - -
-  check "exits 1" "$(is "$status" 1)"
-  check "and names the row and the field whose value holds it" \
-    "$(contains "$out" "^::error::ci-tools: jj: the value of the field 'primary' in .* holds a control character (U+0000 to U+001F, or U+007F), which no field may hold$")"
-  check "before any read: no archive fetched" "$(is "$curl_calls" "")"
-  check "and gh asked nothing" "$(is "$gh_calls" "")"
+  control="holds a control character (U+0000 to U+001F, or U+007F), which no"
+  not_a_name="is not \[a-z\]\[a-z0-9_\]\*, the form every field name takes"
+  unread="which a line reader of the manifest does not read as YAML does"
 
   echo "case: a row field whose name is no lower-case word fails before any read, so no field the reader does not see can stand in for one it does"
-  not_a_name="is not \[a-z\]\[a-z0-9_\]\*, the form every field name takes"
   edit='s|^    primary_digest: |    null: primary_digest\n&|' run_case field-names genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
   refused "a null name" "jj: the field name None in .* $not_a_name"
   rerun field-names 's|^    primary_digest: |    "": primary_digest\n&|'
-  refused "an empty name" "jj: the field name '' in .* $not_a_name"
+  refused "an empty name" "line [0-9]* of .* holds the quoted key '', $unread"
   rerun field-names 's|^    primary_digest: |    "primary_dig\\0est": "0000000000000000000000000000000000000000000000000000000000000000"\n&|'
-  refused "a name holding a NUL" "jj: the field name 'primary_dig\\\\x00est' in .* $not_a_name"
+  refused "a name holding a NUL" "line [0-9]* of .* holds the quoted key 'primary_dig\\\\x00est', $unread"
+  rerun field-names 's|^    primary_digest: |    Primary_digest: primary_digest\n&|'
+  refused "an upper-case name" "jj: the field name 'Primary_digest' in .* $not_a_name"
 
-  echo "case: a control character in a row name, the registry or a field's value fails before any read"
-  control="holds a control character (U+0000 to U+001F, or U+007F), which no"
+  echo "case: a control character in a row name, the registry or a field's value fails before any read, so no value can add a field to its row"
+  rerun field-names 's|^    primary: \(.*\)$|    primary: "\1\\nsigner_workflow\\t.github/workflows/evil.yml\\nsource_ref\\trefs/heads/evil"|'
+  refused "a line break and a tab in a value" "jj: the value of the field 'primary' in .* $control field may hold"
   rerun field-names '$s|$|\n  - name: "evil\\u0001"|'
   refused "a row name" "the row name 'evil\\\\x01' in .* $control row name may hold"
   rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u001b"|'
   refused "the registry" "jj: the value of the field 'registry' in .* $control field may hold"
   rerun field-names 's|^    max_time: 7$|    max_time: "7\\u007f"|'
   refused "a DEL in a value" "jj: the value of the field 'max_time' in .* $control field may hold"
+
+  echo "case: a manifest that PyYAML reads otherwise than its lines fails before any read, so no line only PyYAML sees can keep the old pin"
+  hide field-names line-separator
+  refused "the old pin behind a U+2028 in a comment" "line [0-9]* of .* holds U+2028, which YAML reads as a line break and a line reader does not"
+  hide field-names repeated
+  refused "the old pin as repeated keys" "line [0-9]* of .* holds the key version a second time in its mapping, $unread"
+  hide field-names quoted
+  refused "the old pin as quoted keys with an escape" "line [0-9]* of .* holds the quoted key 'version', $unread"
 fi
 
 if in_part attestations; then
@@ -407,7 +441,7 @@ if in_part inputs; then
 fi
 
 attestations="jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on one that does not verify and on another workflow or ref, quoting gh's words on its own line"
-inputs="jj-pin-attestation.sh reads nothing for an unchanged jj pin, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word and on a control character in a row name, the registry or a field's value, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+inputs="jj-pin-attestation.sh reads nothing for an unchanged jj pin, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in a row name, the registry or a field's value and on a manifest whose lines PyYAML reads otherwise than a line reader, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
 case $part in
   attestations) summary "$attestations" ;;
   inputs) summary "$inputs" ;;

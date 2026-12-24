@@ -292,6 +292,68 @@ ci_tools__manifest() {
   printf '%s\n' "$here/../ci-tools.yaml"
 }
 
+# ci_tools__reader: the Python every reader of the manifest here runs first. Its
+# read_manifest <path> <who> answers the manifest as PyYAML reads it, and refuses a manifest
+# holding an alias, an anchor, an explicit tag, a quoted, merge, collection or repeated key, or a
+# line break only YAML sees (U+0085, U+2028, U+2029). Bazel's fetches read the same file line by
+# line (ci_tools_row and ci_tools_registry in bazel/ci_tools.bzl, since Starlark has no YAML
+# reader), as a person reads its diff, and on such a manifest this file would check a pin other
+# than the one they see.
+IFS= read -r -d '' ci_tools__reader <<'PY' || true
+import sys
+
+import yaml
+
+
+def refuse(who, why):
+    sys.stderr.write(f"::error::ci-tools: {who}{why}\n")
+    raise SystemExit(1)
+
+
+def read_manifest(path, who):
+    def unread(node_or_event, what):
+        refuse(who, f"line {node_or_event.start_mark.line + 1} of {path} holds {what}, which a line reader of the manifest does not read as YAML does")
+
+    class LineReadable(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            event = self.peek_event()
+            if isinstance(event, yaml.AliasEvent):
+                unread(event, "an alias")
+            if event.anchor is not None:
+                unread(event, "an anchor")
+            if getattr(event, "tag", None) is not None:
+                unread(event, f"the explicit tag {event.tag}")
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for key, _ in node.value:
+                if not isinstance(key, yaml.ScalarNode):
+                    unread(key, "a key that is a collection")
+                if key.style is not None:
+                    unread(key, f"the quoted key {key.value!r}")
+                if key.value == "<<":
+                    unread(key, "a merge key")
+                if key.value in seen:
+                    unread(key, f"the key {key.value} a second time in its mapping")
+                seen.add(key.value)
+            return super().construct_mapping(node, deep)
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, ValueError) as error:
+        refuse(who, f"this run cannot read {path} ({error})")
+    for character in "\u0085\u2028\u2029":
+        if character in text:
+            line = text.count("\n", 0, text.index(character)) + 1
+            refuse(who, f"line {line} of {path} holds U+{ord(character):04X}, which YAML reads as a line break and a line reader does not")
+    try:
+        return yaml.load(text, Loader=LineReadable) or {}
+    except yaml.YAMLError as error:
+        refuse(who, f"{path} is not YAML ({error})")
+PY
+
 # The rows this process has already read, keyed by the manifest's path and the row's name, and
 # the fields of the row the last read answered with.
 # It is the memory of one process and not a file: a cache on disk would be one more thing that
@@ -321,21 +383,16 @@ ci_tools_row() {
     ci_tools__row_fields=${ci_tools__row_cache[$key]}
     return 0
   fi
-  ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+  ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" CI_TOOLS_READER="$ci_tools__reader" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
 import re
 import sys
 
-import yaml
+exec(os.environ["CI_TOOLS_READER"])
 
 path = os.environ["CI_TOOLS_FILE"]
 want = os.environ["CI_TOOLS_ROW"]
-try:
-    with open(path) as handle:
-        document = yaml.safe_load(handle) or {}
-except OSError as error:
-    sys.stderr.write(f"::error::ci-tools: {want}: this run cannot read {path} ({error})\n")
-    raise SystemExit(1)
+document = read_manifest(path, f"{want}: ")
 rows = {row.get("name"): row for row in document.get("tools") or []}
 row = rows.get(want)
 if row is None:
@@ -345,12 +402,13 @@ if row is None:
     )
     raise SystemExit(1)
 registry = document.get("registry") or ""
+FIELD_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def line(field, value):
-    if not isinstance(field, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", field):
+    if not isinstance(field, str) or not FIELD_NAME.fullmatch(field):
         sys.stderr.write(
-            f"::error::ci-tools: {want}: the field name {field!r} in {path} is not [a-z][a-z0-9_]*, the form every field name takes\n"
+            f"::error::ci-tools: {want}: the field name {field!r} in {path} is not {FIELD_NAME.pattern}, the form every field name takes\n"
         )
         raise SystemExit(1)
     text = "" if value is None else str(value)
@@ -404,17 +462,16 @@ ci_tools_field() {
 }
 
 ci_tools_check_quint_pairing() {
-  python3 -B - "$1" <<'PY'
+  CI_TOOLS_READER="$ci_tools__reader" python3 -B - "$1" <<'PY'
+import os
 import re
 import sys
-from pathlib import Path
 
-import yaml
+exec(os.environ["CI_TOOLS_READER"])
 
-manifest = Path(sys.argv[1])
 try:
-    rows = {row["name"]: row for row in yaml.safe_load(manifest.read_text(encoding="utf-8"))["tools"]}
-except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError) as error:
+    rows = {row["name"]: row for row in read_manifest(sys.argv[1], "")["tools"]}
+except (KeyError, TypeError) as error:
     print(error, file=sys.stderr)
     sys.exit(1)
 
@@ -526,20 +583,15 @@ ci_tools_rows() {
   fi
   local manifest names
   manifest=$(ci_tools__manifest) || return 1
-  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" CI_TOOLS_READER="$ci_tools__reader" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
 import sys
 
-import yaml
+exec(os.environ["CI_TOOLS_READER"])
 
 path = os.environ["CI_TOOLS_FILE"]
 want = os.environ["CI_TOOLS_SECOND"]
-try:
-    with open(path) as handle:
-        document = yaml.safe_load(handle) or {}
-except OSError as error:
-    sys.stderr.write(f"::error::ci-tools: this run cannot read {path} ({error})\n")
-    raise SystemExit(1)
+document = read_manifest(path, "")
 for row in document.get("tools") or []:
     name = row.get("name")
     if not name:
