@@ -152,8 +152,25 @@ def load(text):
     return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
 
-def mutate(*replacements):
+@functools.cache
+def mutation_source():
+    tokens = list(yaml.scan(CI_TEXT))
+    folded_conditions = [
+        value for key, colon, value in zip(tokens, tokens[1:], tokens[2:])
+        if isinstance(key, yaml.ScalarToken) and key.value == "if"
+        and isinstance(colon, yaml.ValueToken)
+        and isinstance(value, yaml.ScalarToken) and value.style == ">"
+    ]
     text = CI_TEXT
+    for value in reversed(folded_conditions):
+        text = text[:value.start_mark.index] + value.value + "\n" + text[value.end_mark.index:]
+    if load(text) != load(CI_TEXT):
+        raise AssertionError("Unfolding if: values for mutation changed the workflow")
+    return text
+
+
+def mutate(*replacements):
+    text = mutation_source()
     for old, new in replacements:
         if text.count(old) != 1:
             raise AssertionError(f"expected one match for {old!r}, found {text.count(old)}")

@@ -605,7 +605,10 @@ class StagingVerdictNames(unittest.TestCase):
         renamed = mutate_ci(("'private-names' || github.event_name == 'schedule'", "'private-names (push)' || github.event_name == 'schedule'"))
         self.assertNotEqual(bot["private-names"], self.named(renamed)["private-names"])
         # pr-title run on the push: the bot would then read a pull request's title check on no pull request.
-        on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'\n", ""))
+        self.assertNotIn("pr-title", self.named(CI_DOC))
+        on_push = copy.deepcopy(CI_DOC)
+        self.assertEqual(on_push["jobs"]["pr-title"].pop("if"),
+                         "github.event_name != 'workflow_dispatch' && github.event_name != 'push'")
         self.assertIn("pr-title", self.named(on_push))
 
 
