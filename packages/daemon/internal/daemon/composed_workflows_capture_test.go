@@ -41,7 +41,8 @@ func composedRigFor(t *testing.T, board *scratchDispatch, project, prefix string
 	}
 	if board == nil {
 		board = startScratchDispatchOn(t, scratchDispatchOptions{root: liveCLICheckout(t), natsURL: nats,
-			log: evidenceFile(t, filepath.Join(composedEvidence(t), prefix+"dispatch.log"))})
+			webDist: os.Getenv("LEGION_E2E_COMPOSED_WEB_DIST"),
+			log:     evidenceFile(t, filepath.Join(composedEvidence(t), prefix+"dispatch.log"))})
 	}
 	rig := newProjectRigOn(t, board, nats, project, "acme/widgets", 4)
 	repository := githubtest.GitRepository(t, "acme", "widgets", "main")

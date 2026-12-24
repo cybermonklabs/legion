@@ -497,6 +497,7 @@ type scratchDispatchOptions struct {
 	natsURL string
 	root    string
 	binary  string
+	webDist string
 	log     io.Writer
 	env     []string
 	github  string
@@ -552,6 +553,9 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	}
 	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
 	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
+	if options.webDist != "" {
+		d.webDist = options.webDist
+	}
 	if d.github != "" {
 		d.env = append([]string{
 			"DISPATCH_GITHUB_API_BASE=" + d.github,

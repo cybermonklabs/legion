@@ -112,10 +112,9 @@ It changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
-The removal controls apply one patch to a disposable copy of the committed head.
+The reader controls install dependencies and apply one patch in a disposable copy of the committed head.
 They require the named value or creatability assertion to fail.
 `views-legacy-steps` selects the legacy Steps tab for the `VIEWS` project's child, so the child's page no longer reads the canonical work record; it requires `ASSERT child-steps-retry-agrees FAIL`.
-It runs the `views` case alone, and its copy builds its own web app from the patched source.
-A build failure is not a successful control.
-Before it applies the patch, the control gives that copy node_modules of its own with `bun install --frozen-lockfile`.
+It builds the web app from the checkout with only the patched Steps tab loaded from a private copy.
+A build failure or a failure before the browser's named assertion is not a successful control.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).

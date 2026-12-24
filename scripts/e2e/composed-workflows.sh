@@ -29,6 +29,8 @@ while (($#)); do
 done
 if [[ "$control" == views-legacy-steps ]]; then
   [[ -z "$cases_given" || "$cases" == views ]] || refuse_input "control views-legacy-steps runs the views case alone"
+  [[ -z "$(git -C "$root" status --porcelain=v1)" ]] ||
+    refuse_input "the views control requires a clean checkout"
   cases=views
 fi
 if [[ -n "$writer" ]]; then
@@ -88,11 +90,10 @@ evidence=$(cd "$evidence" && pwd -P)
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
-if [[ -n "$control" ]]; then
+if [[ -n "$control" && "$control" != views-legacy-steps ]]; then
   case "$control" in
     remove-issue) assertion='want since 17 and creatable_since' ;;
     drop-client-issue) assertion='client dropped qualified workflow binding' ;;
-    views-legacy-steps) assertion='ASSERT child-steps-retry-agrees FAIL' ;;
     *) refuse_input "unknown control $control" ;;
   esac
   mkdir "$scratch/control"
@@ -113,7 +114,6 @@ if [[ -n "$control" ]]; then
   case "$control" in
     remove-issue) sha256sum "$scratch/control/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" ;;
     drop-client-issue) sha256sum "$scratch/control/packages/daemon/internal/dispatch/client.go" ;;
-    views-legacy-steps) sha256sum "$scratch/control/packages/dispatch/web/src/features/steps/StepsTab.tsx" ;;
   esac >>"$evidence/control-source.sha256"
   jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$status" \
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
@@ -133,14 +133,30 @@ elif [[ -n "$writer" ]] || composed_has_case readers; then
 fi
 if composed_has_case views; then
   web_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-$(git -C "$root" rev-parse HEAD)}
-  if ! (cd "$root/packages/dispatch" && DISPATCH_BUILD="$web_revision" bun --bun run build:web) >"$evidence/web-build.log" 2>&1; then
+  web_dist="$root/packages/dispatch/web/dist"
+  web_build=(bun --bun run build:web)
+  if [[ "$control" == views-legacy-steps ]]; then
+    patch="$root/scripts/e2e/controls/composed-workflows/$control.patch"
+    source_file=packages/dispatch/web/src/features/steps/StepsTab.tsx
+    variant="$scratch/control/$source_file"
+    mkdir -p "$(dirname "$variant")"
+    git -C "$root" show "HEAD:$source_file" >"$variant"
+    cp "$patch" "$evidence/control.patch"
+    patch --batch --forward --fuzz=0 -p1 -d "$scratch/control" <"$patch" >"$evidence/control-patch.log" 2>&1 ||
+      refuse_input "control patch does not apply; see $evidence/control-patch.log"
+    sha256sum "$patch" "$variant" >"$evidence/control-source.sha256"
+    web_dist="$scratch/views-dist"
+    web_build=(bun --bun e2e/composed-work-views-build.ts "$variant" "$web_dist")
+  fi
+  if ! (cd "$root/packages/dispatch" && DISPATCH_BUILD="$web_revision" "${web_build[@]}") >"$evidence/web-build.log" 2>&1; then
     echo "composed-workflows: the Dispatch web build failed; see $evidence/web-build.log" >&2
     exit 1
   fi
+  export LEGION_E2E_COMPOSED_WEB_DIST="$web_dist"
   jq -n --arg chromium "$composed_chromium" --arg revision "$web_revision" \
-    '{driver:"packages/dispatch/e2e/composed-work-views.ts", chromium:$chromium, web_dist:"packages/dispatch/web/dist",
-      web_build:("DISPATCH_BUILD=" + $revision + " bun --bun run build:web, from packages/dispatch"),
-      command:"bash scripts/e2e/composed-workflows.sh --cases views --evidence-dir DIR"}' >"$evidence/views-browser.json"
+    --arg dist "$web_dist" --arg build_command "${web_build[*]}" --arg control "$control" \
+    '{driver:"packages/dispatch/e2e/composed-work-views.ts", chromium:$chromium, web_dist:$dist,
+      web_build:("DISPATCH_BUILD=" + $revision + " " + $build_command), control:$control}' >"$evidence/views-browser.json"
 fi
 proof_evidence=$evidence
 
@@ -182,6 +198,16 @@ set +e
 )
 run_status=$?
 set -e
+if [[ "$control" == views-legacy-steps ]]; then
+  assertion='ASSERT child-steps-retry-agrees FAIL'
+  if [[ "$run_status" -ne 1 ]] || ! grep -qF -- "$assertion" "$evidence/views-browser.log"; then
+    refuse_input "control $control did not fail at $assertion; see $evidence/proof.log and $evidence/views-browser.log"
+  fi
+  jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$run_status" \
+    '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
+  echo "CONTROL $control: observed required behavioral failure (exit $run_status); evidence: $evidence"
+  exit 0
+fi
 [[ "$run_status" -ne 2 ]] || exit 2
 [[ "$run_status" -eq 0 ]] || fail "the run failed (status $run_status); its FAIL line is above"
 
