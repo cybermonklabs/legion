@@ -628,8 +628,6 @@ private theorem wakeChoiceStable (merge : OpaqueMerge.State) (n : Nat) :
       candidate := (choice.capture s.fleet s.fleet).candidate
       superseded := (choice.capture s.fleet s.fleet).superseded } : NativeChoice.State) = choice := by
     rw [candidates, superseded]
-    cases choice
-    rfl
   exact frame
 
 theorem retainedAnswerWakeStutters (merge : OpaqueMerge.State) (n : Nat) :

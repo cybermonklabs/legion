@@ -1487,7 +1487,9 @@ theorem parentRunAfter (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     have start := parentMutantTailStarts merge
     have mail := (parentMatchedPrefixEnds merge true).2.symm
     exact ⟨(p.joinOwnerAtTail t rfl start mail n).trans (by change (if n % 2 = 0 then Part.daemon else .daemon) = _; split <;> rfl),
-      (p.joinEventAtTail t rfl start mail n).trans (by unfold parentAfterPrefixEvent; rfl),
+      (p.joinEventAtTail t rfl start mail n).trans (by
+        change (if n % 2 = 0 then .fleet enqueueLabel else .fleet .tick) = parentAfterPrefixEvent true n
+        by_cases pulse : n % 2 = 0 <;> simp [parentAfterPrefixEvent, pulse]),
       p.joinSenderEventAtTail t rfl start mail n⟩
 
 #print axioms parentRun
