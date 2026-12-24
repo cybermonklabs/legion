@@ -1,3 +1,5 @@
+//go:build bazel
+
 package realhub_test
 
 import (

@@ -55,7 +55,7 @@ go_vet(
 go_vet(
     name = "go_vet_darwin",
     tag_sources = vet_tag_sources(PACKAGES),
-    variants = {"darwin_arm64": ["clickhouselive,natslive,pulumilive"]},
+    variants = {"darwin_arm64": ["bazel,clickhouselive,natslive,pulumilive"]},
 )
 
 _STAMPED_URL = "https://example.invalid/envoy-infra/stamped-plugin"

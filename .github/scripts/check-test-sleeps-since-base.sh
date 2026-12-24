@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Refuses new time.Sleep uses in in-scope Envoy test files and test files neither tag set loads.
-# Its Bazel target, //.github/scripts:check_test_sleeps (families/tree_checks.bzl), runs it in a
-# test leg of ci.yaml through with-legion-base.sh, which sets BASE to the run's change base: on a
-# merge group main's commit under the group, on a dispatch its migration base or its merge base
-# with main. A run with no base fails here, so missing history never narrows the diff.
-# The shared testsleep analyzer's widening change removes matching coverage here in that change.
-#
-# Run in the checkout: BASE=<commit> .github/scripts/check-test-sleeps-since-base.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -20,7 +12,6 @@ refuse() {
   exit 1
 }
 
-# A new Envoy package joins its list in the change that adds it.
 envoy_packages=(
   awsbody
   cievidence
@@ -97,8 +88,6 @@ infra_packages=(
   topology/realhub
 )
 
-# go list -e reads a package with no Go file as an empty package, so a listed package that a move
-# or a deletion took away would leave the passes without a word.
 for package in "${envoy_packages[@]}"; do
   [ -n "$(git ls-files -- ":(glob)packages/envoy/$package/*.go")" ] ||
     refuse "packages/envoy/$package, which envoy_packages lists, holds no tracked Go file at HEAD: list the package at its new path in the change that moves or deletes it"
@@ -111,8 +100,6 @@ done
 [ -n "${BASE:-}" ] || refuse "BASE is empty: the run has no change base (with-legion-base.sh found CI_COMPARISON_KIND=none), so the change has no commit to be compared with"
 [[ $BASE =~ ^[0-9a-f]{40}$ ]] || refuse "BASE is '$BASE', not the 40-hex id of a commit"
 
-# The leg's history step leaves HEAD's and main's whole history in the checkout, and
-# with-legion-base.sh has checked it holds BASE, so nothing is fetched here.
 head=$(git rev-parse HEAD)
 if git merge-base --is-ancestor "$BASE" "$head"; then ancestor=0; else ancestor=$?; fi
 case $ancestor in
@@ -125,9 +112,6 @@ echo "check-test-sleeps-since-base.sh: base $BASE, an ancestor of HEAD $head"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-# golangci-lint is built into this run's own scratch directory from tools/pinned/golangci-lint, as
-# dispatch-boundary.sh builds it, whose go.mod and go.sum hold its version and its modules; the
-# check refuses that module where its release is not GolangciVersion.
 version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' tools/quality/internal/tools/golangci.go) || true
 [ -n "$version" ] || refuse "this script reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of tools/quality/internal/tools/golangci.go, and found none"
 pinned_module=tools/pinned/golangci-lint
@@ -137,8 +121,6 @@ golangci="$scratch/golangci-lint"
 GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci" github.com/golangci/golangci-lint/v2/cmd/golangci-lint ||
   refuse "go build of golangci-lint from $pinned_module failed"
 
-# List both tag sets so a test loaded only by odatrace is still checked without
-# asking golangci-lint to load a package under tags that select no Go files.
 list() {
   local tags=$1 module=$2
   shift 2
@@ -147,8 +129,8 @@ list() {
 }
 list natslive,race packages/envoy "${envoy_packages[@]}" >"$scratch/envoy-natslive" ||
   refuse "go list of packages/envoy's in-scope packages under natslive,race failed"
-list natslive,race packages/envoy/infra "${infra_packages[@]}" >"$scratch/infra-natslive" ||
-  refuse "go list of packages/envoy/infra's in-scope packages under natslive,race failed"
+list natslive,race,bazel packages/envoy/infra "${infra_packages[@]}" >"$scratch/infra-natslive" ||
+  refuse "go list of packages/envoy/infra's in-scope packages under natslive,race,bazel failed"
 list odatrace,race packages/envoy "${envoy_packages[@]}" >"$scratch/envoy-odatrace" ||
   refuse "go list of packages/envoy's in-scope packages under odatrace,race failed"
 
@@ -158,7 +140,6 @@ patterns() {
 }
 mapfile -t envoy_patterns < <(patterns packages/envoy "$scratch/envoy-natslive")
 mapfile -t infra_patterns < <(patterns packages/envoy/infra "$scratch/infra-natslive")
-# The odatrace pass reads each package with a test file only odatrace,race loads.
 mapfile -t odatrace_patterns < <(
   comm -13 <(sed -n 's/^file //p' "$scratch/envoy-natslive" | sort) <(sed -n 's/^file //p' "$scratch/envoy-odatrace" | sort) |
     sed "s|^$root/packages/envoy/|./|; s|/[^/]*$||" | sort -u
@@ -170,7 +151,7 @@ for package in "${envoy_packages[@]}"; do git ls-files -- ":(glob)packages/envoy
 for package in "${infra_packages[@]}"; do git ls-files -- ":(glob)packages/envoy/infra/$package/*_test.go"; done >>"$scratch/tracked"
 sed -n "s|^file $root/||p" "$scratch/envoy-natslive" "$scratch/infra-natslive" "$scratch/envoy-odatrace" | sort -u >"$scratch/loaded"
 while IFS= read -r file; do
-  echo "::error file=$file::this in-scope test file is behind a build constraint that neither natslive,race nor odatrace,race satisfies on Linux, so the sleep pass cannot read it; give it a constraint one of them satisfies, or add a pass for its tags to $self"
+  echo "::error file=$file::this in-scope test file is behind a build constraint that neither natslive,race (natslive,race,bazel in packages/envoy/infra) nor odatrace,race satisfies on Linux, so the sleep pass cannot read it; give it a constraint one of them satisfies, or add a pass for its tags to $self"
   status=1
 done < <(sort -u "$scratch/tracked" | comm -23 - "$scratch/loaded")
 
@@ -183,7 +164,7 @@ pass() {
     { echo "::error file=$self::the $tags pass in $module failed; see its findings or package-loading error above (base $BASE)"; status=1; }
 }
 pass natslive,race packages/envoy .golangci-test-sleep.yml "${envoy_patterns[@]}"
-pass natslive,race packages/envoy/infra ../.golangci-test-sleep.yml "${infra_patterns[@]}"
+pass natslive,race,bazel packages/envoy/infra ../.golangci-test-sleep.yml "${infra_patterns[@]}"
 if [ "${#odatrace_patterns[@]}" -eq 0 ]; then
   echo "check-test-sleeps-since-base.sh: no in-scope package of packages/envoy has a test file only odatrace,race loads, so no odatrace pass runs"
 else

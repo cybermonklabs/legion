@@ -7,7 +7,7 @@ Run Go commands from `packages/envoy/infra`. The root `go.work` includes this mo
 
 ```bash
 gofmt -l .
-go vet -tags pulumilive,natslive ./...
+go vet -tags pulumilive,natslive,bazel ./...
 go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
 go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
@@ -36,6 +36,10 @@ the tests build the envoy-infra plugin they run themselves. Under Bazel they run
 binary Bazel builds for them,
 `//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live`, from
 their runfiles, and fail without it.
+
+The `topology/realhub` tests carry the `bazel` tag: they run only under Bazel, as
+`//packages/envoy/internal/topology/realhub:realhub_test`, which passes them the NATS server,
+envoy-infra, calloutd and intake receiver binaries as flags. `go test ./...` leaves them out.
 
 The package build files declare the test targets, including the
 [host provider integration test](../host/BUILD.bazel).

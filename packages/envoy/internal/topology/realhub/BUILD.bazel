@@ -26,6 +26,7 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 300,  # keep
+    gotags = ["bazel"],
     tags = [
         "cpu:16",
         "exclusive-if-local",

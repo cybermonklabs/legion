@@ -151,15 +151,16 @@ jobs:
             --patch-path scripts/go-third-party-notices.sh --patch-path tools/pinned/go-licenses/go.mod \
             --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/envoy-infra-targets.json \
             --patch-path "$infra/aws-provider/pins.json" -- "${paths[@]}" >> "$GITHUB_OUTPUT"
-      # The module's vet, both live-test tags included, and its unit tests, before anything is
-      # built: ci.yaml's test legs run them as Bazel targets in a merge group only when its change
-      # reaches them, so the release checks the behaviour it publishes itself, as
-      # release-envoy-listener.yaml runs its container smoke test in its docker job before
-      # release_publish publishes. Vet compiles the live tests without running them; the unit tests
-      # start no container, so this job needs no Docker.
-      - name: Vet envoy-infra, its live-test tags included
+      # The module's vet, both live-test tags and the Bazel-only tests' bazel tag included, and its
+      # unit tests, before anything is built: ci.yaml's test legs run them as Bazel targets in a
+      # merge group only when its change reaches them, so the release checks the behaviour it
+      # publishes itself, as release-envoy-listener.yaml runs its container smoke test in its docker
+      # job before release_publish publishes. Vet compiles the live and Bazel-only tests without
+      # running them; the unit tests leave out both, since they need servers or the binaries Bazel
+      # passes as flags, and start no container, so this job needs no Docker.
+      - name: Vet envoy-infra, its live-test and Bazel-only tags included
         if: steps.version.outputs.skip != 'true'
-        run: go -C packages/envoy/infra vet -tags pulumilive,natslive ./...
+        run: go -C packages/envoy/infra vet -tags pulumilive,natslive,bazel ./...
       - name: Unit test envoy-infra
         if: steps.version.outputs.skip != 'true'
         run: go -C packages/envoy/infra test ./...
