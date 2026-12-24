@@ -45,9 +45,6 @@ const session = {
 };
 
 const PHONE_SCREEN = { height: 844, width: 390 };
-const CONTENT_STARTS_BY = 56;
-const FROZEN_AT_MOST = 44;
-const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
 
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
   return locator.evaluate((element) => {

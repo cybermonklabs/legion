@@ -48,8 +48,6 @@ const phoneTest = stubbed(async () => {
   return fixture;
 });
 
-const groupSearchTerm = "conversation";
-
 const groupTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Conversation view" });
