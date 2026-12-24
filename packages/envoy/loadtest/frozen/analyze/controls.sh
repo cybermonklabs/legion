@@ -11,7 +11,8 @@
 # A part with no ended Job is named and judged at no verdict. Exits 1 when any line is not MATCH, 2 on
 # a broken input. The c-page verdicts come from CPAGE_ANALYZER (step2-m9/page/analyze_v29.py), the
 # gate's record from GATE_RECORD (step1-m9/gate-record.py) over the control's tree (REPO_GIT) and the
-# test.log in its Job's kept artifacts.
+# test.log in its Job's kept artifacts. A playwright EXPECT line may give "line_re", a regex its error line
+# must match in place of the literal "line", where the message holds a value the test draws at random.
 set -uo pipefail
 run=${1:?usage: analyze/controls.sh <run dir>}
 [ -f "$run/run.conf" ] || { echo "controls.sh: $run has no run.conf" >&2; exit 2; }
@@ -77,9 +78,11 @@ def playwright(text, e):
     others = [t for t in failed if e["test"] not in t]
     if others:
         return "DIFFERENT-FAILURE", f"another test failed: {others[0]}"
-    if not any(e["line"] in l for l in lines):
-        return "DIFFERENT-FAILURE", f"no line holding {e['line']}"
-    return "MATCH", f"{e['test']}: {e['line']}"
+    want = e.get("line_re")
+    hit = next((l for l in lines if (re.search(want, l) if want else e["line"] in l)), None)
+    if hit is None:
+        return "DIFFERENT-FAILURE", f"no line holding {want or e['line']}"
+    return "MATCH", f"{e['test']}: {hit.strip()}"
 
 def query(text, e):
     if not re.search(e["built"], text, re.M):

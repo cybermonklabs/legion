@@ -1,11 +1,11 @@
 --- a/analyze/controls.sh
 +++ b/analyze/controls.sh
-@@ -77,7 +77,7 @@
-     others = [t for t in failed if e["test"] not in t]
+@@ -79,7 +79,7 @@
      if others:
          return "DIFFERENT-FAILURE", f"another test failed: {others[0]}"
--    if not any(e["line"] in l for l in lines):
-+    if False:
-         return "DIFFERENT-FAILURE", f"no line holding {e['line']}"
-     return "MATCH", f"{e['test']}: {e['line']}"
- 
+     want = e.get("line_re")
+-    hit = next((l for l in lines if (re.search(want, l) if want else e["line"] in l)), None)
++    hit = next(iter(lines), None)
+     if hit is None:
+         return "DIFFERENT-FAILURE", f"no line holding {want or e['line']}"
+     return "MATCH", f"{e['test']}: {hit.strip()}"

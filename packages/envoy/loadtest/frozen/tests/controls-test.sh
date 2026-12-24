@@ -9,6 +9,8 @@
 #   build       ckept-3's log with a compile error, and a c-page control whose server never built:
 #               BUILD-ERROR;
 #   no-failure  ckept-4 passing, and control 7's query without the tag: NO-FAILURE;
+#   random-key  c-lag's relay-reader-check-off under another of the test's random project keys: MATCH,
+#               and with its two keys differing: DIFFERENT-FAILURE;
 #   not-ended   a part whose Job has not ended is named and judged at no verdict.
 # Prints PASS or each FAIL; exits non-zero on any.
 set -uo pipefail
@@ -83,6 +85,17 @@ grep -q '^BUILD-ERROR cpage-ctl3 cpage-k3c ' "$T/other.out" || f "build: control
 grep -q '^NO-FAILURE step1-ckept-4 ' "$T/other.out" || f "no-failure: ckept-4 is $(grep 'step1-ckept-4' "$T/other.out")"
 grep -q '^NO-FAILURE cpage-ctl7 ' "$T/other.out" || f "no-failure: control 7 is $(grep 'cpage-ctl7' "$T/other.out")"
 
+# ---- an error line holding the test's random project key
+key='^\(CLAG-G control-relay-reader-check-off: [^|]*|     Error: alice.s page, outside \)OUT625\(, must receive no backlink_count frame of \)OUT625-1'
+mkrun "$T/key" clag
+sed -i "s/$key/\1OUT223\2OUT223-1/" "$T/key/keep/job-clag/pod.log"
+judge "$T/key"
+grep -q "^MATCH clag-relay-reader-check-off clag job-clag: a reader who may not read the issue gets no frame of it: Error: alice's page, outside OUT223, must receive no backlink_count frame of OUT223-1\$" "$T/key.out" || f "random-key: another key is $(grep 'clag-relay-reader-check-off' "$T/key.out")"
+mkrun "$T/twokeys" clag
+sed -i "s/$key/\1OUT223\2OUT224-1/" "$T/twokeys/keep/job-clag/pod.log"
+judge "$T/twokeys"
+grep -q '^DIFFERENT-FAILURE clag-relay-reader-check-off clag job-clag: no line holding ' "$T/twokeys.out" || f "random-key: two keys is $(grep 'clag-relay-reader-check-off' "$T/twokeys.out")"
+
 # ---- a part whose Job has not ended
 mkrun "$T/partial" clag step1-csame-1
 judge "$T/partial"
@@ -91,7 +104,7 @@ rc=$?
   f "not-ended: exit $rc, $(grep -c '^MATCH ' "$T/partial.out") MATCH lines, want 0 and 6 with the rest named as not ended"
 
 if [ "${#fails[@]}" = 0 ]; then
-  echo "PASS controls-test: originals (32 MATCH), assertion, other-test, build, no-failure, not-ended"
+  echo "PASS controls-test: originals (32 MATCH), assertion, other-test, build, no-failure, random-key, not-ended"
   rm -rf "$T"
   exit 0
 fi
