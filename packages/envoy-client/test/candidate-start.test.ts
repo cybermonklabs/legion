@@ -3,8 +3,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { reportCandidateStartFailure } from "./candidate-start";
 import { PartNotReady } from "./envoy-stack";
 
-// The Actions result proof's sandbox workflow prints the driver's stderr into its job log, so a
-// child's text, which can hold a secret, must never reach it.
 test("the candidate's start failure is one line per failure, naming the part or the stage, never child text", () => {
   const secret = fixtureSecret("childlog");
   const lines: string[] = [];

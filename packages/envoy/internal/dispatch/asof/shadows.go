@@ -373,7 +373,10 @@ var MachineryTables = map[string]string{
 // cannot restore the right to read content.
 var CutReadTables = map[string]string{
 	"access_group_members": "Only current group membership, for project authorization at the cut.",
-	"ask_block_texts":      "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
+	"artifact_version_forms": "Only the form rows of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
+		"a version's form row is written in the statement that writes the version, and a later write that turns a version into a delta " +
+		"changes no version's text.",
+	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
 		"and the text of each part that a reply names, and whether it is removed.",
@@ -381,8 +384,8 @@ var CutReadTables = map[string]string{
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a comment deleted at any time, whose blocks read removed with no text as the comment reads deleted at the cut: " +
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut: " +
-		"the transaction that creates a comment writes its mentions, and no write changes them after it.",
+	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
+		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",

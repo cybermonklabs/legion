@@ -17,31 +17,12 @@ import {
   startDispatchStack,
 } from "../../test/dispatch-stack";
 
-// A retired document read by the real CLI against a real Dispatch: the `dispatch` CLI of this
-// checkout, run as a child process against a Dispatch server of this checkout, on a database of
-// its own. Dispatch's read of the one document names it retired in its Dispatch-Document-Retired
-// header, read at the read's cut, and the CLI prints that it is retired and that its saved
-// versions stay readable.
-//
-// The document is retired as Dispatch retires one: the pre-mortem conversion
-// (POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert), as the person who owns the
-// project, retires the pre-mortem document it converts into a lens. Every other write is the
-// person's own too, and every read the rows prove is the real CLI's.
-
-/** The person who owns the project and every document below, as the server's header identity
- *  names them, and the person who approves the pre-mortem. */
 const PERSON = "alice";
-/** The session the CLI acts as. */
 const SESSION = "session-retired-document-read-live";
-/** The project whose issues each row makes one of its own in. */
 const PROJECT = "RETIRE";
-/** The pre-mortem's filename, and the slug Dispatch gives it. */
 const NAME = "premortem.md";
 const SLUG = "premortem-md";
-/** The verdict of the pre-mortem, which a read of its text prints. */
 const VERDICT = "The read holds once it names the retired document.";
-/** The smallest pre-mortem the conversion reads: a verdict, risk 0 with its early warning and its
- *  prevention, and the two closing sections (parsePremortem, packages/envoy). */
 const PREMORTEM = [
   "# Pre-mortem",
   "",
@@ -64,8 +45,6 @@ const PREMORTEM = [
   "",
 ].join("\n");
 
-/** A pre-mortem the conversion retired: its issue, its id, the version it saved, which a person
- *  approved, and when that approval was recorded, a time before the retirement. */
 interface RetiredPremortem {
   readonly issue: CreatedIssue;
   readonly id: string;
@@ -73,8 +52,6 @@ interface RetiredPremortem {
   readonly approvedAt: string;
 }
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes the stack's
-// directory and the state directory once the `describe` below has ended.
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(
@@ -96,8 +73,6 @@ describe.skipIf(!dispatchStackEnabled)(
       directories,
     });
 
-    /** The pre-mortem of a new issue, approved by the person at the version it saved, then
-     *  retired by its conversion into a lens. */
     async function retiredPremortem(title: string): Promise<RetiredPremortem> {
       const issue = await createIssue(PROJECT, title);
       const uploaded = await upload(issue.key, NAME, PREMORTEM);
@@ -117,8 +92,6 @@ describe.skipIf(!dispatchStackEnabled)(
       };
     }
 
-    /** `dispatch <command> <args>` in the file's session, and what it printed. A refusal throws,
-     *  carrying everything the command printed, so a failing row shows the CLI's own words. */
     async function cli(command: string, args: readonly string[]): Promise<string> {
       const { code, stdout, stderr } = await runAs(SESSION, command, args);
       if (code !== 0 || stderr !== "") {
@@ -127,8 +100,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return stdout.trimEnd();
     }
 
-    /** `dispatch <command> <args>` in the file's session, which must be refused, and everything
-     *  it printed. */
     async function refused(command: string, args: readonly string[]): Promise<string> {
       const { code, stdout, stderr } = await runAs(SESSION, command, args);
       if (code === 0) {
@@ -137,7 +108,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return `${stderr}${stdout}`;
     }
 
-    /** The headers of the person's GET of `route`, which must answer 2xx. */
     async function headersOf(route: string): Promise<Headers> {
       if (stack === undefined) throw new Error("the Dispatch stack did not start");
       const response = await fetch(`${stack.url}${route}`, {
@@ -149,7 +119,6 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
-      // The deadline of the stack's waits to come up: this hook's own timeout, below.
       useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
@@ -202,8 +171,6 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(issueSummary).toContain("- spec (spec.md, doc)");
       expect(issueSummary).not.toContain(`- ${SLUG} (`);
 
-      // An edit resolves its document among the issue's documents alone, as before, so the
-      // retired one is no document it can name.
       const edit = await refused("doc-edit", [
         "--issue",
         retired.issue.key,
@@ -213,7 +180,6 @@ describe.skipIf(!dispatchStackEnabled)(
         JSON.stringify([{ op: "insert", markdown: "One more line.", after: "end" }]),
       ]);
       expect(edit).toContain(`document "${SLUG}" not found by slug`);
-      // An upload under its name reaches Dispatch, which refuses new text in a retired document.
       const upload = await refused("artifact", [
         "--issue",
         retired.issue.key,
@@ -240,7 +206,6 @@ describe.skipIf(!dispatchStackEnabled)(
       const retired = await retiredPremortem("Read a pre-mortem before it was retired");
       const route = `/api/v1/issues/${retired.issue.key}/artifacts/${SLUG}`;
 
-      // Dispatch's own answer: retired now, and not at a cut before the retirement.
       const now = await headersOf(route);
       expect(now.get(DISPATCH_DOCUMENT_RETIRED_HEADER)).toBe(DISPATCH_DOCUMENT_RETIRED_VALUE);
       const then = await headersOf(`${route}?as_of=${encodeURIComponent(retired.approvedAt)}`);

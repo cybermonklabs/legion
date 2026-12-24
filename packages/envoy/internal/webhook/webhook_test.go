@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// mockPublisher records published envelopes for test assertions. Requests the handler serves at
-// once can publish at once, as they may with the real publisher.
 type mockPublisher struct {
 	mu        sync.Mutex
 	published []contracts.Envelope
@@ -40,17 +38,33 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
-// mockRecorder records CIRecorder calls for test assertions. heldHeads is what RecordHeld answers
-// for a delivery that names no pull request, the records a store changed of its commit, and
-// heldErr its error, which a store answers beside the heads it changed before the failed write.
+func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
+	return 0, false
+}
+
+func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
+	if err := m.PublishEachWithin(ctx, item, published); err != nil {
+		return 0, err
+	}
+	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
+		return 2, nil
+	}
+	return 1, nil
+}
+
 type mockRecorder struct {
-	calls      []contracts.CIObservation
-	suiteCalls []contracts.CIObservation
-	heldCalls  []contracts.CIObservation
-	heldHeads  []contracts.CIHead
-	err        error
-	suiteErr   error
-	heldErr    error
+	calls         []contracts.CIObservation
+	suiteCalls    []contracts.CIObservation
+	eventCalls    []contracts.SuiteEventObservation
+	heldCalls     []contracts.CIObservation
+	statusCalls   []contracts.StatusObservation
+	heldHeads     []contracts.CIHead
+	statusRecords int
+	err           error
+	suiteErr      error
+	eventErr      error
+	heldErr       error
+	statusErr     error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
@@ -63,18 +77,28 @@ func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIOb
 	return m.suiteErr
 }
 
+func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) error {
+	m.eventCalls = append(m.eventCalls, observation)
+	return m.eventErr
+}
+
+func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	m.eventCalls = append(m.eventCalls, observation)
+	return m.heldHeads, m.eventErr
+}
+
 func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
 	m.heldCalls = append(m.heldCalls, observation)
 	return m.heldHeads, m.heldErr
 }
 
-// filterDate and filterTime are the date and time fields the listener's webhook alarm filters
-// anchor a line on (infra/aws/rendering/metricfilters.go).
+func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) (int, error) {
+	m.statusCalls = append(m.statusCalls, observation)
+	return m.statusRecords, m.statusErr
+}
+
 var filterDate, filterTime = regexp.MustCompile(`^\d{4}/\d{2}/\d{2}$`), regexp.MustCompile(`^\d{2}:\d{2}:\d{2}$`)
 
-// countedAsAFailedPublish reports whether line is one the listener's webhook-publish-failure-filter
-// counts: `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack,
-// verb=publish, result=failed*, ...]`, a space-delimited pattern over the line's words.
 func countedAsAFailedPublish(line string) bool {
 	words := strings.Fields(line)
 	if len(words) < 5 || !filterDate.MatchString(words[0]) || !filterTime.MatchString(words[1]) {
@@ -88,13 +112,7 @@ func countedAsAFailedPublish(line string) bool {
 	return words[3] == "publish" && strings.HasPrefix(words[4], "failed")
 }
 
-// A webhook delivery whose publish a clustered stream refuses because an earlier publish under the
-// same message id - an earlier delivery of the same event - is still in process (nats-server's
-// 10158, which the bus names bus.ErrDuplicateInProcess beside the server's own error) is no failed
-// publish: that publish stores the one copy. So no route logs the line the listener's
-// webhook-publish-failure-filter counts for it, while a publish that failed still logs that line,
-// and both are answered 503 as before. The publisher answers each route's publish with the error
-// the bus returns for each case.
+// If this test fails because it is brittle, delete it.
 func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T) {
 	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()

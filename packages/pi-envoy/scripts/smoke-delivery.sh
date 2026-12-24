@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# smoke-delivery.sh — real end-to-end delivery smoke test.
-# See packages/pi-envoy/scripts/README.md for the full runbook: what this
-# proves, prerequisites, env overrides, and exit codes.
 set -euo pipefail
 
 readonly envoy_url="${ENVOY_URL:-http://127.0.0.1:9020}"
@@ -24,9 +21,6 @@ command -v tmux >/dev/null 2>&1 || fail "tmux is required"
 command -v curl >/dev/null 2>&1 || fail "curl is required"
 command -v jq >/dev/null 2>&1 || fail "jq is required"
 
-# The smoke is meaningless without the real installed artifact: fail loudly
-# on a missing file, invalid JSON, or a missing version field rather than
-# reporting "unknown" and passing anyway.
 [[ -f "$plugin_pkg" ]] || fail "installed plugin not found at ${plugin_pkg}"
 plugin_version="$(jq -er '.version' "$plugin_pkg" 2>/dev/null)" ||
   fail "could not read .version out of ${plugin_pkg} (invalid JSON or missing field)"
@@ -38,9 +32,6 @@ readonly session="legion-smoke-${hex}"
 readonly role="legion-smoke-${hex}"
 readonly message="smoke-delivery-payload-${hex}"
 
-# The trap is installed before anything that allocates a resource (including
-# the temp dir itself), so a failure between allocation and use can never
-# leak it: cleanup guards each resource on whether it was actually created.
 session_created=0
 workdir=""
 cleanup() {
@@ -59,19 +50,9 @@ workdir="$(mktemp -d "/tmp/${session}.XXXXXX")"
 workdir_basename="$(basename "$workdir")"
 readonly workdir_basename
 readonly received_file="${workdir}/received.txt"
-# The smoke runs its own tmux server on a socket in its scratch directory, so its cleanup can end
-# only the session it started: `tmux kill-session` on the shared default server could end anyone's.
 readonly tmux_socket="${workdir}/tmux.sock"
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 
-# GET/POST wrapper with a caller-supplied per-request timeout (bounded
-# overall by wall-clock deadlines in the wait_for_* helpers below) plus a
-# fixed connect timeout, so a hung or unreachable Envoy cannot hang this
-# script under `set -e`. Curl's own stdout is captured and discarded on any
-# transport failure — printing both curl's own "no response" %{http_code}
-# (which is itself "000") AND a fallback "000" would otherwise double up —
-# so exactly one normalized code is ever printed: "000" for a transport
-# failure (refused, timed out), otherwise the real HTTP status.
 http_status() {
   local request_timeout="$1"
   shift
@@ -85,10 +66,6 @@ http_status() {
   fi
 }
 
-# True while the role text is still sitting unsubmitted inside the TUI's
-# compose box (bounded by its top "╭──" and bottom "╰─" rule, which are also
-# drawn — empty — around the busy-state spinner, so their mere presence does
-# not mean "unsent").
 compose_box_has_prompt() {
   local tail top bottom
   tail="$(tmux capture-pane -t "$session" -p -S -10 2>/dev/null || true)"
@@ -98,19 +75,7 @@ compose_box_has_prompt() {
   sed -n "${top},${bottom}p" <<<"$tail" | grep -qF "$role"
 }
 
-# Every wait_for_* helper below is a wall-clock deadline against bash's
-# $SECONDS, not an iteration count: counting fixed-length iterations breaks
-# the moment a single check can itself take variable time (a curl call
-# bounded by --max-time can take up to that long), silently stretching, say,
-# a nominal 60-attempt/1s-sleep loop to several times its intended budget
-# under a blackholing endpoint. Each loop recomputes the remaining budget,
-# caps any HTTP request's own --max-time to whatever remains, and sleeps at
-# most the remaining time before the next check.
 
-# The TUI takes a few seconds to render (MCP connections, recent-session
-# scan). Sending keys before it is accepting input drops them silently, so
-# this waits for its status line — which names the cwd — before anything is
-# typed.
 wait_for_tui_ready() {
   local start=$SECONDS remaining
   while true; do
@@ -130,11 +95,6 @@ send_prompt() {
   tmux send-keys -t "$session" Enter
 }
 
-# Polls the role endpoint until it is claimed. A `send-keys ... Enter`
-# occasionally races the compose box's own render and is swallowed with no
-# visible effect, so this resends Enter for as long as the unsent text is
-# still visibly sitting there, instead of waiting out the whole timeout to
-# discover that.
 wait_for_role_claim() {
   local start=$SECONDS remaining request_timeout status
   while true; do
@@ -149,18 +109,12 @@ wait_for_role_claim() {
   done
 }
 
-# The window here spans real Envoy delivery plus the time for a live model
-# turn to notice the steered message and write the file, which is why it is
-# generous relative to the role-claim and teardown budgets.
 wait_for_delivery() {
   local start=$SECONDS remaining received
   while true; do
     remaining=$((delivery_timeout - (SECONDS - start)))
     ((remaining > 0)) || return 1
     if [[ -f "$received_file" ]]; then
-      # Command substitution strips trailing newlines, which tolerates the
-      # model adding one despite the prompt's explicit no-trailing-newline
-      # instruction while still requiring an otherwise exact match.
       received="$(cat -- "$received_file")"
       [[ "$received" == "$message" ]] && return 0
     fi
@@ -169,9 +123,6 @@ wait_for_delivery() {
   done
 }
 
-# Only 404 counts as "cleared": a transient 500 from a registry read hiccup,
-# a transport failure (000), or a lingering 200 are all not evidence of
-# teardown. The caller reports last_role_status on failure.
 last_role_status=""
 wait_for_role_clear() {
   local start=$SECONDS remaining request_timeout
@@ -207,9 +158,6 @@ fi
 claim_elapsed=$((SECONDS - claim_start))
 printf 'role claimed after %ss\n' "$claim_elapsed"
 
-# The bare role token is a JetStream subject with no bound stream (500); the
-# namespaced notifications.role.<role> topic is what the listener's role
-# routing subscribes to.
 publish_topic="notifications.role.${role}"
 publish_status="$(http_status "$curl_max_time" -X POST -H 'Content-Type: application/json' \
   "${envoy_url}/v1/messages/publish" \
@@ -225,11 +173,6 @@ fi
 delivery_elapsed=$((SECONDS - delivery_start))
 printf 'message delivered after %ss\n' "$delivery_elapsed"
 
-# Teardown is part of the contract, not an afterthought: killing the session
-# must actually release the role, not leave a stale holder until a heartbeat
-# timeout papers over it. The session must genuinely be alive right before
-# this kill (otherwise a prior, unrelated exit would let the script "pass" a
-# teardown it never caused), and the kill itself must succeed.
 printf 'killing tmux session %s and asserting teardown within %ss\n' "$session" "$teardown_timeout"
 tmux has-session -t "$session" 2>/dev/null || fail "tmux session ${session} was already gone before the deliberate teardown kill"
 tmux kill-session -t "$session" || fail "tmux kill-session -t ${session} failed"

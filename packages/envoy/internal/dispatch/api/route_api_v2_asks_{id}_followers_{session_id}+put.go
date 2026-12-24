@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own " +
 			"credential for itself, and a credential holding the person scope for any session; a bearer that holds no " +
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
@@ -20,7 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: model.AskFollower{}},
 		Scope: scopeProject, ProjectOf: projectPathAsk, SessionPath: "session_id",
-		IDs:      v2AskIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal},
+		IDs: v2AskIDs(),
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followOfAnotherSessionRefusal,
+		},
 	}
 })

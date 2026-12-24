@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// publishRoleHolderSessionSet publishes an issue's whole by-session set through PUT
-// /api/v2/issues/{key}/role-holder-session-set as the daemon of project ACME does, and answers the set
-// stored.
 func publishRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey string, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
 	t.Helper()
 	response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issueKey+"/role-holder-session-set",
@@ -21,8 +18,6 @@ func publishRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey st
 	return decodeBody[issueRoleHolderSet](t, response)
 }
 
-// readRoleHolderSessionSet reads an issue's stored by-session set back off GET
-// /api/v2/issues/{key}/role-holder-session-set.
 func readRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey string) issueRoleHolderSet {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/role-holder-session-set", nil, "alice")
@@ -38,7 +33,7 @@ func readRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey strin
 // The set answers both, ordered by role then session. The /api/v1
 // set answers the fold, one session per role — the holder whose claim works the step — with no
 // claim, as the release before answered it, and a session that holds a role by either claim reads
-// its role (heldRole, the P0 check's read).
+// its role (readIssueActorRole).
 func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -67,19 +62,16 @@ func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 		t.Fatalf("the GET answered %+v, want the three holders by session with the keyed tester working the step", read.Holders)
 	}
 
-	// The /api/v1 set is the fold: the tester's keyed session, which works the step, and no claim.
 	v1 := readRoleHolders(t, handler, issue)
 	if len(v1.Holders) != 2 || v1.Holders[0].Role != "architect" || v1.Holders[0].Session != "ses-arch" ||
 		v1.Holders[1].Role != "tester" || v1.Holders[1].Session != "ses-keyed" {
 		t.Fatalf("the /api/v1 set answered %+v, want the fold architect=ses-arch and tester=ses-keyed", v1.Holders)
 	}
 
-	// Both sessions of the tester read their role, the secondary one included.
 	requireHeldRole(t, database, issue, "ses-keyed", "tester")
 	requireHeldRole(t, database, issue, "ses-own", "tester")
 	requireHeldRole(t, database, issue, "ses-arch", "architect")
 
-	// A publication that flips a holder's works_step is a change, and the new value reads back.
 	flipped := []issueRoleHolderSetEntry{
 		{Role: "architect", Session: "ses-arch", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
 		{Role: "tester", Session: "ses-own", Claim: claimTokenOf(issue, "tester"), WorksStep: true},
@@ -89,7 +81,6 @@ func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 	if moved.Holders[1].Session != "ses-keyed" || moved.Holders[1].WorksStep {
 		t.Fatalf("after the flip the keyed tester = %+v, want works_step false", moved.Holders[1])
 	}
-	// The fold now names the tester's own session, which works the step.
 	if v1 := readRoleHolders(t, handler, issue); v1.Holders[1].Session != "ses-own" {
 		t.Fatalf("after the flip the /api/v1 fold names the tester %s, want ses-own, which now works the step", v1.Holders[1].Session)
 	}
@@ -192,8 +183,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			{Role: "tester", Session: "ses-a", Claim: claimTokenOf(issue, "implementer")},
 			{Role: "tester", Session: "ses-z", Claim: claimTokenOf(issue, "tester")},
 		})
-		// Make ses-z older on the database's clock, so the newest holder beats the session
-		// tie-break without a sleep. Works-step and tied-session winners have existing tests.
 		if _, err := database.Pool.Exec(t.Context(), `
 			update issue_role_session_holders set recorded_at = recorded_at - interval '1 hour'
 			where issue_key = $1 and session = 'ses-z'
@@ -272,8 +261,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				t.Parallel()
 				handler, database, _ := newTestServer(t, testServerOptions{})
 				issue := roleHolderIssue(t, handler)
-				// Leave the authoritative set in the by-session table alone. The separate mixed-roll
-				// test exercises how an older writer and its mirror can produce this drift.
 				set := publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 					{Role: "architect", Session: "ses-o"},
 				})
@@ -291,8 +278,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("republish the set the drifted copy no longer matches: status=%d body=%s", response.Code, response.Body.String())
 				}
-				// A write's answer carries the write's recipients beside its own fields
-				// (write_recipients); decodeStrict refuses any other member.
 				if tc.name == "role-holder-set" {
 					if answer := decodeStrict[struct {
 						issueRoleHolders
@@ -320,8 +305,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			})
 		}
 
-		// The set decides the comparison, not the copy of the fold. ses-k works the step and wins
-		// the fold, so the copy holds ses-k alone while the set holds ses-o too.
 		t.Run("a complete set writes nothing through role-holder-session-set", func(t *testing.T) {
 			t.Parallel()
 			handler, database, _ := newTestServer(t, testServerOptions{})
@@ -359,8 +342,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			}](t, response); !sameRoleHolderSetAnswer(answer.issueRoleHolderSet, stored) {
 				t.Errorf("the no-op answered %+v, want the complete authoritative set %+v", answer.issueRoleHolderSet, stored)
 			}
-			// A different set must reach the refusal, proving the successful republication
-			// avoided the write path rather than attempting a rewrite.
 			refused := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
 				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: "ses-changed"}}, "actor": daemonSessionOf("ACME")})
 			if refused.Code != http.StatusInternalServerError {
@@ -397,13 +378,10 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 			t.Parallel()
 			handler, database, _ := newTestServer(t, testServerOptions{})
 			issue := roleHolderIssue(t, handler)
-			// ses-k works the step by its claim (the fold's winner); ses-o holds none (the fold drops it).
 			publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 				{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
 				{Role: "architect", Session: "ses-o"},
 			})
-			// The release before's own write of a set that names no holder: its delete of the omitted
-			// pairs, with no legion.role_holders_by_session setting, so the mirror trigger fires.
 			if _, err := database.Pool.Exec(t.Context(), `
 				delete from issue_role_holders
 				where issue_key = $1
@@ -482,9 +460,6 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 	})
 }
 
-// clearLegacyRoleHolderFold deletes the issue's rows from issue_role_holders alone in this test's
-// own database. Setting legion.role_holders_by_session skips the mirror trigger so the state stays
-// in issue_role_session_holders alone.
 func clearLegacyRoleHolderFold(t *testing.T, database *store.Store, issue string) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())

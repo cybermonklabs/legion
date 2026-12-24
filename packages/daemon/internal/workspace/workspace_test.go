@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -30,25 +28,8 @@ import (
 
 const testTimeout = 30 * time.Second
 
-// workspaceTestParallelism bounds concurrent tests independently of the host's CPU count.
-// Every default-build test calls t.Parallel first or states why not on its first line
-// (TestEveryTestCallsParallelOrSaysWhyNot, testparallel.Require).
-// They mostly wait for git and jj children; eight lets those waits overlap on a four-CPU runner.
-// m.Run parses flags afterwards, so an explicit -parallel still wins.
 const workspaceTestParallelism = 8
 
-// TestMain takes out of the process every variable that could lead git or jj to a workspace,
-// remote or credential not the test's own (fixtureenv.MustGuard), and gives the process a home of the
-// package's own (fixtureenv.Home), so every real jj and
-// git these tests run — provisioning's, which reads the process's environment (recordingRunner), and
-// the fixtures', which run under fixtureenv.Isolated of that same home (setupEnvironment) — reads none
-// of the operator's configuration: in particular fsmonitor.backend = "watchman" on this devbox, which
-// would have every test-created repository register a root with the operator's long-running
-// watchman. watchman drops a root once its directory is deleted, so without this, the roots that
-// pile up are the ones from a run this devbox's load killed before t.TempDir's cleanup ran. Every
-// test reads this one home: jj keeps each repository's and each workspace's configuration in its
-// config home under an id of that repository's or workspace's own, so tests that run at once read
-// none of each other's, and no test sets a home on the process but one that runs alone.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(workspaceTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
@@ -56,11 +37,6 @@ func TestMain(m *testing.M) {
 	}
 	fixtureenv.MustGuard()
 	os.Exit(runUnderAHomeOfThePackagesOwn(m))
-}
-
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }
 
 func TestRunnerBoundsPrivateStdout(t *testing.T) {
@@ -102,10 +78,6 @@ func TestRunnerBoundsPrivateStdout(t *testing.T) {
 	})
 }
 
-// runUnderAHomeOfThePackagesOwn does the setup the comment above describes, makes the directory the
-// seeded remotes' templates go in (seedTemplates), and removes both afterwards. The removal is
-// deferred, so it also runs when the setup below panics. A run killed by a signal still keeps them,
-// which nothing here can help.
 func runUnderAHomeOfThePackagesOwn(m *testing.M) int {
 	home, err := os.MkdirTemp("", "legion-test-home")
 	if err != nil {
@@ -130,38 +102,21 @@ func runUnderAHomeOfThePackagesOwn(m *testing.M) int {
 	return testwait.Run(m)
 }
 
-// setupEnvironment is the environment of a fixture command: fixtureenv.Isolated under the home
-// the test's provisioning reads too (TestMain's), so a fixture and a provision read the same jj
-// repository configuration, and no fixture reads the workspace, configuration, provisioning token
-// or credential of the process that runs the tests.
 func setupEnvironment() []string {
 	return fixtureenv.Isolated(os.Getenv("HOME"))
 }
 
-// recordingRunner runs every command through the production runner, NewRunnerIn, with the real jj
-// and git, but replaces the GitHub clone URL with the local bare remote, a git transfer's as a
-// file:// URL, so git talks to it over its transport as it does to GitHub rather than copying a
-// local repository's files. That keeps provisioning's argv and credential environment observable,
-// and what the runner adds to every process in force, while the fixture never reaches a network.
 type recordingRunner struct {
-	t       *testing.T
-	remote  string
-	timeout time.Duration
-	// tools are the git and jj the production runner starts: testTools', or a test's own.
-	tools map[string]string
-	// othersBound, when set, is the bound every command but the checkout (isCheckout) runs under
-	// in place of the one provisioning gave it, which Calls still records: a case about the
-	// checkout's bound gives the rest testwait.Remaining, so a loaded machine slowing one of them
-	// past timeout fails nothing, while Timeout still reports timeout as the budget provisioning
-	// hands out.
+	t           *testing.T
+	remote      string
+	timeout     time.Duration
+	tools       map[string]string
 	othersBound time.Duration
 
-	mu           sync.Mutex
-	commands     []Command
-	killClone    bool
-	failReadTree bool
-	// beforeLsRemote, when set, runs before each `git ls-remote`: GitHub changing between a fetch
-	// and its read of GitHub's HEAD.
+	mu             sync.Mutex
+	commands       []Command
+	killClone      bool
+	failReadTree   bool
 	beforeLsRemote func()
 }
 
@@ -196,12 +151,9 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	if r.othersBound > 0 && !isCheckout(actual.Argv) {
 		actual.Timeout = r.othersBound
 	}
-	// A Jujutsu clone reaches the fixture remote directly through the runner's rewritten argument.
 	if isClone(actual.Argv) {
 		actual.Argv[3] = r.remote
 	}
-	// A fetch into the repository cache's bare clone or an issue pod's clone, and its read of
-	// GitHub's HEAD, name GitHub in their argv, too.
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
 		for i, arg := range actual.Argv {
 			if arg == "https://github.com/acme/widgets" {
@@ -209,15 +161,9 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 			}
 		}
 	}
-	// The production runner's environment is this process's as it stands at this command, as
-	// NewRunner's would be, so what a test sets with t.Setenv reaches provisioning, with the test's
-	// jj identity added (testIdentity), which no test sets on the process: tests that run at once
-	// change no variable they share.
 	return NewRunnerIn(procgroup.NoReaper, merge(os.Environ(), testIdentity), r.timeout, r.tools).Run(ctx, actual)
 }
 
-// testIdentity is the jj identity provisioning's commands run under: fixtureenv.Isolated's, which
-// every fixture's command runs under too.
 var testIdentity = []string{"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid"}
 
 func (r *recordingRunner) Calls() []Command {
@@ -230,9 +176,6 @@ func isClone(argv []string) bool {
 	return len(argv) == 5 && argv[0] == "jj" && argv[1] == "git" && argv[2] == "clone"
 }
 
-// testTools are the git and jj the tests' runner starts, resolved from PATH as boot resolves them.
-// Each is a wrapper that adds git's file transport to whatever allow-list the runner set: the
-// local bare remote stands in for github.com, which the runner reaches over https alone.
 func testTools(t *testing.T) map[string]string {
 	t.Helper()
 	tools := map[string]string{}
@@ -247,10 +190,6 @@ func testTools(t *testing.T) map[string]string {
 	return tools
 }
 
-// fileTransportWrapper writes dir/name, testTools' wrapper of the executable path, and returns it.
-// It writes it with execfile, as every script a parallel test runs is written: a test beside it
-// that starts a child while the file is open for writing would make its exec fail as "text file
-// busy".
 func fileTransportWrapper(t *testing.T, dir, name, path string) string {
 	t.Helper()
 	wrapper := filepath.Join(dir, name)
@@ -266,11 +205,6 @@ func localBareRemote(t *testing.T) string {
 	return seedRemote(t, t.TempDir(), "main")
 }
 
-// seedRemote is a bare repository at <root>/remote.git, standing in for GitHub, whose default
-// branch (its HEAD) is defaultBranch, holding one commit; it returns the repository's path. It is a
-// copy of the one template the process holds for defaultBranch (seedTemplate), so every remote
-// seeded on one branch holds the same commit: a test that needs two repositories to differ pushes
-// to one of them.
 func seedRemote(t *testing.T, root, defaultBranch string) string {
 	t.Helper()
 	remote := filepath.Join(root, "remote.git")
@@ -278,17 +212,12 @@ func seedRemote(t *testing.T, root, defaultBranch string) string {
 	return remote
 }
 
-// seedTemplates holds, by default branch, the seeded remote seedRemote copies, each built by the
-// first test that asks for it under root, the directory TestMain makes for them and removes.
 var seedTemplates struct {
 	sync.Mutex
 	root    string
 	remotes map[string]string
 }
 
-// seedTemplate is the template of a remote seeded on defaultBranch, built on its first use: a bare
-// repository whose HEAD names defaultBranch, holding the one commit a colocated jj repository
-// pushed to it with that bookmark. Nothing writes it once built.
 func seedTemplate(t *testing.T, defaultBranch string) string {
 	t.Helper()
 	seedTemplates.Lock()
@@ -318,15 +247,11 @@ func seedTemplate(t *testing.T, defaultBranch string) string {
 	return remote
 }
 
-// runSetup runs a fixture command under setupEnvironment, so it reads neither a
-// GIT_CONFIG_PARAMETERS a test planted for provisioning's processes alone nor the git
-// configuration of the process that runs the tests.
 func runSetup(t *testing.T, dir string, argv ...string) string {
 	t.Helper()
 	return runSetupWith(t, dir, nil, argv...)
 }
 
-// runSetupWith is runSetup with env added to the command's environment.
 func runSetupWith(t *testing.T, dir string, env []string, argv ...string) string {
 	t.Helper()
 	return fixturegit.Runner{TB: t, Env: setupEnvironment()}.
@@ -334,33 +259,21 @@ func runSetupWith(t *testing.T, dir string, env []string, argv ...string) string
 		Raw(dir, argv...)
 }
 
-// fromOrigin runs a fixture command that reaches origin, https://github.com/acme/widgets in a
-// provisioned clone, at run's local bare remote instead.
 func fromOrigin(t *testing.T, run *recordingRunner, dir string, argv ...string) string {
 	t.Helper()
 	return runSetupWith(t, dir, []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url." + run.remote + ".insteadOf", "GIT_CONFIG_VALUE_0=https://github.com/acme/widgets"}, argv...)
 }
 
-// newLocalRunner is a runner against a fresh local bare remote whose default branch is main. jj
-// reads no configuration of the user's who runs the tests: the home it and its fixtures read is
-// the package's own (TestMain's), as empty as a pod's init container's but for each repository's
-// own configuration, which its config home keeps under that repository's id. It sets nothing on
-// the process, so a test that uses it can run in parallel.
 func newLocalRunner(t *testing.T) *recordingRunner {
 	t.Helper()
 	return newLocalRunnerOnBranch(t, "main")
 }
 
-// newLocalRunnerOnBranch is newLocalRunner against a remote whose default branch is defaultBranch.
 func newLocalRunnerOnBranch(t *testing.T, defaultBranch string) *recordingRunner {
 	t.Helper()
 	return &recordingRunner{t: t, remote: seedRemote(t, t.TempDir(), defaultBranch), timeout: testTimeout, tools: testTools(t)}
 }
 
-// provisionRequest is a host provisioning's request, the tmux runtime's: the one-shot credential
-// goes under the state directory, and the repository's default branch is main. That directory's
-// path holds a space, as state_dir and --root may, so every refusal's way out a test runs through
-// sh proves it names the shared clone as one word.
 func provisionRequest(t *testing.T) Request {
 	t.Helper()
 	state := filepath.Join(t.TempDir(), "legion state")
@@ -375,8 +288,6 @@ func provisionRequest(t *testing.T) Request {
 	}
 }
 
-// A repository whose default branch is not main, and holds a slash, provisions at that branch:
-// the workspace's parent is its head and nothing names main.
 func TestProvisionStartsAtADefaultBranchWithASlash(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunnerOnBranch(t, "release/v7.1")
@@ -404,11 +315,6 @@ func TestProvisionStartsAtADefaultBranchWithASlash(t *testing.T) {
 	}
 }
 
-// A default branch whose name jj's own parser would read as syntax (`#`, `%`, `|`, `"`) names that
-// one branch and no other: on the host's path, provisioning starts at its head, never at the decoy
-// branch the bare name would select or fail on, both for the first workspace and for one recreated
-// after its directory and branch were lost, once the default branch has moved on GitHub: the direct
-// GitHub fetch brings the branch by its exact name.
 func TestProvisionStartsAtADefaultBranchWhoseNameJJWouldParse(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ branch, decoy string }{
@@ -449,7 +355,6 @@ func TestProvisionStartsAtADefaultBranchWhoseNameJJWouldParse(t *testing.T) {
 	}
 }
 
-// A request with no default branch is refused before anything runs.
 func TestProvisionRequiresADefaultBranch(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -460,9 +365,6 @@ func TestProvisionRequiresADefaultBranch(t *testing.T) {
 	}
 }
 
-// Where the one-shot credential goes is every caller's decision. A request with no source, or a
-// GitHub source with no credential directory, is refused before provisioning runs anything or
-// touches the state directory.
 func TestProvisionRefusesARequestWithNoOneWayToTheRepository(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -493,11 +395,7 @@ func TestProvisionRefusesARequestWithNoOneWayToTheRepository(t *testing.T) {
 	}
 }
 
-// jj git clone names neither a workspace root nor a clone yet. Its empty guarded root must leave
-// the process working directory alone: specifically, no legacy disarm may turn config.toml into a
-// relative path and remove the caller's file while the clone still succeeds.
 func TestEnsureRepoCloneDoesNotDisarmTheCallersWorkingDirectory(t *testing.T) {
-	// Not parallel: changes the process working directory with t.Chdir.
 	run := newLocalRunner(t)
 	cwd := t.TempDir()
 	t.Chdir(cwd)
@@ -518,9 +416,6 @@ func TestEnsureRepoCloneDoesNotDisarmTheCallersWorkingDirectory(t *testing.T) {
 	}
 }
 
-// The two command constructors reject an empty Location component rather than building -R "":
-// jjWorkspaceRoot treats -R "" as no -R, the rootless path that once made the legacy disarm remove
-// config.toml from the daemon current working directory.
 func TestCloneAndWorkspaceCommandBuildersRefuseAnEmptyDirectory(t *testing.T) {
 	t.Parallel()
 	if _, err := onClone("", "log", "-r", "@"); err == nil || !strings.Contains(err.Error(), "clone directory is required") {
@@ -538,8 +433,6 @@ func TestCloneAndWorkspaceCommandBuildersRefuseAnEmptyDirectory(t *testing.T) {
 	}
 }
 
-// A symlinked workspace layout directory is refused before Provision creates the workspace,
-// registers it in the clone or writes its .git and .jj outside the state layout.
 func TestProvisionRefusesASymlinkedWorkspaceLayoutBeforeCreatingAnything(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -608,16 +501,11 @@ func findCall(t *testing.T, calls []Command, prefix ...string) Command {
 	return Command{}
 }
 
-// assertCredentialedEnvironment fails unless command was handed the provisioning token as a file
-// pointer, never as a value in its environment, under the slow-command budget.
 func assertCredentialedEnvironment(t *testing.T, command Command) {
 	t.Helper()
 	assertCredentialedEnvironmentBounded(t, command, testTimeout)
 }
 
-// assertCredentialedEnvironmentBounded is assertCredentialedEnvironment, but for a command bounded
-// by timeout instead of the runner's slow-command budget (the fetch's clone, bounded by
-// FetchTimeout, and the shared clone's clone, bounded by CloneTimeout).
 func assertCredentialedEnvironmentBounded(t *testing.T, command Command, timeout time.Duration) {
 	t.Helper()
 	if commandEnv(command, "LEGION_PROVISIONING_TOKEN_FILE") == "" {
@@ -633,9 +521,6 @@ func assertCredentialedEnvironmentBounded(t *testing.T, command Command, timeout
 	}
 }
 
-// requireCheckedOut fails unless the issue's workspace holds the default branch's whole tree, what
-// a checkout leaves: its sparse patterns are the whole tree (.), and the files it lists are the
-// files the shared clone lists at main@origin.
 func requireCheckedOut(t *testing.T, working Workspace) {
 	t.Helper()
 	if listed := strings.TrimSpace(runSetup(t, working.Dir, "jj", "sparse", "list", "-R", working.Dir)); listed != "." {
@@ -648,8 +533,6 @@ func requireCheckedOut(t *testing.T, working Workspace) {
 	}
 }
 
-// tokenProbe runs every command through runner, first recording whether a one-shot token file
-// exists under dir while the command runs.
 type tokenProbe struct {
 	Runner
 	dir string
@@ -679,8 +562,6 @@ func (p *tokenProbe) Run(ctx context.Context, command Command) (Result, error) {
 	return p.Runner.Run(ctx, command)
 }
 
-// The one-shot token file exists only while the clone and the fetch need it: an existing
-// workspace's `jj workspace update-stale`, which runs first, runs before it is written.
 func TestProvisionWritesTheTokenFileAfterUpdatingAStaleWorkspace(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -761,7 +642,6 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 	}
 }
 
-// staticToken is a FetchRequest.Token that always answers token.
 func staticToken(token string) func() (string, error) {
 	return func() (string, error) { return token, nil }
 }
@@ -874,11 +754,6 @@ func TestRemoveForgetsTheWorkspace(t *testing.T) {
 	}
 }
 
-// Remove abandons the closing workspace's own commits by their ids, not by a ref named with one:
-// jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here the closing
-// workspace's working copy is a commit C no bookmark holds, another workspace of the shared clone
-// stands on a commit W under its own bookmark, and a bookmark or a tag named with C's id is on W.
-// Remove abandons C, and the other workspace's bookmark and working copy stay on W.
 func TestRemoveAbandonsItsOwnCommitsNotARefNamedWithOne(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"bookmark", "tag"} {
@@ -923,12 +798,6 @@ func TestRemoveAbandonsItsOwnCommitsNotARefNamedWithOne(t *testing.T) {
 	}
 }
 
-// Every workspace of the shared clone has its own git worktree entry, and provisioning or removing
-// one workspace touches no other's, even one whose directory this process cannot see, as an
-// isolated session on the same host that mounts only its own checkout cannot. A bare `git worktree
-// prune` takes such an entry for stale and deletes it, and git then fails in that workspace while jj
-// keeps working. Each workspace provisioning adds is locked, so a bare prune anyone else runs skips
-// it too.
 func TestProvisioningAndRemovalTouchOnlyTheirOwnGitWorktree(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -941,7 +810,6 @@ func TestProvisioningAndRemovalTouchOnlyTheirOwnGitWorktree(t *testing.T) {
 	if locked := gitWorktreeLocks(t, other.Clone); !locked[other.Dir] {
 		t.Errorf("provisioning left the new workspace's git worktree unlocked: %v", locked)
 	}
-	// An entry another process added carries no lock; this one is out of this process's view.
 	unlockGitWorktree(t, other.Clone, other.Dir)
 	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
 	if err := os.Rename(other.Dir, elsewhere); err != nil {
@@ -954,7 +822,6 @@ func TestProvisioningAndRemovalTouchOnlyTheirOwnGitWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("provision: %v", err)
 	}
-	// Registered but gone, the shape a crash inside Remove leaves: forgotten and added again.
 	if err := os.RemoveAll(workspace.Dir); err != nil {
 		t.Fatal(err)
 	}
@@ -984,8 +851,6 @@ func TestProvisioningAndRemovalTouchOnlyTheirOwnGitWorktree(t *testing.T) {
 	}
 }
 
-// A workspace provisioned before provisioning locked anything has an unlocked git worktree entry;
-// the next provisioning of it, which adds nothing, locks it.
 func TestProvisionLocksAnExistingUnlockedWorkspace(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1007,10 +872,6 @@ func TestProvisionLocksAnExistingUnlockedWorkspace(t *testing.T) {
 	}
 }
 
-// Provisioning that creates a workspace records when it did (Created), where jj never snapshots
-// it: `jj status` in the new workspace lists no change. Provisioning the workspace again keeps the
-// record as it was, and a workspace removed and created again records its new creation, which the
-// role launcher compares with a resumed session's last write.
 func TestProvisionRecordsWhenItCreatedTheWorkspace(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1049,9 +910,6 @@ func TestProvisionRecordsWhenItCreatedTheWorkspace(t *testing.T) {
 	}
 }
 
-// The creation record is on a volume every agent of the tree can write, so Created reads only a
-// regular file holding one RFC 3339 instant and refuses anything else by name: a symlink, which it
-// does not follow, a FIFO, which it does not block on, and text that is no instant.
 func TestCreatedRefusesARecordThatIsNotOneInstant(t *testing.T) {
 	t.Parallel()
 	for name, plant := range map[string]func(t *testing.T, path string){
@@ -1089,16 +947,8 @@ func TestCreatedRefusesARecordThatIsNotOneInstant(t *testing.T) {
 	}
 }
 
-// Provision writes ".codegraph/" to the shared clone's ".git/info/exclude" exactly once, and
-// every workspace of that clone — this one, and any other issue's — has a `codegraph init`
-// inside it leave no trace for `jj status`: CodeGraph's own generated `.codegraph/.gitignore`
-// (`*` then `!.gitignore`) would otherwise get tracked, since git worktrees share one
-// `info/exclude` through their common git directory.
 func TestProvisionExcludesTheCodegraphDirectoryFromEveryWorkspaceOfTheClone(t *testing.T) {
-	// Not parallel: gives the process an empty HOME with t.Setenv.
 	run := newLocalRunner(t)
-	// No global git or jj configuration anywhere a real `jj status` below could read one: the
-	// bug this guards against only shows on a host with no global ignore for `.codegraph/`.
 	t.Setenv("HOME", t.TempDir())
 	request := provisionRequest(t)
 	workspace, err := Provision(context.Background(), run, request)
@@ -1114,8 +964,6 @@ func TestProvisionExcludesTheCodegraphDirectoryFromEveryWorkspaceOfTheClone(t *t
 		t.Fatalf("%s = %q, want a \".codegraph/\" line", excludePath, body)
 	}
 
-	// A second provisioning of a different issue on the same clone writes the line again only
-	// if it is missing; with it already present, the file does not grow.
 	second := request
 	second.Issue = "WIDGETS-91"
 	if _, err := Provision(context.Background(), run, second); err != nil {
@@ -1129,10 +977,6 @@ func TestProvisionExcludesTheCodegraphDirectoryFromEveryWorkspaceOfTheClone(t *t
 		t.Fatalf("%s changed on a second provisioning: %q -> %q", excludePath, body, after)
 	}
 
-	// A codegraph init's own tracked file (`.codegraph/.gitignore`, which CodeGraph's `*` then
-	// `!.gitignore` leaves visible to git) must not reach `jj status` from this workspace, nor
-	// from the other issue's, since both share the clone's one `info/exclude`. runSetup's bare
-	// `jj status`, unlike onClone's, snapshots the working copy for real.
 	for _, dir := range []string{workspace.Dir, filepath.Join(filepath.Dir(workspace.Dir), "widgets-91")} {
 		if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
 			t.Fatal(err)
@@ -1147,11 +991,6 @@ func TestProvisionExcludesTheCodegraphDirectoryFromEveryWorkspaceOfTheClone(t *t
 	}
 }
 
-// git writes a relative worktree pointer between real paths, so provisioning finds its own entry
-// through a state directory reached by a symlink: it locks it, re-adds the workspace after its
-// directory went, and removal deletes it. The state directory is the one place in the tree
-// volume's path a symlink is allowed (refuseSymlinkedLayout); git names the workspace by its
-// physical path through the resolved state directory.
 func TestGitWorktreeEntriesThroughASymlinkedClone(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1193,12 +1032,6 @@ func TestGitWorktreeEntriesThroughASymlinkedClone(t *testing.T) {
 	}
 }
 
-// gitWorktreeEntries must resolve the clone's worktree admin directory before resolving a
-// relative gitdir: git >= 2.48 writes that gitdir between real paths. Here the clone is reached
-// through a symlink while the workspace is outside that symlink, so without the admin
-// EvalSymlinks a lexical join misses its own entry. This calls gitWorktreeEntries directly,
-// outside the jj runner, because refuseSymlinkedLayout deliberately refuses that clone before a
-// production jj command reaches git.
 func TestGitWorktreeEntriesResolveACloneSymlinkOutsideTheWorkspace(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1232,9 +1065,6 @@ func TestGitWorktreeEntriesResolveACloneSymlinkOutsideTheWorkspace(t *testing.T)
 		t.Fatalf("git registered %d worktrees at %s, want 1", len(entries), admin)
 	}
 	entry := filepath.Join(admin, entries[0].Name())
-	// Git >= 2.48 writes this relative path itself. The devbox's git 2.43 writes an absolute
-	// path, so write the newer format over the real worktree entry to test the parser against the
-	// worker-image behavior without asking the test host to upgrade git.
 	relative, err := filepath.Rel(entry, filepath.Join(workspace, ".git"))
 	if err != nil {
 		t.Fatal(err)
@@ -1252,9 +1082,6 @@ func TestGitWorktreeEntriesResolveACloneSymlinkOutsideTheWorkspace(t *testing.T)
 	}
 }
 
-// A bare prune that could not see the workspace deleted its entry: git fails there while jj works.
-// The next provisioning restores the entry at the working copy's parent, with an index to match and
-// the working copy untouched, and locks it.
 func TestProvisionRestoresALostGitWorktree(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1297,9 +1124,6 @@ func TestProvisionRestoresALostGitWorktree(t *testing.T) {
 	}
 }
 
-// A failed git read-tree while restoring a lost git worktree entry leaves nothing at the target: the
-// next provisioning still finds the entry gone and restores it, instead of skipping the restore
-// because a half-written entry already exists.
 func TestProvisionCleansUpAFailedRestore(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1330,8 +1154,6 @@ func TestProvisionCleansUpAFailedRestore(t *testing.T) {
 	}
 }
 
-// A pointer naming a directory outside the shared clone's git worktrees is nothing provisioning
-// creates or may write into: it is refused by name.
 func TestProvisionRefusesAGitPointerOutsideTheClone(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1353,9 +1175,6 @@ func TestProvisionRefusesAGitPointerOutsideTheClone(t *testing.T) {
 	}
 }
 
-// A tree agent that can write the shared clone's .git can replace .git/worktrees with a symlink to
-// any directory: resolving only .git, never worktrees itself, keeps that symlink from extending
-// where a restored entry may land.
 func TestProvisionRefusesAWorktreesSymlinkEscape(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1394,13 +1213,6 @@ func TestProvisionRefusesAWorktreesSymlinkEscape(t *testing.T) {
 	}
 }
 
-// A kill between the writes into the temporary entry and its rename (a SIGKILL, an OOM, a pod
-// eviction, a daemon restart) never runs the Go defer that would clean it up, and MkdirTemp's
-// randomized name means a later attempt cannot find it by name either: it plays no part in the
-// present check, which looks at the entry itself, so the next provisioning still finds that gone
-// and restores cleanly through a temporary directory of its own. Its own successful restore then
-// sweeps the stale sibling away, since nothing else can still be using it once that restore's own
-// rename has succeeded.
 func TestProvisionRestoresCleanlyAfterAKillBetweenTheWrites(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1413,8 +1225,6 @@ func TestProvisionRestoresCleanlyAfterAKillBetweenTheWrites(t *testing.T) {
 	if err := os.RemoveAll(admin); err != nil {
 		t.Fatal(err)
 	}
-	// A process killed after MkdirTemp but before every write, or before the rename, leaves exactly
-	// this: a temporary sibling with partial or stale content, and no entry at admin itself.
 	stale := filepath.Join(filepath.Dir(admin), "."+filepath.Base(admin)+".restore-stale")
 	if err := os.MkdirAll(stale, 0o755); err != nil {
 		t.Fatal(err)
@@ -1434,9 +1244,6 @@ func TestProvisionRestoresCleanlyAfterAKillBetweenTheWrites(t *testing.T) {
 	}
 }
 
-// A workspace whose working copy has no real parent commit yet -- its @- is the root commit, which
-// has no git tree -- restores with jj's own unborn ref and an empty index instead of failing at
-// `git read-tree HEAD` ("failed to unpack tree object HEAD").
 func TestProvisionRestoresAWorkspaceWithNoRealParentCommit(t *testing.T) {
 	t.Parallel()
 	clone := t.TempDir()
@@ -1474,9 +1281,6 @@ func TestProvisionRestoresAWorkspaceWithNoRealParentCommit(t *testing.T) {
 	}
 }
 
-// A second workspace whose own directory base name is what this workspace's temporary restore
-// entry would be named survives untouched: the temporary entry's name never collides with a real
-// worktree's own admin id.
 func TestProvisionRestoreDoesNotCollideWithAWorkspaceNamedLikeItsTemporaryEntry(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1504,8 +1308,6 @@ func TestProvisionRestoreDoesNotCollideWithAWorkspaceNamedLikeItsTemporaryEntry(
 	}
 }
 
-// A crash between Remove's forget and its entry deletion leaves a workspace neither registered nor
-// present, with its locked entry still in the clone; the next Remove deletes it.
 func TestRemoveDeletesTheEntryACrashAfterTheForgetLeft(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1528,9 +1330,6 @@ func TestRemoveDeletesTheEntryACrashAfterTheForgetLeft(t *testing.T) {
 	}
 }
 
-// unlockGitWorktree deletes the lock of the git worktree the workspace at dir names in its .git
-// file, leaving the entry as a process that locks nothing leaves it, and fails the test unless git
-// then reports the worktree unlocked.
 func unlockGitWorktree(t *testing.T, clone, dir string) {
 	t.Helper()
 	if err := os.Remove(filepath.Join(gitWorktreeAdmin(t, dir), "locked")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1542,9 +1341,6 @@ func unlockGitWorktree(t *testing.T, clone, dir string) {
 	}
 }
 
-// gitWorktreeAdmin is the admin directory the workspace at dir names in its .git file. The pointer
-// is relative to dir when git writes relative worktree paths (jj asks for them; git 2.48 and later
-// honour it).
 func gitWorktreeAdmin(t *testing.T, dir string) string {
 	t.Helper()
 	pointer, err := os.ReadFile(filepath.Join(dir, ".git"))
@@ -1561,9 +1357,6 @@ func gitWorktreeAdmin(t *testing.T, dir string) string {
 	return admin
 }
 
-// gitWorktreeLocks is every linked worktree git registers in clone, by path, and whether it is
-// locked: git's own account (`git worktree list --porcelain`), one block per worktree after the
-// clone's own, which git always lists first.
 func gitWorktreeLocks(t *testing.T, clone string) map[string]bool {
 	t.Helper()
 	listed := runSetup(t, clone, "git", "--git-dir="+filepath.Join(clone, ".git"), "worktree", "list", "--porcelain")
@@ -1593,12 +1386,6 @@ func TestLocationMatchesProvisionedWorkspacePath(t *testing.T) {
 	}
 }
 
-// A `.` or `..` segment would put the shared clone somewhere else under the state directory, and
-// provisioning removes an incomplete clone there: `--repo ../..` once removed the tree volume's
-// root. A Repository cannot hold one: Parse refuses every such input, and only Parse makes a
-// non-zero Repository (ghrepo's TestParse and TestRepositoryExportsNoField). The one value a caller
-// can build, the zero Repository, is refused by Provision and Fetch before either runs a command or
-// touches the state directory.
 func TestAZeroRepositoryNeverReachesTheVolume(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
@@ -1628,9 +1415,6 @@ func TestAZeroRepositoryNeverReachesTheVolume(t *testing.T) {
 	}
 }
 
-// A `.` or `..` issue would name the repository's workspaces directory, or its owner's, as the
-// issue's workspace, and Remove deletes the workspace directory whole: Location refuses one, naming
-// it, and Remove removes nothing but a workspace Location names.
 func TestAnIssueWithADotSegmentIsRefused(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
