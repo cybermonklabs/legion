@@ -112,12 +112,12 @@ go_test(
         "workflowcore_test.go",
         "write_move_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/corerun/workflowcore/workflowcore_test.tsv",
     embed = [":workflowcore"],
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
         "//packages/daemon/internal/core/workflow",
@@ -139,9 +139,9 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/clock/clocktest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/corerun/workflowcore/workflowcore_test.tsv",
 )
