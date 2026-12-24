@@ -94,3 +94,25 @@ func TestTheLadderRecordsABaselineItNeverRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestTheLadderUsesABaselineInsteadOfAnOlderRung(t *testing.T) {
+	t.Parallel()
+	set := maps.Clone(ladderTestSet)
+	parts := "create table parts (id int primary key, thing_id int references things (id));"
+	set["migrations/0002_parts.up.sql"] = &fstest.MapFile{Data: []byte(parts + "\nselect 1/0;")}
+	files, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covers := []pgmigrate.Covered{pgmigrate.CoveredRecord(files[0]), pgmigrate.CoveredRecord(files[1])}
+	set["migrations/0003_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, "create table things (id int primary key);\n"+parts+"\n"))}
+	set["migrations/0004_more.up.sql"] = &fstest.MapFile{Data: []byte("create table more (part_id int references parts (id));")}
+	admin := adminDatabaseURL(t)
+	ladder := ladderOver(t, admin, set)
+	ladder.useBaseline = true
+	ladder.template(t, admin, 1)
+	db := openTemplateCopy(t, admin, ladder.template(t, admin, 4))
+	if got := versionsOfRows(readVersionRows(t, db)); !slices.Equal(got, []int64{1, 2, 3, 4}) {
+		t.Fatalf("versions = %v, want [1 2 3 4]", got)
+	}
+}
