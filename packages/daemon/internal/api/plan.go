@@ -409,7 +409,10 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 			version, artifactID))
 		return plan.Plan{}, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
+		cause := redact.URLCredentials(err.Error())
+		s.log.Warn("api: register_plan could not read the plan from Dispatch", "artifact", artifactID, "version", version, "error", cause)
+		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf(
+			"Dispatch read of %s at version %d failed: %s; retry %s", artifactID, version, cause, registerPlanRoute))
 		return plan.Plan{}, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))

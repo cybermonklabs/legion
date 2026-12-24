@@ -568,14 +568,29 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "PLAN_UNREADABLE",
 		"Dispatch gave version 1 of "+planDoc+" without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. "+
 			"Nothing was recorded; give the plan again once Dispatch is upgraded")
-	statuses.planErr = errors.New("connection reset")
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+	assertReadFailure := func(cause string) {
+		t.Helper()
+		before := h.serverLog.Len()
+		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
+		for _, part := range []string{planDoc + " at version 1", cause, "retry register_plan"} {
+			if !strings.Contains(refusal, part) {
+				t.Errorf("the refusal %q does not name %q", refusal, part)
+			}
+		}
+		logged := h.serverLog.String()[before:]
+		if !strings.Contains(logged, cause) {
+			t.Errorf("the log %q does not name %q", logged, cause)
+		}
+		if strings.Contains(refusal, "fixture-password") || strings.Contains(logged, "fixture-password") {
+			t.Error("the Dispatch read failure exposed URL credentials")
+		}
+	}
+	statuses.planErr = fmt.Errorf("GET https://fixture-user:fixture-password@example.test/version: %w", context.DeadlineExceeded)
+	assertReadFailure("context deadline exceeded")
 	if _, statuses.planErr = servedVersion(t, "older-build-newer-content.json", http.StatusConflict, planDoc); statuses.planErr == nil {
 		t.Fatal("the real client read the older build's refusal as a version")
 	}
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+	assertReadFailure("DOC_NEWER_CONTENT")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("unreadable documents recorded %#v, want nothing", got)
 	}
