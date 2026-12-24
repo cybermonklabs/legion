@@ -880,7 +880,8 @@ func TestAReleaseOfAnAirlockNameCallsNoMinter(t *testing.T) {
 //
 // The negative control is readRelease's mint and discard restored: the release's token is given
 // back rather than handed to the proxy, so the first row finds the pod's proxy holding no value
-// generation, and the second, fourth and fifth rows count one revoke more than they want.
+// generation. The give-back's revoke runs in the background, so the rows' revoke counts under the
+// control depend on when it lands; the missing value generation does not.
 func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
@@ -1061,7 +1062,8 @@ func TestAReleaseWhoseCheckMintsListsTheAppOnce(t *testing.T) {
 // handed the first pod its check's token mints a token of its own.
 //
 // The negative control is readRelease's mint and discard restored: the release then mints a token
-// itself, so the first count fails at one token request and no revoke.
+// itself, so the first count fails at one token request where it wants none. The give-back's
+// revoke runs in the background, so the revoke count under the control is not part of its failure.
 func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
