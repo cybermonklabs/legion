@@ -276,15 +276,6 @@ func (s *finishFails) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int6
 	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
-// A gateway_class row's run is one write of its target's mark, and the row's own pace when the
-// write does not land: Kubernetes' refusal finishes the row and queues one more naming the uid
-// the try read, due five seconds later whatever the number of tries before it, never on the
-// outbox's backoff; a row whose Sandbox is gone, or holds another uid, finishes with no row after it
-// and no request; each follow-up is a fresh write that reads the Sandbox and the record and logs
-// only what it found and did; a runtime that writes no mark finishes the row with no act; a row
-// that names no uid makes no request and queues one naming the uid it read, due at once; and a row
-// whose finish did not commit after a refusal finds, at its next run, the Sandbox it was for gone
-// once it was made again under its name, and sends that new Sandbox nothing.
 func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -615,9 +606,6 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 	})
 }
 
-// A trigger queued for a pinned target whose refused write already queued a follow-up joins that
-// follow-up rather than adding a row, and takes the earlier of the two due times, so it runs at
-// once; its own refusal then leaves one follow-up a pace after that run.
 func TestGatewayClassRefusedTriggersKeepOneQueuedRow(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -668,8 +656,6 @@ func TestGatewayClassRefusedTriggersKeepOneQueuedRow(t *testing.T) {
 	}
 }
 
-// A refused run queued again under its lease frees the row before enqueueing its follow-up.
-// That follow-up merges into the freed row and keeps the trigger due at once.
 func TestGatewayClassRefusedFollowUpKeepsATriggerQueuedDuringItsRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -709,11 +695,6 @@ func TestGatewayClassRefusedFollowUpKeepsATriggerQueuedDuringItsRun(t *testing.T
 	}
 }
 
-// Every gateway_class row is keyed so the project's own outbox runs it: the row of an issue of the
-// project by the issue, and the rows of the controller, of an operator's spawn of another project's
-// key and of a Sandbox named by its name by the bare project key. Each is queued (no refusal of
-// projectRecords.Enqueue, and no line of one), the boot's and the launch callback's alike, wakes its
-// lane as it commits, and is run there.
 func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -805,11 +786,6 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 	}
 }
 
-// The boot's own runner of the gateway-class lane (startGatewayClassLane) writes a row it is woken
-// for, and once stopGatewayClassMarks returns it takes no row: a row queued and woken after the stop
-// stays queued, and the runtime is asked no write of it. run calls that stop before supervision's
-// stop, whose wait has no bound, and before the store closes, so no write of the mark runs once
-// the daemon has begun to stop. A second call returns at once.
 func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -841,10 +817,6 @@ func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 	}
 }
 
-// A launch's word of a due mark (launchMarks.refused) returns at once while the store holds the
-// queue of its row, and the holder owns the row from then: a queue that fails is logged at Warn and
-// tried again until it lands, once. A word given after the holder stopped is logged at Error, so
-// none is lost without a line.
 func TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
@@ -899,9 +871,6 @@ func TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands(t *testing.T) {
 	}
 }
 
-// A burst of launch words larger than any fixed buffer waits in full while the store holds the
-// first queue, each target's row is queued once when the store lets go, a target told twice before
-// its row is queued is queued once, and no word is dropped.
 func TestABurstOfLaunchWordsIsQueuedInFull(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
@@ -954,8 +923,6 @@ func TestABurstOfLaunchWordsIsQueuedInFull(t *testing.T) {
 	}
 }
 
-// A holder whose drainer ended because its context did, before any stop, logs at Error a word given
-// after that, as it logs one given after its stop: no word enters a holder nobody drains.
 func TestALaunchWordAfterTheDrainersContextEndedIsLogged(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
@@ -975,9 +942,6 @@ func TestALaunchWordAfterTheDrainersContextEndedIsLogged(t *testing.T) {
 	}
 }
 
-// run's last wait for the gateway-class lane (closeWorkflowConnections) ends within the NATS
-// close's own bound, natsCloseTimeout, even where the lane never returns, and says so in one Warn
-// line; a lane that returns ends the wait at once and logs nothing.
 func TestRunsLastWaitForTheGatewayClassLaneIsBounded(t *testing.T) {
 	t.Parallel()
 	for name, returns := range map[string]bool{"a lane that never returns": false, "a lane that returns": true} {

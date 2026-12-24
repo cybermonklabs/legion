@@ -18,29 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A turn start whose claim write the database did not take is made at the claim's next decision,
-// in a running daemon, with nothing restarted: the agent said it was working, the connection
-// under that write was ended, and the row reads working all the same.
-//
-// This is the measured incident: the daemon's own backend ended under the write, SQLSTATE 57P01.
-// The backend is ended while the write's transaction runs, waiting on a row lock this test holds
-// on the claim: a backend ended before the write is no longer a lost write, since the store begins
-// a bounded write on another connection when the one it is handed was closed (store.Pool.BeginTx),
-// so the break this measures is one inside a transaction, which nothing can begin again for it.
-// What the daemon then does is read from the row itself.
-//
-// On the merge base the same test leaves the claim at its older state: a write the store did not
-// take was lost with the decision that failed, the claim stood working in memory over a row that
-// read ready, and nothing wrote it again until something else happened to the claim. With the
-// termination taken out the same test passes on the merge base too, since then no write is lost
-// at all. The break is what this measures, which is why the kill is in it.
-//
-// The daemon's pool is given three parameters of this test's own. One connection makes the kill
-// deterministic: there is exactly one backend to end, the one the write waits on. The hour-long
-// health check keeps the pool from replacing that connection behind the test's back. And the
-// application name is how the kill finds the daemon's backend and nothing else: the package's
-// tests run under the race detector against one shared PostgreSQL, where a kill by database or by
-// login would end another test's connection.
 func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

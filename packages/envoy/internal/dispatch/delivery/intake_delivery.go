@@ -49,6 +49,9 @@ type intakeDelivery struct {
 	beforeHandBackPublish atomic.Pointer[func()]
 	afterHandBackAdmitted atomic.Pointer[func()]
 	tuning                *intakeTuning
+	missed                func(missed, after, at uint64)
+	lastStream            uint64
+	lastPending           uint64
 }
 
 type intakeMessage struct {
@@ -62,7 +65,7 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
-		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning,
+		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
 		if message.work != nil {
@@ -125,44 +128,6 @@ func stopContext(ctx context.Context, c intakeClock, budget time.Duration) (stop
 	}
 }
 
-// StopDelivering stops this intake's subscription so that another process can take the durable
-// over with nothing waiting out the ack wait. It drains the subscription, so the server delivers it
-// nothing more, and waits for the messages in their handlers until ctx ends: one that finishes by
-// then is acknowledged, and the handlers still running when ctx ends are given up -- their context
-// is cancelled, so a GitHub call that does not answer is abandoned -- and their messages
-// negatively acknowledged as they return. Only once no handler is running does it negatively
-// acknowledge every message that was waiting behind its key and every message the callback was
-// handed meanwhile, those NATS had already delivered to the client's buffer included, so the server
-// redelivers them at once -- to the next holder, which can then not start a pull request's or run's
-// next message while this process still works on the one before it. A message the callback is
-// handed after that is handed back at once. Each of those hand-backs is made or withheld by one
-// rule (handBack): withheld once the hold's loss deadline has passed, and withheld when the bus
-// reads the stop's connection as down, the messages staying outstanding for the take-over or ack wait.
-// It returns once a drain it began has ended -- at the latest the intake's drainWait after the last
-// handler returned, or as ctx ends if that is sooner, when it unsubscribes instead. The drain gives
-// up the subscription's registration on the client (bus.Client.DrainSubscription), so that no
-// reconnect binds it again and a later subscribe on the same client starts afresh. Every
-// drain, unsubscribe and message answer the stop waits for waits for NATS at most the intake's
-// callWait on its tuning's callClock (callNATS; bus.ConnLockWait on the real clock outside tests).
-// Connection checks use the bus's own bounded status read (natsConnected). nats.go holds its
-// connection lock through a reconnect's dial and handshake. A hand-back
-// NATS has not taken by then is published later, and the hold is released only once every
-// hand-back has reached the server, renewing until then (publishHandBack, heldDurable.stop). Once
-// its drain has ended, or it has unsubscribed, no hand-back of this subscription begins any more
-// (seal), so the hold's release waits for every hand-back there will be.
-// While the drain ends, the stop reads the connection between short sleeps (awaitDrain). The bus
-// reading the connection as down, a take of the client's next connection event that does not
-// answer within bus.ConnLockWait, the drain's own deadline (drainWait) or the handling context
-// cuts the wait short and logs the unsubscribe at ERROR. A buffered message not handled by the
-// callback then waits for take-over. A callback in progress either reserves its hand-back before
-// seal or leaves the message with the durable (admitHandBack).
-//
-// run calls it as its ctx ends, under its stop deadline (stopContext), and when the hold is lost
-// or the durable no longer delivers here, under a budget of its own (stopDeliveringWithin). It is
-// safe from any goroutine and idempotent: a second call returns once the first has stopped, and a
-// call with nothing subscribed returns at once. Every call's ctx bounds the handler wait of the
-// stop under way, so a caller with a nearer deadline than the first has the handlers given up when
-// its own ctx ends.
 func (d *heldDurable) StopDelivering(ctx context.Context) {
 	d.mu.Lock()
 	delivery := d.delivering
@@ -423,6 +388,7 @@ func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
 }
 
 func (d *intakeDelivery) receive(msg *natsgo.Msg) {
+	d.checkMissed(msg)
 	if d.stopping.Load() || !d.holdCovers() {
 		d.giveBack(msg)
 		return
@@ -435,6 +401,20 @@ func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 	if !d.keys.run(key, intakeMessage{msg: msg, envelope: envelope, key: key}) {
 		d.giveBack(msg)
 	}
+}
+
+func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
+	if d.missed == nil {
+		return
+	}
+	meta, err := msg.Metadata()
+	if err != nil || meta.NumDelivered != 1 || meta.Sequence.Stream <= d.lastStream {
+		return
+	}
+	if d.lastStream != 0 && meta.NumPending+1 < d.lastPending {
+		d.missed(d.lastPending-1-meta.NumPending, d.lastStream, meta.Sequence.Stream)
+	}
+	d.lastStream, d.lastPending = meta.Sequence.Stream, meta.NumPending
 }
 
 func (d *intakeDelivery) holdCovers() bool {
@@ -457,7 +437,8 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority {
+	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -482,7 +463,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 
 func subjectKey(subject string, tokens []string) string {
 	switch tokens[4] {
-	case "pr":
+	case "pr", "stream":
 		return "pr " + tokens[2] + "/" + tokens[3] + "#" + tokens[5]
 	case "push":
 		return "push " + tokens[2] + "/" + tokens[3]

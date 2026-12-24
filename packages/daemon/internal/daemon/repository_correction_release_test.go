@@ -23,13 +23,6 @@ func (r *idleRig) corrects(t *testing.T, repo, branch string) {
 	correctRecord(t, r.pool, r.issues, r.issue.Key, repo, branch, time.Now().UTC())
 }
 
-// The hold: a pod built from a repository the record no longer holds is not released, however
-// idle it is. The release is forced into the window the correction opens — the record has moved
-// and no update round is open on the claim yet.
-//
-// The pod is the update round's to replace (supervision.reconcilePodUpdates, which opens a round
-// naming both repositories), and the round asks every worker to push its work before the pod goes.
-// The hold is what leaves the pod standing for it.
 func TestRepositoryCorrectionHoldsTheIdlePodUntilTheRoundReplacesIt(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

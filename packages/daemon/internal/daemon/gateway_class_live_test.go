@@ -1,34 +1,5 @@
 //go:build e2e
 
-// The gateway-class mark's live proof's driver (scripts/e2e/gateway-class-kind.sh, which builds it
-// with `-tags e2e`, owns the throwaway kind cluster, the Postgres and the NATS server it runs
-// against, and runs it once from the checkout and once from each of three scratch copies that plant
-// a fault, its negative controls). It runs the script's check c-kind-mark.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLoggingFor), booted from the `controller: daemon` legion.yaml
-// the daemon's own loader reads (config.Load, gateway_class_kind_test.go writes it) with `runtime:
-// kubernetes` on the kind cluster, so its boot runs the cluster check, the gateway-class step of
-// the boot and its lane, and its Sandbox runtime makes every pod: the controller's and each
-// issue's, under gVisor, from the checkout's worker image. Facts reach it only as production's do:
-// Dispatch's issue.updated events on the ENVOY_NOTIFICATIONS stream of the run's own JetStream,
-// which its real intake decodes and handles, and the operator's P0 bound route. What the proof
-// stands in for lies outside the mark: every role's agent is a sleep stub, so no pod dials a model
-// (gatewayClassKindStub, through overrides.editSandboxOptions), the boot's image probe is a stand-in
-// (gatewayClassKindProbe, overrides.probe), since the cluster has no route for the agents' models
-// the real one resolves, the App tokens are placeholders (gatewayClassLiveTokens), the project's
-// providers Secret holds placeholders (putLiveProvidersSecret), Dispatch is this package's board
-// (liveDispatch) answering every issue on a public repository (gatewayClassBoard), GitHub and the
-// shared leak check are stand-ins in this process (gatewayClassGitHub), and Envoy's listener is the
-// package's noticeListener.
-//
-// The driver watches every pod and every Sandbox of its namespace from before the boot, so a pod's
-// first watch event (ADDED) is the pod as Agent Sandbox created it, and writes each event, each
-// observation and the daemon's own log to its evidence directory. GATEWAY_CLASS_CONTROL names the
-// negative control a driver was built as ("" for the checkout's), which picks the cases it runs
-// (gatewayLiveControls) and the project it runs them for: each control runs only the case or cases
-// it must fail (control (a) runs two), and prints a `FAILING OBSERVATION <case> <kind>: …` line
-// where it does.
 package daemon
 
 import (
@@ -120,10 +91,6 @@ var (
 	ownP1 = liveDispatchPriority{own: new(1), resolved: new(1)}
 )
 
-// TestTheGatewayClassMarkLive runs the cases of c-kind-mark that GATEWAY_CLASS_CONTROL picks
-// against one booted daemon, each a subtest of its own, so a negative control that fails its first
-// case still runs its second; the checkout's driver then reads the run's end and runs control (d).
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheGatewayClassMarkLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -1375,7 +1342,6 @@ type markLogLine struct {
 	fields map[string]any
 }
 
-// String is the line as a failure names it.
 func (l markLogLine) String() string {
 	return fmt.Sprintf("%s %q %v", stamp(l.at), l.msg, l.fields)
 }

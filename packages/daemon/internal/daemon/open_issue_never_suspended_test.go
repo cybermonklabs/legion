@@ -25,16 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// An open issue's claims are stopped by nothing but a few exceptions, each with its own test, and
-// an issue whose pod is still working takes none of them. This drives the durable workflow and outbox through phase changes,
-// an awaiting-person hand-back and answer, a child's re-entry and a merged child's next change,
-// boot/tick reconciliation, and a pass of the idle tick with release on: no suspend, no
-// issue-suspend, no step stop and no idle release may appear at any layer. The release
-// and the owner's stop of a task are the two exceptions that act on an issue still in the
-// workflow, so they are the ones this case has to keep out, and each is told from every other stop
-// by its own kind and op: an `issue_release` row and `supervise` rows whose op is `release`, and a
-// `supervise` row whose op is `step_stop`, against the `issue_suspend` row and the `suspend` op of
-// a stop that ends a claim's phase.
 func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	t.Parallel()
 	const (

@@ -222,12 +222,6 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	}
 }
 
-// A pod reports background work after its role answers the release's ask. The running release
-// holds the pod until that work ends. While it waits, `legion project pause` answers 409
-// PROJECT_RELEASING, pauses nothing, and stops no role. Once the release finishes, the pause is taken.
-// "Finished" means the release's record holds finishedAt (store.ProjectRelease.Runs).
-// The daemon is not restarted between the two
-// pauses, and the release's mark still holds every start when the second is taken.
 func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
@@ -329,12 +323,6 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	}
 }
 
-// Once this process's release has finished and a pause is
-// taken, `legion project release` run again, its dry run too, prints that release and exits 0, as
-// it does with no pause, and the route answers it 200. The daemon answers its own release before
-// it reads the pause, and that answer starts nothing: the release is not refused 409
-// PROJECT_PAUSED, whose sentence says that nothing was recorded, stopped or deleted, after it
-// stopped and deleted, and no second release is recorded.
 func TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	const check = "R13 after the release"

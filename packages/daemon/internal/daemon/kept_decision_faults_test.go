@@ -135,12 +135,6 @@ func (l *keptSpentLines) since(mark int, key string) bool {
 	return slices.Contains(l.keys[mark:], key)
 }
 
-// DropCatchUps checks, in the drop's transaction under record.LockCatchUps(issue), whether an
-// unclaimed, untold copy of the telling of r.delivering stands before calling the embedded drop.
-// An advisory transaction lock is reentrant in one session, so the embedded drop's own LockCatchUps
-// call succeeds without waiting. Every row of one telling shares the row it copies, or its own id
-// where it copies none, and the telling's told mark is keyed by that row (record.KeptToldSource
-// under record.OutboxKey).
 func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
 	if s.run != nil {
 		if delivering := s.run.delivering.Load(); delivering != 0 {
@@ -173,15 +167,6 @@ func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue str
 	return s.Store.DropCatchUps(ctx, tx, issue)
 }
 
-// MarkProcessed is the record store's own, except that the told mark of one catch-up telling
-// fails while the seek of seed 41's state arms it (failsToldMark): the publish reached the
-// architect and the mark that records the telling did not commit (toldKept), so the notice
-// executor returns that error, the lane retries the row and its retry clears the row's claim. The
-// row then stands untold and unclaimed, so a drop of its tree's catch-ups deletes it and the
-// foreign key releases what it claimed (record.Store.DropCatchUps). The telling is recorded as a
-// failed forget records it, by the row its publish went out under, which is the row the mark's key
-// names (a re-held copy's being the row it copies), so tellingFailed reads it. One mark fails per
-// arming, and with the seek off nothing is armed and every mark is the store's.
 func (s *keptForgetStore) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
 	if source == record.KeptToldSource && s.failsToldMark.CompareAndSwap(true, false) {
 		if telling, _, ok := record.ParseOutboxKey(eventID); ok {
@@ -634,7 +619,7 @@ func (r *keptRun) seekTheDrop() keptSeekPlan {
 			return plan
 		}
 		reaches, _ := r.reachesItsPublish(armed)
-		if !reaches || !due.lists(armed.row.ID) || !r.dropRaceable(armed) {
+		if !reaches || !due.lists(armed.row.ID) || !r.dropRaceable(armed, due) {
 			return plan
 		}
 		plan.steps, plan.race = []func(){r.raceRow}, armed.row.ID
@@ -651,7 +636,7 @@ func (r *keptRun) seekTheDrop() keptSeekPlan {
 		if !runs {
 			continue
 		}
-		if !r.dropRaceable(c) {
+		if !r.dropRaceable(c, due) {
 			if tree := c.tree; r.launchComing(tree) && r.runner.supervisedClaim(tree.token).Claim.Generation == c.notice.CatchUp.Launch {
 				return keptSeekPlan{steps: []func(){func() { r.ready(tree) }}}
 			}
@@ -674,8 +659,8 @@ func (r *keptRun) armedDrop() (keptSoughtCatchUp, bool) {
 	return keptSoughtCatchUp{}, false
 }
 
-func (r *keptRun) dropRaceable(c keptSoughtCatchUp) bool {
-	return slices.ContainsFunc(r.raceOps(c.row.ID), func(op keptRaceOp) bool { return r.dropOpRank(c.tree, op) >= 0 })
+func (r *keptRun) dropRaceable(c keptSoughtCatchUp, due *keptPlanRows) bool {
+	return slices.ContainsFunc(r.raceOps(c.row.ID, due.claimable()), func(op keptRaceOp) bool { return r.dropOpRank(c.tree, op) >= 0 })
 }
 
 func (r *keptRun) dropOpRank(tree *keptTree, op keptRaceOp) int {
@@ -737,7 +722,7 @@ func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
 		if fence != nil {
 			return *fence
 		}
-		if !reaches || c.leased(now) || !slices.ContainsFunc(r.raceOps(c.row.ID), func(op keptRaceOp) bool { return r.spentReholdOpRank(c.tree, op) >= 0 }) {
+		if !reaches || c.leased(now) || !slices.ContainsFunc(r.raceOps(c.row.ID, due.claimable()), func(op keptRaceOp) bool { return r.spentReholdOpRank(c.tree, op) >= 0 }) {
 			continue
 		}
 		id := c.row.ID

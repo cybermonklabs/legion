@@ -24,13 +24,6 @@ var bursting = config.Reservation{CPU: "1", CPURequest: "1000m", Memory: "32Gi",
 
 var spelledApart = config.Reservation{CPU: "1", CPURequest: "1000m", Memory: "1Gi", MemoryRequest: "1024Mi"}
 
-// Deployment reads the configuration alone: the decisions, the runtime, the pods that reserve no
-// CPU and memory — a pod lacking either quantity counts, the
-// issue pod first, and the controller's pod only under controller: daemon (a Kubernetes block the
-// loader settled holds both, so only a value built by hand names one) — and the pods that request
-// less than their limit, the controller's pod among them only under controller: daemon. A tmux
-// configuration names no pod: the tmux runtime sets no limits at all, which the report says in its
-// own words.
 func TestDeploymentReadsTheConfigurationAlone(t *testing.T) {
 	t.Parallel()
 	decided := map[capabilities.Name]string{capabilities.Secrets: "dispatch://LEGION-205 enrolls pods later"}
@@ -70,9 +63,6 @@ func TestDeploymentReadsTheConfigurationAlone(t *testing.T) {
 	}
 }
 
-// reportCapabilities logs the open rows once at boot and again only when the set changes, and
-// answers the names each time: the tick carries them while the log stays quiet. Under tmux every
-// deployment row starts open; the model-fallback read closing one changes the set.
 func TestReportCapabilitiesLogsAtBootAndOnChangeAlone(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
@@ -115,9 +105,6 @@ func TestReportCapabilitiesLogsAtBootAndOnChangeAlone(t *testing.T) {
 	}
 }
 
-// What the probe's run saw of the pool reaches the report: a kubernetes daemon whose probe pod
-// waited on capacity before it scheduled reports pool-capacity open, with the count and the
-// scheduler's reason, until the file decides it; one whose pod scheduled at once reports it present.
 func TestReportCapabilitiesCarriesTheProbesCapacityWaits(t *testing.T) {
 	t.Parallel()
 	reason := "probe pod legion-probe-legion-1d10089a0000 is Unschedulable: 0/83 nodes are available: 25 Insufficient cpu"
@@ -149,14 +136,6 @@ func TestReportCapabilitiesCarriesTheProbesCapacityWaits(t *testing.T) {
 	}
 }
 
-// The report the tick reads (reportCapabilities) reads each repository cache's last health read,
-// through the runtime's caches (cacheStatuses). While no cache's read carries a failure for lack of
-// space, repository-cache-room is not among the open names, and the state's row, which the state
-// route renders from the caches it read (deploymentWith), is present, counting the caches read, its
-// source the caches. Once a cache's last read carries its repack's failure, the name is open and
-// the gap is logged once, on one line naming the cache's repository and its claim with the row's
-// config line and its source, however many ticks read it; once the read no longer carries it, the
-// name is gone. The row's own words are TestTheRepositoryCacheRoomRow's (capabilities).
 func TestTheCapabilityReportReadsTheCachesHealth(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{

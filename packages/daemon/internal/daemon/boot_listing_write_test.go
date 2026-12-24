@@ -195,47 +195,6 @@ func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 	return writes
 }
 
-// The boot listing's preparation gives a recorded issue's listed fact the write id of the newest
-// status change of the issue's Dispatch event log after the record's sequence and at or below the
-// listing's (listedWrite), with that change's sequence, so admission and the engine take a listed
-// todo that is a next change's own todo write as they take that write's event: with no move, and
-// the identity matched at the write's sequence (workflow's ownNextChangeWrite). Every newer listing
-// of an issue in the workflow reads from the record's sequence through the log's current end,
-// even when the listed status matches or no identity is open, because a close can
-// commit before the prepared fact applies. The listing's sequence bounds status-change selection,
-// not that read. TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange holds the read
-// of a record that already holds a close committed. Each case runs the whole boot reconcile, with
-// a fake Dispatch:
-//
-//   - the marked write is the newest status change (a comment after it): the identity is matched at
-//     the write's sequence and the child stays at its generation in planning;
-//   - a person's todo after the write and the promotion's in_progress is the newest: no write id, so
-//     main's path, where the running-child guard keeps the child's running change (workflow's
-//     ReenterChild and keepNextChange): the child stays on its change 2 at generation 2 in planning,
-//     the record takes Dispatch's todo at the listing's sequence, one row writes in_progress back
-//     over the todo, and the identity stays open. A request never starts a new run, and a newer
-//     todo after the boot re-asserts the running change's status with its generation and its
-//     change unchanged, so the child is not re-entered at generation 3, which would run a new
-//     generation that is no change;
-//   - the log moved past the listing: a person's backlog, or the promotion's in_progress, came after
-//     the listing's sequence, so the write is still the newest the listing shows, and it is matched;
-//     read past the listing, the later change named no write and the listed todo took main's path
-//     as a person's todo;
-//   - with no identity or an identity already matched, the log is read, and the listing takes
-//     main's path: the guard's kept change with its status written back over the todo, as above,
-//     and an edit respectively;
-//   - a parked child, out of the workflow with no close (parkedWriteChild), whose listing shows
-//     todo: its log is read only while an identity is open (record.Store.OpenStatusWrites); with
-//     none, nothing is read and the todo re-enters the child at generation 3; with one, read after
-//     a person's backlog and testing, the marked write is the newest status change, matched at its
-//     sequence, and the child stays parked, with Dispatch's todo at the listing's sequence;
-//   - a page the client cannot read (an *dispatch.EventLogError) and a log the daemon cannot decode:
-//     the child is left out of admission's decision, its record and its identity as they stand, with
-//     one ERROR line naming it, the event's place in the log and its sequence, and the listing goes
-//     on, recording writeTodo; fallen through to main's path, the listed todo was taken as a
-//     person's todo;
-//   - a read Dispatch refused with a 4xx, and a read no answer came back to (a transport failure),
-//     fail the listing, naming the child, and record nothing.
 func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
@@ -392,33 +351,6 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	}
 }
 
-// The boot listing's preparation reads the event log of a recorded child that holds a close
-// committed, phase done with the done status, whatever identity the store keeps of it, wherever its
-// listing is newer than the record and shows another status (listedWrite), and the listed fact
-// takes from the newest status change at or below the listing's sequence whether the daemon made
-// it (intake.StatusChange.DaemonActor). The engine then takes a listed phase status the daemon wrote
-// before the close as that status's own echo, keeping the close (workflow's echoUnderClose), and
-// applies a person's change. The store keeps no identity of the child, and each case runs the whole
-// boot reconcile, with a fake Dispatch whose consumer stands caught up, so admission applies the
-// listing at once:
-//
-//   - the daemon's own testing is the newest status change: the record keeps its done, with
-//     Dispatch's testing at the listing's sequence;
-//   - a person's in_progress after it is the newest: the record takes in_progress;
-//   - the log moved past the listing: a person's in_progress after the listing's sequence leaves the
-//     daemon's testing the newest the listing shows, so the done is kept, and the daemon's testing
-//     after a person's listed in_progress, or after a comment the listing shows, gives the listing
-//     no daemon author, so the listed status applies;
-//   - an event of another kind after the change, by the other author: a person's comment and title
-//     edit after the daemon's testing keep the done, and the daemon's title edit after a person's
-//     testing, the very status the daemon's echo would show, applies the person's testing;
-//   - a person moves away from the last observed testing and back: the record takes testing,
-//     including when a later ordinary edit advances the listing; equality of the endpoint statuses
-//     does not erase the two actual moves;
-//   - with testing already observed, a title edit, comment or same-status write alone keeps done;
-//     later person moves beyond the listing confer no authority, and another session's round trip
-//     keeps its existing equality behavior rather than becoming a person's move;
-//   - a listing of done shows the record's own status: no read, and the record takes Dispatch's done.
 func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *testing.T) {
 	t.Parallel()
 	kept := func(seq int64, shown string) func(*testing.T, *record.Issue) {
@@ -514,11 +446,6 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 	}
 }
 
-// The boot listing's request on a closed child names the person whose own todo the issue's event
-// log shows (listedWrite), as that todo's own event would (intake's decoder). The child has no
-// proof of its merge, so the request waits for its merge read, which keeps who asked: only that
-// person's done then ends it with no pull request. A session's todo names nobody, and any person's
-// done ends that request.
 func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -553,10 +480,6 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 	}
 }
 
-// A person's backlog that the boot listing shows on a closed child whose merge the record cannot
-// prove confirms that the work never merged (workflow's closedHistoryMove), as the backlog's own
-// event would: the listing names the person whose status change the issue's event log shows
-// (listedWrite). A session's backlog names nobody and confirms nothing.
 func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -588,12 +511,6 @@ func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 	}
 }
 
-// A person's done that the boot listing shows ends the request that person's own todo left waiting
-// for the closed child's merge read, as the done's own event would: the listing names the person
-// whose status change the issue's event log shows (listedWrite), and only the asker's own done ends
-// a person's request with no pull request (workflow's doneOnClosed). Another person's done leaves
-// it open. The asker's icebox and then done, the act a close's message tells the asker to take
-// (workflow's requestLeftOpen), ends it too, though the record holds done when the done is listed.
 func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -677,10 +594,6 @@ func (s *personsMoveReads) OpenPersonRequests(ctx context.Context, tx pgx.Tx, ke
 	return s.Store.OpenPersonRequests(ctx, tx, keys)
 }
 
-// The boot listing reads whose move decides once for the whole listing: three closed children out
-// of the workflow, each behind a listing whose done matches its record's, as a comment after the
-// close leaves one, cost one batched read and no read of one issue's defects. Only the child that
-// holds a person's open request has its event log read (listedWrite).
 func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	t.Parallel()
 	reads := &personsMoveReads{Store: record.NewStore()}
@@ -722,9 +635,6 @@ func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	}
 }
 
-// The HTTP history route excludes a person's status change at the record's applied sequence.
-// The boot therefore sees only the newer title edit, not authority to replace the committed done
-// with the already observed testing. This exercises the consumer state, not the server by itself.
 func TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange(t *testing.T) {
 	t.Parallel()
 	w, _, _ := writeBoard(t, noIdentity, "", "testing", 3, nil, nil)
@@ -817,32 +727,6 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 	return raw
 }
 
-// The boot's listing leaves out of admission a recorded issue whose event log read Dispatch
-// answered with a 5xx, and the retry after the boot reads it again (retryListedWritesOnce):
-//
-//   - a 5xx on the child's log alone: the boot ends, admission records writeTodo, and the child
-//     stands as it stood, its identity open, with one ERROR line naming it, the answer's status and
-//     its code, until its retry. Once Dispatch answers, the retry reads the log again and takes the
-//     listed todo as the boot's listing would have: as the marked write's, with no move and the
-//     identity matched at the write's sequence;
-//   - a 5xx on every read of the events route, as Dispatch answers each one while its database
-//     fails, which clears after the boot, with no event of the child delivered and the change's
-//     todo row finished: the retry applies the person's todo the listing alone shows, down main's
-//     path, where the running-child guard keeps the child's running change (workflow's ReenterChild
-//     and keepNextChange): the child stays on its change 2 at generation 2 in planning, the record
-//     takes Dispatch's todo at 4, one row writes in_progress back over it, and the identity stays
-//     open. A request never starts a new run, and a newer todo after the
-//     boot re-asserts the running change's status with its generation and its change unchanged.
-//     With no retry, the todo is lost;
-//   - the root in verifying with testing, the todo its ended change started at written, marked, at
-//     20 and a comment at 30, which the listing shows: the write's own event at 20 applies and
-//     matches the identity while the retry reads the root's log, so the listing at 30 the retry
-//     prepares, naming the write at 20, reaches admission after the event. It is recorded at 30
-//     with the root's status kept: the root stays in verifying with testing, matched at 20;
-//   - a 5xx on the log of the child holding a close committed, with no identity, whose listing
-//     shows the testing the daemon wrote before the close: the boot leaves the child out, its
-//     record closed as it stood, though the record is out of the workflow, and the retry reads the
-//     log again and takes the listed testing as the daemon's own, keeping the close.
 func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
@@ -1011,9 +895,6 @@ func liveChildStatusEvent(seq int64, by, status, changed string) json.RawMessage
 	return raw
 }
 
-// A retry listing prepared from an older record snapshot must not replay a person's status change
-// that already applied while the retry read Dispatch's event log: a title edit at sequence 5
-// carries no new status change and must keep a close committed at sequence 4.
 func TestARetryListingEditDoesNotReplayAPersonsAppliedMove(t *testing.T) {
 	t.Parallel()
 	internal := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}

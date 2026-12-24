@@ -55,17 +55,6 @@ func (r *podUpdateRig) prompts() map[claim.Role]int {
 	return sent
 }
 
-// One pod round, over the five kinds of claim a pod holds: a role in a turn, an idle role, the
-// issue's architect, a failed claim and a claim that has left the round's pod. Over ten sweeps,
-// the role-message lane running after each, each asked claim gets exactly one update-ask row, the
-// architect's included, each naming its own role, the round, the pod and the round's one text:
-// the reasons the round opened with and the moment it ends, its opening plus
-// pod_update_grace_minutes. Each row reaches its role's topic once and marks its claim asked. The
-// failed claim and the claim that left the pod are asked nothing, although each records the round
-// with no publish mark. No claim is sent a prompt for the round: the machine queues no task.
-//
-// The negative controls are the ones c-one-channel names. A task queued beside the publish is a
-// prompt on a role's connection. A publish at every sweep is ten rows a role, not one.
 func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -147,7 +136,6 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	}
 }
 
-// All roles receive one preservation message for the same update round.
 func TestPodUpdateSendsTheSameMessageToEveryRole(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleMerger}
@@ -174,13 +162,6 @@ func TestPodUpdateSendsTheSameMessageToEveryRole(t *testing.T) {
 	}
 }
 
-// The round's terms are fixed when it opens (dispatch://INFRA-2981 R9, verification's
-// c-early-release terms case). A later sweep that reads other drift for the same pod writes no
-// new reasons over the open round, and the ask the sweep publishes names the reasons the round
-// opened with: the ask a role reads and the record an operator reads name one thing for one
-// round id. The late-round notice names them too: an operator's suspension holds the round past
-// its bound while the pod still reads the later drift, and the notice names the reasons recorded
-// at the round's open, not that drift.
 func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -226,10 +207,6 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 	}
 }
 
-// A daemon with no outbox (no workflow, so supervision's plan.enqueue is nil) publishes no ask and
-// marks no claim, and its round still runs: the claims record it, an answer is taken, and the pod
-// is replaced once every role the round asks has answered and no turn or claim's activity report
-// holds the round (roundEnd.holding).
 func TestPodUpdateWithNoOutboxPublishesNothingAndStillRunsTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -261,16 +238,6 @@ func TestPodUpdateWithNoOutboxPublishesNothingAndStillRunsTheRound(t *testing.T)
 	rig.awaitReplacement(1, "once the one role of a round with no outbox answered")
 }
 
-// An operator's spawn of another project's issue runs in a pod of this daemon's, which the
-// update-round sweep reads as it reads every pod, and the round over that pod asks its role as
-// every round does. But the ask is an outbox row keyed by that issue, which only that project's
-// daemon runs (claim.KeyOfProject), so the sweep's enqueue writes none (plan.enqueue): the
-// round asks nothing, logs no Warn and marks the claim asked at no sweep, while the round itself
-// is recorded and runs on. The daemon's records are wrapped as the daemon wraps them
-// (projectRecords), whose refusal of such a key is a writer's defect. Before the fix the ask
-// reached that refusal, which logged its Warn at every sweep's ask, and the sweep then logged the
-// ask enqueued; the no-Warn check below is what fails without the fix, since #4337 left the ask's
-// mark to the outbox's delivery (supervise's Machine.PublishUpdateAsk).
 func TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing(t *testing.T) {
 	t.Parallel()
 	const (

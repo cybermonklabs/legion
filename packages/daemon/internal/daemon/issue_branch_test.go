@@ -183,11 +183,6 @@ func (b *branchAdmission) launches() int {
 	return len(b.rt.CallsOf("Spawn")) + len(b.rt.CallsOf("Resume"))
 }
 
-// Admitting a root creates its branch on GitHub at the default branch its record names, as the
-// implement App, before its architect starts: the architect's start waits for the branch's row.
-// The row reads that branch's ref and creates the branch at its commit; it asks GitHub nothing of
-// the repository's default branch, which admission recorded. A branch GitHub already has (its
-// create answered 422 "Reference already exists") is the same success.
 func TestAdmissionCreatesTheRootsBranchAtTheDefaultBranchBeforeItsArchitectStarts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -217,10 +212,6 @@ func TestAdmissionCreatesTheRootsBranchAtTheDefaultBranchBeforeItsArchitectStart
 	}
 }
 
-// A create GitHub fails with its own trouble leaves the root's architect unstarted: the branch's row
-// retries on the outbox's backoff, each attempt logged with the repository, the ref, GitHub's
-// status and its body, and the start behind it waits. Once a create passes, the architect starts.
-// A refusal a retry meets again ends the row instead (issue_branch_refusal_test.go).
 func TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses(t *testing.T) {
 	t.Parallel()
 	admitted, github := newBranchAdmission(t, branchFailed)
@@ -268,9 +259,6 @@ func TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses(t *testing.
 	}
 }
 
-// A branch row of a generation the issue has left, or of a tree that lingers, asks GitHub for
-// nothing and finishes: a refused create of a parked tree never retries forever, and the starts it
-// held back meet their own fences.
 func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -310,9 +298,6 @@ func (refusingOwnerTokens) ReadToken(context.Context, appauth.AppRole, string) (
 	return appauth.Lease{}, errors.New("GitHub is down")
 }
 
-// Branch creation mints the implement App's token for the owner of the repository the issue's
-// record names, and a mint that fails names that owner, so the outbox's failure line says whose
-// installation refused.
 func TestBranchCreationNamesTheOwnerItMintsFor(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

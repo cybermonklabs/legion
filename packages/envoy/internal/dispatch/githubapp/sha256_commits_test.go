@@ -8,18 +8,11 @@ import (
 	"testing"
 )
 
-// sha256Commit and sha256Parent are commits of a SHA-256 repository, whose commits, trees and
-// parents GitHub names in 64 lowercase hex digits.
 var (
 	sha256Commit = strings.Repeat("c7", 32)
 	sha256Parent = strings.Repeat("d8", 32)
 )
 
-// TestEachReadOfASHA256RepositoryTakesItsCommits: GitHub names a SHA-256 repository's commits in
-// 64 digits, and each read that answers one takes it as it takes a SHA-1 repository's 40: the head
-// a branch resolves to (Ref), a check run's head (CheckRun), and a commit's root tree and parents
-// (GitCommit). An answer of 63 digits is still refused. Each fails where the read takes 40 digits
-// alone.
 func TestEachReadOfASHA256RepositoryTakesItsCommits(t *testing.T) {
 	t.Parallel()
 	t.Run("Ref", func(t *testing.T) {

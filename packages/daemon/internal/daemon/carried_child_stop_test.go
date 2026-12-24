@@ -24,23 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A finished root's close suspends every member of its tree, and the suspension of a role in a
-// turn is held for that turn's end. A child carried into a tree of its own before that turn ends —
-// a person's label on it (admission's orphan carry) or the root's hand-over at its linger's expiry
-// (admission's consumption of the hand-over) — moves to a new generation, which the close's
-// suspend row serves an earlier one of; the row still holds the role's suspension while the role
-// runs in the old tree (stopInLeftTree), waiting until it stops. The new tree's starts stop that
-// role too: they hold its suspension, as the daemon and keeping its session, and launch nothing of
-// the new tree while it runs in the old one. They do so with the close's hold still in memory, and
-// with nothing held, as after a restart that forgot it. The hold is bounded where the old tree's
-// close would have ended the turn, at the old root's linger expiry, not at the stop timeout. A
-// person's label can carry the child while the old root's linger still runs, so that bound is an
-// hour ahead; a hand-over comes only from that expiry (workflow's lingerExpired writes its row at
-// the deadline), so the bound has already come when the child is carried, and the held suspension
-// is due at once. An operator's stop of a hung turn moves the bound earlier, to its stop timeout,
-// only where the bound is later: after a hand-over the operator takes the due hold over. Once the
-// turn ends, or that expiry ends a turn that never does, the new tree's architect launches and the
-// role resumes its session in the new tree.
 func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
@@ -297,11 +280,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 }
 
-// A start whose issue's claims all name its own tree waits on none of them: the outbox runs one row
-// at a time, and a machine holds its lock through the runtime call its decision makes, so reading a
-// sibling claim that way would hold every row behind it for as long as a Sandbox relaunch waits on
-// the cluster. The check before a start reads each claim's view, which only Retree changes, and
-// goes on while the issue's architect launches.
 func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	t.Parallel()
 	sup, fakeRuntime := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -331,10 +309,6 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	}
 }
 
-// A carried child's role still running in its old tree is stopped where that tree's close would
-// have ended it: at the old root's linger expiry while the root lingers. A root that no longer
-// lingers, or none recorded, leaves no close to wait for, so the stop is bounded at the stop timeout
-// from now, as an operator's is.
 func TestACarriedRolesStopDeadlineIsItsOldRootsLingerExpiry(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 13, 1, 0, 0, 0, time.UTC)

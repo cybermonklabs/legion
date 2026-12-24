@@ -491,12 +491,6 @@ func causalDispatch(t *testing.T) (*mnwDispatch, *dispatch.HTTPClient, int64) {
 	return d, dispatch.New(d.server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.server.token, nil)), rootSeq
 }
 
-// The operator's write initiates work on the closed child, and the controller's write is fenced
-// on its committed reading, both before either route's own fact or the consumer's event applies.
-// The controller's todo reasserts the status of the change the operator's opened, so the person's
-// request alone must stand, exactly once, whichever of the four representations applies first: 24
-// orders. Where the controller's event applies before the operator's, the operator's first handling
-// fails first, as a nak does.
 func TestAscendingStatusWritesKeepTheEarlierPersonsRequest(t *testing.T) {
 	t.Parallel()
 	r := newCausalFixture(t)
@@ -637,12 +631,6 @@ func (s *causalStore) reset(t *testing.T) {
 	}
 }
 
-// Every pair of askers, the operator's grant, a controller session and the owning architect, and
-// every pair of outcomes of their two requests, each in every legal order of what those requests
-// actually leave (causalEnabled), through the real routes: a route's own refusal (rerun_child of a
-// child it cannot run again, a reading another write holds) and Dispatch's refusal leave nothing,
-// a lost answer of a committed write leaves its event, and a request sent again after it was never
-// sent is one operation.
 func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 	t.Parallel()
 	started := time.Now()

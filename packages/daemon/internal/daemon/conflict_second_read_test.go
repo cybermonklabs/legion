@@ -100,16 +100,6 @@ func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable boo
 	return fact, logs.String()
 }
 
-// A head GitHub reports conflicting is decided on the rules its base holds for its required
-// checks (dispatch://INFRA-4374 R0), so the read that finds it conflicting reads them beside the
-// pull request and its fact carries them: every `required_status_checks` rule of the base's
-// rulesets, over every page, and the contexts of a classic protection that is enforced, each once
-// and sorted, with Strict from a ruleset alone (a classic rule's answer carries none). GitHub's 403
-// that refuses rulesets to a private repository on a plan without them, in its "GitHub Pro" and its
-// "GitHub Team" wording with the closing period GitHub sends, is no failure: such a repository
-// requires no check. Any other refusal of either read is rules the daemon could not read, and says
-// why. A base whose name holds `#` and `/` reads its own rules, each segment escaped. A read that
-// finds the head mergeable reads no rules at all.
 func TestAConflictSecondReadCarriesTheBaseRules(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -347,17 +337,6 @@ var (
 		body: `{"message":"API rate limit exceeded for installation ID 171972716.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api"}`}
 )
 
-// One CONFLICTING read acts on nothing (dispatch://INFRA-4374 R2): it queues a second read of the
-// same head a minute on (record.ConflictConfirm), and that row reads GitHub again. It reads once
-// when GitHub answers, and its answer decides: CONFLICTING again confirms the conflict, which R0
-// decides on with the base's rules that read carried, asking the implementer of an issue in
-// implementing to merge the base forward (captureInImplementing). There the decision reads the
-// head's checks, so the read's CONFLICTING REST answer takes the whole
-// answer, GitHub's GraphQL answer with the head's rollup (applyMergeability), which the rig counts
-// as a second read of GitHub. GitHub's UNKNOWN is read again,
-// the runtime's wait later, five attempts in all, and so is a read that failed; after the last, the
-// row releases the first read, so the next conflicting read starts the two reads again. A row whose
-// head the record has left, or whose first read a later read already released, reads nothing.
 func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 	t.Parallel()
 	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond)
@@ -474,16 +453,6 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 	}
 }
 
-// A second read's row is the second read of its own first read alone (record.ConflictConfirm's
-// FirstReadAt, dispatch://INFRA-4374 R2). Its first attempt reads GitHub's UNKNOWN and waits to
-// read again; meanwhile a MERGEABLE read releases its first read, and a CONFLICTING read of the
-// same head after that is a newer first read, with a row of its own. The released first read's
-// row then reads nothing and leaves the newer first read standing: neither the read it would make
-// nor the release its last attempt applies is about that first read. The newer first read's own
-// row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict, which
-// the daemon decides on: the issue stands in implementing (captureInImplementing), so the read
-// takes the whole answer, which reads the head's checks, and the implementer is
-// asked to merge the base forward.
 func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(t *testing.T) {
 	t.Parallel()
 	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond).Add(789 * time.Nanosecond)

@@ -1,23 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the plan guidance: a deployment whose configuration sets
-// plan_guidance gives that text to the launch of the owner of a person's issue and to no other
-// launch, serves the file's path in its settings, and `legion config check` names it.
-// scripts/e2e/plan-guidance.sh builds this driver with `-tags e2e` and owns the nats-server it runs
-// against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names. It
-// runs TestPlanGuidanceControlLive, a deployment that sets no plan_guidance, before
-// TestPlanGuidanceLive.
-//
-// Dispatch is the real server this checkout builds (startHandoffDispatch), on a database of its
-// own, where a person creates the issue in a project of the run's own. The daemon is the whole
-// daemon (run, through the step records rig, newStepRecordsRigWith) with dispatch_url at that
-// server, its store seeded with the issue admitted and its design gate approved, so its boot
-// launches the issue's architect and its admission pass the planner, the first step's agent.
-// The runtime is the package's fake one, which records each launch's spec; each check composes
-// the launch's prompt from that spec with runtime.ComposePrompt, the function every runtime
-// writes an agent's prompt file with. `legion config check` is the binary this checkout
-// builds, run on a legion.yaml that names the same guidance file. GitHub's REST API, the Apps'
-// tokens and Envoy's listener are stood in for, as for the step records' driver.
 package daemon
 
 import (
@@ -51,8 +33,6 @@ type planGuidanceCheck struct {
 	run  func() (string, error)
 }
 
-// TestPlanGuidanceLive is the proof: a deployment that sets plan_guidance, and each check holds.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 func TestPlanGuidanceLive(t *testing.T) {
 	g := newPlanGuidanceLive(t, true)
@@ -67,11 +47,6 @@ func TestPlanGuidanceLive(t *testing.T) {
 	}
 }
 
-// TestPlanGuidanceControlLive is the proof's control, run first: the same run with plan_guidance
-// unset. The owner's launch then holds no guidance and the settings serve no path, so those two
-// checks must fail; the worker's launch holds none either way, so that check must hold; and
-// `legion config check` prints no plan_guidance line, so that check must fail too.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 func TestPlanGuidanceControlLive(t *testing.T) {
 	g := newPlanGuidanceLive(t, false)

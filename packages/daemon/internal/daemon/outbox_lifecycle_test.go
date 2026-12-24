@@ -28,11 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A supervise row serves one generation of its issue. A held tree (its implementer's claim failed)
-// is closed by a human, whose backlog lingers it and queues a suspend for every claim, then set
-// back to todo before those rows run. Generation 2 starts the implementer again; when the
-// generation-1 rows run, they must finish without acting, never suspending the new generation's
-// worker (nothing would restart it: the phase waits for that worker's handoff).
 func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -112,9 +107,6 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	}
 }
 
-// A suspend of a claim that already runs nothing (failed or retired) is done: the linger's suspend
-// of a held tree's failed worker finishes, instead of being refused and retried for as long as the
-// daemon runs.
 func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -145,13 +137,6 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	}
 }
 
-// A worker reports its phase complete from a tool call inside its turn, and it stays resident:
-// the transition that records the report starts the next role while that turn still runs, and
-// stops nobody. Once the turn ends the planner keeps its process, its launch, its session and the
-// capability its registration was issued. A later question reaches it — one an Envoy message
-// starts a turn for, and one its architect delivers — and it answers with the issue still in
-// implementing and nothing relaunched; a completion it reports for a phase it no longer works is
-// refused. Only the issue's close stops it, and its session is kept.
 func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -315,11 +300,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 }
 
-// An issue's close suspends its workers, and a worker the close finds in a turn is suspended once
-// that turn ends rather than in the middle of a tool call (LEGION-283): the suspend row runs, the
-// claim answers that the suspension is held, the row is retried and the worker stays working with
-// no stop; once the turn ends the worker is suspended once with its session kept, and the row's
-// retry finishes it.
 func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -399,11 +379,6 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	}
 }
 
-// The tester's own backward move while it is in a turn — running a tool, its phase not completed —
-// takes the phase back to implementing with nobody's completion. The implementer's start runs at
-// once, as at every other phase change: it waits for no turn to end, and hands the implementer the
-// move's task while the tester is still working. The tester's turn is its own — nothing interrupts
-// it and nothing stops it — and it keeps its launch, its session and its capability.
 func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -518,10 +493,6 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	}
 }
 
-// A role that finished its phase stays resident, so its process dying is recovered like any other:
-// the same session is relaunched, it is handed nothing, and the issue stays in the phase another role
-// works. When its relaunches run out, the claim fails, and the architect is told in a worker-died
-// that says the phase is not that role's; the issue is not held, since the phase's own worker is fine.
 func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -650,11 +621,6 @@ func unfinishedSuperviseRows(t *testing.T, pool *store.Pool) int {
 	return rows
 }
 
-// A tree paused while its pull request is open (root to backlog) and resumed (todo) runs its next
-// generation on the same branch and the same open pull request: GitHub allows one open pull
-// request per head branch, and nothing records it again. Re-admission keeps the open pull request
-// (only a merged or closed one belongs to the earlier generation), so the new generation's
-// implementer completion reaches testing on it.
 func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -712,9 +678,6 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 	}
 }
 
-// A child a human moves out of the workflow (here backlog, mid-test) leaves the table: its claims
-// are suspended and its phase parked, so its tester's next completion advances nothing and no
-// status write lands over the human's backlog.
 func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -784,13 +747,6 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 	}
 }
 
-// A backward move between two of one role's phases (the implementer's retro back to implementing)
-// hands the running worker the new phase. No suspend may stop that worker once it has the new
-// phase: a stopped worker's new task is retired with it, and nothing would ever resume it, since
-// the phase waits for that worker's handoff. Here the runtime cannot stop a pane at first, so a
-// suspend queued by the move would fail and be retried; the worker finishes its retro turn and
-// takes whatever task it is sent; then the runtime recovers and every row runs to its end, and the
-// worker is still running with the implementing task.
 func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -895,11 +851,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	}
 }
 
-// A stop ends the run it was written for. It is retried until the runtime takes it — a pane that
-// will not stop can refuse for minutes — so a retry can land long after the start that replaced
-// that run has delivered its task. Acting then suspends the run the start began and retires its
-// task, leaving the phase with nobody in it. The claim records the newest start run against it,
-// so the stop knows it is superseded whatever the timing was: no ordering, no window.
 func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -974,13 +925,6 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	}
 }
 
-// A root a human moves out of the workflow lingers: only the root is parked in done, and every
-// claim of every tree member is suspended, the root's own worker and its children's. A child keeps
-// its phase, so its running worker is one whose role works the child's phase, and its suspend must
-// act all the same: nothing else stops that worker before the linger's tree close, and a completion
-// from it would still advance the child inside a tree the human closed. The root's worker is
-// suspended with the root in done, a phase no role works. Found by #1347's review, whose test this
-// extends.
 func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1064,10 +1008,6 @@ func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
 	return row
 }
 
-// A claim held after its agent kept dying in a turn of its task keeps that task, and the retry's
-// relaunch sends it, behind the sentence saying its turn was interrupted. The architect's retry
-// writes a start of its own for the same phase and run: its task would come behind the kept one as
-// a second prompt for work already under way, so the row relaunches the claim and delivers nothing.
 func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1092,10 +1032,6 @@ func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {
 	}
 }
 
-// A held claim can keep a confirmed task only when the write retiring it failed: its turn is over,
-// and the relaunch's first decision retires it. The retry's own task then goes in its place, where
-// a check made before the relaunch, seeing the task still held, would relaunch the claim with
-// nothing to do.
 func TestARetryOfAClaimWhoseKeptTasksTurnWasOverDeliversItsTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1116,9 +1052,6 @@ func TestARetryOfAClaimWhoseKeptTasksTurnWasOverDeliversItsTask(t *testing.T) {
 	}
 }
 
-// A kept task of another phase or another run is not the retry's work, so the start still hands
-// the claim its own task: the delivery waits behind the kept task (the claim refuses a second
-// pending one), and the row is retried until it goes.
 func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string]func(*supervise.Delivery){
@@ -1145,17 +1078,6 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 	}
 }
 
-// A failed or retired claim can keep the task of a plan task a later version removed, in the
-// phase and run the start of the replacing plan task names: an owner stopped t-pr-b while its
-// worker held t-pr-b's resume task, which carries no entry, and a later version gave t-mechanism
-// in t-pr-b's place. The start of t-mechanism's step, at a higher entry of that run, is no second
-// prompt for the kept work, so the retry relaunches the claim and delivers the start's own task,
-// which takes the kept task's place (supervise.Delivery.SupersededByPlanTask). The claim holds
-// t-mechanism's start, and nothing of t-pr-b's.
-//
-// The task-first cases keep the launching-state assertions. The fast-ready cases register and
-// report ready inside beforeStartTask, after the retry launches but before Handle receives the
-// start's task. In either order only the replacing task may be sent, and its delivery is stored.
 func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1271,10 +1193,6 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 	}
 }
 
-// An operator's suspension keeps the claim's queued phase task, and a re-admission can restart
-// the issue in the phase it stood in. The operator's resume then must not send the run that is
-// over's task into the new run: it is dropped (stepStands compares the run), and the new run's
-// start gives the worker its own task.
 func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

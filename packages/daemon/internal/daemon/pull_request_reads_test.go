@@ -67,12 +67,6 @@ func headReads(t *testing.T, pool *store.Pool, kind string) int {
 	return n
 }
 
-// The daemon moves a pull request's recorded head only on a webhook, and an event queue hours
-// behind left more than half of one project's records at an old head, so reviews and READY were
-// judged against it. The per-issue read already reads each open pull request every two
-// minutes: when GitHub's head is not the recorded one, it applies the synchronize the webhook would
-// have carried, with GitHub's updated_at, so the handler's own clock fence decides it. A head that
-// did not move applies nothing, and a read older than the record's clock moves nothing.
 func TestTheReadFollowsAHeadWhoseSynchronizeHasNotArrived(t *testing.T) {
 	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -108,10 +102,6 @@ func TestTheReadFollowsAHeadWhoseSynchronizeHasNotArrived(t *testing.T) {
 	}
 }
 
-// A reviewer approves the head it read, and the implementer pushes above it; the push webhook is
-// lost with the synchronize. The read rebuilds the push from the branch's activity and follows the
-// new head with it, so the push the webhook would have carried is recorded, and that webhook
-// arriving afterwards decides nothing.
 func TestTheReadFollowsAPushAboveAnApprovalAsANewHead(t *testing.T) {
 	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -131,9 +121,6 @@ func TestTheReadFollowsAPushAboveAnApprovalAsANewHead(t *testing.T) {
 	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "pushed", implementerLogin))
 }
 
-// The read lists its records once, when it starts, and a webhook can move one before the read
-// reaches it. followHead compares GitHub's head with the record as it stands then, so a head the
-// webhook already recorded applies nothing again.
 func TestFollowHeadComparesWithTheRecordAsItStandsNow(t *testing.T) {
 	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -157,10 +144,6 @@ func TestFollowHeadComparesWithTheRecordAsItStandsNow(t *testing.T) {
 	}
 }
 
-// A pull request GitHub shows open on an issue's branch that the workflow does not record - here an
-// opened older than the closed record's clock - is found again by every read of the issue, applied
-// and declined again, and the issue stays where it is. Once the record changes (a new generation
-// removes the closed pull request), the same read records it and the issue moves on.
 func TestAnOpenedTheWorkflowDoesNotRecordIsAppliedAgainByEveryRead(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
@@ -205,9 +188,6 @@ func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 	}
 }
 
-// The read does not take the list's head filter on trust: a filter GitHub did not apply as meant
-// would list other pull requests, so it takes one only when its head is the issue's branch, and one
-// on another branch of the repository itself records nothing.
 func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -230,11 +210,6 @@ func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// The per-issue read lists the open pull requests on the issue's branch through
-// githubrest.Client.OpenPullRequestsOn, which takes a listed pull request only when its head is in
-// its own base repository (its fork matrix is githubrest's
-// TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository). A fork's pull request on the
-// issue's branch, listed alone, records nothing.
 func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -257,10 +232,6 @@ func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
 	}
 }
 
-// LateLifecycle lets a clock equal to the record's through, so a read can be no newer than a
-// webhook that moved the record after the read listed it. followHead then keeps the record: the
-// read is no newer than what moved it, and following it could move the head back. A read newer
-// than the record's clock is followed.
 func TestFollowHeadKeepsARecordMovedSinceTheListByWhatItReadNoLater(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -323,19 +294,6 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	}
 }
 
-// An implementer's completion moves its issue to its task's next step (testing, in the default
-// steps) only once the pull request is recorded, and the record comes only from the opened
-// webhook: one lost, or hours back in the queue, held the issue in implementing with its pull
-// request open on GitHub. The read looks up the open pull request on the branch of each
-// implementing issue with a recorded handoff and no open record, and applies the opened the
-// webhook would have carried, which records it and moves the issue on; a pull request the record
-// holds closed is applied as its reopen. It names the repository as a webhook's fact does, the
-// spelling GitHub intake hears it by when the heard set names it (heardSpelling), so the webhooks
-// that follow find the record. An issue whose pull request is recorded open or merged costs no
-// read. An issue whose implementer has not completed costs one list of its branch, since its task
-// has begun with no pull request recorded there (taskBranchesUnrecorded): the read records the open
-// pull request GitHub lists, and the issue stays in implementing with nobody told, since only an
-// implementing task whose implementer completed is told of a missing pull request (tellMissing).
 func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
@@ -553,11 +511,6 @@ func webhookPush(before, after, pusher string) intake.Push {
 	return intake.Push{Repo: "acme/widgets", Branch: "legion/CAPTURE-1", Before: before, After: after, Pusher: pusher}
 }
 
-// The review App pushes the tester's red tests twice, and both push webhooks are lost, with the
-// synchronize. The read reads the branch's activity, follows it back from GitHub's head to the
-// recorded one, and applies each push, oldest first, as its webhook would have carried it, then
-// the synchronize, so the head is judged with its chain of pushes and no head run stays open. The
-// push webhooks arriving afterwards decide nothing.
 func TestTheReadRebuildsTheReviewAppsRedTestPushesLost(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -584,10 +537,6 @@ func TestTheReadRebuildsTheReviewAppsRedTestPushesLost(t *testing.T) {
 	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("red-tests", "more-red-tests", reviewAppLogin))
 }
 
-// The implementer pushes onto the recorded head and the push webhook is lost with the synchronize,
-// whether the branch's activity calls the move a push or a force push. The read rebuilds it from
-// that activity, so the head is judged with its push, and the push webhook arriving afterwards
-// decides nothing.
 func TestTheReadRebuildsAPushLostWhateverTheActivityCallsIt(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -608,10 +557,6 @@ func TestTheReadRebuildsAPushLostWhateverTheActivityCallsIt(t *testing.T) {
 	}
 }
 
-// When the branch's activity does not lead back from GitHub's head to the recorded one - the
-// recorded head is not on the page, the way back is no push (the branch was deleted and pushed
-// again), or GitHub fails the read - the read applies no push, logs a WARN saying why, and applies
-// the synchronize as it did before it read the activity.
 func TestTheReadAppliesNoPushWhenTheActivityCannotBeFollowed(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)

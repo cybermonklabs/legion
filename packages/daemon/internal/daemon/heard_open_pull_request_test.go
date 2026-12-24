@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A correction that moves an issue's record to another repository keeps the issue's open pull
-// requests in the repository it left, and GitHub's close or merge of one of them is still news of
-// that row. So what GitHub intake hears at a boot (heardAtBoot) names the repository of every open
-// pull request row of the project, beside the repositories its records and links name: a boot after
-// the move, when no record names the repository the issue left, still hears it while such a pull
-// request stays open. A row that ended adds nothing, unless its close or merge was written while
-// its issue worked elsewhere (ended_while_left), since GitHub's reopen of it is still news of the
-// row; nor does an open row of another project's issue, and a repository a record names keeps the
-// record's spelling. An open row's spelling, GitHub's, replaces a link's all-lowercase one: a link
-// with no row keeps Dispatch's lowercase, and Envoy publishes under GitHub's spelling, which NATS
-// matches case-sensitively, so a boot that heard acme/widgets for LEGION-2's link would miss every
-// event of Acme/Widgets#86.
 func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,9 +69,6 @@ func (l listedRepositories) OpenPullRequestRepositories(context.Context, pgx.Tx,
 	return l.names, nil
 }
 
-// Of two open rows that spell one repository in different case, the boot keeps the spelling with
-// a capital, GitHub's, in whichever order the read lists them: the read sorts by the database's
-// collation, which decides which of the two comes last.
 func TestOfTwoOpenRowsSpellingOneRepositoryTheBootKeepsTheCapital(t *testing.T) {
 	t.Parallel()
 	for _, names := range [][]string{{"Acme/Widgets", "acme/widgets"}, {"acme/widgets", "Acme/Widgets"}} {

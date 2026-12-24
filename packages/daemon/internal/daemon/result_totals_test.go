@@ -1,21 +1,3 @@
-// A Dispatch result notification (intake.DispatchResultChanged) reads no totals of its issue's
-// agents before it applies. Its handler starts and ends no step, so no read of it is used
-// (workflow.Engine.ReadFact). The read of the checks it asks for applies as a fact of its own
-// (intake.CloseChecksRead), and that fact still reads the totals of the issue's agents. So a shim
-// that answers no read holds neither the notification nor the Dispatch consumer behind it for the
-// read's bound.
-//
-// Each walk boots the whole daemon over the real Dispatch (doneByChecksRig), on an issue whose
-// project's production check is the tester's, and records a result through Dispatch's own route.
-// Before the result, the walk brings the issue to rest (atRest), holds every outbox row of the
-// issue (issueRowsHold), puts the reads of agents' calls on a held clock (heldClock) and has every
-// agent of the walk answer no read (stepClaimant.holdReads). A read of any of them then waits on a
-// bound that only the walk fires. The result's fact must apply while no bound has fired and none
-// has been armed. Then the walk lets the read of the checks run alone: its fact must arm a bound
-// and apply nothing until the walk fires it. Once fired, the read applies, and the daemon logs the
-// read of each held agent as giving no totals at the bound. The walk runs on an issue in verifying
-// whose production check closed not run, where the result opens one more look, and on an issue on
-// its next change, where the check of its earlier run, closed not run, stays closed.
 package daemon
 
 import (
@@ -44,10 +26,6 @@ const resultTotalsFailCommit = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed"}
 
-// A result notification reads no agent's totals. In verifying, a pass of the check after the merge,
-// recorded once the production check closed not run, opens one more look of that check without a
-// read. On a next change, a fail of that check opens nothing and reads nothing. In both, the read
-// of the checks that the result asks for still reads the issue's agents, and waits for its bound.
 func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
 	t.Parallel()
 	t.Run("an issue in verifying whose production check closed not run", func(t *testing.T) {

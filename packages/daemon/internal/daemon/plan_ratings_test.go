@@ -1,13 +1,3 @@
-// The whole daemon writes the plan each run of an issue runs from and the rating its retro gives
-// that plan onto the real Dispatch of this package's tests (startScratchDispatchOn), and a reader
-// lists the finished issues of the project with GET /api/v1/projects/{key}/plans, the read
-// `dispatch plans --project` makes.
-//
-// The walks are the step records' (stepRecordsRig, step_records_test.go): the whole daemon booted
-// over the package's broker, the real store, the real outbox and the real Dispatch client, and each
-// issue walked from planning to done through the transports production has. What is stood in for
-// is outside the records: GitHub's REST API (stepRecordsGitHub), and the panes, which the fake
-// runtime launches and the test plays.
 package daemon
 
 import (
@@ -27,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The read of a project's finished issues, through the whole daemon: three issues of one project run
-// to done with no plan of their owner, the first with one failed review, and each retro rates the
-// plan, 3, 4 and 5, with a reason. The read lists the three, each with the default plan, its one
-// rating with its reason, its count of failed steps (1, 0 and 0), and its time: from the earliest
-// start to the latest end of its records as GET /api/v1/issues/{key}/steps lists them, to the
-// second. The control deletes the failed review's record from Dispatch's store, its node and its
-// tuples, and the same assertion must then fail on the first issue's failed steps.
 func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 3)
@@ -53,24 +36,6 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	})
 }
 
-// A plugin of the release before the rating (contract 167, below 168, the entry that added it)
-// completes its retro with no rating, and the daemon takes it and writes no rating. The case is the
-// one a deploy meets: the implementer is in its retro's turn when the daemon of the release before
-// stops, and the daemon of this release boots on the store it left, where the claim records the
-// contract its plugin registered, 167. The run is one of that release, whose sign-off moves the issue into its
-// retro (walkTodaysLine). That release wrote no plan: this one writes the run's plan at the move out
-// of admitted (workflow's defaultPlan), so the walk to the retro, which this daemon makes, writes
-// one, and the deploy deletes it from Dispatch's store, its node and its tuples, once the outbox
-// holds no row of it. Dispatch then holds what the release before wrote of the run: its step
-// records and no plan. This daemon relaunches a stale claim onto its own plugin, but it holds the
-// relaunch of a claim in a turn for that turn's end and serves the turn until then
-// (refreshStalePlugins, supervise's holdStaleRelaunch, api's staleClaim). So the old plugin's
-// completion of the retro, which carries no rating, is taken: the issue moves to merging, the
-// relaunch comes at the turn's end, the walk ends at done, and the read by project lists the issue
-// with no plan and no rating. The merge's record ends after the retro's completion, and a lane runs
-// an issue's records one at a time in the order they are due (outbox_lanes.go), so a plan or a
-// rating the daemon had written after the boot would have run before the read holds the seven
-// records.
 func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)

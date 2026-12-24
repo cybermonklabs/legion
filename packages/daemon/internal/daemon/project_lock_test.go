@@ -220,12 +220,6 @@ func secondOf(t *testing.T, cfg config.Config) config.Config {
 	return second
 }
 
-// A second daemon of a live daemon's project, on the same database, with a port and a state
-// directory of its own, waits its tries and is refused by the hold, naming the live daemon's boot:
-// it writes no boot, migrates nothing and touches no claim, and the live one serves on. Both
-// daemons' DSN carries pool_max_conns, so a hold dialled from the raw DSN would fail the live one's
-// own boot. The last row holds the migration lock with a foreign session while the second boots,
-// so a take after the migrations would wait on that lock rather than refuse.
 func TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne(t *testing.T) {
 	t.Parallel()
 	plain := func(*testing.T) overrides { return fakeRuntime(fake.NewRuntime(), &built{}) }
@@ -295,8 +289,6 @@ func TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne(t *testing.T) {
 	}
 }
 
-// A daemon of another project boots beside a live one on the same database: each holds its own
-// project's key.
 func TestADaemonOfAnotherProjectBootsBesideALiveOne(t *testing.T) {
 	t.Parallel()
 	first := testConfig(t)
@@ -316,9 +308,6 @@ func TestADaemonOfAnotherProjectBootsBesideALiveOne(t *testing.T) {
 	}
 }
 
-// A boot of a live daemon's project waits for its hold, each wait naming the live daemon's boot,
-// and serves once that daemon stops; a stop while it waits ends it cleanly, with no boot of its
-// own.
 func TestABootWaitsForTheDaemonBeforeItToLetGo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -388,8 +377,6 @@ func TestABootWaitsForTheDaemonBeforeItToLetGo(t *testing.T) {
 	}
 }
 
-// Every return of a boot that took its project's hold lets it go before run returns: at that
-// moment a take of the project from a session of its own is taken at once.
 func TestEveryReturnOfABootLetsItsProjectGo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -446,9 +433,6 @@ type exitCall struct {
 	log     string
 }
 
-// A daemon whose hold's session ends while another session waits for the project's key, which
-// that session then takes, exits with status 1 at the first check that finds it, naming that
-// session: its boot is not stamped at the exit, and its log names the session before it.
 func TestADaemonThatLosesItsProjectToAnotherExitsAtOnce(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -497,8 +481,6 @@ func TestADaemonThatLosesItsProjectToAnotherExitsAtOnce(t *testing.T) {
 	}
 }
 
-// A daemon whose hold's session ends with no one waiting for the project's key takes it again on a
-// session named for its boot, logs the loss and the take, and serves on: a foreign take is refused.
 func TestADaemonWhoseLockSessionEndsTakesItAgainAndServes(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -571,10 +553,6 @@ func (s *stopSteps) record(step string, err error) {
 	}
 }
 
-// A daemon's stop stops its hold's check before anything else of the stop, and lets the hold go
-// after everything else: a hold lost at the stop's first step goes unread, whether or not another
-// session takes the key, and at the release the boot is stamped while the key is still the
-// daemon's. A stop that begins at serve's end, which cancels no context, stops the check too.
 func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -712,8 +690,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	}
 }
 
-// A workflow daemon logs its take of the hold, naming the project, its host, its pid and the
-// hold's server session, after it began to open its store and before it migrated.
 func TestABootLogsItsHoldBeforeItMigrates(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfigOn(t, workflowNATS(t), workflowDispatch)
@@ -756,10 +732,6 @@ func TestABootLogsItsHoldBeforeItMigrates(t *testing.T) {
 	}
 }
 
-// A Kubernetes daemon whose store holds a claim of the layout before issue pods, which its claims
-// check refuses, is refused by the project's hold first, which a foreign session holds: the hold
-// is taken before the claims check. Once the foreign session lets go, the same boot is refused by
-// the claims check, so the claim is one the check counts.
 func TestABootTakesItsHoldBeforeItChecksItsClaims(t *testing.T) {
 	t.Parallel()
 	var requests []string

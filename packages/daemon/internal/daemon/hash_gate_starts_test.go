@@ -245,19 +245,6 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
 }
 
-// Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
-// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, a
-// merger's start, and a held message that would wake a released merger (deliverHeld). The record
-// is read first: a gate it holds closed holds the start with no read, and a read never opens it.
-// Where the record shows the gate open, the start acts only once Dispatch shows each approval
-// standing (dispatch.Approval.Stands); otherwise it waits and queues one gate seed of the step,
-// which a second try does not queue again. A read that fails holds the start on its backoff,
-// logged with the reason. A step on an ancestor's basis and a carried copy are not read, and a
-// copy an older daemon carried unmarked is passed over on Dispatch naming its document on another
-// issue. A merger already at work, whose start carries news alone, reads the record alone, and
-// no other start reads Dispatch: a later phase, a held retry, a re-admitted mid-phase member, a
-// return from awaiting_children, a held wake of another role. A tree with no gate row, and a
-// deployment that gates no step, read nothing. Each case counts the fake's reads.
 func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()

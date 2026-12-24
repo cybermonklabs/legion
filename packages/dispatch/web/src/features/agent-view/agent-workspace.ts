@@ -379,7 +379,8 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     reorder: (sessionId, index) => views.reorder(sessionId, index),
     resizePanes,
     right,
-    select: setSelected,
+    select: (sessionId) =>
+      setSelected((current) => (current === null && sessionId === left ? current : sessionId)),
     share,
     shown,
   };

@@ -145,11 +145,6 @@ func TestARepositoryCorrectionMovesEachTasksPullRequest(t *testing.T) {
 	}
 }
 
-// A correction that left an open pull request on the repository the issue has left names it in
-// the next task of every claim of the issue, beside both repositories: the pull request's number
-// and the repository it is open on, and that the daemon applies no event of it to this issue any
-// more. Nothing else is sent — no notice of its own — and the sentences are rendered at every
-// launch from then on, as the correction's own are.
 func TestRepositoryCorrectionNamesThePullRequestLeftOnTheRepositoryTheIssueLeft(t *testing.T) {
 	t.Parallel()
 	r := newLeftPullRequestRig(t)
@@ -169,11 +164,6 @@ func TestRepositoryCorrectionNamesThePullRequestLeftOnTheRepositoryTheIssueLeft(
 	}
 }
 
-// A correction that left two open pull requests on the repository the issue has left names each
-// in the next task, in the order of their numbers whatever the order they opened in. A record
-// keeps one row for each pull request (dispatch://INFRA-5910 D1), so the read answers both
-// (record.Store.LeftPullRequests), and a merged one beside them is no work left open and is not
-// named.
 func TestRepositoryCorrectionNamesEachPullRequestLeftOnTheRepositoryTheIssueLeft(t *testing.T) {
 	t.Parallel()
 	r := newLeftPullRequestRig(t)
@@ -192,11 +182,6 @@ func TestRepositoryCorrectionNamesEachPullRequestLeftOnTheRepositoryTheIssueLeft
 	}
 }
 
-// Where no pull request of the issue stands on a repository the issue has left, the task carries
-// no such sentence: a corrected issue with no pull request recorded at all, one whose pull request
-// was merged or closed before the correction, and one whose pull request is on the repository the
-// issue works now — a pull request opened after the correction, which nothing left behind. The
-// correction's own sentences are told in every one of them.
 func TestRepositoryCorrectionNamesNoPullRequestWhereNoneIsOpenOnARepositoryTheIssueLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -231,9 +216,6 @@ func TestRepositoryCorrectionNamesNoPullRequestWhereNoneIsOpenOnARepositoryTheIs
 	}
 }
 
-// An issue no correction has reached is told nothing of either kind, whatever its pull request:
-// there is no repository it left, so its pull request is on the repository it works and there is
-// nothing to say.
 func TestRepositoryCorrectionNamesNoPullRequestForAnIssueNoCorrectionHasReached(t *testing.T) {
 	t.Parallel()
 	r := newLeftPullRequestRig(t)

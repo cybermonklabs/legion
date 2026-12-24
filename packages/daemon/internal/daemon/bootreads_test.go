@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// Boot under `runtime: tmux` refuses a PATH that is not led by the daemon's launcher directory,
-// the daemon's own PATH and the one `runtime.tmux.pane_env` names alike: every pane's gh, git and
-// jj are the wrappers the daemon writes there, and a gh, git or jj found before them answers in
-// their place. The refusal names which PATH it read, the directory, and — where one before it
-// holds a gh, a git or a jj — that directory too, so an operator reads what to move.
-//
-// A PATH led by a launcher directory that does not exist yet passes: the first boot of a
-// deployment runs this check before workerbin.Install has written one wrapper there, and refusing
-// it would leave the daemon unable to make what it is refused for.
 func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -110,15 +101,6 @@ func anotherUnixUser(t *testing.T) paneuser.Account {
 	return paneuser.Account{}
 }
 
-// Boot under a `runtime.tmux` that names a pane user refuses a daemon that is not a member of
-// that user's own group: everything the panes read is given that group, and a process may give a
-// file away only to a group it is itself in, so such a daemon would write every launch secret
-// where no pane could read it. The refusal names the group and says to start the daemon again
-// after the usermod, since a process keeps the groups it was started with.
-//
-// The rows before it are the rest of what boot reads of that one key: a user this host has no
-// account for, a user that may run no pane at all, and a host with no sudo to run a helper
-// through. `legion config check` makes every one of them, since it runs this same read.
 func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()

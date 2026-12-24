@@ -107,14 +107,6 @@ func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.
 		CloseWaitSince: &since, CloseWait: stored}
 }
 
-// The close_wait_publish row writes close-wait.md over the token it read just before: its first
-// write names no token, since no document stands, and a later write names the token of the version
-// it read. It renders the wait the issue's row holds when the row runs, not the one it held when
-// the row was queued, so a row that stands while the wait changes writes the newest wait. A
-// person's edit between the read and the write is refused with the token that stands, and the row
-// writes once more over it, replacing the edit and logging that it did. No write replaces the
-// document unguarded. A permanent refusal and a closed issue's ISSUE_CLOSED finish the row, each
-// logged, and an outage fails it, so the row runs again.
 func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -214,13 +206,6 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	}
 }
 
-// A write of close-wait.md that retrying cannot fix finishes the row, so it no longer holds the
-// issue's status writes behind it — the close's done among them, which waits for the version of
-// the close. An upload Dispatch files under another slug is filed so on every attempt, and the
-// next token read by close-wait.md's slug finds nothing, so it finishes at the first attempt. A
-// stale refusal that names no version may be a move a fresh read sees, so it runs again until
-// closeWaitStaleAttempts and finishes there. Each finish logs one line naming the issue. The
-// control is the same stale refusal on an earlier attempt, which the row runs again on.
 func TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -265,11 +250,6 @@ func TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow(t *testing.T) {
 	}
 }
 
-// A withdrawal is said in the version of close-wait.md the row uploads with it: once that upload
-// succeeds the stored wait holds the withdrawal no more (record.Store.ClearWaitShown), so the
-// next version does not say it again. A withdrawal made while the row uploads is not in the version
-// it uploads, so the stored wait keeps it for the next one, and a version Dispatch refuses clears
-// nothing.
 func TestAVersionThatShowsAWithdrawalClearsIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

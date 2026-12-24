@@ -97,21 +97,6 @@ func resumeClockWrites(t *testing.T, pool *store.Pool) []resumeClockWrite {
 	return writes
 }
 
-// A paced launch's wait in the queue stops the stuck clock of its role's open resume, and its
-// let-out starts that clock again from the let-out's moment (projectPause.wakeQueued, wakeLetOut):
-// two writes, each on a goroutine of its own, the second waiting for the first, and each made
-// again until it lands (writeResumeClock). Here the database refuses the stop, at its first write
-// and at every retry, until the test lets it through, and the let-out arrives while the stop is
-// still being retried. Nothing lands while the stop is refused; once the database takes it, the
-// stop lands and then the start, so the resume ends with its clock running from the let-out. The
-// stuck warning names it ten minutes after the let-out and not a minute before, and the stranded
-// report's read (strandedReleaseWakes) holds it with its clock at the let-out: the retry has not
-// left the clock stopped, which would take a resume whose role never took its first turn out of
-// both for good.
-//
-// The negative control is the start that does not wait for the write before it (writeResumeClock
-// with its `<-before` dropped): the start lands while the stop is still refused, the stop lands
-// after it and leaves the clock stopped, and the test fails at the start that landed first.
 func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -196,17 +181,6 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 	}
 }
 
-// A held catch-up's place is let out by the pacer, and the write that makes its row due at the
-// let-out (catchUpPacing.release) is refused by the database. The place is spent, and nothing else
-// gives the row a due moment before the next boot, so the let-out is made again until it lands
-// (catchUpPacing.again). While the database refuses it the row stays held and its place is kept;
-// once the database takes it, the row is due at the let-out's own moment with the turns its place
-// waited recorded for its wake's line (record.ReleaseHeldCatchUp), its lane is woken once, and
-// its place is forgotten.
-//
-// The negative control is the let-out with no retry (letOut's again replaced by its one try, whose
-// failure is logged and nothing more): the row stays held at record.CatchUpHeldAt with its place
-// kept, and the test fails waiting for the row to come due.
 func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

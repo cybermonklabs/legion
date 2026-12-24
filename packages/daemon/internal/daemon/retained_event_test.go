@@ -82,11 +82,6 @@ func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status strin
 	return envelope
 }
 
-// An event JetStream retained from before the Dispatch upgrade carries no resolved_repo, and keeps
-// its actor: a session writing backlog on an admitted root is refused by the workflow's session
-// fence whether its event names the repository or not. Neither event is terminated, so the boot
-// snapshot admission holds behind it never stands in for the event's own, actor-bearing write. The
-// daemon's preparation fills a recorded issue's missing repository from its record.
 func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -185,11 +180,6 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	}
 }
 
-// A retained event of an issue the daemon has not recorded is applied with the repository
-// Dispatch resolves for it now, read from the issue's row, and with the event's own actor. A
-// read Dispatch fails leaves the event unapplied and retried, and the retry applies the issue as
-// that row shows it, at its sequence; it is never applied with no repository, and never
-// dropped for the boot snapshot to stand in for.
 func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -246,10 +236,6 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	}
 }
 
-// An admission event whose apply fails is delivered again behind the issue's newer events, as one
-// whose preparation failed is. A person who withdrew the issue in between (backlog, the label off)
-// is not overruled: the redelivery is applied as Dispatch now shows the issue, which records
-// nothing, whatever failed before.
 func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -21,43 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The whole daemon draws the group of each new issue of a project that declares an experiment
-// whose arms set `plan`, and the group sets how the issue is done: an issue of the arm `owner`
-// takes its owner's plan as an issue of no experiment does, and one of the arm `default` runs the
-// project's default steps, its owner's register_plan answered PLAN_NOT_TAKEN. The rig is the
-// person's handover proof's (personHandoverRig): the real Dispatch server with its events on a
-// real NATS, a real Postgres, and the daemon in process on the fake runtime, which its admission
-// cap of ten lets take every issue at once. The daemon draws `random` from seeded(11), so the
-// draws of a run are the seed's, in the order the issues are recorded.
-//
-// Each subtest creates ten labelled issues one at a time and hands each to Legion as the person's
-// todo, waiting until the daemon has recorded it and launched its architect, so the order of the
-// draws is the order of creation. The owner of each issue gives the plan `implementer reviewer`
-// twice before its gate opens, and each issue's gate is registered and approved by the person. So
-// the runs tell the groups apart issue by issue: an issue that takes its owner's plan starts at
-// implementing, and one that runs the project's default steps starts at planning. Then each
-// issue's row of the experiment, the phase its first step started in and the source of the plan
-// its run walks are read from the daemon's database, the variant each record of its steps names
-// is read from the real Dispatch (GET /api/v1/issues/{key}/steps), and each issue is held to the
-// run its own recorded group sets, its records naming that group's variant or, for an issue of no
-// group, none (ranAsTheirGroups). The children of the subtest children are recorded at todo and
-// run no step, so they hold no record to read:
-//
-//   - owner: mode on at the arm a, so ten rows a/owner; each issue's plan is taken at both sends
-//     and its run starts at implementing;
-//   - default: mode on at the arm b, so ten rows b/default; both sends of each owner's plan are
-//     answered 409 PLAN_NOT_TAKEN, since the workflow judges every give of a plan whatever its
-//     id's mark (intake's factApplies), and each issue runs the default steps from planning;
-//   - shares: mode random, a and b of weight 1 each, so the ten recorded arms, in the order of
-//     creation, are the ten arms experiment.Draw gives over a fresh seeded(11), both arms are
-//     drawn, and each issue runs as its own arm says; its control swaps one issue's recorded
-//     group, and the check must then fail;
-//   - children: the settings of shares, one root handed to Legion and ten children put to todo
-//     under it one at a time: admission draws the root and the workflow draws each child it
-//     records, from the one source, so the eleven arms are the seed's first eleven draws;
-//   - control-no-experiment: the settings of shares with no experiment, so no issue holds a row
-//     of planning, the comparison of shares fails, and each issue runs as with no experiment: it
-//     takes its owner's plan.
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
 	t.Run("owner", func(t *testing.T) {

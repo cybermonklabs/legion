@@ -1,30 +1,5 @@
 //go:build e2e
 
-// The live proof's driver of the working copies of the tasks of one issue: the owner of an issue
-// gives Legion a plan of several tasks, and the whole daemon gives each task a working copy of its
-// own. Two tasks run at one time, each agent in its turn in a directory of its own; a task that
-// needs others starts from the join of their work; the first step of a task whose needs conflict
-// is told to repair that join on its join branch; and every launch of an agent of an issue is in
-// that issue's one pod. scripts/e2e/task-copies.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
-//
-// The run around the checks is tasks.sh's (liveTasksRun, tasks_live_test.go): the package's rig of
-// a plan of several tasks (tasksRig, tasks_rig_test.go) booted under the Kubernetes runtime's fake
-// over two issues of one project on the real Dispatch this checkout builds, with dispatch_url at
-// it, so register_plan reads each plan.md from Dispatch with the daemon's own client. GitHub is
-// the rig's fake API over a real git repository, so each task's branch, the join of its needs and
-// each pull request are ones git can read. Each issue's agents start in its one pod, a directory
-// of the driver's own, where each agent whose task offers `legion working-copy --branch <task
-// branch>` runs it, which makes that task's working copy beside the issue's, from the branch as
-// GitHub holds it, as that command does in an issue's pod, and each agent works where its task
-// says: an implementer commits in the directory its task names
-// and pushes its task's branch, and the agent of a first step that is told to repair a join does
-// so in its working copy (tasksRig.repairJoin). A review is a person's on the run's broker. The
-// walk plays each step the daemon gives an agent of the issue it walks, in the order given
-// (walkUntil), and never asks the daemon for a step in an order of its own.
-//
-// TASK_COPIES_CONTROL names one control, a change of the driver's input that one check must fail
-// on (taskCopiesControls); a run with a control never passes.
 package daemon
 
 import (
@@ -61,12 +36,6 @@ type taskCopiesLive struct {
 	*liveTasksRun
 }
 
-// TestTaskCopiesLive drives the proof's checks against one booted daemon and one Dispatch, over two
-// issues of one project: the first walks the example plan until e's first step, a and b at one
-// time and each task in its own working copy, and the second is given the example plan with a and
-// c changing the one line of x.txt main holds, walked until the first step of d has repaired the
-// join GitHub refused.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTaskCopiesLive).
 func TestTaskCopiesLive(t *testing.T) {
 	l := newTaskCopiesLive(t)

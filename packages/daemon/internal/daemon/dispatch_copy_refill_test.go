@@ -14,20 +14,6 @@ import (
 
 const copyRefillLine = "workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing"
 
-// The first boot of a project on this release empties that project's rows of the copy of
-// Dispatch's issues and fills them from its listing, in the boot's own transaction, and records
-// that it did; a later boot refills nothing (dispatch://INFRA-3320/spec R16).
-//
-// The database is the one the release before leaves, seeded as that release's daemon left the
-// copy: <P>-1 under <P>-OLD at 5, a parent 20261103183833_issue_slots took from the daemon's
-// records, which no reading of Dispatch wrote; <P>-2 at 3, which the first listing does not hold;
-// and OTHER-1 of project OTHER at 9, a row the periodic turn wrote for a blocker of another
-// project. The boot's Store.Migrate gives each value of those rows its row's sequence and marks
-// both projects. The first boot lists <P>-1 at 5 under <P>-NEW: a listing at the parent's own
-// sequence replaces nothing (record.Store.PutDispatchIssue), so only the refill puts <P>-NEW in
-// the copy, and only the refill takes out <P>-2. Neither listed issue is Legion's, so admission
-// asks Dispatch nothing more. The second boot lists <P>-3 alone and finds the mark stamped: it
-// removes nothing and stamps nothing.
 func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 	t.Parallel()
 	var listing atomic.Pointer[[]map[string]any]

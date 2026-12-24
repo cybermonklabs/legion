@@ -37,6 +37,9 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
+		if migration.Version > workerEventsFenceMigration {
+			continue
+		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
@@ -125,14 +128,6 @@ func (r *stepRecordsRig) pullRequestSet() []string {
 	return set
 }
 
-// A linked pull request that joins the set of an issue that runs leaves its phase and its work as
-// they were (dispatch://INFRA-5910 D10), whichever phase it stands in. The daemon boots over a store
-// of main's migrations (migrateBeforePullRequestRekey), which the boot upgrades, holding one issue
-// in reviewing and one in merging, each as main's daemon recorded it: its implementer's phases row
-// and its own pull request on acme/widgets, and no link, since that store has none. Dispatch holds
-// each issue linking an open pull request of acme/deploy. After the boot each issue stands in its
-// phase, as GET /legion/v1/state shows it, with its status and its implementer's row as they were,
-// and its set holds the linked pull request, open, beside its own.
 func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -171,12 +166,6 @@ func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.
 	}
 }
 
-// An issue an earlier daemon closed is not reopened by its links (dispatch://INFRA-5910 D10). The
-// daemon boots over a store that holds one issue done, its own pull request merged, which Dispatch
-// holds done and linking an open pull request of acme/deploy (Dispatch refuses any edit of a done
-// issue, ISSUE_CLOSED, so the link is written before it is done). Once the boot's fact is applied
-// the issue is still done, with its status as it was, and the boot read nothing of it: the record
-// holds no link of it and no row of the linked pull request.
 func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -221,22 +210,6 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 	}
 }
 
-// The set of an issue's pull requests is found again at a boot, from the links Dispatch holds and
-// the branch of its plan task (dispatch://INFRA-5910 D3, D2). The whole daemon boots with a
-// Postgres, the package's NATS, a fake GitHub (githubtest) of acme/widgets and acme/deploy, and
-// Dispatch with its events off behind a proxy that answers its webhook App check
-// (behindTheWebhookCheck), so a change in Dispatch reaches the daemon by a read alone. The walk's
-// issue stands in implementing with a plan of one task, a on legion/<KEY>, begun, and the record
-// holds neither pull request before the restart. The daemon is stopped, and while it is down GitHub
-// opens the task's pull request on its branch and a person links the issue to an open pull request
-// of acme/deploy in Dispatch: neither webhook reaches the daemon. The daemon is started again. The
-// record then holds both pull requests, each open at the head GitHub shows, and the repositories
-// GitHub intake hears hold acme/deploy, which only the link names.
-//
-// The fault it catches: a boot that looks at the task's branch alone or skips an issue whose
-// implementer has not handed off, under which the record lacks one or both pull requests, or
-// GitHub intake does not hear acme/deploy.
-//
 //nolint:paralleltest // it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot, Dispatch's readiness (2 min) and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
 func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{})), 1,

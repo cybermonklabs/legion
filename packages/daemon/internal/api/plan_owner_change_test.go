@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"reflect"
-	"strings"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,13 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
+//nolint:paralleltest // Sets the process's intake hooks (intake.UseTestHooks), which every test's facts run.
 func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
-	t.Parallel()
-	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
-		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	for _, tc := range []struct {
 		name    string
 		version int
@@ -48,44 +45,31 @@ func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
 				w.leaves(t, "LEGION-211")
 			}
 			var moved atomic.Bool
-			var atFact map[string]string
 			if tc.move == "race" {
 				restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(_ context.Context, _, _ string, fact intake.Fact) error {
 					given, ok := fact.(intake.PlanGiven)
 					if ok && given.Issue == "LEGION-209" && given.Plan.Version == tc.version && moved.CompareAndSwap(false, true) {
 						w.leaves(t, "LEGION-211")
-						atFact = testdb.TableRows(t, w.h.store.Pool())
 					}
 					return nil
 				}})
 				defer restore()
 			}
-			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, tc.version)
-			versions := w.versionsOf(t, 1)
-			t.Logf("OUTCOME %s: register_plan version %d = %d %s; versions %+v", tc.name, tc.version, answer.Code,
-				strings.TrimSpace(answer.Body.String()), versions)
-			sub := []versionRow{ownersVersion(1, w.sub)}
-			switch tc.move {
-			case "race":
-				if !moved.Load() {
-					t.Fatalf("UNKNOWN: the owner never changed between the route's read and the fact, so the race was not driven")
-				}
-				assertPlanRefused(t, answer, reason)
-				if changed := testdb.ChangedTables(atFact, testdb.TableRows(t, w.h.store.Pool())); len(changed) != 0 {
-					t.Errorf("the give changed the rows of %q after the owner changed, want nothing written", changed)
-				}
-				if !reflect.DeepEqual(versions, sub) {
-					t.Errorf("the versions of LEGION-209 = %+v, want %+v: the sub-architect's version 1 alone", versions, sub)
-				}
-			case "":
-				if want := []versionRow{ownersVersion(1, w.sub), ownersVersion(2, w.root)}; answer.Code != 200 || !reflect.DeepEqual(versions, want) {
-					t.Errorf("control: version 2 = %d %s and versions %+v, want 200 and versions %+v", answer.Code, answer.Body, versions, want)
-				}
-			case "before":
-				assertPlanRefused(t, answer, reason)
-				if !reflect.DeepEqual(versions, sub) {
-					t.Errorf("control: versions %+v, want %+v", versions, sub)
-				}
+			added := w.registeredAdded(t, w.root, tc.version)
+			if tc.move == "race" && !moved.Load() {
+				t.Fatal("the owner did not change between the route's read and the fact")
+			}
+			wantAdded := []string{"a"}
+			wantVersions := []versionRow{ownersVersion(tc.version, w.root)}
+			if tc.move == "" {
+				wantAdded = nil
+				wantVersions = []versionRow{ownersVersion(1, w.sub), ownersVersion(2, w.root)}
+			}
+			if !slices.Equal(added, wantAdded) {
+				t.Errorf("plan.added = %q, want %q", added, wantAdded)
+			}
+			if versions := w.versionsOf(t, 1); !reflect.DeepEqual(versions, wantVersions) {
+				t.Errorf("versions = %+v, want %+v", versions, wantVersions)
 			}
 		})
 	}

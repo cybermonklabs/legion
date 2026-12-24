@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore: the task of a restart is
-// kept on the run of the entry it was given for (record.RunEntry.Given, record.Run.GivenFor) and no
-// longer. The implementer's claim fails on entry 3, and the workflow core owes that entry again
-// (worker_lost). The implementer completes the work, then a failing test report raises entry 4
-// with the work needed to address the failure. When a child opens during entry 4, the admission
-// pass holds entry 4's work, not the task from the restart of entry 3. When the child finishes,
-// implementation resumes with entry 4's work.
 func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

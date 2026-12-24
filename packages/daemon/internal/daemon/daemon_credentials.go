@@ -131,6 +131,16 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
 		return nil, nil, err
 	}
+	if err := bootprobe.Run(ctx, "Dispatch read of the daemon's project", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+		return daemonDispatch.CheckProjectRead(ctx, cfg.Project)
+	}, bootTimeoutOf(ctx), dispatch.Unreachable)); err != nil {
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.ProjectNotFound {
+			return nil, nil, fmt.Errorf("Dispatch project %s does not exist or is not readable by %s, the person in the daemon's BROKER_EXCHANGE_ACCOUNTS entry: %w",
+				cfg.Project, whoamiValue(caller.Owner), err)
+		}
+		return nil, nil, fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
+	}
 	attrs := []any{"credential", "broker", "session", dispatch.DaemonSession(cfg.Project)}
 	if cfg.DispatchTokenTransitionFile != "" {
 		attrs = append(attrs, "transitionFile", cfg.DispatchTokenTransitionFile)
@@ -254,17 +264,6 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 	return client, broker, nil
 }
 
-// RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
-// on send over clientBase with a record of each TLS handshake timeout it meets (r),
-// which hands the call the transport's own error, so the call fails as it would without it
-// (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
-// cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
-// so a caller calls it before it reads its identity. Two of the three processes of legion that
-// trade at the broker call it: the daemon, for its broker credential (daemonBrokerClient, with
-// tlsTimeouts), and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker). The third, `legion reopened-report` on its `dispatch_token_broker`
-// route (cmd/legion's reopenedReportBroker), keeps cipherclient's default and records none: the
-// report writes nothing anywhere. Every other process of legion keeps that default too.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 	cipherclient.SetTransport(tlstimeout.Transport(clientBase, r))
 }

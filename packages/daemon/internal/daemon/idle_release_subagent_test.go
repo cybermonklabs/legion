@@ -24,22 +24,6 @@ const (
 
 const idleRigHeldPasses = 4
 
-// A session whose host runs a `task` subagent keeps its pod: R1 of dispatch://INFRA-3276, over
-// the rig of TestIdleReleaseAndWake (idle_rig_test.go says where each part comes from). The
-// role process reports the subagent as the Oh My Pi extension does, `subagent` among the
-// background work of its activity report, through the daemon's own route
-// (`POST /legion/v1/claims/activity`) into the claim row the idle rule reads; the
-// extension's own test pins on the real binary that a running `task` subagent is reported so
-// (packages/pi-legion/extensions/legion-session-activity-omp.test.ts).
-//
-// The session takes its start task's turn, and then its host starts a subagent between turns,
-// which the session reports as soon as it reads it. The pod is made quiet past the idle bound and
-// the daemon's own idle tick decides it pass after pass: each pass holds it for `background_work`
-// with the detail `subagent`, and the release records count those passes as one streak, read
-// through the route the `legion` tool's read_release_records posts to. The claim stays live and
-// the pod stands for every one of them. When the subagent ends, the session reports that nothing
-// runs, and the next pass that reads the pod quiet releases it: the hold stood exactly as long as
-// the report did.
 func TestIdleReleaseHoldsForARunningSubagent(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, nil, idleRigSubagent)
@@ -92,10 +76,6 @@ func TestIdleReleaseHoldsForARunningSubagent(t *testing.T) {
 	rig.kube.requireServed(t)
 }
 
-// The control of TestIdleReleaseHoldsForARunningSubagent: the same rig and the same session,
-// reporting through the same route after the same turn, with nothing running. Once the pod is
-// quiet past the idle bound the daemon's idle tick releases it, and nothing held it for
-// background work on the way.
 func TestIdleReleaseReleasesASessionWithNothingRunning(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, nil, idleRigNothingRunning)

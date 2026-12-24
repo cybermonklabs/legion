@@ -138,13 +138,6 @@ func putTwoStepPlan(t *testing.T, r *agentStartRig) {
 	seedEntryRun(t, r.runner.pool, r.issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 2}, time.Time{})
 }
 
-// The start of a step whose agent is another than the one whose session its claim records
-// (supervise.Claim.SessionAgent) starts the claim in a new session: a suspended claim is resumed
-// by rule with that session left behind, so the runtime spawns the new agent rather than resuming
-// the other agent's session, and a claim that still runs the other agent's process is suspended
-// first and then started the same way. The claim then records the new agent as the agent of its
-// session. The control, a start of the agent whose session it holds, resumes that session. The
-// fault: a new agent on a held name continues the session of the agent that held it before.
 func TestAStartForAnotherAgentStartsTheClaimInANewSession(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -185,12 +178,6 @@ func TestAStartForAnotherAgentStartsTheClaimInANewSession(t *testing.T) {
 	}
 }
 
-// A start row runs again after it acted — a settle or a ready that failed, a crash before the row
-// finished — and a run of the row that started a new agent in a new session finds the claim's
-// session the new agent's (supervise.Claim.SessionAgent), so it asks nothing of the claim: it does
-// not suspend the new agent's process and does not forget its session. The fault, the control: a
-// run that read only the row's own ask for a fresh session suspended the new agent and forgot its
-// session, so a third session started.
 func TestAStartRunAgainAfterItsFreshLaunchKeepsTheNewSession(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, true)
@@ -215,11 +202,6 @@ func TestAStartRunAgainAfterItsFreshLaunchKeepsTheNewSession(t *testing.T) {
 	}
 }
 
-// A start for a new agent that finished without acting — here one of a run the issue has left,
-// which the generation fence finishes — leaves the claim as it stood: its session is still the
-// other agent's, and says so (supervise.Claim.SessionAgent), so the next start of the new agent's
-// step starts it in a new session. The fault: the record of whose session the claim holds moved
-// at a start that started nothing, so the next start resumed the other agent's session.
 func TestAFreshStartThatFinishedWithoutActingLeavesTheNextStartFresh(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, true)
@@ -247,14 +229,6 @@ func TestAFreshStartThatFinishedWithoutActingLeavesTheNextStartFresh(t *testing.
 	}
 }
 
-// A claim that records no agent — one a release before the record ran, still running its process
-// at the upgrade — takes the agent of the first start that reaches it as the agent of its session,
-// and the start's task goes to its running process, as the release before had it. A later start
-// of another agent then finds the session that first agent's, and starts its own agent in a new
-// session, as for any claim whose session is another agent's. The fault: the record was written
-// only where a start brought the claim back, so while the claim kept running every agent whose
-// start reached it shared its session. The control: the second start of the first agent keeps the
-// session.
 func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -306,15 +280,6 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 	}
 }
 
-// A running claim that records no agent takes a start's agent only where the start's work still
-// holds the phase, run and entry it was queued for, judged at the send of the task it hands the
-// session (supervise's sendPending, stepStands): a later entry of the role that commits between the
-// start's fences and that send — written here by a hook at the start's own record of the claim
-// (supervise.Machine.StartedBy), which runs after the fences and before the send — leaves the task
-// dropped at the send and the claim recording no agent, so a later start does not find another
-// agent's session. The fault: the stale start's agent recorded on the claim. The control, with no
-// later entry: its task's acknowledgement records its agent, so a start whose work still holds records it. A live
-// connection is registered so the Ready claim's task sends.
 func TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -362,14 +327,7 @@ func TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone(t *testing.T) {
 	}
 }
 
-// An Entry-0 resume start of a step's worker — the phase's resume task a ready worker is given, the
-// boot's resume of a suspended owner and the silence repair all send at entry 0 — suspends a
-// running claim whose session is another agent's and starts the new agent in a session of its own,
-// as a phase start that carries an entry does: the suspension is keyed on a start that names a phase
-// (Phase != ""), not on one that carries an entry. The fault the behaviour fixes: the entry-0 resume
-// suspended nothing, so its resume task was delivered into the earlier agent's running session, not
-// the new agent's — for example after a restart where A's session comes back ready while the issue
-// stands at B's step.
+// boot's resume of a suspended owner can both send at entry 0 — suspends a
 func TestAnEntryZeroResumeForAnotherAgentStartsTheClaimInANewSession(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, false)
@@ -389,13 +347,6 @@ func TestAnEntryZeroResumeForAnotherAgentStartsTheClaimInANewSession(t *testing.
 	}
 }
 
-// A start for another agent of a claim in a turn waits: the daemon suspends the running claim,
-// which holds the suspension until the turn ends (supervise's suspend rows), and the start waits on
-// its row's backoff (wait.ErrWaiting), launching nothing and keeping the earlier agent's session.
-// Once the turn ends the claim runs nothing, and the start's next try brings it back for its own
-// agent in a new session. The fault, the control: with the wait branch replaced by a plain return,
-// the start would finish without waiting, and the claim would keep running the earlier agent's
-// process with no new session ever started.
 func TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, false)
@@ -437,11 +388,6 @@ func TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd(t *testing.T) {
 	}
 }
 
-// A start of an issue that left the workflow, reaching a claim stored for the issue before the start
-// ran, retires that claim, which no
-// start has run against (supervise.Claim.Unstarted), as a tree close retires it
-// (retireUnstartedOfLeftIssue), and finishes without acting. It exercises
-// store.StandsForUnstartedClaim's read of the issue and its tree root with both rows locked for share.
 func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -476,14 +422,6 @@ func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
 	}
 }
 
-// A start that names no agent does not run a claim the step preparation suspended as the daemon for
-// another agent (prepareClaimForStep, Claim.StepSuspended): the claim holds that agent's session and
-// waits, suspended, for the start of its step's own agent. A resume or a wake naming none finishes
-// without acting and leaves the suspension — a cancelled idle release's resume, which carries its own
-// mark (ReleaseResume, the daemon's releaseResume), and the boot's rule resume (RuleResume). The
-// control is a claim a linger suspended, which the mark leaves false: a no-agent resume resumes it.
-// The fault: without the mark the no-agent resume of the step-suspended claim resumes it, continuing
-// the earlier agent's session for work another agent owns.
 func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 	t.Parallel()
 	releaseResume := func(t *testing.T, r *agentStartRig) record.OutboxRow {
@@ -540,13 +478,6 @@ func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 	}
 }
 
-// A start that names no agent does not drop a step suspension held for the claim's turn: while the
-// claim is in the other agent's turn the suspension is only held, so the claim reads StepSuspended
-// false, and the outbox fence reads the held mark from one snapshot (supervise.Claim.StepSuspends) and
-// finishes the start without acting. The held suspension stands, and when the turn ends it lands,
-// suspending the claim for its step's own agent rather than handing the resume to the running
-// session. The fault: the no-agent start reached StartedBy, which dropped the held suspension, and
-// its task was queued onto the other agent's running session.
 func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, false)
@@ -580,10 +511,6 @@ func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
 	}
 }
 
-// A start that names no agent and must act on a claim the step preparation suspended decides on the
-// step the issue stands at now (workflow.StandingStepAgent, startOnStepSuspension). The fault: the
-// wait read the agent the claim's steps name, which an issue's move does not change, so a start that
-// must act held for ever on a mark the issue had moved past.
 func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedPast(t *testing.T) {
 	t.Parallel()
 
@@ -657,13 +584,6 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 	}
 }
 
-// retireUnstartedOfLeftIssue leaves the claim the issue's open retro after a close names alone,
-// while it retires every other unstarted claim of the left issue: StandsForUnstartedClaim does not
-// count the retro, so an issue standing for nothing but its retro reads as left; retiring the
-// retro's own claim here would make the retro's start relaunch it from Retired, which is waste, not
-// loss. The retro's claim is the token its record names (record.OpenRetroOfIssue, RunRetro.Agent).
-// The fault, the control: without the skip the retro's claim is retired; that the tester's plain
-// unstarted claim is retired shows the skip is the retro's alone.
 func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -719,13 +639,6 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	}
 }
 
-// A move that commits between the outbox's fences and prepareClaimForStep's suspension can leave the
-// claim suspended for a step the issue has since left: the suspension is judged on the fences' read
-// alone. It is undone without a cut — the start of the issue's new step brings the claim back for
-// its own agent, as any start of the agent whose work the claim next does. The fault, the control:
-// the guard reads no agent (payload.Agent == "") before it leaves a step-suspended claim suspended, so
-// the new step's start, which names its agent, resumes it; without that condition the new step's
-// start is refused and the claim is left stuck.
 func TestAStaleStepSuspensionIsUndoneByTheNextStepsStart(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, true)

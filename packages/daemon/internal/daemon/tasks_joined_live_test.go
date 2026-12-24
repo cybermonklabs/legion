@@ -1,38 +1,5 @@
 //go:build e2e
 
-// The joined case of tasks.sh's proof (check v-owner-example): the owner
-// of an issue gives Legion a plan of three tasks, a and b each `implementer` and c, which needs
-// both, `tester reviewer`. a and b run at one time in two directories of the issue's one pod; once
-// their own steps pass, they stand passed, neither done nor merge-ready, and c starts on the join of
-// their final commits; c's tester fails a and passes b (failedTasks), and a alone returns, in its
-// implementation session, with the report; deliveries of an earlier attempt and approvals of an
-// earlier head change nothing; once a's fix passes, c's tester runs again in its own session at a
-// head that holds a's fix and b's final commit, its reviewer starts only after that pass and
-// approves that head, the merge gate admits the merge there, and c's owner-held retro and its
-// merger start at it. The daemon is stopped and booted again on the same store at four points of
-// the walk, and each keeps every task's place and every count of starts. Beside it, an issue of one
-// task that the release before left in reviewing (the fixture of
-// TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy, seedLeftIssueRig) goes on to done with its
-// steps, claims, branch, working copy and sessions.
-//
-// The joined issue's run starts after this release's migrations, so its row of run_retros takes
-// the column's default and selects the rules of task attestations (record.StoredPlan's
-// TaskAttestations); the old issue's run has no such row and keeps the rules before them.
-// joined-concurrent and joined-old-one-task read each.
-//
-// The case runs on a run of its own (newJoinedRun), not as a fifth issue of the four issues' run:
-// the old issue's rows are written in the columns of the release before, on a store that holds that
-// release's schema, before this release's migrations run, and the four issues' store is migrated
-// when the proof opens it. Its daemon boots on the script's broker and the same Dispatch once the
-// four issues' daemon has stopped, or before it boots (TestTasksLive), so the broker serves one
-// daemon at a time: both rigs answer GitHub's envelopes of one repository by pull request number.
-//
-// The checks of attestation ask the old workflow package's attestation predicate,
-// workflow.TaskAttested (workflow's taskAttested), exported for this proof alone
-// (workflow/attestation_gate.go); the daemon decides with the workflow core's own predicate. They
-// judge the merge gate of c, the workflow core's mergeAttested, by its effect: before the gate opens
-// no merge of c starts, no merger is launched and no merger claim is made (mergeOfC), and once it
-// has let c past it (gateOpened, c's recorded place) exactly one of each follows (mergerStart).
 package daemon
 
 import (
@@ -508,8 +475,8 @@ func (j *joinedRun) postFixUnattested() {
 		plan.Steps["c"] = slices.DeleteFunc(slices.Clone(j.ownPass.Steps["c"]), func(step record.PlanStep) bool { return step.Position != certA.Position })
 		return &plan
 	}
-	pre := workflow.TaskAttested(fixture(j.finalA), "a", evidence)
-	post := workflow.TaskAttested(fixture(j.fixA), "a", evidence)
+	pre := workflow.TaskAttested(fixture(j.finalA), "a", evidence, nil)
+	post := workflow.TaskAttested(fixture(j.fixA), "a", evidence, nil)
 	j.note("the fixture's certificates: %s; %s; c's steps cut to step %d", describeCert(passing), describeCert(certB), certA.Position)
 	j.note("workflow.TaskAttested (workflow's taskAttested) of a: %t with a's implementation commit at its final commit %s, %t with it at its fixed commit %s", pre, j.finalA, post, j.fixA)
 	if !pre {
@@ -989,7 +956,7 @@ func (j *joinedRun) ownPassGated() {
 		return
 	}
 	j.ownPass = now.plan
-	attested, merged := workflow.TaskAttested(now.plan, "a", now.evidence), j.mergeOfC()
+	attested, merged := workflow.TaskAttested(now.plan, "a", now.evidence, nil), j.mergeOfC()
 	line := fmt.Sprintf("once a's and b's own steps passed: workflow.TaskAttested (workflow's taskAttested), called for a at its implementation commit %s with its own-step pass (a stands %s) and none of the %d certificates of the run of it, answered %t; of c's merge the daemon had made: %q",
 		j.finalA, a.State, len(now.evidence), attested, merged)
 	j.gated = append(j.gated, line)
@@ -1005,7 +972,7 @@ func (j *joinedRun) fixGated() {
 	j.t.Helper()
 	now := j.recordNow(j.joined)
 	a, _ := now.plan.TaskOf("a")
-	merged, attested := j.mergeOfC(), workflow.TaskAttested(now.plan, "a", now.evidence)
+	merged, attested := j.mergeOfC(), workflow.TaskAttested(now.plan, "a", now.evidence, nil)
 	var held []string
 	covered := false
 	for _, cert := range certsOf(now.evidence, "a") {

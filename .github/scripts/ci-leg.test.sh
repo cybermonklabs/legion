@@ -50,7 +50,12 @@
 #     only the pre-execution part for a run that left no BEP, and the fresh run's own;
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
-#     SUCCESS), fails it;
+#     SUCCESS), fails it; a server that a client which lost it (exit 37) left holding the lock is
+#     ended by the ordinary step, with its process group when it leads one as Bazel's server does,
+#     so the verdict judges the BEP on a new server, and a server whose lock is free is left
+#     running; and the verdict's and the comparator's reads tell Bazel not to
+#     wait for a held lock, so a lock still held at the verdict fails it by name, and in neither
+#     case does any Bazel call wait for the lock (the stand-in logs each call that waits);
 #   - validate's change base in the checkout, read and never fetched: origin/main pointed at
 #     base.txt's commit once git finds it under HEAD in a checkout that is not shallow, and a
 #     shallow checkout, a base the checkout does not hold, a base that is no ancestor of HEAD and
@@ -219,6 +224,40 @@ interrupted() {
 [ -z "${STUB_ORDINARY_STALL:-}" ] || trap interrupted INT
 set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_LOG"
+# With $STUB_LOCK_HELD naming a file that holds a live process's pid, that process holds the leg's
+# server's command lock, as a server still running a command whose client went away does. A call
+# on that server (any but one on a --output_base of its own, which is another server) waits for
+# the holder to end, as Bazel's client does, and then goes on; Bazel would wait without end, and
+# the stand-in gives up after $STUB_LOCK_WAIT seconds (60 by default) and exits 37, the harness's
+# own bound. A call whose startup options say --noblock_for_lock exits 9 at once with Bazel
+# 8.9.0's line.
+holder=
+if [ -n "${STUB_LOCK_HELD:-}" ] && [ -s "$STUB_LOCK_HELD" ] && [[ "$*" != *--output_base=* ]]; then
+  holder=$(< "$STUB_LOCK_HELD")
+  kill -0 "$holder" 2> /dev/null || holder=
+fi
+if [ -n "$holder" ]; then
+  noblock=false
+  for option in "$@"; do
+    [ "${option#--}" != "$option" ] || break
+    [ "$option" != --noblock_for_lock ] || noblock=true
+  done
+  if [ "$noblock" = true ]; then
+    echo "Another command (pid=$holder) is running. Exiting immediately." >&2
+    exit 9
+  fi
+  echo "Another command (pid=$holder) is running. Waiting for it to complete on the server (server_pid=$holder)..." >&2
+  printf 'lock-wait %s\n' "$*" >> "$STUB_LOG"
+  waited=0
+  while kill -0 "$holder" 2> /dev/null; do
+    if [ "$waited" -ge "$((${STUB_LOCK_WAIT:-60} * 10))" ]; then
+      echo "stand-in bazel: the harness's own bound on the wait passed" >&2
+      exit 37
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+fi
 while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
 command=$1
 shift
@@ -254,6 +293,7 @@ case "$command" in
       bazel-bin) printf '%s\n' "$RUNNER_TEMP/fake-bazel-bin" ;;
       execution_root) printf '%s\n' "$STUB_EXECROOT" ;;
       output_base) printf '%s\n' "$STUB_OUTPUT_BASE" ;;
+      release) echo "release 8.9.0" ;;
       *) exit 2 ;;
     esac
     ;;
@@ -352,6 +392,33 @@ case "$command" in
       exit 8
     fi
     [ -z "$source" ] || cp "$source" "$bep"
+    if [ -n "${STUB_SERVER_LEFT:-}" ] && [ "${bep##*/ordinary/}" = bep.json ]; then
+      # A client that lost its server: a stand-in server, whose command line names the output base
+      # as Bazel's does, is left holding the leg's lock ($STUB_LOCK_HELD), with its pid recorded
+      # where Bazel records it.
+      mkdir -p "$STUB_OUTPUT_BASE/server"
+      if [ -n "${STUB_SERVER_GROUP:-}" ]; then
+        # As Bazel's daemonize does: the server leads a session and process group of its own
+        # (setsid), and here a child of it runs in that group.
+        rm -f "$STUB_OUTPUT_BASE/server/server.pid.txt" "$STUB_OUTPUT_BASE/server/child.pid" "$STUB_OUTPUT_BASE/server/child.pgid"
+        setsid -f bash -c 'sleep 300 < /dev/null > /dev/null 2>&1 & echo "$!" > "$1/server/child.pid"
+          ps -o pgid= -p "$!" | tr -d " " > "$1/server/child.pgid"
+          echo "$$" > "$1/server/server.pid.txt"; exec -a "bazel(stand-in server) --output_base=$1" sleep 300' \
+          _ "$STUB_OUTPUT_BASE" < /dev/null > /dev/null 2>&1
+        tries=0
+        until [ -s "$STUB_OUTPUT_BASE/server/server.pid.txt" ] && [ -s "$STUB_OUTPUT_BASE/server/child.pid" ]; do
+          [ "$tries" -lt 200 ] || { echo "stand-in bazel: the stand-in server did not start" >&2; exit 2; }
+          sleep 0.05
+          tries=$((tries + 1))
+        done
+        cp "$STUB_OUTPUT_BASE/server/server.pid.txt" "$STUB_LOCK_HELD"
+      else
+        (exec -a "bazel(stand-in server) --output_base=$STUB_OUTPUT_BASE" sleep 300) < /dev/null > /dev/null 2>&1 &
+        echo "$!" > "$STUB_OUTPUT_BASE/server/server.pid.txt"
+        echo "$!" > "$STUB_LOCK_HELD"
+      fi
+      echo "Server terminated abruptly (error code: 1, error message: 'Server sendMessage() failed with Error')" >&2
+    fi
     # The kernel's out-of-memory killer ending a process while the run lasts, as when it kills the
     # compiler rules_go's builder runs: each count the step reads rises by STUB_OOM_KILLS.
     if [ -n "${STUB_OOM_KILLS:-}" ] && [ "${bep##*/ordinary/}" = bep.json ]; then
@@ -555,7 +622,8 @@ new_case() {
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
     STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
-    CI_LEG_VMSTAT CI_LEG_MEMORY_EVENTS STUB_OOM_KILLS STUB_UNBUILDABLE
+    CI_LEG_VMSTAT CI_LEG_MEMORY_EVENTS STUB_OOM_KILLS STUB_UNBUILDABLE \
+    STUB_LOCK_HELD STUB_LOCK_WAIT STUB_SERVER_LEFT STUB_SERVER_GROUP
   unset STUB_BROWSER_RECOVERY
   # No case runs the real planted kill (sudo systemd-run): a case that reads the counts names its own.
   export CI_LEG_OOM_CONTROL=:
@@ -573,10 +641,10 @@ select_leg() {
   jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
     {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
      legs: {($job): {
-       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false,
                 machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: $daily,
                 step_minutes: 30},
-       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false,
              machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
              step_minutes: 30}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
@@ -1204,7 +1272,7 @@ real_validate() {
   mkdir -p "$temp/ci-targets/parts"
   jq -n --arg head "$group_head" '{run_id: "4711", run_attempt: "1", head_sha: $head, route: "group", complete: true,
     legs: {"test-arm64": {"1": {labels: ["//:pass_test"], bun_checkout: false, playwright: false, dispatch_host: false,
-      docs_chromium: false, machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
+      machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
       step_minutes: 30}}}}' \
     > "$temp/ci-targets/selection.json"
   printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
@@ -1454,7 +1522,7 @@ leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS and complete")"
 check "verdict asks the reader about exactly the part" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
 check "runs the reader built from the tree under test, which builds" \
@@ -1593,6 +1661,89 @@ check "exits 0" "$(is "$status" 0)"
 check "records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
 check "runs Bazel once: a failed ordinary run is never started again" \
   "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+
+# Run 50343562266, test-arm64 leg 7: the ordinary run's client lost its server ("Server terminated
+# abruptly ... Server sendMessage() failed", exit 37) while the server ran on and kept the command's
+# lock, and the verdict step's Bazel waited on that lock ("Another command (pid=19376) is running.
+# Waiting for it to complete on the server") from 17:34:33Z until the run was cancelled at
+# 20:23:49Z. The ordinary step now ends such a server, so every later step starts a new one and the
+# verdict judges the run's BEP.
+new_case "the ordinary step ends a server its lost client left holding the lock"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+# The run's BEP names the leg's execution root under the stand-in's output base, as Bazel's
+# workspace event names the server's.
+jq -c --arg root "$work/output_base/execroot/_main" \
+  'if .workspaceInfo then .workspaceInfo.localExecRoot = $root else . end' "$shapes/cold/bep.json" > "$temp/left-bep.json"
+export STUB_ORDINARY_BEP="$temp/left-bep.json" STUB_ORDINARY_EXIT=37 STUB_SERVER_LEFT=1 \
+  STUB_LOCK_HELD="$temp/lock-holder" STUB_LOCK_WAIT=30
+leg ordinary test-arm64 1
+left=$(cat "$temp/lock-holder")
+check "ordinary records 37" "$(is "$(cat "$temp/leg/ordinary/status")" 37)"
+check "the server the lost client left is ended" "$(kill -0 "$left" 2> /dev/null && echo false || echo true)"
+check "the step says it ended it" "$(contains "$out" "still ran a command no client waited for; ended that server")"
+check "it asked Bazel whether the lock was held, without waiting" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock info --config=ci release")"
+leg verdict test-arm64 1
+check "the verdict then judges the BEP and passes it" "$(is "$status" 0)"
+check "no Bazel call of either step waited for the lock" "$(is "$(count "$calls" "lock-wait ")" 0)"
+kill "$left" 2> /dev/null || true
+
+new_case "a left server that leads its own process group is ended with its group"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+jq -c --arg root "$work/output_base/execroot/_main" \
+  'if .workspaceInfo then .workspaceInfo.localExecRoot = $root else . end' "$shapes/cold/bep.json" > "$temp/left-bep.json"
+export STUB_ORDINARY_BEP="$temp/left-bep.json" STUB_ORDINARY_EXIT=37 STUB_SERVER_LEFT=1 STUB_SERVER_GROUP=1 \
+  STUB_LOCK_HELD="$temp/lock-holder" STUB_LOCK_WAIT=30
+leg ordinary test-arm64 1
+left=$(cat "$temp/lock-holder")
+child=$(cat "$work/output_base/server/child.pid")
+check "the stand-in's other process is in the server's own group" "$(is "$(cat "$work/output_base/server/child.pgid")" "$left")"
+check "the server is ended" "$(kill -0 "$left" 2> /dev/null && echo false || echo true)"
+check "and the other process of its group with it" "$(kill -0 "$child" 2> /dev/null && echo false || echo true)"
+kill -KILL -- "-$left" 2> /dev/null || true
+rm -f "$work/output_base/server/server.pid.txt" "$work/output_base/server/child.pid" "$work/output_base/server/child.pgid"
+
+new_case "a failed ordinary run whose server is free leaves the server running"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+(exec -a "bazel(stand-in server) --output_base=$work/output_base" sleep 300) < /dev/null > /dev/null 2>&1 &
+free=$!
+mkdir -p "$work/output_base/server"
+echo "$free" > "$work/output_base/server/server.pid.txt"
+# The BEP names the stand-in's output base, as the left-server case's does, so the only thing
+# that keeps this server running is the probe's answer that its lock is free.
+jq -c --arg root "$work/output_base/execroot/_main" \
+  'if .workspaceInfo then .workspaceInfo.localExecRoot = $root else . end' "$shapes/cold/bep.json" > "$temp/free-bep.json"
+export STUB_ORDINARY_BEP="$temp/free-bep.json" STUB_ORDINARY_EXIT=3
+leg ordinary test-arm64 1
+check "ordinary records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
+check "a server whose lock is free is not ended" "$(kill -0 "$free" 2> /dev/null && echo true || echo false)"
+check "the step ends no server" "$(is "$(count "$out" "ended that server")" 0)"
+kill "$free" 2> /dev/null || true
+rm -f "$work/output_base/server/server.pid.txt"
+
+# A lock still held when the verdict runs, as by a client that outlived its step: nothing else in
+# the verdict step runs Bazel, so the verdict asks Bazel not to wait (--noblock_for_lock) and fails
+# the leg at once, naming it.
+new_case "a lock still held at the verdict fails it at once"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+(exec -a "bazel client still running" sleep 300) < /dev/null > /dev/null 2>&1 &
+echo "$!" > "$temp/lock-holder"
+export STUB_LOCK_HELD="$temp/lock-holder" STUB_LOCK_WAIT=30
+leg verdict test-arm64 1
+check "verdict fails" "$(is "$status" 1)"
+check "no Bazel call waited for the lock" "$(is "$(count "$calls" "lock-wait ")" 0)"
+check "names the command the server still runs" \
+  "$(contains "$err" "the verdict reader did not run: the leg's Bazel server still runs another command")"
+check "the verdict asks Bazel not to wait for the lock" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock build --config=ci //tools/bazelci/cmd/bazel-cache")"
+check "the verdict does not build a fallback reader for a held lock" "$(is "$(count "$git_calls" "worktree")" 0)"
+kill "$(cat "$temp/lock-holder")" 2> /dev/null || true
 
 # --------------------------------------- the ordinary step cut at the leg's deadline or its limit
 
@@ -2175,14 +2326,14 @@ check "the fresh run keeps its own Go ledger: the set as its targets.txt, and it
   "$(is "$(cat "$temp/leg/fresh/go-test-events/bazel/invocations.jsonl") $(paste -sd ' ' "$temp/leg/fresh/go-test-events/bazel/test-arm64-1/targets.txt") $(cmp -s "$temp/leg/fresh/bep.json" "$temp/leg/fresh/go-test-events/bazel/test-arm64-1/bep.json" && echo same)" \
     '{"name":"test-arm64-1"} //:pass_test //:reports_test same')"
 check "one comparator call, a --target for each label of the set" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- daily --cached-bep $temp/leg/ordinary/bep.json --fresh-bep $temp/leg/fresh/bep.json --suite test-arm64-1 --target //:pass_test --target //:reports_test --artifacts $temp/leg/daily")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- daily --cached-bep $temp/leg/ordinary/bep.json --fresh-bep $temp/leg/fresh/bep.json --suite test-arm64-1 --target //:pass_test --target //:reports_test --artifacts $temp/leg/daily")"
 check "only one" "$(is "$(count "$calls" "bazel-cache -- daily")" 1)"
 check "records the comparator's status and output" \
   "$(is "$(cat "$temp/leg/daily/status") $(count "$(cat "$temp/leg/daily/comparison.txt")" "same //:")" "0 2")"
 leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict judges the fresh run over the set" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt --action-logs $temp/leg/fresh/action-stderr $temp/leg/fresh/bep.json")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt --action-logs $temp/leg/fresh/action-stderr $temp/leg/fresh/bep.json")"
 
 new_case "a comparator difference fails the leg verdict"
 ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
@@ -2193,6 +2344,16 @@ check "records 1" "$(is "$(cat "$temp/leg/daily/status")" 1)"
 leg verdict test-arm64 1
 check "verdict exits 1" "$(is "$status" 1)"
 check "names the comparator's status" "$(contains "$err" "the daily comparator's status is 1, not 0")"
+
+new_case "a comparator that met a held lock fails the leg verdict, naming the lock"
+ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
+export STUB_DAILY_EXIT=9
+leg daily test-arm64 1
+check "the daily step exits 0" "$(is "$status" 0)"
+check "records 9" "$(is "$(cat "$temp/leg/daily/status")" 9)"
+leg verdict test-arm64 1
+check "verdict exits 1" "$(is "$status" 1)"
+check "names the held lock" "$(contains "$err" "the daily comparator did not run: the leg's Bazel server still ran another command")"
 
 cache_hit_case() {
   new_case "a run from nothing that $1 fails the leg verdict"
@@ -2691,8 +2852,8 @@ leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
-new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
-select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "a part without targets that link the contract order writes no stamp"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
@@ -2702,8 +2863,8 @@ check "runs no test in prepare" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 
 check "writes no stamp option or record, since the target links no contract order" \
   "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" " ")"
 
-new_case "a part that holds the worker image's target and a target that links the contract order stamps for the latter alone"
-select_leg test-arm64 1 "[\"//packages/daemon:worker_image\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "a part with mixed targets stamps only the target that links the contract order"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
@@ -2856,16 +3017,6 @@ check "an inheritor needs the restore" "$(has "$(cat "$temp/build-output")" "dis
 select_leg test-x86_64 1 '["//:pass_test"]'
 GITHUB_OUTPUT="$temp/no-build-output" leg restores test-x86_64 1
 check "a part without inheritors skips it" "$(has "$(cat "$temp/no-build-output")" "dispatch-build-cache=false")"
-
-new_case "restores requests the worker tar cache only for its declared env_inherit variable"
-select_leg test-x86_64 1 '["//packages/daemon:worker_image"]' '[]' \
-  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE"]'
-GITHUB_OUTPUT="$temp/tar-cache" leg restores test-x86_64 1
-check "requests the cache for its reader" "$(has "$(cat "$temp/tar-cache")" "worker-tar-cache=true")"
-select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
-  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE_OTHER"]'
-GITHUB_OUTPUT="$temp/no-tar-cache" leg restores test-x86_64 1
-check "does not request it for a near match" "$(has "$(cat "$temp/no-tar-cache")" "worker-tar-cache=false")"
 
 new_case "restores writes each variable tool true only where a test of the part declares its variable"
 select_leg test-x86_64 1 '["//packages/daemon/internal/runtime/sandbox:sandbox_test"]' '[]' \

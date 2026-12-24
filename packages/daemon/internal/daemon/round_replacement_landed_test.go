@@ -94,9 +94,6 @@ func TestAReplacementWhoseSuspensionLandedIsFinishedFromItsOwnRead(t *testing.T)
 	}
 }
 
-// The control: a ReplacePod the runtime refused before its suspension took nothing. The round stays
-// open, the next sweep reads the workspace again, and the replacement it makes over that read is
-// told once.
 func TestAReplacementRefusedBeforeItsSuspensionReadsTheWorkspaceAgain(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

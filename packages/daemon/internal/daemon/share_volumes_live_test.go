@@ -1,16 +1,5 @@
 //go:build e2e
 
-// The share volumes live proof's driver (scripts/e2e/share-volumes-kind.sh, which builds it with
-// `-tags e2e`, owns the throwaway kind cluster and the NFS server it runs on, and reads, writes and
-// probes the shares with kubectl and `legion probe-boot`). Each case's legion.yaml is read by the
-// daemon's own loader, and the `shares` case's Agent Sandbox runtime, built by the daemon's own
-// sandboxOptions, launches one issue's root on the cluster through Agent Sandbox's controller and
-// the gvisor runtime class (share_volumes_kind_test.go and burstable_kind_test.go build both). What
-// the proof stands in for lies outside the volume path, as the Burstable proof's does: the agent is
-// a sleep stub, the store answers as the daemon's does for an issue's first launch, the repository
-// is a public one, the roles' gh files hold a placeholder token, every case's providers Secret
-// holds placeholders (putLiveProvidersSecret; the script's probe pods mount it too), and the shared
-// public leak check is read from a stand-in GitHub in this process (serveLiveLeakCheck).
 package daemon
 
 import (
@@ -30,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// TestShareVolumesMountInAnIssuePodLive writes every case's legion.yaml, holds each to the pod
-// block the loader must read from it, launches the `shares` case's issue pod, and holds that pod,
-// as the API server recorded it, to the block: the claim and the export as volumes, each mounted in
-// the roles container, the claim read-only and the export writable, under gVisor. It writes
-// `<case> <namespace>/<pod> <legion.yaml>` per case to LEGION_E2E_RESULT (`-` for a case it does
-// not launch) for the script.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 	fixtureenv.Live(t)

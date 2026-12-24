@@ -23,7 +23,6 @@ import (
 
 var appKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
-// Key returns the test binary's RSA key and its PEM, the credential an App client under test signs with.
 func Key(t testing.TB) (*rsa.PrivateKey, string) {
 	t.Helper()
 	key, err := appKey()
@@ -33,11 +32,8 @@ func Key(t testing.TB) (*rsa.PrivateKey, string) {
 	return key, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
-// WarmKey makes Key's key before timed tests run, so no test's own time carries its generation.
-// An error making it stays with the key, and Key reports it to each test that asks.
 func WarmKey() { _, _ = appKey() }
 
-// Delivery is one attempt in the fake's delivery log, in the shape GitHub's list endpoint serves.
 type Delivery struct {
 	ID             int64     `json:"id"`
 	GUID           string    `json:"guid"`
@@ -52,15 +48,12 @@ type Delivery struct {
 	RepositoryID   *int64    `json:"repository_id"`
 }
 
-// Attempt is what a redelivery re-sends: the original request's event, delivery GUID and body.
 type Attempt struct {
 	GUID    string
 	Event   string
 	Payload []byte
 }
 
-// Webhook serves the App webhook delivery API over an httptest server. It checks every call
-// carries an App JWT signed by the key it was given, for the client id it was given.
 type Webhook struct {
 	t         testing.TB
 	server    *httptest.Server
@@ -86,9 +79,6 @@ type Webhook struct {
 	now       func() time.Time
 }
 
-// NewWebhook starts the fake. redeliver answers a redelivery request: it re-sends the attempt to
-// the receiver and returns the HTTP status the receiver answered, which the fake records as the
-// redelivery's outcome under the original GUID. A nil redeliver answers 200.
 func NewWebhook(t testing.TB, publicKey *rsa.PublicKey, clientID string, redeliver func(Attempt) int) *Webhook {
 	t.Helper()
 	w := &Webhook{
@@ -113,11 +103,8 @@ func NewWebhook(t testing.TB, publicKey *rsa.PublicKey, clientID string, redeliv
 	return w
 }
 
-// URL is the API origin an App client is pointed at.
 func (w *Webhook) URL() string { return w.server.URL }
 
-// Record appends an attempt to the log as GitHub records one it made, with the status code the
-// receiver answered, and returns it with its id.
 func (w *Webhook) Record(attempt Attempt, action string, repositoryID int64, statusCode int, at time.Time) Delivery {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -149,24 +136,18 @@ func (w *Webhook) recordLocked(attempt Attempt, action string, repositoryID int6
 	return delivery
 }
 
-// StartIDsAt makes the next attempt's id next plus the fake's step, so two fakes in one test give
-// their attempts ids that never meet: each fake otherwise counts from the same first id.
 func (w *Webhook) StartIDsAt(next int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.nextID = next
 }
 
-// FailListingAfter makes GitHub answer status to the listing request that comes after the next
-// served of them, once: a listing interrupted part way, after served pages.
 func (w *Webhook) FailListingAfter(served, status int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.failAfter, w.failWith = w.listings+served+1, status
 }
 
-// ListingCursors returns the cursor each listing request carried, in order, "" for a request of
-// the first page.
 func (w *Webhook) ListingCursors() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -183,8 +164,6 @@ func statusText(code int) string {
 	return fmt.Sprintf("Invalid HTTP Response: %d", code)
 }
 
-// Refuse makes GitHub answer a redelivery request for id with status instead of 202; status 0
-// accepts it again.
 func (w *Webhook) Refuse(id int64, status int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -195,9 +174,6 @@ func (w *Webhook) Refuse(id int64, status int) {
 	w.refusals[id] = status
 }
 
-// AnswerAfterRedelivering makes GitHub carry out a redelivery request for id, recording the
-// redelivery as usual, and then answer the request with status instead of 202: the request did
-// its work, and its answer says otherwise.
 func (w *Webhook) AnswerAfterRedelivering(id int64, status int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -209,8 +185,6 @@ type limit struct {
 	header http.Header
 }
 
-// Limit makes GitHub answer every request of method (GET, the listing; POST, a redelivery
-// request) with status and header, as it answers a request over a rate limit; status 0 lifts it.
 func (w *Webhook) Limit(method string, status int, header http.Header) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -246,38 +220,30 @@ func (w *Webhook) limited(rw http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// SetClock sets the time GitHub stamps on the attempts a redelivery makes.
 func (w *Webhook) SetClock(now func() time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.now = now
 }
 
-// SetRedeliver replaces the function that answers a redelivery request.
 func (w *Webhook) SetRedeliver(redeliver func(Attempt) int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.redeliver = redeliver
 }
 
-// Requests returns the delivery ids a redelivery was requested for, in order.
 func (w *Webhook) Requests() []int64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.requests)
 }
 
-// Log returns every attempt recorded, in the order GitHub recorded them.
 func (w *Webhook) Log() []Delivery {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.log)
 }
 
-// SetRateBudget makes GitHub count each listing and redelivery request against a budget of limit
-// calls, started afresh, and answer it with the X-RateLimit headers GitHub answers an App's calls
-// with: the budget, what is left of it, what was used, a reset an hour on and the core resource.
-// Zero sends no such headers, as the fake does until this is called.
 func (w *Webhook) SetRateBudget(limit int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -299,7 +265,6 @@ func (w *Webhook) charge(rw http.ResponseWriter) {
 	header.Set("X-RateLimit-Resource", "core")
 }
 
-// Listings counts list requests served.
 func (w *Webhook) Listings() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -446,19 +411,6 @@ func (w *Webhook) attempt(rw http.ResponseWriter, r *http.Request) {
 
 var describableSchemes = []string{"Bearer", "Basic", "Digest", "DPoP", "Negotiate", "token"}
 
-// DescribeAuthorization says what an Authorization header carried, for a test fake whose check of
-// it failed: the scheme alone, never the credential behind it. Such a check is about the scheme,
-// and a failure's text is kept by CI and pasted into issues.
-//
-// The first word of a header is the scheme only when the sender wrote one. A sender that wrote
-// none sends the credential as that first word, with a trailing space or a second word after it
-// as readily as alone, so a word this package does not know by name is counted rather than
-// printed, in bytes, which is what a reader of a failure can compare against what it sent.
-//
-// A scheme the package knows is answered with the spelling in the list above, and a header that
-// spells it in another case is said to do so: HTTP reads a scheme without regard to case, but
-// the checks that call this read `Bearer ` exactly, so `bearer x` fails a check whose text would
-// otherwise name the very scheme the sender appears to have used.
 func DescribeAuthorization(header string) string {
 	if header == "" {
 		return "no Authorization header"
@@ -496,8 +448,6 @@ func (w *Webhook) verifyAppJWT(r *http.Request) {
 	}
 }
 
-// JWTIssuer is the iss of token, an App JWT, and true where the token is an RS256 JWT that
-// verifies against key and whose claims decode; false otherwise.
 func JWTIssuer(token string, key *rsa.PublicKey) (iss string, ok bool) {
 	claims, err := appJWTClaims(token, key)
 	return claims.Iss, err == nil

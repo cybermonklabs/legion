@@ -155,24 +155,6 @@ func provisioningRefusal(w http.ResponseWriter) {
 	fmt.Fprint(w, `{"message":"Validation Failed","errors":[{"resource":"Permission","code":"invalid"}]}`)
 }
 
-// The Sandbox runtime's provisioning token is a reading lease: implementTokens mints the
-// implement App's installation token on the owner of the repository the pod clones, narrowed to
-// the read lease's set cut to what the installation is granted — here contents, pull requests,
-// Actions, metadata, checks and commit statuses — each at read: reads alone, which is all a
-// clone, a fetch and a repository cache need (INFRA-1254, INFRA-513).
-// Four installations, one per case, so no case's mints or cached leases reach another's:
-//
-//   - one granted writeSet, an installation grant wider than the implement App's write set in
-//     statuses, less issues, security events and attestations: the one request names the reading
-//     set cut to that grant (readingSet) and no repository, and that token is served;
-//   - one not granted Actions: the mint asks for what the installation is granted of the reading
-//     set, so the one request leaves actions out and the adapter is served that token, with no
-//     second call;
-//   - one that refuses the reading request: the refusal is returned as it came and nothing else
-//     is minted: the App's own write token would be a wider credential, handed to the process
-//     that provisions a pod, so a refused reading lease fails the mint rather than hand it out;
-//   - one in GitHub's trouble (a 500): the error is returned as it came, with no second mint and
-//     nothing logged.
 func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 	t.Parallel()
 	const (
@@ -292,7 +274,6 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 	}
 }
 
-// Provisioning two repositories on the same owner reuses one installation-wide reading lease.
 func TestProvisioningReusesTheInstallationReadingLeaseAcrossRepositories(t *testing.T) {
 	t.Parallel()
 	grant := map[string]string{"contents": "write", "metadata": "read"}
@@ -318,10 +299,6 @@ func TestProvisioningReusesTheInstallationReadingLeaseAcrossRepositories(t *test
 	}
 }
 
-// A 422 carrying GitHub's rate limit is GitHub's trouble and not its answer about the
-// installation, and the adapter tells the two apart so that a caller reading its failure reads
-// a rate limit as nothing about what the account grants: the trouble is returned as it came,
-// and the next provisioning asks again.
 func TestARateLimited422OfTheProvisioningReadIsNoFallbackToTheWriteToken(t *testing.T) {
 	t.Parallel()
 	const (

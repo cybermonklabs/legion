@@ -1,41 +1,11 @@
 //go:build e2e
 
-// The live proof of an issue's branch row once the issue's pull request has merged. A run that is
-// no next change makes no branch where the record holds the issue's own merge, so the implementer's
-// completion at the merged head, which the plugin builds while the branch is on origin at no
-// commit, is taken. A pull request merged into another issue's branch is no merge of the issue: its
-// branch stays, and the completion the plugin builds there is refused. A next change's branch row
-// makes the missing branch at the head of the base its merge went into.
-// scripts/e2e/issue-branch-after-merge.sh builds this driver with `-tags e2e` and owns the
-// nats-server and the PostgreSQL it runs against.
-//
-// Nothing of the branch's path or of the completion's is stood in for. Dispatch is the real server
-// this checkout builds (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's
-// server. The daemon is the whole daemon (run, through startDaemonLogging) with dispatch_url at that
-// server, booted on the owner's rig (seededOwnerStepsRig) over four issues of one project. GitHub's
-// acme/widgets is a real bare git repository (githubtest.GitRepo): the daemon's branch rows read and
-// write its refs through GitHub's REST routes, which the GitHub stand-in answers through that
-// repository's own Handler (stepRecordsGitHub.serveRepository). Each implementer's workspace is a
-// colocated clone of that repository, made with the real jj and git. Each completion is one run of
-// scripts/e2e/issue-branch-after-merge.ts under bun as the implementer's session: the plugin's own
-// daemon client and phase op (executePhaseOp), with the implementer's report, whose completion is
-// the real paneHandoffReport and findHandoffReport over that workspace, as
-// packages/pi-legion/extensions/legion.ts composes them.
-//
-// What is stood in for lies outside that path: the rest of GitHub's REST API (stepRecordsGitHub,
-// which serves each pull request merged at its real head and merge commit), the Apps' tokens,
-// Envoy's listener, and the panes, which the package's fake runtime launches and the driver plays
-// (stepClaimant). The history before the run is built before the daemon boots: each merge, the
-// deletion of a merged branch and GitHub's refs/pull/<n>/head with git in the bare repository, as
-// GitHub's squash and merge commit leave them, and the record the daemon keeps of each merge, and
-// of a next change's start, through the store, as every daemon test seeds its fixture.
 package daemon
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,21 +51,13 @@ type afterMergeOutcome struct {
 	ReportError string                `json:"reportError"`
 }
 
-// TestIssueBranchAfterMergeLive drives the proof's three arms against one booted daemon and one
-// Dispatch, over four issues of one project: the first's pull request merged into main and its
-// branch was deleted; the second's merged into the fourth's branch and its own branch stays; the
-// third stands at the start of a next change after its pull request merged into main and its
-// branch was deleted. Each arm gives its issue a plan and opens its gate, which starts the issue's
-// task again: the first step's start queues the issue's branch row, and the implementer's start
-// waits for it.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
 func TestIssueBranchAfterMergeLive(t *testing.T) {
 	l := newIssueBranchAfterMergeLive(t)
 	l.note("Dispatch %s, project %s, issues %s (its own merge), %s (merged into %s's branch), %s (a next change) and %s; daemon at %s; origin %s",
 		l.dispatch.base, l.cfg.Project, l.issues[0].key, l.issues[1].key, l.issues[3].key, l.issues[2].key, l.issues[3].key, l.d.base, l.origin.Dir())
 	l.check("arm-one-no-branch-after-own-merge-completion-at-merged-head-taken", l.ownMerge)
-	l.check("arm-two-merge-into-another-issue-refused", l.mergeIntoAnotherIssue)
+	l.check("arm-two-merge-into-another-issue-taken", l.mergeIntoAnotherIssue)
 	l.check("arm-three-next-change-branch-at-base", l.nextChange)
 }
 
@@ -194,10 +156,9 @@ func changeOf(issue string) map[string]string {
 
 func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) record.PullRequest {
 	m := l.merges[issue.key]
-	intoIssue := m.base != "main"
 	return record.PullRequest{State: record.PullRequestMerged, Issue: issue.key, Repo: liveRepo, Number: issue.number,
 		Branch: claim.IssueBranch(issue.key), Base: m.base, HeadSHA: m.head, MergeSHA: m.mergeSHA, MergedAt: at, HeadUpdatedAt: at,
-		MergedIntoIssueBase: intoIssue, MergedAsOwn: !intoIssue, Failing: []string{}}
+		MergedAsOwn: true, Failing: []string{}}
 }
 
 func (l *issueBranchAfterMergeLive) ownMerge() {
@@ -245,8 +206,8 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	issue, carrier := l.issues[1], l.issues[3]
 	l.on(issue.key)
 	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
-	l.note("before the boot: %s's pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the record holds #%d merged into %s's branch (MergedIntoIssueBase)",
-		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, issue.number, carrier.key)
+	l.note("before the boot: %s's own pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the merge destination was %s's branch",
+		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, carrier.key)
 	implementer := l.startTask()
 	tip := l.origin.Head(t, branch)
 	l.note("%s's plan given and its gate opened; the implementer's task delivered and no issue_branch row of %s unfinished; origin's branches: %s",
@@ -259,8 +220,6 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 		workspace, l.standing(workspace), branch, merged.head)
 	outcome, line := l.completeAsPlugin(implementer, workspace, report)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
-	stands := l.holdsIn(issue.key, phase.Implementing)
-	l.note("%s stands in %s for %s after the answer", issue.key, stands, liveSettle)
 	var failures []string
 	if tip != merged.head {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %q once the branch row settled, want it still at the merged head %s", branch, tip, merged.head))
@@ -268,11 +227,10 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
 	}
-	if err := refused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
-		failures = append(failures, err.Error())
-	}
-	if stands != phase.Implementing {
-		failures = append(failures, fmt.Sprintf("%s moved to %s after the answer, want it to stay in implementing", issue.key, stands))
+	if !outcome.OK {
+		failures = append(failures, fmt.Sprintf("the client %s, want the completion taken", outcome))
+	} else if stands := l.phaseAfterWait(issue.key, phase.Testing); stands != phase.Testing {
+		failures = append(failures, fmt.Sprintf("%s stands in %s after completion, want testing", issue.key, stands))
 	}
 	if len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "; "))

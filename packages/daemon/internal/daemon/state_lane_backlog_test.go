@@ -29,10 +29,6 @@ func (p *stateProgressNotices) Publish(ctx context.Context, topic, message strin
 	return id, err
 }
 
-// The state lane drains an existing backlog while new transactions commit, publishing every row
-// once in contiguous sequence order. Each message keeps one transaction's events in their written
-// order; a transaction over stateMessageBound spans consecutive bounded messages with more only
-// on its non-final parts. New commits neither hold the backlog nor disappear when a drain ends.
 func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)

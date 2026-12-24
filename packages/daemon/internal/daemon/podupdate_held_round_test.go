@@ -70,13 +70,6 @@ func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.
 	return told[topic][0]
 }
 
-// A round held past its bound by the operator's or the controller's suspension is told to the
-// controller alone, though the issue's architect is ready: the operator's hold is the controller's
-// to raise with the operator, and its own is the controller's to resume. The notice names the held
-// agent and its holder, and lists every claim the round asks.
-//
-// The negative control is the hold told to the owning architect, which writes an architect's
-// notice and no controller notice.
 func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T) {
 	t.Parallel()
 	implementer := holdName(t, claim.RoleImplementer)

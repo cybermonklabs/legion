@@ -25,15 +25,12 @@ type limitClock struct {
 	holdOver time.Duration
 }
 
-// Now is the time of day moved on by every wait slept so far.
 func (c *limitClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return time.Now().Add(c.ahead)
 }
 
-// Sleep moves the clock on by d and returns, or, for a d longer than holdOver, holds until ctx
-// ends.
 func (c *limitClock) Sleep(ctx context.Context, d time.Duration) error {
 	c.mu.Lock()
 	hold := c.holdOver > 0 && d > c.holdOver
@@ -99,12 +96,6 @@ func loggedDuration(t *testing.T, line map[string]any, key string) time.Duration
 	return duration
 }
 
-// A start whose proof of an App's key GitHub refuses for a spent rate limit waits until the reset
-// GitHub names and serves after it (c-boot-mint-rate-limit case 1, on the key proof), saying so in
-// one line that names the call, the time it waits until and the total waited. The refusals outlast
-// the three quick attempts, which the wait does not spend: before, the start exited once they were
-// spent, before the reset. The start waits on a clock of the test's own (limitClock), on which the
-// stand-in names its reset, so the wait costs the test nothing.
 func TestABootWaitsOutARateLimitOnTheAppKeyProofAndServesAfterTheReset(t *testing.T) {
 	t.Parallel()
 	calls, clock := limitCalls()
@@ -127,11 +118,6 @@ func TestABootWaitsOutARateLimitOnTheAppKeyProofAndServesAfterTheReset(t *testin
 	}
 }
 
-// GitHub's 403 naming its rate limit in its message alone, with calls left in its headers, is a
-// rate limit to the start's key proof too (c-boot-mint-rate-limit case 2, on the key proof). It
-// names no time, so the start waits a minute, says so, and serves after it. Before, the start read
-// it as GitHub's answer about the App and exited at the first attempt. The minute is on a clock of
-// the test's own (limitClock).
 func TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof(t *testing.T) {
 	t.Parallel()
 	calls, clock := limitCalls()
@@ -160,9 +146,6 @@ func TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof(t *testing
 	}
 }
 
-// A start whose read of the Apps' logins GitHub refuses for a spent rate limit waits until the reset
-// and serves after it (c-boot-mint-rate-limit case 3). Before, the start exited once the three quick
-// attempts were spent, before the reset. The reset is on a clock of the test's own (limitClock).
 func TestABootWaitsOutARateLimitOnTheAppLoginsRead(t *testing.T) {
 	t.Parallel()
 	calls, clock := limitCalls()
@@ -181,12 +164,6 @@ func TestABootWaitsOutARateLimitOnTheAppLoginsRead(t *testing.T) {
 	}
 }
 
-// A start whose tokens come from a token_command waits out GitHub's rate limit on the App read that
-// checks a released token (appauth's tokenIdentity: the GraphQL viewer), which the logins read makes
-// under the token the command releases for every installation, and serves after the reset
-// (c-boot-mint-rate-limit case 4, on the logins read). The limit refuses the implement App's token
-// so released. Before, the start exited once the three quick attempts were spent, before the reset.
-// The reset is on a clock of the test's own (limitClock).
 func TestABootWaitsOutARateLimitOnATokenCommandsAppRead(t *testing.T) {
 	t.Parallel()
 	calls, clock := limitCalls()
@@ -257,20 +234,6 @@ func bootStoppedWhen(t *testing.T, cfg config.Config, tokens appauth.Source, cal
 	return 0
 }
 
-// A Retry-After GitHub sends on the start's key proof is waited as GitHub asks, at most the maximum
-// (c-boot-mint-rate-limit case 5, first half, on the key proof; the maximum shortened to 2 s): a 429
-// asking for a second waits a second, one asking for 30 s waits the 2 s, and the start serves after
-// each.
-//
-// The wait line's checks follow from the start's own decisions, whatever the machine's load: the
-// start's count of its waits (waited) is the wait it decided; the wait left can be any amount up to
-// that wait, nothing or less once the line comes late; and the until (whole seconds) is at most the
-// wait past the line and less than a second short of the wait past the refused read, which the
-// start answered after. One bound still follows the clock: the second read at most 3 s past the
-// wait, the bound on a wait that runs past its until. An earlier version held the wait left to
-// equal the wait decided; with a 1 s delay injected before the line, it failed. The clock is the
-// test's own (limitClock): the start waits on it, the stand-in stamps its reads with it, and the
-// daemon's lines carry its time (clockedLogger), so no wait costs the test its seconds.
 func TestABootWaitsAsLongAsGitHubAsksAtMostTheMaximum(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -330,24 +293,6 @@ func TestABootWaitsAsLongAsGitHubAsksAtMostTheMaximum(t *testing.T) {
 	}
 }
 
-// Refusals of one call of the start that name no time wait a minute, then two (c-boot-mint-rate-limit
-// case 5, second half, at the production minute, on the key proof): GitHub answers every read of the
-// App's installations with a 429 and no rate-limit header. The start's count of its waits (waited)
-// is a minute at the first wait line and three at the second, so the second wait is two minutes; the
-// second wait begins only once the first has ended, and ends two minutes after it begins, so its
-// until is two minutes or more past the first's and at most two minutes past its own line. A stop
-// during that wait ends the start at once.
-//
-// The waited, wait-left and until checks follow from the start's own decisions, whatever the
-// machine's load: a line is written some time after its wait was decided, so its wait left can be
-// any amount under the wait decided, and an until (whole seconds) any amount under two minutes past
-// its line. Two bounds still follow the clock: the 90 s the test gives the two lines, and the 1 s
-// the start may take to return after its stop. The 90 s is the only bound on how long the first wait
-// runs past its until. An earlier version also held the second line to between 60 and 70 s after
-// the first, and each wait left to within 1 s of the wait decided; with a 1 s delay injected before
-// each line, both failed. The waits are on a clock of the test's own (limitClock), whose lines the
-// daemon stamps with its time (bootStoppedWhen): the first wait moves it on by the minute at once,
-// and the second holds on it until the stop, so the test waits out neither.
 func TestABootWaitsOneMinuteThenTwoForRefusalsOfOneCallThatNameNoTime(t *testing.T) {
 	t.Parallel()
 	calls, clock := limitCalls()
@@ -394,12 +339,6 @@ func TestABootWaitsOneMinuteThenTwoForRefusalsOfOneCallThatNameNoTime(t *testing
 	}
 }
 
-// All rate-limit waits of one start end at the bound after the first of them (c-boot-mint-rate-limit
-// case 6, on the key proof, the bound shortened to 3 s): GitHub refuses every read of the App's
-// installations with a reset ten seconds ahead, the one wait ends at the bound, and the refusal
-// after it ends the start, naming the call, GitHub's last answer with its headers and message, the
-// 3 s waited and the App whose key the read proves. The bound and the reset are on a clock of the
-// test's own (limitClock).
 func TestABootEndsWhenItsRateLimitWaitsReachTheirBound(t *testing.T) {
 	t.Parallel()
 	calls, clock := limitCalls()
@@ -435,13 +374,6 @@ func TestABootEndsWhenItsRateLimitWaitsReachTheirBound(t *testing.T) {
 	}
 }
 
-// A stop that arrives while the start waits out GitHub's rate limit ends the start at once and
-// cleanly (c-boot-mint-rate-limit case 9, on the key proof): the App's installations are refused
-// until a reset a minute ahead, and run returns nil within a second of the stop. The start waits on
-// the production clock here, the wall clock, since the test needs a wait that holds until the
-// stop, and this test is what shows that clock's wait holds: the stop comes half a second after the
-// first wait line, and that line must still be the only one. A Sleep that did not block would have
-// the start ask again at once, be refused again, and write a wait line each time.
 func TestABootStoppedWhileItWaitsOutARateLimitEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()

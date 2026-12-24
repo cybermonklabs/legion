@@ -312,9 +312,6 @@ func heldItem(issue string, from int) record.DeliveryNewsItem {
 	return newsItem(issue, record.AudienceHolder, record.DesignStepSpec, reconcileDoc, from, 5)
 }
 
-// The reconcile reads each pair of versions it needs once, whoever is owed it: two members that
-// took the same version are owed the same change set, which is read from Dispatch once, recorded,
-// and told to each by a news-only start of its own.
 func TestAChangeSetIsReadOnceAndReusedByTwoMembers(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -340,14 +337,6 @@ func TestAChangeSetIsReadOnceAndReusedByTwoMembers(t *testing.T) {
 	}
 }
 
-// A Dispatch build without the changes route answers its router's 404 `no route for …`
-// (dispatch.ErrNoChangesRoute). While Dispatch rolls out, two builds serve, and the next attempt
-// can reach the build that has the route, so that answer is ridden out on the row's backoff as any
-// failed read is: the attempt returns it for the outbox to retry and records nothing. A later
-// attempt that reaches the newer build records the pair read and sends the news; a pair every
-// attempt was refused that way is recorded unavailable on the row's last attempt, with Dispatch's
-// refusal in its reason, and the news goes, naming the versions and why the change list could not
-// be read.
 func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttempts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -404,10 +393,6 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 	}
 }
 
-// A document Dispatch no longer holds answers the changes route 404 ARTIFACT_NOT_FOUND
-// (dispatch.ErrDocumentNotFound): a deleted document does not come back with a wait, so its pair is
-// recorded unavailable at once, with a reason that says the document is gone and not that the route
-// is missing. The row finishes without a retry, and the news goes.
 func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -435,11 +420,6 @@ func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t
 	}
 }
 
-// A document Dispatch no longer holds answers its review history 404 ARTIFACT_NOT_FOUND
-// (dispatch.ErrDocumentNotFound) as it answers the changes route: a deleted document does not
-// come back with a wait, so the question is recorded unread at once, with a reason that says the
-// document is gone, and the told row still knows no version. The row finishes on its first attempt
-// with no retry, and the news goes, saying that the version the holder last took could not be read.
 func TestAReviewHistoryOfADocumentDispatchNoLongerHoldsIsRecordedUnreadWithNoRetry(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -469,9 +449,6 @@ func TestAReviewHistoryOfADocumentDispatchNoLongerHoldsIsRecordedUnreadWithNoRet
 	}
 }
 
-// Any other failed read is ridden out on the row's backoff: the attempt returns the error, so the
-// outbox retries it, and records nothing; the row's third attempt records the pair unavailable with
-// the last error instead, so the news goes and a merger held for it is released.
 func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -509,12 +486,6 @@ func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	}
 }
 
-// A change of ask blocks alone tells nobody anything of the work: each holder's told version,
-// and the root architect's, rises straight to the approved one, and nothing is sent. The one
-// exception is a holder owed the opening (the gate closed on that version, the holder was told so,
-// and a person approved it later): it is owed a task with the opening and the words that nothing its
-// issue holds changed, so its news-only start is queued, and its told version waits for that task's
-// confirmation.
 func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -563,12 +534,6 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 	}
 }
 
-// A version that holds the same text as the version each holder took tells nobody anything of the
-// work, as an ask-only one does: the record keeps the pair as unchanged, each holder's told
-// version and the root architect's rise straight to the approved one, and no task is sent, though
-// both holders are in a turn and the claim of each would take one. The control is the same tree
-// answered with a changed section: the pair is not unchanged, nothing rises, and each holder and
-// the root architect gets a news-only start.
 func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -621,12 +586,6 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 	}
 }
 
-// A told row that knows no version of a step is resolved into the record, once: the reconcile reads
-// the version approved before the new one from Dispatch's review history and writes it into that
-// row, so every later reader names the same pair. With an earlier approval the pair runs from it
-// and its change set is read; with none, the pair runs from version 0, which Dispatch's route
-// refuses and nothing needs to compare, so it is recorded read with no change listed and Dispatch
-// is not asked.
 func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -716,11 +675,6 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 	})
 }
 
-// A phase start carries the news its role is owed, read from the record when the start runs: the
-// reviewer's start carries what the tester was owed and never took — its delivery was dropped when
-// the tester completed — since the told row is the issue's, not a session's. The control is the
-// same start while the pair's change set is not recorded yet: it carries its own text alone and
-// the news stays owed.
 func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -767,8 +721,6 @@ func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) 
 	}
 }
 
-// The held phase's retry hands the role the work of the entry it is still on (ResendEntry), and
-// its task carries the news the role is owed as any phase start's does (R5).
 func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -793,10 +745,6 @@ func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 	}
 }
 
-// A news-only start names the phase of the member it tells, and a member that has left that phase
-// has a new holder whose own start carries the news: the start finishes without acting, handing
-// the old phase's claim nothing. The same start once the member stands in that phase again is the
-// control: it hands the claim its news.
 func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -828,10 +776,6 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 	}
 }
 
-// A member in accepting is held by the architect that owns it, here the tree's root architect: the
-// reconcile queues the news-only start on that architect's claim, and the start hands it the holder
-// form of the member's news — the change list and the accepting answer, sign-off or a move back —
-// and no summary of the tree, since the root architect took the approved version itself.
 func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderForm(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -867,9 +811,6 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 	}
 }
 
-// The entry sweep's tick is the backstop for news no fact queued a reconcile for: a tree owed news
-// with no design_changes row queued gets one, a tree owed nothing gets none, and the next tick
-// queues no second beside the one still to run.
 func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -920,11 +861,6 @@ func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 	}
 }
 
-// While the project is paused, the sweep's backstop queues no reconcile (queueOwedDesignNews), as
-// the entry sweep's gate answers no then (admit's OwesEntryWork): the pause holds every news-only
-// start a reconcile queues, so the tree stays owed for the whole pause, and a reconcile queued at
-// every tick would ask Dispatch again to send nothing. The first tick after the resume queues the
-// reconcile of the tree still owed.
 func TestTheSweepQueuesNoReconcileWhileTheProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

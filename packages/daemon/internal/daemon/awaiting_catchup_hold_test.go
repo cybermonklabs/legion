@@ -25,19 +25,6 @@ func openSpecGate(root string, version int) record.DesignGate {
 		LatestVersion: version, ApprovedVersion: &version}
 }
 
-// The boot holds every root its own step list opens and its pass could then move, not only the
-// roots that can enter awaiting_person. A list shorter than the one the tree was admitted under
-// leaves every remaining step open, and an open step has ever_opened set, so record.AtWork gives
-// such a root no work and record.CanWaitOnPerson answers false for it: a hold that asked only
-// that predicate would hold nothing, and the waiting line would offer its first phase the slot
-// the root holds (record.Waiting classes it LineFirstPhase, StartFirstPhase runs
-// it), and the root would start on a document version nobody approved — the version the catch-up
-// has still to read off Dispatch. A held READY of the same tree is released the same way, through
-// the pass's own first-phase starts, whose hold is this one.
-//
-// So holdForCatchUp itself must hold a root standing at admitted under an open gate. The boot that
-// never ran such a root is still left alone: its gate stands at no open step, and replaying the
-// event log below its own admission handout is history this release must not replay.
 func TestTheBootsCatchUpHoldsEveryRootItsOwnStepListOpens(t *testing.T) {
 	t.Parallel()
 	pool, w := catchUpRig(t, &awaitingDispatch{}, 2)

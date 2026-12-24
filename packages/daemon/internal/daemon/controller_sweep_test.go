@@ -57,13 +57,6 @@ func (liveTrees) RaiseGatewayClass(context.Context, string, string, int64, bool)
 	return runtime.GatewayClass{}, nil
 }
 
-// The orphan sweep is told what knownClaims makes of the daemon's claims, and the Sandbox runtime
-// keeps the controller's Sandbox while a known claim is the controller's or the store holds that
-// claim unretired. So the controller's Sandbox, which holds its saved session, survives a sweep
-// while the controller's claim is suspended (known, with no locator) and goes once the claim is
-// retired (unknown). This runs the daemon's own knownClaims over the controller's claim in each
-// state, as the store holds it after the stop, and hands its answer to a real Sandbox runtime
-// (sandbox.New) over an API that holds the controller's Sandbox, at the periodic sweep's grace.
 func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t *testing.T) {
 	t.Parallel()
 	controller := claim.ControllerToken("legion")

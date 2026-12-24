@@ -264,36 +264,6 @@ func baselineRootLaunches(t *testing.T) []time.Duration {
 	return firstLaunchMoments(t, rt, roots, origin)
 }
 
-// A boot onto a new plugin contract over a fleet: a hundred and twenty live claims on an earlier
-// one, twelve roots whose first architect launch the same boot raises, eight of those claims in a
-// turn that ends while the wave runs, one in a pod update round, one whose launch installs no
-// plugin, and one whose process is killed while it holds an admitted refresh wake. It is the
-// surface of check c-bound of dispatch://INFRA-2712/artifact/verification-md, and it proves what
-// that check names, each assertion below marked where it stands:
-//
-//  1. No settled reading of api.State.WakesWaiting holds more wakes of the lane's own kind than
-//     worker_wakes_per_minute, at every sweep of the run (settledRefreshes, which says why the
-//     reading must settle).
-//  2. A turn's end puts no wake into the pacing beyond that bound: a claim in a turn takes no
-//     admission, and its turn's end asks the gate itself, so eight turns ending while the gate is
-//     full relaunch nothing there and the lane still holds the rate and no more.
-//  3. Each of those roots' first architect launch runs no later than one minute of refresh wakes
-//     after the moment it would run with no stale claim in the rig (baselineRootLaunches).
-//  4. The whole wave is refreshed within about the number of stale claims divided by the rate,
-//     counted in rounds of the gate (refreshWaveRounds, which states the margin and why).
-//  5. A credit a suspension takes away, by dropping an admitted refresh wake, is back within one
-//     sweep, with the wave still draining: the one sweep after it admits another claim on it,
-//     though that sweep read its claims before the suspension.
-//  6. `claimsToRefresh` of the state body equals the stale set at every reading, leaves out the
-//     claim in a round and the claim no install reaches, and is zero when the wave has drained.
-//
-// The four counts the check asks to be recorded are logged at the end, and a run of zero of any
-// of them fails: a wave that never ran and a wave that ran well look the same to a bound.
-//
-// The negative controls are the gate's own two: the gate taken off, so the pass admits every
-// stale claim, which fails assertions 1 and 3 — the whole fleet is in the pacing at once and the
-// roots' launches are due behind all of it — and a gate that admits one claim a sweep instead of
-// the rate, which fails assertion 4, since 118 claims then need 118 rounds.
 func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *testing.T) {
 	t.Parallel()
 	baseline := baselineRootLaunches(t)
@@ -561,25 +531,6 @@ func assertMinutesHoldTheRate(t *testing.T, what string, moments []time.Time) {
 	}
 }
 
-// The same wave read as check c-pace of dispatch://INFRA-2712/artifact/verification-md reads it:
-// the lane's refreshes and the roots' own launches drawing on one limiter, with no 60-second
-// window of the run holding more paced wakes than the rate plus the burst, counted from the
-// `supervise: wake ran` lines the daemon writes and recorded as the number of lines read.
-//
-// It drives a wave of its own, three gates' worth of stale claims beside four roots, rather than
-// the fleet of the case above: what the windows read is the one limiter every lane reserves
-// from, and a wave of a hundred and twenty says no more about a minute of it than a wave of
-// twenty-four does. The whole-fleet wave is next door, and the rate-0 half of this check —
-// a daemon with no pacing refreshing every stale claim in one tick — is
-// TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick, which stands unchanged.
-//
-// The drive takes whatever the pacing holds, of whatever lane, and advances to its turns until
-// every claim of the wave has been relaunched: a lane taken out of the pacing would run its
-// wakes where they were raised, which is exactly what the windows then count.
-//
-// The negative control is the lane's relaunch marked exempt from the pacing (supervise's
-// reserveWake): the refreshes then all run in the instant the pass posts them and the first
-// window holds the whole wave.
 func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)

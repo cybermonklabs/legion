@@ -51,11 +51,6 @@ func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	})
 }
 
-// A wake or escalation is published with the daemon's origin and its class.
-// The mark is added at publication, so rows from older releases receive it too.
-//
-// The control is the code before this change, whose payload is the notice alone: the test stops
-// at the missing keys.
 func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -115,7 +110,6 @@ var alertKinds = []record.ControllerNotice{
 		Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 }
 
-// An alert goes to its topic, never to a controller topic or the controller's read-back.
 func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 	t.Parallel()
 	for _, notice := range alertKinds {
@@ -170,14 +164,6 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 	}
 }
 
-// A rebuilt project's controller notice of an alert kind never reaches its controller, even while
-// the daemon's alert route has no topic: nothing is published on any
-// listener topic and nothing is recorded for the controller's read-back, so the controller's
-// plugin has no notice to show. The alert reaches no person either, and that is no success and no
-// silent loss: the route writes the alert line with the reason whole and a line at ERROR, and the
-// row ends refused at its first run, with the outbox's own line at ERROR that it finished
-// undelivered, rather than retry on its issue's board lane, where it would hold the issue's later
-// writes and the controller's wakes behind it for ever.
 func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T) {
 	t.Parallel()
 	for _, notice := range alertKinds {
@@ -223,11 +209,6 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 	}
 }
 
-// A rebuilt project's controller is still told what reaches it: a daemon wake and an escalation,
-// an architect's included, are published on its role topic, marked and recorded for its
-// read-back, with no topic on the alert route as with one, and no alert line is written. The
-// control is the alert of the same project (TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo),
-// which is published nowhere.
 func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

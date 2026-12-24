@@ -48,11 +48,6 @@ func (issueProvisionTokens) Token(context.Context, ghrepo.Repository) (string, e
 	return "fixture-provision-token", nil
 }
 
-// A close whose role stop is still pending acts on nothing, and the same close, resumed after the
-// daemon and its runtime restart, suspends the issue's Sandbox and deletes it: neither the runtime
-// nor the outbox keeps the pending effect in memory, and the database owns it. The stopped role's
-// session is the store's and outlives the Sandbox, which owned no part of it. The tree stays live
-// until its linger closes, and its cleanup then finds the issue's Sandbox already gone.
 func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -208,23 +203,6 @@ func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string,
 	return r.sandboxes.ReleaseIssue(ctx, issue, tree, authorize, writing)
 }
 
-// A release leaves the issue in the workflow, so its teardown row (record.IssueRelease) asks the
-// runtime's release (runtime.IssueReleaser): the Sandbox of a kept volume stays, Suspended, with
-// the same uid, and the volume it owns with it, for the issue's next pod. A Sandbox with an
-// ephemeral volume holds nothing the next pod can use, and is deleted in the foreground. Both
-// release rules do this: the idle release, and the release of a pod no claim of the issue owns. A
-// close takes the issue out of the workflow, and its row (record.IssueSuspend) deletes the kept
-// volume's Sandbox in the foreground too.
-//
-// A teardown whose Sandbox another hand deleted after the release was marked finds none, and the
-// runtime answers that it released none. The release of a pod no claim owns then records no pod
-// release and logs no release line, since it took nothing, and logs that it found no Sandbox to
-// release. The idle release records its release and logs its line all the same, since its stops
-// suspended the roles a wake pairs with that record. Both still do what is owed whoever took the
-// pod: the end of the pod runs, the claims the idle release's stops suspended get their backstop,
-// and the mark is cleared. A kept Sandbox the release of a pod no claim owns has just released is
-// not released again by the pass after it, though the runtime's store has not yet shown the
-// release's record (INFRA-3149).
 func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -415,14 +393,6 @@ func (s issueLaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.S
 	}, nil
 }
 
-// A child closed as done gives its Sandbox back at once while its parent keeps running: the
-// close's issue_close rows retire the child's claims, keeping their sessions, and its
-// issue_suspend row foreground-deletes the child's Sandbox — taking what it owns with it, with no
-// PVC request from the restricted daemon; the root's Sandbox stays Running. A child parked in
-// backlog keeps its claims suspended with their sessions, and its Sandbox goes the same way,
-// since the pod it ran in, and the disk with it, go either way. The done child set back to todo
-// starts again on a new Sandbox and resumes the sessions its claims kept: the close cleared
-// neither the session id nor the resume path.
 func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t, fenceSetup{rootImplementer: true, children: []fenceChild{
@@ -701,21 +671,6 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	return rig
 }
 
-// A start that outlives its issue's departure from the workflow starts nothing. The workflow
-// writes a role's start while its issue is still in the workflow, and the row can reach the runner
-// after the close or the park that took that issue out: it serves the same generation, it names
-// the same tree, and a start that names no phase has no phase to be held to, so none of the
-// start's own fences stands between it and the claim. The departure has already given the issue's
-// Sandbox back, so a start acted on here builds the pod again behind an issue the board shows
-// closed or parked, and brings back the claim that departure had just put down. Which of the two
-// rows was written first decides nothing: a stop is fenced by the newest start run against its
-// claim and not by the row ids, so a start queued before the departure and one queued after it
-// both reach the runner behind it, and both must be declined. The Sandbox goes exactly once
-// either way: the runtime reads it before it deletes and returns at once when it is already gone
-// ((*Runtime).SuspendIssue), so no second delete is ever issued, and a drain that ends with no
-// effect of the issue left has no suspension that could issue one. The fence is the status rule
-// itself (record.OutOfWorkflow) rather than a list of its own, so every status that takes an issue
-// out of the workflow declines the start while a status the workflow runs in still starts it.
 func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 	t.Parallel()
 	departed := func(t *testing.T, rig *fenceRig, child fenceIssue, start int64) {
@@ -820,19 +775,6 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 	})
 }
 
-// An issue that comes back is not stranded by the start fence. record.OutOfWorkflow, the rule the
-// fence is held to, names the parked statuses as well as done, so the start of a parked issue is
-// declined with the rest (TestAStartThatOutlivesItsIssuesDepartureStartsNothing above). What that
-// must never cost is the way back. The way back is the way in: an issue a person brings back is
-// started by the run that brings it and never by the row the fence declined, and there are two
-// doors it comes in through. A parked child moved to todo re-enters under its live tree
-// (Engine.ReenterChild), which clears the run the park left and hands the waiting line its first
-// phase to start again. A tree whose linger expired and whose root a person sets back to todo is
-// re-admitted, and its promotion starts every member where it stood (admit's
-// startMidPhaseMembers). Each door is read in the lighter rig that can express it: the first over
-// the real Sandbox runtime, because what it must show is the pod built again behind the issue that
-// came back, and the second over the stand-in runtime, because what it must show is which rows the
-// re-admission wrote and which claim each brought back.
 func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 	t.Parallel()
 	t.Run("a parked child moved back to todo re-enters and starts its first phase", func(t *testing.T) {
@@ -1079,15 +1021,6 @@ func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.Supe
 	return starts
 }
 
-// A production check's look starts its role behind a root that does not linger. The issue is
-// done, so the standing status fence (record.OutOfWorkflow) would decline any other start of it,
-// and its tree's linger has run out, so the lingering-tree guard never reaches the row: neither
-// of the two paths that let a check start through a closed issue before this one is open here.
-// What is left is the look's own exemption — the fence sits inside payload.CheckLook == 0, so a
-// look is the one start an issue out of the workflow still runs — and this arrangement is the
-// one that fence alone governs. The role the check records comes back in the stand-in runtime,
-// the claim records the row as its newest start, and the issue is still done when the look is
-// running: a look runs behind the close rather than reopening the issue.
 func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

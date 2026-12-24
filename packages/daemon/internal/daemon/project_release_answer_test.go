@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A phase owner the project release asks in the middle of its assignment's turn answers the ask,
-// ends that turn, and the turn's result says it completed. The release takes the answer
-// (projectReleaser.Answer, the route's handler for an answer naming the running release's round),
-// which invalidates the assignment on the claim before it records the answer
-// (supervise.Machine.ReleaseAnswered), so the result certifies no completion, and the boot's level
-// resume of the owner — workflow's startStoppedClaim: the phase's resume task at the phases row's
-// entry, naming its step's plan task, marked ResumeTask, ResendEntry and RuleResume — gives it that
-// task again. Its control is
-// the same turn with no answer: its result certifies the assignment, and the outbox gives the
-// level resume no task (the start's read of the claim's phase completion), which is main's rule
-// for a session that completed its assignment.
 func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testing.T) {
 	t.Parallel()
 	for _, answered := range []bool{true, false} {

@@ -1,19 +1,3 @@
-// restricted_approver_test.go holds the rule that a person Dispatch calls a restricted member is
-// no approver of a secret, nor of a service's machine login. The broker's approval page signs in
-// only its own domain and refuses such a person as a decider too; and the routes Dispatch relays
-// for its signed-in people, the pending list (PendingForApprover), the grant list
-// (GrantsForApprover), the revoke (RevokeByApprover) and the dismissal (Dismiss), show them no
-// secret request or grant as its approver and let them end or dismiss none, whichever arm would
-// make them its approver: a Google group that owns the secret and lists them, the secret's own
-// owner, or anyone, for a shared secret. What is theirs as a person stays theirs: their own machine
-// login, and the grants of the sessions that act for them, and nothing else a list holds; a
-// service's machine login is never theirs, even one that names them. While Dispatch cannot say
-// what kind of member a person is, the lists leave the approver rows off and the dismissal and the
-// decision are refused, while the revoke of the person a grant names as its approver goes ahead as
-// long as Dispatch does not answer at all, since a revoke only takes access away; every revoke
-// through a group or as anyone is refused then, whatever session holds the grant, and a revoke as
-// the session's operator asks nothing. Every such read ends before Dispatch stops waiting for the
-// route.
 package requests
 
 import (
@@ -188,7 +172,7 @@ func anyoneApproverRows(t *testing.T) approverRows {
 	ask := func(runtimeID string) Request {
 		t.Helper()
 		pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtimeID+"-"+t.Name())
-		req, err := m.Create(t.Context(), pod, signRequest(t, m, key, "needs the shared key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "needs the shared key", "SHARED_KEY"), "")
 		if err != nil {
 			t.Fatalf("Create(SHARED_KEY) on %s: %v", runtimeID, err)
 		}
@@ -327,7 +311,7 @@ func TestARestrictedMemberKeepsWhatIsTheirOwn(t *testing.T) {
 			m.Projects = nil
 			retag(t, m, policytest.Secret("SHARED_TOKEN", policy.OwnerShared, policy.TierAgent, "shared-token-v1"))
 			session, key := newEnrollment(t, m.Store, "session", "own-box-"+t.Name(), new(who.person), nil)
-			own, err := m.Create(t.Context(), session, signRequest(t, m, key, "needs it", "SHARED_TOKEN"), "")
+			own, err := m.Create(t.Context(), fixturePrincipal(t, m, session), signRequest(t, m, key, "needs it", "SHARED_TOKEN"), "")
 			if err != nil || own.GrantID == nil {
 				t.Fatalf("Create(SHARED_TOKEN) on %s's session = %+v, %v; want it granted at once", who.person, own, err)
 			}
@@ -387,7 +371,7 @@ func TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover(t *testing.T) {
 	m := rows.m
 	ctx := context.Background()
 	session, key := newEnrollment(t, m.Store, "session", "own-box-"+t.Name(), new(secondMember), nil)
-	own, err := m.Create(ctx, session, signRequest(t, m, key, "team work", "TEAM_TOKEN"), "")
+	own, err := m.Create(ctx, fixturePrincipal(t, m, session), signRequest(t, m, key, "team work", "TEAM_TOKEN"), "")
 	if err != nil || own.GrantID == nil {
 		t.Fatalf("Create(TEAM_TOKEN) on %s's session = %+v, %v; want it granted at once", secondMember, own, err)
 	}
@@ -678,7 +662,7 @@ func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T
 	for _, p := range []personPod{guestPod, alicesPod} {
 		approved := func(enrollmentID string, key *ecdsa.PrivateKey, box string) string {
 			t.Helper()
-			req, err := m.Create(ctx, enrollmentID, signRequest(t, m, key, "needs it on "+box, "DEEL_API_KEY"), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, "needs it on "+box, "DEEL_API_KEY"), "")
 			if err != nil {
 				t.Fatalf("Create(DEEL_API_KEY) on %s's %s: %v", p.person, box, err)
 			}
@@ -986,7 +970,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		})
 	}
 	t.Run("the named approver's revoke is refused: Dispatch's delayed TLS certificate does not verify", func(t *testing.T) {
-		t.Parallel()
 		rows := ownerApproverRows(t, secondMember)
 		now := time.Now()
 		readClock, handshakeClock := clocktest.New(now), clocktest.New(now)

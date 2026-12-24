@@ -805,7 +805,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	before := w.repositories.liveNames()
 	read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	err := store.TransactScoped(read, w.pool, "read the live records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.ReadScoped(read, w.pool, "read the live records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return w.refreshCacheRepositories(ctx, tx)
 	})
 	cancel()
@@ -1978,6 +1978,7 @@ func (w *workflowRuntime) requestFollow() {
 	w.followMu.Lock()
 	w.followEvery = true
 	w.followRequested.Add(1)
+	w.flowReasonVersion.Add(1)
 	w.followMu.Unlock()
 	wake(w.followWake)
 }
@@ -1990,6 +1991,7 @@ func (w *workflowRuntime) requestFollowOf(key string) {
 	}
 	w.followOwed[key] = true
 	w.followRequested.Add(1)
+	w.flowReasonVersion.Add(1)
 	w.followMu.Unlock()
 	if !owed {
 		wake(w.followWake)
@@ -2004,7 +2006,14 @@ func (w *workflowRuntime) followRecorded(ctx context.Context) {
 		return
 	}
 	w.followEvery, w.followOwed = false, nil
+	w.followReadingEvery, w.followReading = every, owed
 	w.followMu.Unlock()
+	defer func() {
+		w.followMu.Lock()
+		w.followReadingEvery, w.followReading = false, nil
+		w.flowReasonVersion.Add(1)
+		w.followMu.Unlock()
+	}()
 	only := owed
 	if every {
 		only = nil
@@ -2032,6 +2041,7 @@ func (w *workflowRuntime) oweFollows(every bool, keys map[string]bool) {
 	w.followMu.Lock()
 	defer w.followMu.Unlock()
 	w.followEvery = w.followEvery || every
+	w.flowReasonVersion.Add(1)
 	if len(keys) == 0 {
 		return
 	}
@@ -2289,21 +2299,6 @@ func (w *workflowRuntime) prepareRead(ctx context.Context, issue intake.Dispatch
 	return issue, nil
 }
 
-// ResolveRepository answers the workflow (workflow.Repositories) from memory: the repository
-// resolved names as GitHub names it, at the default branch its entry holds, or why Legion does
-// not record an issue on it. It answers from the entries alone (lookup), with the read kept for
-// the repository, which is the one GitHub answer made for it however many issues name it and
-// which the preparation of the issue's event made, or read again once it was older than its TTL,
-// just before the apply (prepareUnrecorded), so a branch renamed on GitHub is taken. A repository
-// no entry records issues on is one GitHub has not answered for: the issue is left as unread
-// (workflow.Resolution.Unread), and recovered once a read answers (recoverRepositories); a
-// refusal GitHub answered is carried on the event itself (intake.DispatchIssue.RepositoryRefusal).
-//
-// A repository GitHub renamed, which the issue resolves to under the name GitHub renamed it away
-// from, is answered here under that old name: the entries hold the read under it as well as under
-// GitHub's own name (repositories.recordRepository), and the answer carries GitHub's name and
-// default branch, which is what the record keeps. So is a configured pair's `from` whose `to`
-// both role Apps answered installed on (prepareRead).
 func (w *workflowRuntime) ResolveRepository(resolved string) (workflow.Resolution, error) {
 	read, recorded := w.repositories.lookup(resolved)
 	if !recorded {

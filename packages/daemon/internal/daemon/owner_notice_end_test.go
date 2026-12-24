@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -20,56 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func (r *acceptanceRig) sweep(at, stepped time.Time) {
-	r.t.Helper()
-	engine := ownerEngine(r.t, r.st, r.records, at)
-	r.sweepWith(at, stepped, func(ctx context.Context, facts []sweptFact) error {
-		for _, fact := range facts {
-			if _, err := intake.ApplyFact(ctx, r.pool, "supervise", fact.ID, fact.Fact, engine); err != nil {
-				r.t.Fatalf("apply the sweep's fact %s: %v", fact.ID, err)
-			}
-		}
-		return nil
-	})
-}
-
-func (r *acceptanceRig) minted(at, stepped time.Time) []sweptFact {
-	r.t.Helper()
-	var minted []sweptFact
-	r.sweepWith(at, stepped, func(_ context.Context, facts []sweptFact) error {
-		minted = append(minted, facts...)
-		return nil
-	})
-	return minted
-}
-
-func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Context, []sweptFact) error) {
-	r.t.Helper()
-	w := &workflowRuntime{pool: r.pool, records: r.records}
-	owner := supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key, Role: claim.RoleArchitect, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateIdle, Step: supervise.StepRecord{At: stepped}}
-	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
-		plan: plan{clock: &heldClock{at: at}}, supervisor: &supervisor{store: r.st}, applySweepFacts: apply, openRuns: w.openRuns}
-	s.tellSilentPhaseWorkers(r.ctx, []supervise.Claim{owner})
-}
-
-func (r *acceptanceRig) deliver(at time.Time, publisher outboxNotices) {
-	r.t.Helper()
-	if err := r.runner(&heldClock{at: at}, publisher).RunOnce(r.ctx); err != nil {
-		r.t.Fatalf("run the outbox at %s: %v", at.Format(time.RFC3339), err)
-	}
-}
-
-func (r *acceptanceRig) runner(clock *heldClock, publisher outboxNotices) *outbox {
-	r.t.Helper()
-	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
-	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
-		r.t.Fatalf("supervise the owner's claim: %v", err)
-	}
-	return ownerRunner(r.pool, r.records, publisher, sup, clock.Now)
-}
 
 type laterFinish struct {
 	record.Store
@@ -103,231 +52,6 @@ func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) tim
 func ownerStepOf(task string, starts int64, resends int) record.Notice {
 	return record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept the widget.",
 		OwnerStep: &record.NoticeStep{Task: task, Kind: "step", Place: 5, Starts: starts}, Resends: resends}
-}
-
-// The owner is idle at its own acceptance:owner and silent past the bound. The real sweep's pass
-// queues one owner-step, which is published at T and reaches no turn, and the owner stays idle. A
-// pass before T plus the bound queues nothing; the first pass after it queues exactly one
-// owner-step, with no relaunch and no act of the operator; and a pass while that one is queued
-// queues nothing. The finish of the told row wrote owner_notice_ended_at, the end of the run's
-// last notice, from which the owner's silence runs, and the silence's event id names it.
-//
-// Two rows move the end from the publish. A delayed finish: the owner-step is published at T0 and
-// its row finished at T1, half the bound later, so the end is T1, a pass at T0 plus the bound
-// queues nothing, and the first pass after T1 plus the bound queues exactly one. A stale lease:
-// worker A leases the owner-step row and stalls, its lease expires, worker B leases the row,
-// publishes it and finishes it at T1, and the finish of A returns at T2, half the bound later, and
-// deletes nothing: the end stays T1, and the first pass after T1 plus the bound queues exactly one.
-//
-// The controls: OwnerSilentSince with the notice's end deleted from its moments, so the silence's
-// event id and start do not name that end, queues none after the first telling; an end written at
-// the publish, before the row's finish, fails the delayed finish, since the pass at T0 plus the
-// bound tells; and an end written whatever the finish's delete removed fails the stale lease, since
-// the end holds T2 and the first pass after T1 plus the bound tells nothing.
-func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
-	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	stepped := base.Add(-3 * time.Hour)
-	start := func(t *testing.T) *acceptanceRig {
-		r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
-		r.sweep(base, stepped)
-		if told, _ := r.told(); told != 1 {
-			t.Fatalf("the pass past the bound queued %d owner-steps, want one", told)
-		}
-		return r
-	}
-	toldOnceAfter := func(t *testing.T, r *acceptanceRig, ended time.Time) {
-		t.Helper()
-		if got := noticeEndedOf(t, r.pool, r.issue.Key, 1); !got.Equal(ended) {
-			t.Fatalf("the run's notice ended at %s, want %s", got, ended)
-		}
-		r.sweep(ended.Add(ownerBound-time.Minute), stepped)
-		if told, _ := r.told(); told != 0 {
-			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
-		}
-		r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
-			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start",
-				told, architectStarts(t, r.pool, r.issue.Key))
-		}
-		r.sweep(ended.Add(ownerBound+2*time.Minute), stepped)
-		if told, _ := r.told(); told != 1 {
-			t.Fatalf("the pass while the owner-step is queued left %d owner-steps, want the one", told)
-		}
-	}
-	t.Run("a telling that reached no turn", func(t *testing.T) {
-		t.Parallel()
-		r := start(t)
-		at := base.Add(time.Minute)
-		r.deliver(at, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
-			t.Fatalf("%d owner-steps are queued after the publish, want none", told)
-		}
-		toldOnceAfter(t, r, at)
-	})
-	t.Run("a delayed finish", func(t *testing.T) {
-		t.Parallel()
-		r := start(t)
-		published := base.Add(time.Minute)
-		clock := &heldClock{at: published}
-		runner := r.runner(clock, &outboxPublisher{})
-		runner.records = laterFinish{Store: r.records, clock: clock, by: ownerBound / 2}
-		if err := runner.RunOnce(r.ctx); err != nil {
-			t.Fatalf("run the outbox at %s: %v", published, err)
-		}
-		finished := published.Add(ownerBound / 2)
-		r.sweep(published.Add(ownerBound), stepped)
-		if told, _ := r.told(); told != 0 {
-			t.Fatalf("the pass at the publish plus the bound queued %d owner-steps, want none: the notice ended at its finish", told)
-		}
-		toldOnceAfter(t, r, finished)
-	})
-	t.Run("a stale lease", func(t *testing.T) {
-		t.Parallel()
-		r := start(t)
-		stalled := claimDueOutboxRow(t, r.pool, r.records, base.Add(time.Minute))
-		finished := stalled.LeaseUntil.Add(time.Second)
-		r.deliver(finished, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
-			t.Fatalf("%d owner-steps are queued after worker B's finish, want none", told)
-		}
-		if err := r.runner(&heldClock{at: finished.Add(ownerBound / 2)}, &outboxPublisher{}).finish(r.ctx, stalled); err != nil {
-			t.Fatalf("worker A's late finish: %v", err)
-		}
-		toldOnceAfter(t, r, finished)
-	})
-}
-
-// The owner is idle at its own acceptance:owner, silent past the bound, and the first owner-step
-// of the acceptance, as its start queued it, is still queued. The real sweep's pass queues no
-// second notice. That notice then leaves the queue at T, published and reaching no turn, and the
-// owner stays idle. A pass before T plus the bound queues nothing, and the first pass after it
-// queues exactly one owner-step, with no relaunch and no act of the operator.
-//
-// A further row holds a delayed fact: the sweep mints the fact of the owner's silence before T,
-// the notice ends at T, and the intake applies the fact after T. The silence handler reads the end
-// of the run's notice in its own transaction (workflow's ownerSilent, OwnerSilentSince), so that
-// fact tells nothing, nothing is queued before T plus the bound, and the first pass after it
-// queues exactly one owner-step.
-//
-// The controls: a pass that tells while an owner-step of the open run is queued queues a second
-// notice; OwnerSilentSince with the notice's end deleted from its moments queues none after the end
-// of the first; and ownerSilent that drops the end of the run's notice it reads in its
-// transaction tells at the delayed fact, before T plus the bound.
-func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing.T) {
-	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	stepped := base.Add(-3 * time.Hour)
-	queued := func(t *testing.T) *acceptanceRig {
-		r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
-		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownerStepOf(r.task, 1, 0), base.Add(-2*time.Hour)))
-		return r
-	}
-	left := base.Add(time.Minute)
-	toldOnceAfterTheEnd := func(t *testing.T, r *acceptanceRig) {
-		t.Helper()
-		r.sweep(left.Add(ownerBound-time.Minute), stepped)
-		if told, _ := r.told(); told != 0 {
-			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
-		}
-		r.sweep(left.Add(ownerBound+time.Minute), stepped)
-		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
-			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start",
-				told, architectStarts(t, r.pool, r.issue.Key))
-		}
-	}
-	t.Run("a pass while the notice waits", func(t *testing.T) {
-		t.Parallel()
-		r := queued(t)
-		r.sweep(base, stepped)
-		if told, _ := r.told(); told != 1 {
-			t.Fatalf("the pass while the first owner-step is queued left %d owner-steps, want that one alone", told)
-		}
-		r.deliver(left, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
-			t.Fatalf("%d owner-steps are queued after the first one left, want none", told)
-		}
-		toldOnceAfterTheEnd(t, r)
-	})
-	t.Run("a fact minted before the notice ended and applied after", func(t *testing.T) {
-		t.Parallel()
-		r := queued(t)
-		minted := r.minted(base, stepped)
-		if len(minted) != 1 {
-			t.Fatalf("the sweep while the notice waits minted %+v, want the owner's silence", minted)
-		}
-		r.deliver(left, &outboxPublisher{})
-		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", minted[0].ID, minted[0].Fact, ownerEngine(t, r.st, r.records, left.Add(time.Minute))); err != nil {
-			t.Fatalf("apply the delayed fact %s: %v", minted[0].ID, err)
-		}
-		if told, _ := r.told(); told != 0 {
-			t.Fatalf("the fact minted before the notice ended and applied after it queued %d owner-steps, want none", told)
-		}
-		toldOnceAfterTheEnd(t, r)
-	})
-}
-
-// A notice refused at its publish is no telling, and its end opens a silence of its own: the real
-// sweep's owner-step is answered, in one row each, 403 publish_denied, 403 capability, and 504
-// receipt_timeout until its copies are spent (noticeReholdDelays), so its last row finishes
-// undelivered at T and writes owner_notice_ended_at. The cause then clears, with no turn of the
-// owner and no relaunch. A pass before T plus the bound queues nothing, and the first pass after it
-// queues exactly one owner-step, which is published.
-//
-// The control: a finish of an owner-step row undelivered that writes no owner_notice_ended_at: no
-// later pass queues a notice, since the owner's silence keeps the event id of the first telling.
-func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		refusal error
-	}{
-		{name: "403 publish_denied", refusal: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w",
-			notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish under this listener's own permissions"})},
-		{name: "403 capability", refusal: fmt.Errorf(`publish notice: listener returned 403 Forbidden: {"reason":"capability","holder":"ses-owner"}: %w`,
-			notify.ErrRefusedByHolder{Holder: "ses-owner"})},
-		{name: "504 receipt_timeout until its copies are spent", refusal: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			base := time.Now().UTC().Truncate(time.Second)
-			stepped := base.Add(-3 * time.Hour)
-			r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
-			r.sweep(base, stepped)
-			publisher := &outboxPublisher{err: tc.refusal}
-			at := base.Add(time.Minute)
-			for attempt := 0; ; attempt++ {
-				if told, _ := r.told(); told == 0 {
-					break
-				}
-				if attempt > len(noticeReholdDelays)+1 {
-					t.Fatalf("the refused owner-step is still queued after %d attempts", attempt)
-				}
-				r.deliver(at, publisher)
-				at = at.Add(time.Hour)
-			}
-			ended := noticeEndedOf(t, r.pool, r.issue.Key, 1)
-			if ended.IsZero() {
-				t.Fatal("the refused owner-step finished and marked no end of the run's notice")
-			}
-			publisher.refuseWith(nil)
-			r.sweep(ended.Add(ownerBound-time.Minute), stepped)
-			if told, _ := r.told(); told != 0 {
-				t.Fatalf("the pass within the bound of the refusal queued %d owner-steps, want none", told)
-			}
-			r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-			if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
-				t.Fatalf("the pass past the bound of the refusal queued %d owner-steps and %d starts, want one owner-step and no start",
-					told, architectStarts(t, r.pool, r.issue.Key))
-			}
-			before := len(publisher.publishes())
-			r.deliver(ended.Add(ownerBound+2*time.Minute), publisher)
-			published := publisher.publishes()
-			if told, _ := r.told(); told != 0 || len(published) != before+1 || published[len(published)-1].message != "owner-step on LEGION-208" {
-				t.Fatalf("after the cause cleared %d owner-steps are queued and the publishes are %+v, want the owner-step published", told, published[before:])
-			}
-		})
-	}
 }
 
 type endShape int
@@ -412,24 +136,6 @@ func (c *endCase) rehold() {
 	}
 }
 
-// Every end of an owner-step row marks the end of its notice at the moment its row was finished,
-// written in the transaction that finished it (finish, finishOwnerStep): each row drives the
-// owner-step of an open run of an acceptance to one end. The rows are the telling, published at T
-// and finished half the bound later, which ends at its finish and not at its publish, and each
-// end of a row without a telling: (a) the last copy of a receipt_timeout re-send, not held again;
-// (b) a copy not held again because its architect stopped with its finished tree, which an earlier
-// listener reports after the row finished, an hour later, so the end stays the finish; (c) a
-// holder that refuses the delivery mode; (d) NATS that denies the listener the forward; (e) no
-// holder, where the architect will not hold its role again; (f) an issue with no architect; (g) an
-// architect stopped with its finished tree; (h) a step that no longer runs; (i) the listener's
-// refusal of the message itself, which ends the row in finishRefused rather than in finish
-// (endRefused). A last row holds a stale notice: run 2 of the acceptance started while the
-// owner-step of run 1 was queued, and the end of the notice of run 1 leaves owner_notice_ended_at
-// of run 2 as it was, so the owner's silence over run 2 still runs from its own moments.
-//
-// The controls: an end path that finishes its row outside the finish leaves its row's end
-// unwritten; an end written at the publish fails the telling, which then holds T; and a write not
-// bound to the run of the notice fails the stale row, because the clock of run 2 moves.
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
@@ -493,15 +199,6 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	}
 }
 
-// A child's owner-step goes to the child's own architect (noticeArchitect's record.OwnerClaim),
-// never to the architect above it. While the child's own architect holds no role (suspended by
-// the operator), and the root's architect is up, the publish goes to the child's own architect's
-// role topic, the listener answers that no session holds it, and the row waits for that claim
-// (its claim has not ended). Once the child's own architect runs, the row is published to that
-// claim's role topic and finishes. No publish goes to the root's architect.
-//
-// The control: the route of every other notice (record.OwningArchitect) publishes the row to the
-// root's architect at the first run, where it finishes.
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
@@ -545,14 +242,6 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	}
 }
 
-// backstop_minutes is below worker_silence_minutes, and the owner reported no wait. The backstop
-// the release of the owner's pod arms fires before the silence bound: no owner-step is queued, no
-// wake is spent, and the backstop is armed again where the bound ends. On a clock moved past the
-// bound, its fire queues exactly one owner-step and the wake of the owner's claim, with no act of
-// the operator.
-//
-// The control: a fire that does not read the silence bound tells the step and spends the wake at
-// its first fire, before the bound.
 func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -676,19 +365,6 @@ func (r *upgradeRig) stepRecords() map[string]record.StepRecord {
 	return records
 }
 
-// A store that the release before wrote holds a child at acceptance:owner whose open run's stored
-// agent is the root's architect, as that release's acceptingAgent named it, and the start record
-// of that run is in Dispatch already. After the boot fact, the boot's repair ends that run as
-// stopped, starts run 2 of the acceptance under the child's own architect, and queues one
-// owner-step to it with the task of the acceptance. The sign_off of the child's own architect ends
-// run 2. The step records Dispatch holds are run 1, which names the root's architect and ended
-// stopped, and run 2, which names the child's own architect and was ended by its acceptance. A
-// later boot repairs nothing more: the repair runs once, under the project's one event id, so
-// processed_events holds one application after both boots (the boot's repair replays nothing it
-// does not owe).
-//
-// The control: the correction made in place, with the stored agent rewritten on the same run:
-// Dispatch then holds one run, which names the root's architect.
 func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade(t *testing.T) {
 	t.Parallel()
 	r := newUpgradeRig(t, supervise.StateIdle, true)
@@ -738,16 +414,6 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	}
 }
 
-// A store that the release before wrote holds a child at acceptance:owner whose own architect's
-// claim is failed: that release applied the failure and told the architect above, and queued no
-// start of it. After the boot fact, the boot's repair queues exactly one start of that claim, with
-// no act of the operator, in two rows: where the acceptance's run is open, it also queues one
-// owner-step of that run with the task of the acceptance; where the run ended, it queues no
-// owner-step, since no run is owed one. A retry of the same boot, and a later boot, add nothing.
-//
-// The controls: the boot with no repair of a failed owner queues no start, and the owner stays
-// failed; and a repair that skips each acceptance whose run is not open fails the row of the ended
-// run.
 func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

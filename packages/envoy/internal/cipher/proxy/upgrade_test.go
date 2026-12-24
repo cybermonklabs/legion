@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/upgrade_test.go
-//
-// A WebSocket upgrade on a bound host: the swap reaches the upgrade request's own headers, the
-// Upgrade and Connection headers survive it, and once the service answers 101 the two
-// connections are joined and bytes pass both ways until either side closes. Two things end such
-// a connection: the idle limit, which is the command's own connection's and so one the proxy
-// already bounds, and the grant behind it, which no request on that connection reads again - so
-// the proxy reads it for the connection itself and closes the connection when the grant stops
-// carrying it.
 package proxy
 
 import (
@@ -558,7 +549,7 @@ func TestAJoinedConnectionIsClosedAtItsGrantsExpiry(t *testing.T) {
 	stand, conn, reader := joinedThrough(t, r)
 	frame(t, conn, reader, "a frame before the grant expires")
 
-	fake.AwaitArmed(t, "the watch of the joined connection", 1)
+	fake.AwaitArmedAt(t, "the watch of the joined connection", fake.Now().Add(watchInterval))
 	fake.Set(expires)
 	waitClosed(t, conn, reader)
 	if frames := stand.read(); len(frames) != 1 {
@@ -820,7 +811,7 @@ func (s *copySink) waitFor(t *testing.T, want, when string) {
 // close does to the bytes in flight under it, which is decided by those two halves alone.
 type joinedStandIn struct {
 	command *tls.Conn     // the command's side, which writes the frames
-	joined  *tls.Conn     // the side watchCarried closes (cutJoined)
+	joined  *tls.Conn     // the side the watch's cut closes (cutCarried, cutJoined)
 	cut     *cutConn      // the connection under that side's TLS, which the cut stops
 	sink    *copySink     // the service the join copies the command's side to
 	copied  chan struct{} // closed when that copy returns

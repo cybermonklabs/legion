@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check_project_test.go
-// Create's check mint before approval (profile_check.go) reads the same project facts Create
-// decides with (project_access.go): a GitHub profile of a private project's App is checked like
-// any other, and a request the project rule denies is denied, not checked.
 package requests_test
 
 import (
@@ -66,7 +62,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: stand.service.URL()}.Mint},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: stand.service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: stand.service.URL()}.Metadata}},
 		Projects:   projectaccess.New(dispatch.URL, dispatch.Account, nil),
 	}
 	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)

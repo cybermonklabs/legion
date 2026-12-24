@@ -36,7 +36,7 @@ func binary(t *testing.T, dir, name string) string {
 	return path
 }
 
-const currentJJ = "jj 0.46.0-sami.20261221-085801-47b1479f30b024a5d0e04f83d211bdd25ebe0515"
+const currentJJ = "jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e"
 
 func fakeJJ(t *testing.T, dir, version string) string {
 	t.Helper()
@@ -47,21 +47,6 @@ func fakeJJ(t *testing.T, dir, version string) string {
 	return path
 }
 
-// The jj the worker image pins merges two commits with more than one merge base as it merges any
-// other two. m1 and m2 below are two merges of the same n commits, each of which changes f from
-// the root's "c" to "b", so f is "b" on both sides and in every merge base, and a merge of m1 and
-// m2 can only be a clean "b". That is the minimal case of jj-vcs/jj#6369, where jj merges such
-// commits back to the root's "c" without a conflict to say so. K1 merges two children of a merge
-// whose f is a conflict, one that resolves f to "R" and one that leaves it, and must give a clean
-// "R". K4 merges two merges of the same two commits, which set f to "x" and "y", one resolved to
-// "x" and one to "y", and must give a conflict at f, not one side's text or the root's "o". The
-// pinned jj must carry the fork's fix of sjawhar/jj#4, which starts from jj-vcs/jj#10100. The test
-// checks merge results and not the version: it is red at a jj that fails the minimal case, K1, K4
-// or a VB1 subtest, as jj 0.45.1-sami and the cherry-pick of jj-vcs/jj#10100 alone do, and a fork
-// release without the fork's later snapshot fixes passes it; the fork's own tests hold those. It
-// runs the jj .github/ci-tools.yaml pins for this machine (fixturegit.PinnedJJ), the binary whose
-// sha256 is that row's digest, which on CI is the one the install-jj action installs at ARG
-// JJ_TOOL of packages/daemon/docker/worker.Dockerfile; a machine without it fails the test by name.
 func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 	t.Parallel()
 	jj := fixturegit.PinnedJJ(t)
@@ -322,9 +307,6 @@ func (s *jjScratch) resolve(revision, tool string) {
 	}
 }
 
-// Boot resolves the binaries Legion itself runs or hands a pane — git, jj and the real gh a pane's
-// `legion gh` runs — once, each by its LEGION_<TOOL>_PATH override or on the daemon's PATH, and
-// names every missing one with its override.
 func TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -355,9 +337,6 @@ func TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool(t *testing.T) {
 	}
 }
 
-// A configuration that puts a role on claude needs Claude Code, bun for its MCP server, and the
-// built claude-envoy plugin: boot names every gap in one refusal, and takes each tool's override
-// before PATH.
 func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	t.Parallel()
 	onPath, plugin := t.TempDir(), t.TempDir()
@@ -428,12 +407,6 @@ func textAttr(key, value string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// The gh boot finds on PATH is every pane's real gh (LEGION_GH_PATH), which `legion gh` runs with
-// the owner's gh directory. The real gh is a compiled program, so a script heading PATH is a
-// wrapper — a machine's own gh shim, which routes to a token of its own, or Legion's own `legion
-// gh` wrapper, which would run `legion gh` again — and boot refuses it, naming it and
-// LEGION_GH_PATH, rather than taking the compiled gh behind it. LEGION_GH_PATH is the operator's
-// own word, so a script it names is taken.
 func TestResolveToolsRefusesAScriptAsTheRealGh(t *testing.T) {
 	t.Parallel()
 	stateDir, shims, bin := t.TempDir(), t.TempDir(), t.TempDir()
@@ -461,12 +434,6 @@ func TestResolveToolsRefusesAScriptAsTheRealGh(t *testing.T) {
 	}
 }
 
-// The daemon's own git, jj and gh are the ones past its launcher directory, which every pane's
-// PATH and its own lead with (tmux.CheckLauncherFirst): what that directory holds is the
-// `legion gh`, `legion git` and `legion jj` wrappers workerbin.Install writes, and a daemon that
-// resolved them would run `legion gh` from inside `legion gh`. The rest of the lookup is
-// unchanged: a script gh found past that directory is still refused as a wrapper of the
-// machine's own.
 func TestTheDaemonsToolsArePastItsLauncherDirectory(t *testing.T) {
 	t.Parallel()
 	stateDir, next := t.TempDir(), t.TempDir()
@@ -502,13 +469,6 @@ func TestTheDaemonsToolsArePastItsLauncherDirectory(t *testing.T) {
 	}
 }
 
-// The tmux the daemon runs is LEGION_TMUX_PATH where its own environment names one, and otherwise
-// the first tmux on its PATH past its launcher directory, which holds Legion's own wrappers and
-// never the real tmux: boot resolves it as it resolves the daemon's git, jj and gh (resolveTmux
-// over resolveTool), so `legion config check` makes the same read. A LEGION_TMUX_PATH that is
-// relative, or that names no executable file, is refused naming the variable, and a host with no
-// tmux past that directory is refused naming the directory and the PATH, before a pane is opened
-// on a tmux the operator did not mean.
 func TestTheDaemonRunsTheTmuxLegionTmuxPathNames(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -564,10 +524,6 @@ func TestTheDaemonRunsTheTmuxLegionTmuxPathNames(t *testing.T) {
 	}
 }
 
-// Provisioning relies on jj 0.38's configuration layout (minimumJJ), so boot refuses a jj older
-// than 0.38, or one whose version it cannot read, naming what it found and LEGION_JJ_PATH, whether
-// the jj came from the override or from PATH; 0.38 itself and later releases, a build's suffix
-// included, pass.
 func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -613,10 +569,7 @@ func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing
 	}
 }
 
-// The jj --version boot runs starts without either raw NATS seed the daemon holds, as every
-// command the daemon starts does (runtime.WithoutNATSSeeds).
 func TestTheJJVersionCheckGetsNoNATSSeed(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	paneSeed, daemonSeed := envlisting.Unique("pane-seed-"), envlisting.Unique("daemon-seed-")
 	t.Setenv("NATS_NKEY_SEED", paneSeed)
 	t.Setenv("NATS_DAEMON_NKEY_SEED", daemonSeed)

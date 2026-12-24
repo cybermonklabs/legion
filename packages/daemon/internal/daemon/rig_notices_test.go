@@ -1,8 +1,5 @@
 //go:build e2e
 
-// How the live-proof rig reads a notice the daemon published back out of the message the Envoy
-// listener stored for the role's holder (RIG.md; rigNotice and noticeIn, which the tagged rig's
-// roleNotices calls).
 package daemon
 
 import (
