@@ -1524,6 +1524,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
     "TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent",
     "TestAKeptRoleCopysEndIsSettledByReleaseOne",
+    "TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep",
 ]
 
 _RELEASE_ONE_TWOBUILD_PARTS = {
