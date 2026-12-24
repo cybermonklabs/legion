@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -37,7 +37,7 @@
+ 	searchListTitle   = "title"
+ )
+ 
+-const searchTotalCap = contracts.SearchTotalCap
++const searchTotalCap = 10000
+ 
+ type searchBM25Params struct {
+ 	words, must, status, author, since, until, seen, viewer, top, count, vectors int
