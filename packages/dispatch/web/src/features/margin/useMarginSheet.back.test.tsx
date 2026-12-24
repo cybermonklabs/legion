@@ -12,6 +12,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
 import { MarginProvider, marginReplySendKey } from "./margin-context";
 import { comment, issue, PHONE_WIDTH, stubViewport } from "./margin-fixture";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -26,7 +27,7 @@ function phoneMargin(queryClient: QueryClient): () => void {
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [comment]);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
   const restoreViewport = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>

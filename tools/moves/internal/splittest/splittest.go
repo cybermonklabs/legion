@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
@@ -150,7 +151,7 @@ func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) stri
 
 func MoveCommit(t testing.TB, r *gitx.Repo, parent string, m manifest.Manifest) string {
 	t.Helper()
-	commit, err := r.CommitTree(context.Background(), nil, MoveTree(t, r, parent+"^{tree}", m), []string{parent}, "move "+m.ID+"\n")
+	commit, err := r.CommitTree(testrepo.Context(t.Context()), nil, MoveTree(t, r, parent+"^{tree}", m), []string{parent}, "move "+m.ID+"\n")
 	if err != nil {
 		t.Fatal(err)
 	}

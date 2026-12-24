@@ -15,6 +15,7 @@ import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
+import { MembersSection } from "./MembersSection";
 import { ProjectsSection } from "./ProjectsSection";
 
 function fragmentId(hash: string): string | undefined {
@@ -76,6 +77,7 @@ export function SettingsPage(): ReactNode {
       </header>
       <div className={settingsSectionGap}>
         <ProjectsSection />
+        <MembersSection />
         <GitHubAccountSection />
         <AgentTokensSection />
         {credentialsAvailable.isPending || credentialsAvailable.data === null ? null : (
