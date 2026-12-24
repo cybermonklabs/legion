@@ -9,13 +9,13 @@ leg of `.github/workflows/ci.yaml` runs wherever a change reaches it
 
 These targets cover three of the job's former steps:
 
-- `//packages/envoy:pack_envoy_binaries` is "Pack envoy binaries": for each architecture that the `envoy` row of `.github/go-release-targets.json` lists, the host go builds `./cmd/listener`, the notices script (`scripts/go-third-party-notices.sh`) writes its `THIRD_PARTY_NOTICES`, and tar packs and lists the archive, which the target keeps among its test outputs. It is tagged `x86_64`: only an x86_64 runner builds the release's own pair, as release-envoy-listener.yaml builds it on ubuntu-24.04, since Go turns cgo on for a native build and off for a cross build.
-- `//packages/envoy:gofmt` is a suite of `envoy_gofmt_test` targets, one per Bazel package with Go files under `packages/envoy`, including the infra module. Each runs the Go SDK's `gofmt -l` in a sandboxed source tree and fails if it lists a file.
+- `//packages/envoy:pack_envoy_binaries` packs and lists the declared listener executables and their `THIRD_PARTY_NOTICES`, one archive per architecture in the `envoy` row of `.github/go-release-targets.json`. Bazel compiles the Linux executables before the test, with cgo enabled for amd64 and disabled for arm64. Packaging runs on x86_64 to match the release's license-discovery environment.
+- `//packages/envoy:gofmt` checks formatting in the Envoy Go sources, including the infra module. It runs the Go SDK's `gofmt -l` in a sandbox and fails if it lists a file.
 - `//packages/envoy/cmd/dispatch:openapi_check` is a `go_test_part` that runs `TestOpenAPICommand` against the production Dispatch binary and both OpenAPI documents produced by Bazel. It checks the emitted bytes and checks the exit status and diff for stale or missing files. It uses no database.
   The `targets` job uses `.github/scripts/check-dispatch-openapi-tracking.sh` to refuse checked-in documents and fragments.
   To generate both documents in a checkout, run `bun run gen:api` in `packages/contracts`.
 
-Packing runs in the checkout with host tools (`step_test`). The formatting and OpenAPI checks run in sandboxes, so Bazel can reuse their results when their declared inputs do not change.
+These targets use declared runfiles in a sandbox, so Bazel can reuse results when their inputs do not change.
 
 ## The infra import checks read sources, not compiled providers
 

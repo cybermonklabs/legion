@@ -129,6 +129,7 @@ _ARTIFACT_TESTS = [
 
 _CODEX_SHARED_TESTS = [
     "tests/codex-shared-faults.test.ts",
+    "tests/codex-shared-server.test.ts",
     "tests/codex-shared.test.ts",
 ]
 
@@ -309,6 +310,12 @@ filegroup(
 filegroup(
     name = "reads_dispatch",
     srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch_reasoning_open",
+    srcs = ["tests/fixtures/claude/thinking-summaries.frames.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

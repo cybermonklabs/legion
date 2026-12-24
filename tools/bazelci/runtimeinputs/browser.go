@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
 
-// PostgreSQLServerBinaries is the directory of the CI image's PostgreSQL server, which every
-// stack of a browser leg starts.
 const PostgreSQLServerBinaries = "/usr/lib/postgresql/18/bin"
 
 var browserTools = [...]string{
@@ -17,8 +15,6 @@ var browserTools = [...]string{
 	"date", "ls", "ps", "sleep",
 }
 
-// Browser is what a Dispatch browser shard's targets run that the shard job supplies outside the
-// repository.
 type Browser struct {
 	Root                    string
 	Path                    string
@@ -26,11 +22,6 @@ type Browser struct {
 	PostgreSQLBin           string
 }
 
-// BrowserService hashes the prepared checkout's contracts bundle, v1 API declarations
-// and v1 OpenAPI document, along with the leg's tools, container and PostgreSQL server.
-// Bazel declares the web app, the stacks' Go programs and the checked-in
-// packages/dispatch/legacy-web-dist.tgz separately.
-// The returned images and settings enter LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS.
 func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	r := newRunner(Host{Path: b.Path})
 	at := func(name string) string { return filepath.Join(b.Root, name) }
