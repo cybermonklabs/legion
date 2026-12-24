@@ -12,40 +12,17 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// policyAddressesCommand is the subcommand that prints the addresses a commit of a higher profile
-// generation waits at, each with its live processes, and with --retire takes one off that list:
-// `broker policy-addresses [--retire <address> [--force]]`.
 const policyAddressesCommand = "policy-addresses"
 
-// policyAddressesRetireFlag names the address policy-addresses takes off the list, and
-// policyAddressesForceFlag retires it even while a process there is live.
 const (
 	policyAddressesRetireFlag = "retire"
 	policyAddressesForceFlag  = "force"
 )
 
-// policyAddressesForm is the subcommand as a person writes it.
 const policyAddressesForm = policyAddressesCommand + " [--" + policyAddressesRetireFlag + " <address> [--" + policyAddressesForceFlag + "]]"
 
-// policyAddressesUsage is the one line every usage error of the subcommand prints.
 const policyAddressesUsage = "broker: usage: broker " + policyAddressesForm + ", the address as " + policyAddressesCommand + " prints it"
 
-// runPolicyAddresses runs `policy-addresses`. Every address a broker process has served the
-// database at stays in policy_addresses until it is retired, and a commit of a higher profile
-// generation waits until each one has a live process ready to serve it
-// (store.CommitPolicyRevision); an address whose deployment is gone for good would hold every such
-// commit back, and this is how it is taken off.
-//
-// With no flag it prints one line per address, in order: the address, then live=<n>, the number
-// of its processes whose row is live, and then one line, indented by two spaces, per such process:
-// its id, generation, profile_file, configuration, snapshot and serving. With --retire <address>
-// it deletes that address and its rows (store.RetirePolicyAddress), prints `retired <address>` and
-// exits 0; it exits 1 saying there is no such address, or, without --force, that the address still
-// has live processes, which record it again at their next beat and would be left behind by a
-// commit in between. It signs in as the broker does (config.LoadDatabase, openStore), reads no
-// other setting, binds no listener and migrates nothing. A usage error and a BROKER_DATABASE_URL
-// that config.LoadDatabase refuses exit 2; a database error exits 3 (exitUnknown), naming the URL
-// only as redact.URL prints it.
 func runPolicyAddresses(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("broker "+policyAddressesCommand, flag.ContinueOnError)
 	flags.SetOutput(stderr)

@@ -265,8 +265,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	}
 }
 
-// A restart fact that arrives after the issue no longer has a working step starts nothing, even
-// when it names the worker the caller had selected. This issue is admitted without plan rows.
 func TestARetryOfAnAdmittedIssueWithNoPlanRowsIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
