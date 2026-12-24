@@ -9,6 +9,10 @@ export type ComposerOwner =
   | { readonly kind: "artifact"; readonly artifactId: string; readonly project: string }
   | { readonly kind: "session"; readonly sessionId: string };
 
+export function issueComposerKey(issueKey: string, outline: boolean): QueryKey {
+  return [outline ? "issue-composer" : "conversation-composer", issueKey];
+}
+
 export function commentListKey(owner: Exclude<ComposerOwner, { kind: "session" }>): QueryKey {
   return owner.kind === "issue"
     ? ["comments", owner.issueKey]

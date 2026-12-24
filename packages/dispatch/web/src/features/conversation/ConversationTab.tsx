@@ -1,9 +1,4 @@
-import {
-  type MutationKey,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -61,7 +56,7 @@ import {
   DrawnTurns,
   type TurnShared,
 } from "./ConversationTurns";
-import { type ReplyTarget, replyParentOf } from "./composer-model";
+import { issueComposerKey, type ReplyTarget, replyParentOf } from "./composer-model";
 import {
   activityFrontier,
   conversationCommentsQuery,
@@ -115,7 +110,7 @@ export const ConversationTab = memo(function ConversationTab({
   visible,
 }: ConversationTabProps): ReactNode {
   const queryClient = useQueryClient();
-  const sendKey = useMemo<MutationKey>(() => ["conversation-composer", issueKey], [issueKey]);
+  const sendKey = useMemo(() => issueComposerKey(issueKey, false), [issueKey]);
   const { sending: composerSending, sendingNow } = useSending(sendKey);
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));

@@ -95,6 +95,7 @@ import { type ConnectionState, colorForLogin, type ShownPending } from "./connec
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
+import { documentQuoteKey, useDocumentQuoteReply } from "./document-quote";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
@@ -391,6 +392,18 @@ export function ProofDocument({
   const followReference = useReferenceClick();
   const { hash: routedHash } = useLocation();
   const documentRef = buildDispatchReference(documentRoute(artifact));
+  const quoteReply = useDocumentQuoteReply(
+    artifact,
+    surface === "page",
+    undefined,
+    setQuoteRefusal
+  );
+  const quoteVersion = useDocumentQuoteReply(
+    artifact,
+    surface === "page",
+    version,
+    setQuoteRefusal
+  );
   const tooltips = useTooltips();
   const failedText = tooltips ? dangerText : pageFailedText;
   const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
@@ -730,6 +743,7 @@ export function ProofDocument({
         ]
       : []),
     ...(definable ? [defineKey(root, () => editorRef.current)] : []),
+    documentQuoteKey(() => editorRef.current, quoteReply),
   ]);
   useEffect(() => {
     setOpenDecisionIndex((current) => Math.min(current, Math.max(openBlockAsks.length - 1, 0)));
@@ -1092,6 +1106,7 @@ export function ProofDocument({
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 onDefine: definable ? define : undefined,
+                onQuoteReply: quoteReply,
                 onMarkAction: (action) => {
                   switch (action.kind) {
                     case "comment":
@@ -1212,6 +1227,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    quoteReply,
     undo,
     whenSent,
   ]);
@@ -1542,6 +1558,7 @@ export function ProofDocument({
             highlight={highlight}
             issueKey={artifact.issue_key}
             keyScope={page ? "document" : "inbox"}
+            onQuoteReply={quoteVersion}
             owner={owner.kind === "document" ? owner : undefined}
             servedAsk={servedAsk}
             version={version}

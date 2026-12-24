@@ -19,6 +19,7 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { defineKey, useDocumentDefine } from "./document-define";
+import { type DocumentQuoteReply, documentQuoteKey } from "./document-quote";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -37,6 +38,7 @@ export interface VersionViewProps {
   highlight: Highlight | undefined;
   issueKey: string | null;
   keyScope: "document" | "inbox";
+  onQuoteReply?: DocumentQuoteReply;
   owner: DocumentOwner | undefined;
   servedAsk?: (blockId: string) => ServedAsk | undefined;
   version: number;
@@ -51,6 +53,7 @@ export function VersionView({
   highlight,
   issueKey,
   keyScope,
+  onQuoteReply,
   owner,
   servedAsk,
   version,
@@ -72,7 +75,10 @@ export function VersionView({
     asks,
     "d"
   );
-  useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
+  useKeymap(keyScope, [
+    ...(definable ? [defineKey(root, () => editorHandle)] : []),
+    ...(onQuoteReply === undefined ? [] : [documentQuoteKey(() => editorHandle, onQuoteReply)]),
+  ]);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
   const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
@@ -129,6 +135,7 @@ export function VersionView({
         heatMapMode: "hidden",
         onAskBlockHosts: setAskBlockHosts,
         onDefine: definable ? define : undefined,
+        onQuoteReply,
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
@@ -180,7 +187,18 @@ export function VersionView({
       ydoc?.destroy();
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
+  }, [
+    baseline,
+    createEditor,
+    define,
+    definable,
+    highlighted,
+    login,
+    markdown,
+    onQuoteReply,
+    queryClient,
+    tree,
+  ]);
 
   usePageReadsPending(versionQuery.isPending);
 

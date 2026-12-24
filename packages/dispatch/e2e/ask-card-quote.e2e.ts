@@ -12,19 +12,17 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProjectDocument,
   dashboardOrigin,
-  getArtifactText,
   getAsk,
   getIssueEvents,
   handAskOn,
   listAskFollowers,
   rejectSuggestion,
-  requestApproval,
-  withOpenedAsk,
 } from "./api";
-import { asTester, defineRule, PROJECT, seedProject, seedSurface, selectWords } from "./ask-card";
+import { asTester, defineRule, PROJECT, seedProject, selectWords } from "./ask-card";
 import {
   COMMENT_QUOTE,
   COMMENT_REWRITTEN,
@@ -1210,10 +1208,7 @@ test("on the new issue page's opened thread record a comment and a message quote
   );
 });
 
-// SLOW(>=2s): three surfaces read, each with a fixed wait past the bar's own.
-test("over a decided suggestion's thread, a document's own text and a decision block, a selection offers no Quote reply and q quotes nothing", async ({
-  page,
-}) => {
+test("a decided suggestion's thread takes no Quote reply", async ({ page }) => {
   await page.setViewportSize(WIDE);
   await seedProject();
   const issue = await createIssue({
@@ -1229,10 +1224,6 @@ test("over a decided suggestion's thread, a document's own text and a decision b
     suggestion: { replace_with: "cat" },
   });
   await rejectSuggestion(suggestion.id, { login: "bob" });
-  const approval = withOpenedAsk(
-    await requestApproval(issue.primary_artifact_id, { summary: "The order." }, asTester)
-  );
-  const block = await seedSurface("decision block", { title: "Flip order" });
   const open = await createComment(
     issue.key,
     { body: "The fox moves first because the cat waits on it." },
@@ -1257,24 +1248,86 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await releaseFocus(page);
   await selectWords(thread.getByRole("insertion"), "cat");
   await expectNoQuoteReply(page);
-
-  await page.goto(`/?item=${approval.ask.id}`);
-  const document = inboxPane(page).locator(".ProseMirror");
-  await expect(document).toContainText("quick brown fox");
-  await selectWords(document, "quick brown fox");
-  await expectNoQuoteReply(page);
-  expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(
-    "The quick brown fox moves first."
-  );
-
-  await page.goto(`/?item=${block.askId}`);
-  const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
-  await expect(frame).toBeVisible();
-  await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
-  await expectNoQuoteReply(page);
-  await selectWords(frame.locator(`[data-ask-card="${block.askId}"] fieldset`), "Run it first");
-  await expectNoQuoteReply(page);
 });
+
+for (const surface of ["Spec", "Plan", "project document"] as const) {
+  test(`document Quote reply opens the composer from ${surface} @phone`, async ({
+    context,
+    page,
+  }, testInfo) => {
+    await seedProject();
+    const outline = surface === "Plan";
+    if (outline) await withIssuePage(context, "alice");
+    const content = "The **ledger** moves first.";
+    const issue = await createIssue({ project: PROJECT, spec: content, title: "Move order" });
+    const projectDocument =
+      surface === "project document"
+        ? (await createProjectDocument(PROJECT, { content, name: "Move order.md" })).artifact
+        : undefined;
+    const plan = outline
+      ? (await createIssueArtifact(issue.key, { content, name: "plan.md" })).artifact
+      : undefined;
+    const path =
+      projectDocument !== undefined
+        ? `/projects/${PROJECT}/documents/${projectDocument.slug}`
+        : plan !== undefined
+          ? `/issues/${issue.key}/artifacts/${plan.slug}`
+          : `/issues/${issue.key}/spec`;
+    await page.goto(path);
+    const editor = page.locator(".ProseMirror");
+    const paragraph = editor.locator("p", { hasText: "The ledger moves first." });
+    await expect(paragraph).toBeVisible();
+    const button = page
+      .locator(".dispatch-action-bar")
+      .getByRole("button", { name: /Quote reply/ });
+    if (surface === "Spec") {
+      await selectAcross(
+        page.getByText("Move order", { exact: true }).first(),
+        "Move order",
+        paragraph,
+        "ledger"
+      );
+      await expect(button).toBeHidden();
+      await page.keyboard.press("q");
+      await expect(page).toHaveURL(new RegExp(`${path}$`));
+    }
+    await selectWords(paragraph, "ledger");
+    await expect(button).toBeVisible({ timeout: 5_000 });
+    const block = await paragraph.getAttribute("data-block-id");
+    if (testInfo.project.name === "iphone" || surface !== "Spec") await button.click();
+    else await page.keyboard.press("q");
+    const form =
+      projectDocument !== undefined
+        ? page.locator("[data-margin-composer]")
+        : outline
+          ? page.locator("[data-composer-write]")
+          : page.getByRole("form", { name: "Comment composer" });
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    if (projectDocument === undefined) {
+      expect(block).not.toBeNull();
+      const source = plan === undefined ? "spec" : `artifact/${plan.slug}`;
+      await expectQuoted(
+        field,
+        `> **ledger**\n>\n> [Source document](dispatch://${issue.key}/${source}#b-${block})\n\n`
+      );
+    } else {
+      await expectQuoted(field, "> **ledger**\n\n");
+      await field.fill("> **ledger**\n\nWhat moves next?");
+      const sent = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          response.url().includes(`/artifacts/${projectDocument.id}/`)
+      );
+      await form.getByRole("button", { name: "Send", exact: true }).click();
+      const response = await sent;
+      expect(response.ok()).toBe(true);
+      expect(response.request().postDataJSON()).toMatchObject({
+        anchor: { artifact: projectDocument.id, occurrence: 0, quote: "ledger" },
+        body: "> **ledger**\n\nWhat moves next?",
+      });
+    }
+  });
+}
 
 // SLOW(>=2s): the phone Inbox, a touch selection's settling time, and one quote.
 test("on a phone the bar stands at the foot of the screen, and its Quote reply quotes as on a desktop @phone @phone-only", async ({
