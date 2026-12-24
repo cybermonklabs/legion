@@ -33,16 +33,15 @@ func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c superv
 		}
 	}
 	if !run.Projected {
-		var identified, local, bound bool
-		identified, err = EngineAttemptIdentifiesClaim(ctx, tx, string(c.Token), c.Session, c.Generation)
-		if err == nil && !identified {
-			err = tx.QueryRow(ctx, `select
-				exists (select 1 from issues where key = $1),
-				exists (select 1 from issues where key = $1 and run_epoch is not null)
-					or exists (select 1 from claims where token = $2 and epoch_stop_generation >= $3 and $3::bigint > 0)`,
-				c.Issue, c.Token, c.Generation).Scan(&local, &bound)
+		run.Known, err = EngineAttemptIdentifiesClaim(ctx, tx, string(c.Token), c.Session, c.Generation)
+		if err != nil || run.Known {
+			return run, err
 		}
-		run.Known, run.Current = identified || local || bound, !identified && !bound
+		err = tx.QueryRow(ctx, `select s.stopped, not s.stopped and coalesce((
+				select case when $4::bigint > 0 then daemon_legacy_run_epoch(d.key, $4) else d.run_epoch end = d.run_epoch
+				from issues d where d.key = $1), true)
+			from (select exists (select 1 from claims where token = $2 and epoch_stop_generation >= $3 and $3::bigint > 0) as stopped) s`,
+			c.Issue, c.Token, c.Generation, servedGeneration(c)).Scan(&run.Known, &run.Current)
 		run.ReceiptCurrent = run.Current
 		return run, err
 	}
@@ -60,10 +59,6 @@ func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c superv
 			}
 			return run, err
 		}
-		legacy := c.Start.Generation
-		if legacy == 0 {
-			legacy = c.ServingGeneration
-		}
 		err = tx.QueryRow(ctx, `select
 			coalesce((select case when $2::bigint > 0 then daemon_legacy_run_epoch(d.key, $2) else d.run_epoch end
 				from issues d where d.key = $1), 0) = $6
@@ -71,7 +66,7 @@ func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c superv
 			exists (select 1 from claims c where c.token = $3 and c.issue = $1
 				and c.generation = $4 and c.session = $5 and c.run_epoch = $6
 				and c.epoch_stop_generation < c.generation)`,
-			c.Issue, legacy, c.Token, c.Generation, c.Session, issue.RunEpoch).Scan(&run.Current, &run.ReceiptCurrent)
+			c.Issue, servedGeneration(c), c.Token, c.Generation, c.Session, issue.RunEpoch).Scan(&run.Current, &run.ReceiptCurrent)
 	case "a2":
 		if OutOfWorkflow(issue.Status) {
 			return run, nil
@@ -86,4 +81,11 @@ func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c superv
 		run.Current = !retired
 	}
 	return run, err
+}
+
+func servedGeneration(c supervise.Claim) uint64 {
+	if c.Start.Generation != 0 {
+		return c.Start.Generation
+	}
+	return c.ServingGeneration
 }
