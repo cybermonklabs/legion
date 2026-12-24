@@ -17,19 +17,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// search_items (migration 20261201082431) holds one row for every item the five keyword arms
-// search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
-// bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
-// only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
-// person's write (DrainSearchItemsQueue), and the fill, which walks every item once
-// (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
-// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
-
-// SearchNameWords is the one normalization of the name field: the words of text in lower case,
-// with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
-// space at either end. Every stored name goes through it (SearchNameOfIssue,
-// SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
-// `infra-controller` are the one name `infra controller`.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
@@ -41,18 +28,10 @@ func SearchNameWords(text string) string {
 	return strings.Join(words, " ")
 }
 
-// SearchNameOfIssue is an issue's name field: its key and its title, in SearchNameWords' words.
 func SearchNameOfIssue(key, title string) string {
 	return SearchNameWords(key + " " + title)
 }
 
-// SearchNameOfDocument is a document's name field: the words of its name with the name's
-// extension left out, then the words of its slug with that same extension left out of its end,
-// and the slug's words left out where they are the name's. A slug model.ArtifactSlug made from
-// the name spells the extension as its last word (`infra-controller.md` is
-// `infra-controller-md`), so a document named for a file and a document named in words give one
-// name: SearchNameOfDocument("infra-controller.md", "infra-controller-md") and
-// SearchNameOfDocument("Infra_Controller", "infra-controller") are both `infra controller`.
 func SearchNameOfDocument(name, slug string) string {
 	stem, extension := documentNameExtension(name)
 	nameWords := SearchNameWords(stem)
@@ -69,11 +48,6 @@ func SearchNameOfDocument(name, slug string) string {
 	return nameWords + " " + slugWords
 }
 
-// documentNameExtension splits a document's name at its extension, answering the name before it
-// and the extension in lower case, or the whole name and "" where it has none. An extension is
-// what follows the name's last `.`: 1 to 10 ASCII letters or digits, at least one of them a
-// letter, after a stem that holds a word. So `report.tar.gz` is `report.tar` and `gz`, while
-// `v1.2` keeps its `2` (no letter) and `.env` keeps its `env` (no stem).
 func documentNameExtension(name string) (stem, extension string) {
 	dot := strings.LastIndexByte(name, '.')
 	if dot < 0 {
@@ -99,15 +73,6 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
-// searchItemSource is one kind's source: the statement that reads the current row of each of
-// its items from the live tables, exactly the rows today's arm of that kind searches, and the
-// key the fill walks it by.
-//
-// The statement answers, in this order: id, project_key, issue_key, author as text, written_at,
-// node_kind, node_id, the two parts the name is made of (nameParts), text, and search as text;
-// the item's kind is the source's (readSearchItems). A vector's text form reads back as the same
-// vector (`::tsvector`), which is how it crosses Go to the upsert without a codec of its own, and
-// an author's jsonb does the same.
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
 	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
@@ -122,27 +87,9 @@ type searchItemSource struct {
 	// of a comment, an ask and a message.
 	nameParts func(first, second string) string
 
-	// byIDsQuery reads the items of the kind whose key is one of $1, for the worker. firstQuery
-	// reads the first $1 items of the kind in key order, and afterQuery the $2 items after $1, for
-	// the fill. They are two statements rather than one whose predicate tests whether the cursor
-	// is empty or the key is past it, so that each one's plan is a range of the primary key's
-	// index: an `or` the planner cannot resolve at plan time is no index condition, and a generic
-	// plan of that statement would read the kind from its first key in every batch. All three are
-	// built once, from the parts above, as searchItemSources is (withSearchItemStatements).
 	byIDsQuery, firstQuery, afterQuery string
 }
 
-// newSearchItemSources are the five kinds over a database of form, in the order the fill walks
-// them. Each one's from and where are its arm's (api/search.go buildSearchKeywordLegs,
-// searchDocumentKeywordLegIn), each text the functions that make the kind's search column today,
-// and each vector the vector today's arm of the kind matches, copied as it stands: an issue's, a
-// comment's, an ask's and a message's is the item's own search column, and a document's is its
-// document_search vector, the whole vector of its latest version's text (Form.TextOf). A
-// document's name and slug are in its text and its name, and not in its vector, as they are not
-// in the vector today's arm matches: a vector of the two beside the markdown would pass
-// Postgres's 1 MB limit where the markdown's alone does not, and search_vector would then keep
-// only the markdown's first half. A strict function is never handed a null: a null spec is the
-// empty spec, a null markdown the empty markdown, and a null vector the empty vector.
 func newSearchItemSources(form versions.Form) []searchItemSource {
 	return withSearchItemStatements([]searchItemSource{
 		{
@@ -213,16 +160,11 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 	})
 }
 
-// searchItemSources are the sources over the head's schema (versions.HeadForm), which the
-// server's worker and the fill read, and baseSearchItemSources the sources over the previous
-// release's (versions.BaseForm), which dispatch-seed's drain reads on a database it fills with
-// --no-migrate. Both are built once.
 var (
 	searchItemSources     = newSearchItemSources(versions.HeadForm)
 	baseSearchItemSources = newSearchItemSources(versions.BaseForm)
 )
 
-// searchItemSourcesOf is the sources over a database of form.
 func searchItemSourcesOf(form versions.Form) []searchItemSource {
 	if form.HasTextForm() {
 		return searchItemSources
@@ -230,7 +172,6 @@ func searchItemSourcesOf(form versions.Form) []searchItemSource {
 	return baseSearchItemSources
 }
 
-// where joins the kind's own filter to predicate.
 func (source searchItemSource) where(predicate string) string {
 	if source.filter == "" {
 		return predicate
@@ -238,8 +179,6 @@ func (source searchItemSource) where(predicate string) string {
 	return source.filter + " and " + predicate
 }
 
-// withSearchItemStatements sets each source's three statements from its parts and answers the
-// sources.
 func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 	for at := range sources {
 		source := &sources[at]
@@ -261,8 +200,6 @@ func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 	return sources
 }
 
-// searchItemSourceOf is the source of kind and its place in searchItemSources; the empty kind,
-// a fill no batch has moved yet, is the first.
 func searchItemSourceOf(kind string) (searchItemSource, int, error) {
 	if kind == "" {
 		return searchItemSources[0], 0, nil
@@ -274,7 +211,6 @@ func searchItemSourceOf(kind string) (searchItemSource, int, error) {
 	return searchItemSources[at], at, nil
 }
 
-// searchItem is one row of search_items as a source read it.
 type searchItem struct {
 	kind, id                     string
 	projectKey, issueKey, author *string
@@ -283,8 +219,6 @@ type searchItem struct {
 	search                       string
 }
 
-// readSearchItems runs one of source's statements and answers its rows, each of source's kind and
-// with its name made.
 func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, query string, args ...any) ([]searchItem, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -310,12 +244,6 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 	return items, nil
 }
 
-// upsertSearchItemsQuery writes a batch of items, one array a column, as one statement. An item
-// whose row holds every value already writes nothing - the `where` refuses the update - so a
-// worker that reads an item again after a write that changed none of its values (an edit
-// that left the text as it was, an artifact's write of a column the row does not hold) and a
-// fill that passes an item the worker already wrote leave the row's tuple as it is: every
-// rewrite of a row costs an entry in the bm25 indexes on the table.
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
@@ -333,7 +261,6 @@ const upsertSearchItemsQuery = `
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
 	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search)`
 
-// upsertSearchItems writes items and answers how many rows it inserted or changed.
 func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
 	if len(items) == 0 {
 		return 0, nil
@@ -363,25 +290,6 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	return tag.RowsAffected(), nil
 }
 
-// lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
-// transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
-// (fillSearchItemsBatch) alike, blocking, as a two-int key the way api/issue_parent.go and
-// access/store.go key theirs.
-//
-// Why. Both writers write a row from a read of the live tables, and a row written from an older
-// read must never land over one written from a newer read. Without the lock it could: a fill
-// batch reads an item, a person changes the item and commits, the worker reads the new state and
-// writes it, and the fill batch then writes the old state it read over it - and the queue row that
-// change made is gone, taken by the worker, so nothing would write the item again. Under the lock
-// the two batches run one after the other, and each one reads only after it holds the lock. A
-// transaction is READ COMMITTED, so each of its statements sees every commit made before that
-// statement began: the batch that runs second reads after the first committed, and so reads a
-// state at least as new as the one the first wrote. A person's write that commits after a
-// batch's read queues its own row (20261201082432), which a later worker batch takes and reads
-// again, so the newest state of every item is the last one written.
-//
-// A person's write never takes this lock: the trigger in its transaction writes at most one queue
-// row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
 func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
@@ -391,13 +299,6 @@ func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// ErrSearchItemsFillGone is the row 20261201082431 creates for the fill to record its place in
-// not being there to read: the row absent from search_items_fill, or the table absent from the
-// database. Every read of that row below answers it wrapped around Postgres's own error, as
-// ErrEmbeddingProjectKeyProgressGone is answered for its fill, so the loop that keeps taking the
-// fill's lease until it is done reads one sentinel rather than a SQLSTATE of its own. Nothing in
-// this release deletes either, so a database missing one was repaired by hand or restored from a
-// dump taken before 20261201082431, and waiting brings neither back.
 var ErrSearchItemsFillGone = errors.New("the search items fill has no progress row to read")
 
 // SearchItemsFillBatch is the most items one transaction of FillSearchItems reads and writes. A
@@ -430,13 +331,8 @@ const SearchItemsFillBatch = 200
 // batch pays, which a shorter target would pay for fewer items.
 const SearchItemsFillBatchTarget = 250 * time.Millisecond
 
-// searchItemsFillProgressEvery is how often a running fill says where it has got to: often
-// enough that a reader of a rolling deploy's log sees the rows climbing, and far short of a line
-// for every batch.
 const searchItemsFillProgressEvery = 30 * time.Second
 
-// The lines a fill writes, distinct sentences so that a reader of a stopped deployment's log
-// tells a fill still running from one that finished.
 const (
 	searchItemsFillBeganLine    = "dispatch: the search items fill began"
 	searchItemsFillWritingLine  = "dispatch: the search items fill is writing"
@@ -444,9 +340,6 @@ const (
 	searchItemsFillNothingLine  = "dispatch: the search items fill has nothing to do: every searchable item has its row"
 )
 
-// SearchItemsFillDone answers whether the fill has recorded itself finished: the one column of
-// the cursor row a reader outside the pass needs, the loop that keeps trying for the fill's lease
-// among them. It reads one row by its only key and takes no lock.
 func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
@@ -508,16 +401,12 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 	}
 }
 
-// fillSearchItemsCursorQuery reads the cursor the next batch starts from, locked to the batch's
-// commit, so the batch and the cursor it moves commit together or not at all.
 const fillSearchItemsCursorQuery = `select kind, id, done from search_items_fill for update`
 
-// moveSearchItemsFillQuery moves the cursor, and records the pass finished where $3 says so.
 const moveSearchItemsFillQuery = `
 	update search_items_fill
 	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`
 
-// searchItemsFillBatchResult is what one batch of the fill answers (fillSearchItemsBatch).
 type searchItemsFillBatchResult struct {
 	// written is the rows the batch inserted or changed.
 	// finished is the pass recorded done, and newKind the cursor moved to the start of the next

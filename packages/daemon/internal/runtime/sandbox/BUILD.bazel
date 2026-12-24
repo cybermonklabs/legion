@@ -237,6 +237,7 @@ go_test(
         "session_writer_test.go",
         "shared_pod_test.go",
         "slot_no_app_test.go",
+        "slot_owner_drift_test.go",
         "slot_test.go",
         "spendattrs_test.go",
         "suspend_unconnected_test.go",

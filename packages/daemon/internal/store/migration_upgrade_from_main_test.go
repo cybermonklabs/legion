@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
@@ -187,16 +188,18 @@ type releaseDatabase struct {
 	name        string
 	newest      int
 	lacks       []int
+	through     int
 	seed, check func(t *testing.T, store *Store)
 }
 
 func upgradeFrom(t *testing.T, release releaseDatabase) {
 	t.Helper()
 	ctx := context.Background()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+	through := release.through
+	if through == 0 {
+		through = math.MaxInt
 	}
+	all := migrationsThrough(t, through)
 	for _, version := range release.lacks {
 		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == version }) {
 			t.Fatalf("the embedded set has no migration %d, so the database %s migrated cannot lack it", version, release.name)
@@ -223,7 +226,11 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 	}
 	release.seed(t, store)
 
-	applied, err := store.Migrate(ctx)
+	migrate := store.Migrate
+	if release.through != 0 {
+		migrate = func(ctx context.Context) (int, error) { return store.migrate(ctx, all) }
+	}
+	applied, err := migrate(ctx)
 	if err != nil {
 		t.Fatalf("upgrade the database %s migrated: %v", release.name, err)
 	}
@@ -237,7 +244,7 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 		}
 	}
 	if version, err := store.SchemaVersion(ctx); err != nil || version != newest {
-		t.Errorf("after the upgrade the store reports version %d (%v), want the newest embedded, %d", version, err, newest)
+		t.Errorf("after the upgrade the store reports version %d (%v), want the newest migration in the upgrade, %d", version, err, newest)
 	}
 	if release.check != nil {
 		release.check(t, store)
@@ -495,9 +502,10 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 			}
 			var seeded []string
 			upgradeFrom(t, releaseDatabase{
-				name:   baseline.name,
-				newest: baseline.newest,
-				lacks:  lacks,
+				name:    baseline.name,
+				newest:  baseline.newest,
+				lacks:   lacks,
+				through: dropOutboxKindsVersion,
 				seed: func(t *testing.T, store *Store) {
 					if baseline.dropped {
 						if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
