@@ -397,6 +397,7 @@ def _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary):
 _TOOLS = [
     "go",
     "lean",
+    "tar",
 ]
 
 def _runner(name, mode_args, entry, data, go_tests, deadline):
