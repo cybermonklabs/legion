@@ -59,6 +59,10 @@ const LONG_SESSION_STEPS = 52_606;
 
 const MIN_SENDS = 20;
 
+function seconds(ms: number): string {
+  return (ms / 1_000).toFixed(1);
+}
+
 async function newestEntries(sessions: string): Promise<unknown[]> {
   const newest = (await readdir(sessions))
     .filter((name) => name.endsWith(".jsonl"))
@@ -128,7 +132,9 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       loopTimer,
       loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), blocksFile)
     );
+    const began = performance.now();
     const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
+    const sessionStarted = performance.now();
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
     const sendNow = (body: string) => {
       const id = session.send(body);
@@ -207,6 +213,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       if (newest.includes(done)) return { stream: partial };
       return newest.includes(opener) ? "case" : read;
     });
+    const sendsDone = performance.now();
     const windowIds = await settled("the Sends' frames", Promise.all(sends.map(({ id }) => id)));
     const newestSend = windowIds.at(-1);
     await session.observe("the host to settle after the Sends", async () => {
@@ -216,6 +223,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       );
       return taken && session.frames.at(-1)?.running === false;
     });
+    const settledAfterSends = performance.now();
     await session.card(opener);
     const check = await session.nextModel("the request of the turn the Stop ends");
     const stoppedTurn = await session.observe("the turn's running frame", () =>
@@ -344,6 +352,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         `Stop answered in ${Math.round(stopOutcome.ms)} ms`,
         `session loop blocks of 300 ms or more during the Sends: ${duringSends.length}, longest ${most(duringSends)} ms`,
         `from the Stop to ${stopWatchMs} ms after the turn: ${afterStop.length}, longest ${most(afterStop)} ms`,
+        `phases: start ${seconds(sessionStarted - began)} s, card turn and Sends ${seconds(sendsDone - sessionStarted)} s, settle ${seconds(settledAfterSends - sendsDone)} s, Stop and watch ${seconds(performance.now() - settledAfterSends)} s`,
       ].join("; ")
     );
     return found;
