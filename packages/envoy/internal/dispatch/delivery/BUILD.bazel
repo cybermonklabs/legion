@@ -159,6 +159,7 @@ go_test(
         "change_outbox_test.go",
         "changes_test.go",
         "check_constraints_test.go",
+        "ci_ack_outcome_test.go",
         "ci_event_intake_age_test.go",
         "ci_event_intake_apply_test.go",
         "ci_event_intake_dedicated_test.go",
