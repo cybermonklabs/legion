@@ -4,12 +4,12 @@ Run named Go tests in a Kubernetes build Job, including tests that need private 
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-The Job runs the PostgreSQL container image pinned in `daemon-go-job.yaml` with settings from `.github/scripts/postgres-service-settings.sh --command`.
+Both PostgreSQL sidecars run the worker image that `daemon-go-job.yaml` pins by digest, Legion 32.0.0's `ghcr.io/cybermonklabs/legion-worker`, which `worker-image.yaml` and `release.yaml` publish from `packages/daemon/docker/worker.Dockerfile`.
+That image holds PostgreSQL 18.7 with pgvector 0.8.7 and pg_textsearch 1.5.1, the versions `//bazel/postgres:server` runs, and its `postgresql.conf.sample` preloads pg_textsearch with `pg_textsearch.compress_segments` off.
+Its entrypoint is `legion`, so each sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
 It uses the `en_US.utf8` locale, a one-iteration SCRAM password verifier for the default login, and a 1 GiB `/dev/shm`.
 Both sidecars require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
-Three differences remain:
-
-- The image is PostgreSQL 18.6, not 18.7.
+Two differences remain:
 
 - The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
