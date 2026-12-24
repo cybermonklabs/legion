@@ -69,64 +69,17 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			if raw == "" {
 				return nil
 			}
-			if err := testHookDuration(env, setting.name, setting.target); err != nil {
-				return err
+			value, err := parseTestHookDuration(setting.name, raw)
+			if err != nil {
+				return hookGatedRefusal(env, setting.name, err)
 			}
-			value := *setting.target
-			switch setting.name {
-			case "DISPATCH_TEST_HNSW_FREEZE_INTERVAL":
-				if value > time.Hour {
-					return fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)", raw)
-				}
-			case "DISPATCH_TEST_COVERAGE_FILL_BACKOFF":
-				if value > embedqueue.CoverageFirstBackoff {
-					return fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)", raw, embedqueue.CoverageFirstBackoff)
-				}
-			case "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":
-				if value > 0 && value < searchFillTableLockTimeoutFloor {
-					return fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)", raw, searchFillTableLockTimeoutFloor)
-				}
-			case "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT":
-				if minimum := searchFillBounds(searchFillTableLockTimeoutFloor).statement; value > 0 && value <= minimum {
-					return fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the shortest statement timeout any lock timeout gives, so that Postgres's own timeouts still end a read before the client's deadline)", raw, minimum)
-				}
-			case "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY":
-				if value > textversions.StandbyRetryBound {
-					return fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)", raw, textversions.StandbyRetryBound)
-				}
-			case "DISPATCH_TEST_SEARCH_INDEX_RETRY":
-				if value > api.SearchIndexBuildRetry {
-					return fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)", raw, api.SearchIndexBuildRetry)
-				}
-			case "DISPATCH_TEST_HTTP_DRAIN":
-				if value > httpDrainBeforeDocuments {
-					return fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)", raw, httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
-				}
-			case "DISPATCH_TEST_DEFINE_BOUND":
-				if value > api.DefineBound {
-					return fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)", raw, api.DefineBound)
-				}
-			case "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":
-				if value > store.HealthProbeTimeout {
-					return fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)", raw, store.HealthProbeTimeout)
-				}
-			case "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":
-				if value > textversions.MaxReleaseTimeout {
-					return fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=%q (expected at most %s, a deployment's release: the keyword fill's hold renewal interval, which bounds every release whatever the setting)", raw, textversions.MaxReleaseTimeout)
-				}
-			case "DISPATCH_TEST_RATE_READING_BEFORE_RESET":
-				if value > githubrate.LastMinute {
-					return fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)", raw, githubrate.LastMinute)
-				}
-			case "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD":
-				if value > githubrateevents.Interval {
-					return fmt.Errorf("DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD=%q (expected at most %s)", raw, githubrateevents.Interval)
-				}
-			case "DISPATCH_TEST_OIDC_DISCOVERY_RETRY":
-				if value > oidcDiscoveryRetryBound {
-					return fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)", raw, oidcDiscoveryRetryBound)
-				}
+			if err := testHookDurationBound(setting.name, raw, value); err != nil {
+				return hookGatedRefusal(env, setting.name, err)
 			}
+			if env.get("DISPATCH_TEST_HOOKS") != "1" {
+				return testHooksRequired(setting.name)
+			}
+			*setting.target = value
 			return nil
 		})
 	}
@@ -136,12 +89,12 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		if raw == "" {
 			return nil
 		}
-		if env.get("DISPATCH_TEST_HOOKS") != "1" {
-			return testHooksRequired(name)
-		}
 		value, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
-			return fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw)
+			return hookGatedRefusal(env, name, fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw))
+		}
+		if env.get("DISPATCH_TEST_HOOKS") != "1" {
+			return testHooksRequired(name)
 		}
 		boot.HNSWFreezeThreshold = value
 		return nil
@@ -230,17 +183,75 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		switch {
 		case dir == "":
 			return nil
+		case !startup.CutoverTestHooks:
+			return hookGatedRefusal(env, name, fmt.Errorf("%s requires a build with the testhooks tag", name))
+		case !filepath.IsAbs(dir):
+			return hookGatedRefusal(env, name, fmt.Errorf("%s must name an absolute directory", name))
 		case env.get("DISPATCH_TEST_HOOKS") != "1":
 			return testHooksRequired(name)
-		case !startup.CutoverTestHooks:
-			return fmt.Errorf("%s requires a build with the testhooks tag", name)
-		case !filepath.IsAbs(dir):
-			return fmt.Errorf("%s must name an absolute directory", name)
 		}
 		boot.TestCutoverHoldDirectory = dir
 		return nil
 	})
 	return boot
+}
+
+func testHookDurationBound(name, raw string, value time.Duration) error {
+	switch name {
+	case "DISPATCH_TEST_HNSW_FREEZE_INTERVAL":
+		if value > time.Hour {
+			return fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)", raw)
+		}
+	case "DISPATCH_TEST_COVERAGE_FILL_BACKOFF":
+		if value > embedqueue.CoverageFirstBackoff {
+			return fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)", raw, embedqueue.CoverageFirstBackoff)
+		}
+	case "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":
+		if value > 0 && value < searchFillTableLockTimeoutFloor {
+			return fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)", raw, searchFillTableLockTimeoutFloor)
+		}
+	case "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT":
+		if minimum := searchFillBounds(searchFillTableLockTimeoutFloor).statement; value > 0 && value <= minimum {
+			return fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the shortest statement timeout any lock timeout gives, so that Postgres's own timeouts still end a read before the client's deadline)", raw, minimum)
+		}
+	case "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY":
+		if value > textversions.StandbyRetryBound {
+			return fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)", raw, textversions.StandbyRetryBound)
+		}
+	case "DISPATCH_TEST_SEARCH_INDEX_RETRY":
+		if value > api.SearchIndexBuildRetry {
+			return fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)", raw, api.SearchIndexBuildRetry)
+		}
+	case "DISPATCH_TEST_HTTP_DRAIN":
+		if value > httpDrainBeforeDocuments {
+			return fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)", raw, httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
+		}
+	case "DISPATCH_TEST_DEFINE_BOUND":
+		if value > api.DefineBound {
+			return fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)", raw, api.DefineBound)
+		}
+	case "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":
+		if value > store.HealthProbeTimeout {
+			return fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)", raw, store.HealthProbeTimeout)
+		}
+	case "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":
+		if value > textversions.MaxReleaseTimeout {
+			return fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=%q (expected at most %s, a deployment's release: the keyword fill's hold renewal interval, which bounds every release whatever the setting)", raw, textversions.MaxReleaseTimeout)
+		}
+	case "DISPATCH_TEST_RATE_READING_BEFORE_RESET":
+		if value > githubrate.LastMinute {
+			return fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)", raw, githubrate.LastMinute)
+		}
+	case "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD":
+		if value > githubrateevents.Interval {
+			return fmt.Errorf("DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD=%q (expected at most %s)", raw, githubrateevents.Interval)
+		}
+	case "DISPATCH_TEST_OIDC_DISCOVERY_RETRY":
+		if value > oidcDiscoveryRetryBound {
+			return fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)", raw, oidcDiscoveryRetryBound)
+		}
+	}
+	return nil
 }
 
 const oidcDiscoveryRetryBound = time.Second
@@ -249,17 +260,35 @@ func testHooksRequired(name string) error {
 	return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 }
 
+// hookGatedRefusal picks only the words of a refusal that the value's own
+// form or bounds decide, so its read of the gate is not recorded: the value
+// is refused with the hooks on or off, and ranks as an own-value refusal.
+func hookGatedRefusal(env settingValues, name string, valueRefusal error) error {
+	if env.unrecorded().get("DISPATCH_TEST_HOOKS") != "1" {
+		return testHooksRequired(name)
+	}
+	return valueRefusal
+}
+
+func parseTestHookDuration(name, raw string) (time.Duration, error) {
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
+	}
+	return value, nil
+}
+
 func testHookDuration(env settingValues, name string, target *time.Duration) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return nil
 	}
+	value, err := parseTestHookDuration(name, raw)
+	if err != nil {
+		return hookGatedRefusal(env, name, err)
+	}
 	if env.get("DISPATCH_TEST_HOOKS") != "1" {
 		return testHooksRequired(name)
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 {
-		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
 	}
 	*target = value
 	return nil
@@ -270,12 +299,12 @@ func testHookDeadline(env settingValues, name string, target *clock.Deadline) er
 	if raw == "" {
 		return nil
 	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return testHooksRequired(name)
-	}
 	deadline, err := clock.ParseDeadline(raw)
 	if err != nil {
-		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
+		return hookGatedRefusal(env, name, fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw))
+	}
+	if env.get("DISPATCH_TEST_HOOKS") != "1" {
+		return testHooksRequired(name)
 	}
 	*target = deadline
 	return nil
@@ -323,12 +352,12 @@ func testHookCount(env settingValues, name string, target *int) error {
 	if strings.TrimSpace(env.get(name)) == "" {
 		return nil
 	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return testHooksRequired(name)
-	}
 	value, err := positiveSetting(env, name)
 	if err != nil {
-		return err
+		return hookGatedRefusal(env, name, err)
+	}
+	if env.get("DISPATCH_TEST_HOOKS") != "1" {
+		return testHooksRequired(name)
 	}
 	*target = value
 	return nil
@@ -340,12 +369,12 @@ func testHookPoolBudget(env settingValues) (int, error) {
 	if raw == "" {
 		return 0, nil
 	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return 0, testHooksRequired(name)
-	}
 	budget, err := strconv.Atoi(raw)
 	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
-		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
+		return 0, hookGatedRefusal(env, name, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget()))
+	}
+	if env.get("DISPATCH_TEST_HOOKS") != "1" {
+		return 0, testHooksRequired(name)
 	}
 	return budget, nil
 }

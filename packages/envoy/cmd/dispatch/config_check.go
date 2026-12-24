@@ -495,11 +495,7 @@ func collectAppCredentials(env settingValues, problems *settingProblems) {
 		if !key(env) || env.get("DISPATCH_DEV_SIGNIN") != "1" {
 			return nil
 		}
-		var candidate bootConfig
-		if problems.appSource.Path == "" {
-			candidate.GitHubAPIBase = strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE"))
-		}
-		return devSignInAppFence(candidate, problems.app, problems.appSource)
+		return devSignInAppFence(func() string { return strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")) }, problems.app, problems.appSource)
 	})
 	problems.judge(env, keyName, "conflict", func(env settingValues) error {
 		if key(env) && gitHubReadRequested(env) {

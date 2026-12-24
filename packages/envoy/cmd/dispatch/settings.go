@@ -180,6 +180,12 @@ func (values settingValues) get(name string) string {
 	value, _ := values.lookup(name)
 	return value
 }
+
+func (values settingValues) unrecorded() settingValues {
+	values.view = nil
+	return values
+}
+
 func (values settingValues) fact(name string, validate func(string) error) (string, bool) {
 	if values.view != nil {
 		return values.view.fact(name, validate)

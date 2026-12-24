@@ -445,12 +445,19 @@ func listenHost(env settingValues) string {
 func listenAddress(env settingValues) (string, error) {
 	host := listenHost(env)
 	port := strings.TrimSpace(env.get("DISPATCH_PORT"))
+	if port != "" {
+		if _, err := parsePort("DISPATCH_PORT", port); err != nil {
+			return "", err
+		}
+	}
+	return joinListenAddress(host, port), nil
+}
+
+func joinListenAddress(host, port string) string {
 	if port == "" {
 		port = defaultListenPort
-	} else if _, err := parsePort("DISPATCH_PORT", port); err != nil {
-		return "", err
 	}
-	return net.JoinHostPort(host, port), nil
+	return net.JoinHostPort(host, port)
 }
 
 func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {

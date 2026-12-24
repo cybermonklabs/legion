@@ -129,8 +129,7 @@ func azureSignInPresent(env settingValues) []string {
 // The fact records the _FILE setting's read; its file comes from the run's shared cache, so whether it holds a key
 // stays a fact of that value and no verdict on the setting.
 func azureKeyFileReadable(env settingValues) func(string) error {
-	unrecorded := env
-	unrecorded.view = nil
+	unrecorded := env.unrecorded()
 	return func(path string) error {
 		if strings.TrimSpace(path) == "" {
 			return nil

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2493,12 +2495,12 @@ func r1Named(t *testing.T) []r1Case {
 			want: []string{"DISPATCH_TEST_MODELS: invalid"}, binary: true,
 		},
 		{
-			name: "the NATS-disabled gate leaves a SOCKS proxy unread beside no remote permission",
+			name: "the NATS-disabled gate refuses no SOCKS proxy beside no remote permission",
 			env:  map[string]string{"DISPATCH_NATS_DISABLED": "1", "ENVOY_NATS_SOCKS5_PROXY": "127.0.0.1:1055"},
 			want: []string{}, binary: true,
 		},
 		{
-			name: "the NATS-disabled gate leaves a SOCKS proxy that is not host:port unread",
+			name: "the NATS-disabled gate refuses no SOCKS proxy that is not host:port",
 			env:  map[string]string{"DISPATCH_NATS_DISABLED": "1", "ENVOY_NATS_SOCKS5_PROXY": "127.0.0.1"},
 			want: []string{}, binary: true,
 		},
@@ -2528,12 +2530,12 @@ func r1Named(t *testing.T) []r1Case {
 				"DISPATCH_SESSION_MOVE_CONSUMERS":     "system:serviceaccount:example:reader",
 				"DISPATCH_ACCESS_ACCOUNTS":            "system:serviceaccount:example:reader",
 			},
-			want: []string{"DISPATCH_ACCESS_ACCOUNTS: invalid", "DISPATCH_PROJECT_REPOSITORY_READERS: invalid", "DISPATCH_SESSION_MOVE_CONSUMERS: invalid"},
+			want: []string{"DISPATCH_ACCESS_ACCOUNTS: invalid", "DISPATCH_PROJECT_REPOSITORY_READERS: invalid", "DISPATCH_SESSION_MOVE_CONSUMERS: invalid"}, binary: true,
 		},
 		{
 			name: "a NATS list that ends in an empty entry beside remote NATS",
 			env:  map[string]string{"NATS_URLS": "nats://nats.example:4222,", "ENVOY_ALLOW_REMOTE_NATS": "1"},
-			want: []string{"NATS_URLS: invalid"},
+			want: []string{"NATS_URLS: invalid"}, binary: true,
 		},
 		{
 			name: "pre-read finding 1: a key in app.json beside dev sign-in and a refused API base",
@@ -2604,7 +2606,49 @@ func r1Named(t *testing.T) []r1Case {
 			env:  map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_AGENT_SECRETS_URL": "http://127.0.0.1:8787"},
 			want: []string{"DISPATCH_DEV_SIGNIN: invalid", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: required"}, binary: true,
 		},
+		{
+			name: "a shared dev key of whitespace beside no dev sign-in",
+			env:  map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": " "},
+			want: []string{"DISPATCH_DEV_SIGNIN_SHARED_KEY: conflict"}, binary: true,
+		},
+		{
+			name: "hook-gated values refused by their own form and bounds beside the hooks off",
+			env:  r1HookGatedRefusals(t, map[string]string{}),
+			want: r1HookGatedWant, binary: true,
+		},
+		{
+			name: "hook-gated values refused by their own form and bounds beside the hooks on",
+			env:  r1HookGatedRefusals(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}),
+			want: r1HookGatedWant, binary: true,
+		},
 	}
+}
+
+var r1HookGatedWant = []string{
+	"DISPATCH_TEST_COVERAGE_FILL_FAILURES: invalid",
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR: invalid",
+	"DISPATCH_TEST_DELIVERY_COMMIT: invalid",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE: invalid",
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD: invalid",
+	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD: invalid",
+	"DISPATCH_TEST_POOL_BUDGET: invalid",
+	"DISPATCH_TEST_SETTLE_DELAY: invalid",
+	"DISPATCH_TRUSTED_PROXY_RANGES: invalid",
+}
+
+func r1HookGatedRefusals(t *testing.T, hooks map[string]string) map[string]string {
+	t.Helper()
+	return r1Env(hooks, map[string]string{
+		"DISPATCH_TEST_COVERAGE_FILL_FAILURES":           "0",
+		"DISPATCH_TEST_CUTOVER_HOLD_DIR":                 "relative",
+		"DISPATCH_TEST_DELIVERY_COMMIT":                  "maybe",
+		"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": "90s",
+		"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD":       "61s",
+		"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":            "-1",
+		"DISPATCH_TEST_POOL_BUDGET":                      "x",
+		"DISPATCH_TEST_SETTLE_DELAY":                     "soon",
+		"DISPATCH_TRUSTED_PROXY_RANGES":                  "not-a-range",
+	})
 }
 
 func TestServingBootStartsBesideAnUnknownDispatchVariable(t *testing.T) {
@@ -2688,5 +2732,71 @@ func TestConfigCheckGeneratedRowsMatchTheBinary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTheFixTableRepairsEachServiceAccountListAndARemoteNATSList(t *testing.T) {
+	t.Parallel()
+	accepted := r1AcceptedValues(t, r1Groups(t))
+	base := map[string]string{
+		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
+		"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(),
+	}
+	lists := map[string]string{
+		"DISPATCH_OIDC_ISSUER":                "oidc=https://oidc.example",
+		"DISPATCH_OIDC_AUDIENCE":              "dispatch",
+		"DISPATCH_PROJECT_REPOSITORY_READERS": "system:serviceaccount:example:reader",
+		"DISPATCH_SESSION_MOVE_CONSUMERS":     "system:serviceaccount:example:reader",
+		"DISPATCH_ACCESS_ACCOUNTS":            "system:serviceaccount:example:reader",
+	}
+	remoteNATS := map[string]string{"NATS_URLS": "nats://nats.example:4222,", "ENVOY_ALLOW_REMOTE_NATS": "1"}
+	for _, row := range []struct {
+		env           map[string]string
+		target, value string
+	}{
+		{lists, "DISPATCH_PROJECT_REPOSITORY_READERS", "system:serviceaccount:example:reader=oidc"},
+		{lists, "DISPATCH_SESSION_MOVE_CONSUMERS", "system:serviceaccount:example:reader=oidc"},
+		{lists, "DISPATCH_ACCESS_ACCOUNTS", "system:serviceaccount:example:reader=oidc"},
+		{remoteNATS, "NATS_URLS", "nats://nats.example:4222"},
+	} {
+		t.Run(row.target, func(t *testing.T) {
+			t.Parallel()
+			fix := r1Fix{name: row.target, value: row.value}
+			if !slices.Contains(r1Fixes(t, row.target, accepted), fix) {
+				t.Fatalf("the proof never tries %s", r1FixText(fix.name, fix.value))
+			}
+			env := r1Env(base, row.env)
+			found := r1ConfigCheck(env)
+			index := slices.IndexFunc(found, func(problem settingProblem) bool { return problem.Name == row.target })
+			if index < 0 {
+				t.Fatalf("config check does not refuse %s:\n%s", row.target, r1EnvList(env))
+			}
+			if after := r1ConfigJudged(r1Env(env, r1Set(fix.name, fix.value))); !r1AcceptedFix(found[index], fix, after) {
+				t.Errorf("%s does not qualify as a repair of %s (%s):\n%s", r1FixText(fix.name, fix.value), found[index].Name, found[index].Class, r1List(after.found))
+			}
+		})
+	}
+}
+
+func TestConfigCheckKeepsAnotherListenHostsConflictBesideALoopbackInheritedSocket(t *testing.T) {
+	t.Parallel()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen on loopback: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	socket, err := listener.(*net.TCPListener).File()
+	if err != nil {
+		t.Fatalf("take the listening socket's descriptor: %v", err)
+	}
+	t.Cleanup(func() { _ = socket.Close() })
+	cmd := releaseCommand(t, map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_LISTEN_FD": "3", "DISPATCH_LISTEN_HOST": "0.0.0.0"}, "config", "check")
+	cmd.ExtraFiles = []*os.File{socket}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	_ = cmd.Run()
+	const want = "DISPATCH_DEV_SIGNIN: invalid\nDISPATCH_LISTEN_HOST: conflict\n"
+	if code := cmd.ProcessState.ExitCode(); code != 1 || stdout.String() != "" || stderr.String() != want {
+		t.Errorf("binary exit=%d stdout=%q stderr=%q; want exit=1 stdout=\"\" stderr=%q", code, stdout.String(), stderr.String(), want)
 	}
 }

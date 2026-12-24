@@ -90,7 +90,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.MergeWindowWorkerURL = mergeWindowWorkerURL(env, problems)
 	problems.judge(env, "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "invalid", mergeWindowQueueCapsWithoutRepos)
 	problems.judge(env, "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "invalid", func(view settingValues) (err error) {
-		if strings.TrimSpace(view.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")) == "" || mergeWindowQueueCapsWithoutRepos(view) != nil {
+		if !wellFormedSetting(view, "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", mergeWindowQueueCapsWithoutRepos) {
 			return nil
 		}
 		repos, _ := mergeWindowRepos(view, false)
@@ -99,7 +99,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	})
 	problems.judge(env, "DISPATCH_MERGE_BOT_MODES", "invalid", mergeBotModesWithoutRepos)
 	problems.judge(env, "DISPATCH_MERGE_BOT_MODES", "invalid", func(view settingValues) (err error) {
-		if strings.TrimSpace(view.get("DISPATCH_MERGE_BOT_MODES")) == "" || mergeBotModesWithoutRepos(view) != nil {
+		if !wellFormedSetting(view, "DISPATCH_MERGE_BOT_MODES", mergeBotModesWithoutRepos) {
 			return nil
 		}
 		repos, _ := mergeWindowRepos(view, false)
@@ -109,7 +109,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.MergeBotGroupSizes = collectMergeBotSizes(env, problems)
 	problems.judge(env, "DISPATCH_MERGE_BOT_STACKS", "invalid", mergeBotStacksWithoutRepos)
 	problems.judge(env, "DISPATCH_MERGE_BOT_STACKS", "invalid", func(view settingValues) (err error) {
-		if strings.TrimSpace(view.get("DISPATCH_MERGE_BOT_STACKS")) == "" || mergeBotStacksWithoutRepos(view) != nil {
+		if !wellFormedSetting(view, "DISPATCH_MERGE_BOT_STACKS", mergeBotStacksWithoutRepos) {
 			return nil
 		}
 		repos, _ := mergeWindowRepos(view, false)
@@ -373,7 +373,7 @@ func collectMergeBotSizes(env settingValues, problems *settingProblems) mergebot
 	var sizes mergebot.GroupSizes
 	problems.judge(env, name, "invalid", func(view settingValues) error {
 		raw := strings.TrimSpace(view.get(name))
-		if raw == "" || mergeBotGroupSizesWithoutRepos(view) != nil {
+		if !wellFormedSetting(view, name, mergeBotGroupSizesWithoutRepos) {
 			return nil
 		}
 		modes, _ := mergeBotModeValues(view)
@@ -584,11 +584,8 @@ func devSignInFence(env settingValues, problems *settingProblems) {
 		if _, set := view.lookup("DISPATCH_LISTEN_FD"); set {
 			return nil
 		}
-		view.fact("DISPATCH_PORT", nil)
-		unrecorded := view
-		unrecorded.view = nil
-		address, _ := listenAddress(unrecorded)
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", view.get("DISPATCH_LISTEN_HOST"), address)
+		port, _ := view.fact("DISPATCH_PORT", nil)
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", view.get("DISPATCH_LISTEN_HOST"), joinListenAddress(host, strings.TrimSpace(port)))
 	})
 	problems.judge(env, "DATABASE_URL", "invalid", func(view settingValues) error {
 		err := loopbackDatabase(strings.TrimSpace(view.get("DATABASE_URL")))
@@ -638,6 +635,10 @@ func devSignInFence(env settingValues, problems *settingProblems) {
 	})
 }
 
+func wellFormedSetting(view settingValues, name string, syntax func(settingValues) error) bool {
+	return strings.TrimSpace(view.get(name)) != "" && syntax(view) == nil
+}
+
 // A local sign-in can make the App act as any person. Its private key must be a throwaway:
 // every App request hands a signed App JWT to whatever listens on the loopback port.
 func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig, source appCredentialSource) error {
@@ -647,7 +648,7 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 	if _, err := routes.DevSignInOrigin(serverURL); err != nil {
 		return err
 	}
-	return devSignInAppFence(boot, app, source)
+	return devSignInAppFence(func() string { return boot.GitHubAPIBase }, app, source)
 }
 
 // pgx must parse both URL and key=value forms, including multi-host lists, as store.Open does.
@@ -784,15 +785,15 @@ func iapAudienceShapeRefusal(audience string) error {
 	return fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", audience)
 }
 
-func devSignInAppFence(boot bootConfig, app *auth.AppConfig, source appCredentialSource) error {
+func devSignInAppFence(apiBase func() string, app *auth.AppConfig, source appCredentialSource) error {
 	if app == nil || app.PEM == "" {
 		return nil
 	}
 	if source.Path != "" {
 		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 refuses the App private key in %s, whatever DISPATCH_GITHUB_API_BASE names: that file is where the real App's key is kept, and with the flag any loopback client can have the App sign calls. Pass a throwaway App in the environment instead (DISPATCH_APP_CLIENT_ID and a generated DISPATCH_APP_PEM_B64, which take precedence over app.json), with DISPATCH_GITHUB_API_BASE naming a GitHub fake on a loopback host, as packages/dispatch/e2e/run-server.sh does", source.Path)
 	}
-	if !routes.LoopbackURL(boot.GitHubAPIBase) {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the App private key (DISPATCH_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
+	if base := apiBase(); !routes.LoopbackURL(base) {
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the App private key (DISPATCH_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(base))
 	}
 	return nil
 }

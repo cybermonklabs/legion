@@ -341,37 +341,52 @@ func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) 
 	return modelpace.Deployment{Kind: kind, Host: parsed.Host, Name: name}, nil
 }
 
-func modelSignInReader(env settingValues) string {
-	unrecorded := env
-	unrecorded.view = nil
+type azureModelReading int
+
+const (
+	noAzureModel azureModelReading = iota
+	azureTestModel
+	azureRewriteDefine
+)
+
+func (reading azureModelReading) String() string {
+	switch reading {
+	case azureTestModel:
+		return testModelsSetting
+	case azureRewriteDefine:
+		return rewriteDefineModelSpec.prefix + "KIND=azure"
+	}
+	return ""
+}
+
+func modelSignInReader(env settingValues) azureModelReading {
+	unrecorded := env.unrecorded()
 	if standIn, _ := usableStandIn(unrecorded); standIn != "" {
 		switch azureModelReader(unrecorded) {
-		case "":
-		case testModelsSetting:
+		case azureTestModel:
 			_ = env.get("DISPATCH_TEST_MODEL_URL")
-		default:
+		case azureRewriteDefine:
 			_, _ = usableStandIn(env)
 		}
-		return ""
+		return noAzureModel
 	}
 	reader := azureModelReader(env)
-	if reader != "" {
+	if reader != noAzureModel {
 		_, _ = usableStandIn(env)
 	}
 	return reader
 }
 
-func azureModelReader(env settingValues) string {
-	kindSetting := rewriteDefineModelSpec.prefix + "KIND"
-	if kind, _ := env.fact(kindSetting, nil); strings.TrimSpace(kind) != modelKindAzure {
+func azureModelReader(env settingValues) azureModelReading {
+	if kind, _ := env.fact(rewriteDefineModelSpec.prefix+"KIND", nil); strings.TrimSpace(kind) != modelKindAzure {
 		if entries, _ := testModelsOfKind(env, modelKindAzure); len(entries) > 0 {
-			return testModelsSetting
+			return azureTestModel
 		}
 	}
 	if kind, _ := modelGroupKind(env, rewriteDefineModelSpec); kind == modelKindAzure {
-		return kindSetting + "=azure"
+		return azureRewriteDefine
 	}
-	return ""
+	return noAzureModel
 }
 
 func usableStandIn(env settingValues) (string, error) {
@@ -396,7 +411,7 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			}
 			const keySetting = "DISPATCH_AZURE_EMBED_KEY"
 			key, _ := env.fact(keySetting, nil)
-			if strings.TrimSpace(key) == "" || modelSignInReader(env) != "" {
+			if strings.TrimSpace(key) == "" || modelSignInReader(env) != noAzureModel {
 				return nil
 			}
 			return azureCredentialConflict(keySetting, azureSignInPresent(env))
@@ -407,7 +422,7 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			}
 			const keyFileSetting = "DISPATCH_AZURE_EMBED_KEY_FILE"
 			file, readable := env.fact(keyFileSetting, azureKeyFileReadable(env))
-			if strings.TrimSpace(file) == "" || !readable || modelSignInReader(env) != "" {
+			if strings.TrimSpace(file) == "" || !readable || modelSignInReader(env) != noAzureModel {
 				return nil
 			}
 			return azureCredentialConflict(keyFileSetting, azureSignInPresent(env))
@@ -416,7 +431,7 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
-			if !usableDevEmbedder(env) || modelSignInReader(env) != "" {
+			if !usableDevEmbedder(env) || modelSignInReader(env) != noAzureModel {
 				return nil
 			}
 			return fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(azureSignInPresent(env), ", "))
@@ -428,9 +443,9 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			place, _ := env.fact("DISPATCH_EMBEDDER", nil)
 			groups := env
 			if strings.TrimSpace(place) == embed.PlaceAzure {
-				groups.view = nil
+				groups = env.unrecorded()
 			}
-			if modelSignInReader(groups) != "" {
+			if modelSignInReader(groups) != noAzureModel {
 				return nil
 			}
 			if strings.TrimSpace(env.get("DISPATCH_EMBEDDER")) == embed.PlaceAzure {
