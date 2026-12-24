@@ -49,12 +49,14 @@ export async function seedIssuesAcross(signal: AbortSignal): Promise<void> {
     }),
   ]);
   await Promise.all([
-    patchIssue(release.key, { blocked_by: [dashboard.key], status: "todo" }),
-    patchIssue(dashboard.key, { blocked_by: [metrics.key], status: "todo" }),
+    patchIssue(release.key, { blocked_by: [backup.key], status: "todo" }),
+    patchIssue(backup.key, { blocked_by: [indexing.key], status: "todo" }),
+    patchIssue(dashboard.key, { blocked_by: [rehearsal.key], status: "todo" }),
+    patchIssue(rehearsal.key, { blocked_by: [search.key], status: "todo" }),
     patchIssue(metrics.key, { status: "todo" }),
-    patchIssue(recovery.key, { blocked_by: [backup.key], status: "todo" }),
-    patchIssue(backup.key, { blocked_by: [rehearsal.key], status: "todo" }),
-    patchIssue(rehearsal.key, { status: "todo" }),
+    patchIssue(indexing.key, { status: "todo" }),
+    patchIssue(recovery.key, { status: "todo" }),
+    patchIssue(search.key, { status: "todo" }),
     putIssueState(indexing.key, { pinned: true }),
     putIssueState(release.key, { pinned: true }),
   ]);
