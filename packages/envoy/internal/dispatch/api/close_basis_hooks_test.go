@@ -156,3 +156,33 @@ func requireLiveVerificationBasis(t *testing.T, rig *brokerTokenRig, stream <-ch
 func equalVerificationVersion(a, b *int64) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
+
+func TestSettledCICheckRefreshesCloseBasis(t *testing.T) {
+	t.Parallel()
+	rig, _, key, _ := newWorkLedgerRig(t)
+	const repo = "acme/repo"
+	setDefaultRepository(t, rig.handler, "WORK", repo)
+	verification := uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "verification.md",
+		checkStatesBlock("compile", ciCheckOrdinary+` ci_check="compile"`, "The delivered code builds."))
+	seedCloseBasisDelivery(t, rig, key, verification.Version.Number)
+	writeHead(t, rig.database, repo, 17, eachHeadH1, "merged", key)
+	approveVersion(t, rig.handler, verification.Artifact.ID, "alice", verification.Version.Number)
+	requireStoredVerificationBasis(t, rig, key, new(int64(verification.Version.Number)), false)
+
+	ctx := t.Context()
+	settler := checkStatesSettler{pool: rig.database.Pool, events: rig.deps.Events}
+	computed := checkStatesComputed{
+		artifact: &verification.Artifact.ID,
+		heads: []headStates{{
+			repo: repo, head: eachHeadH1, pullRequests: []int{17}, checks: []string{"compile"},
+			states: []checkStateAt{{check: "compile", state: "yes", version: verification.Version.Number, isCI: true}},
+		}},
+	}
+	if err := settler.prepareEngineCheckStateHooks(ctx, key, &computed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settler.publish(ctx, key, markIDs(marksHeld(t, rig.database, key)), 0, computed); err != nil {
+		t.Fatal(err)
+	}
+	requireStoredVerificationBasis(t, rig, key, new(int64(verification.Version.Number)), true)
+}

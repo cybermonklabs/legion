@@ -771,10 +771,10 @@ export function parseCommand(
   }
   if (help) return { kind: "help", tool };
   if (tool === PROJECT_UPDATE_COMMAND && problems.length === 0) {
-    if (typeof args.project !== "string" || !PROJECT_KEY_PATTERN.test(args.project)) {
+    if (typeof args["project"] !== "string" || !PROJECT_KEY_PATTERN.test(args["project"])) {
       problems.push(`--project must name a project key: ${PROJECT_KEY_RULE}`);
     }
-    if (args.default_mode !== "a1" && args.default_mode !== "a2") {
+    if (args["default_mode"] !== "a1" && args["default_mode"] !== "a2") {
       problems.push("--default-mode must be a1 or a2");
     }
   }

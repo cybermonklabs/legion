@@ -35,6 +35,20 @@ func init() {
 		}
 		return served.(*server).captureCloseBasis(ctx, tx, key, model.Actor{Kind: "system", ID: "pull-request-finalization"})
 	})
+	engineCheckStateHooks = append(engineCheckStateHooks, prepareCloseBasisRefresh)
+}
+
+func prepareCloseBasisRefresh(_ context.Context, _ *checkStatesSettler, _ string, computed *checkStatesComputed) (engineCheckStateCommit, error) {
+	if computed.artifact == nil {
+		return nil, nil
+	}
+	return func(ctx context.Context, tx pgx.Tx, issue engineIssue) ([]model.Event, error) {
+		served, ok := closeBasisServers.Load(closeBasisDatabaseOf(tx.Conn().Config()))
+		if !ok {
+			return nil, nil
+		}
+		return served.(*server).captureCloseBasis(ctx, tx, issue.Key, model.CheckStatesActor)
+	}, nil
 }
 
 func (s *server) registerCloseBasisHooks() {
