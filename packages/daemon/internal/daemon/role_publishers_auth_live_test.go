@@ -208,7 +208,7 @@ func (b *rpBroker) introspect(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := map[string]any{
 		"active": true, "session": held.session, "person": "operator@example.com", "client_id": rpExchangeClientID,
-		"jkt": held.jkt, "exp": held.expires.Unix(),
+		"jkt": held.jkt, "exp": held.expires.Unix(), "valid_for": 8,
 	}
 	if project, daemon := strings.CutPrefix(held.session, "legion-daemon:"); daemon {
 		answer["project_scope"], answer["projects"], answer["scope"] = "named", []string{project}, "legion-status"
