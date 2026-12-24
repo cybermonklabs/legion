@@ -18,7 +18,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 worker_logs="$out/dispatch-e2e-record/workers"
 mkdir -p "$worker_logs" "$DISPATCH_E2E_LEG_ROWS_DIR"
-reporters=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts
+reporters=list,blob,./e2e/failure-reporter.ts,./e2e/layout-shard-reporter.ts
 junit_env=()
 if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
   reporters+=,junit

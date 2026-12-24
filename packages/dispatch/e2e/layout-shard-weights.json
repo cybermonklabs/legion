@@ -1,0 +1,27 @@
+{
+  "files": {},
+  "projects": { "chromium-layout": 3 },
+  "rows": {
+    "chromium-layout": {
+      "shallow-layout.e2e.ts": {
+        "corpus documents that fit their column draw where the base does, part 1": 47.8,
+        "corpus documents that fit their column draw where the base does, part 2": 47.8,
+        "corpus documents that fit their column draw where the base does, part 3": 47.8,
+        "corpus documents that fit their column draw where the base does, part 4": 47.8,
+        "corpus documents that fit their column draw where the base does, part 5": 46.3,
+        "corpus documents that fit their column draw where the base does, part 6": 47.8,
+        "corpus documents that fit their column draw where the base does, part 7": 47.6,
+        "corpus documents that fit their column draw where the base does, part 8": 47.8,
+        "corpus documents that fit their column draw where the base does, part 9": 47.6,
+        "corpus documents that fit their column draw where the base does, part 10": 44.7,
+        "corpus documents that fit their column draw where the base does, part 11": 47.8,
+        "corpus documents that fit their column draw where the base does, part 12": 44
+      }
+    }
+  },
+  "source": {
+    "command": "Uncached Bazel layout shard 2 in native build-cluster run 20261223T233024Z-f01583533a8c-60d4. Use each measured part's higher of the two timings; for parts 1, 2, 4, 6, 8 and 11, use the highest observed part time as an estimate. Round the maximum observed non-corpus time up to 3 s for the other rows.",
+    "read": "2026-12-24T03:03:28Z",
+    "runs": []
+  }
+}
