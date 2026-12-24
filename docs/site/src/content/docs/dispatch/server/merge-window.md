@@ -9,6 +9,7 @@ The worker refuses repository names that start with `.` or `-`.
 Dispatch refuses to start if the list has an invalid entry or `DISPATCH_NATS_DISABLED=1` is set with a nonempty list.
 `DISPATCH_MERGE_WINDOW_WORKER_URL` is the [conflict worker's address](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/README.md#merge-window-conflict-worker), required beside a repository: an absolute http(s) URL with no credential, which the deployment's Dispatch component renders where it runs the worker (`mergeWindowImage`).
 No project setting adds a repository.
+The window's reconcile and its evaluator run only in a process whose roles include `worker`.
 
 `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a queue cap: comma-separated `owner/name=<cap>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each cap a whole number of at least 1, such as `example/repo=10`.
 The cap applies only while the recorded base-branch required checks include the exact name `merge-window`.
@@ -275,6 +276,7 @@ A view of a newer run can ask for another read.
 Otherwise, a refresh that reads the pull request for another reason answers the check, or the next repair pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The repair passes, the cold starts and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so none runs beside another.
+A process that lost that lease in the middle of a pass writes nothing once another process has taken it ([Processes](/legion/dispatch/server/processes/)).
 The `merge-window-github-readiness-repair` lease covers the separate reader for pull requests whose GitHub observations an event invalidated.
 The `merge-window-github-readiness-sweep` lease covers the periodic sweep.
 Neither readiness reader needs the ordinary reconcile lease.
@@ -881,7 +883,7 @@ The CI intake writes a row for the newest concluded run of each required check o
 A change of an issue's rank, issue link or results, of its plan or of a run of one of its acceptance steps (a change of results), and of its design gates (`design_gate_changes`), is recorded by its own write's trigger in `merge_window_dispatch_changes`, which reads only whether the window has read a repository (`merge_window_repositories`), so that write does not depend on the window's other tables and a Dispatch whose window never ran records none; each pass of the evaluator turns those records into a row for each open pull request they touch, with Dispatch's time, before it reads the journal.
 The start and end of a merge-bot staging write their rows directly, with the staging's time.
 Each pass that judges a repository fills the rows written before its snapshot with its verdict of the row's pull request (`held`, `free` or `unread`), whether it changed, its holders and its time, in one transaction with `merge_window_decisions`, the verdicts it decided, of which it writes only those that changed, and `merge_window_decision_inputs`, the completed input they are of; a pass whose input did not change fills new rows from those.
-Every process, whether or not its window runs, deletes every five minutes the journal's rows whose event is older than 30 days, of any repository, decided or not, the Dispatch changes no pass journalled within a day, and each write of the held label older than 30 days that does not count or that a later counted write followed (`mergewindow.RunJournalPrune`).
+Each process whose roles include `worker`, whether or not its window runs, deletes every five minutes the journal's rows whose event is older than 30 days, of any repository, decided or not, the Dispatch changes no pass journalled within a day, and each write of the held label older than 30 days that does not count or that a later counted write followed (`mergewindow.RunJournalPrune`).
 `GET /api/v2/merge-window/decisions?repo=<owner/name>&day=<YYYY-MM-DD>` answers a UTC day's rows of a repository, oldest first, to every authenticated full member, and writes nothing.
 Its Dispatch rows carry the events of the issues its pull requests link, of any project, and no statement holds them to the caller yet, so the sight gate refuses a restricted member `403 RESTRICTED_MEMBER` (`sightUntilPrivate`).
 
