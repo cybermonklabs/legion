@@ -132,12 +132,7 @@ else
   base_root=$work/base
   git -C "$root" archive "$base" | tar -x -C "$base_root"
   go -C "$root/packages/daemon" build -o "$head_bin/" ./cmd/legion ./cmd/legiond
-  base_commands=(./cmd/legion)
-  # A caller can name a base from before the launcher and daemon were split.
-  if [ -d "$base_root/packages/daemon/cmd/legiond" ]; then
-    base_commands+=(./cmd/legiond)
-  fi
-  go -C "$base_root/packages/daemon" build -o "$base_bin/" "${base_commands[@]}"
+  go -C "$base_root/packages/daemon" build -o "$base_bin/" ./cmd/legion ./cmd/legiond
   head_contract=$(bash "$root/scripts/daemon-contract.sh")
   base_contract=$(bash "$base_root/scripts/daemon-contract.sh")
 fi
