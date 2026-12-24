@@ -35,8 +35,9 @@ create function engine_issue_closed_by_cancellation(subject text) returns boolea
 language sql stable as $$
     select coalesce((
         select e.engine_payload->'payload'->>'reason'='cancelled_by_parent'
-        from issues i join events e on e.engine_project=i.project_key and e.engine_issue_key=i.key
-        where i.key=$1 and i.status='done' and e.type='issue.status_changed' and e.event_seq is not null
+        from events e
+        where e.engine_project=(select i.project_key from issues i where i.key=$1 and i.status='done')
+            and e.engine_issue_key=$1 and e.type='issue.status_changed' and e.event_seq is not null
         order by e.event_seq desc limit 1
     ), false)
 $$;
