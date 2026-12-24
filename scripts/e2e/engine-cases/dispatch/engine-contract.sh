@@ -70,8 +70,15 @@ if [[ -n $control ]]; then
     jq -Rn --arg root "$root/" --arg scratch "$scratch/" '
       {Replace: (reduce inputs as $file ({}; .[$root + $file] = $scratch + $file))}' >"$scratch/overlay.json"
   mkdir "$scratch/bin"
+  for tool in fixturebuckets natsd; do
+    if ! go -C "$root/packages/envoy" build -o "$scratch/bin/$tool" "./internal/testnats/cmd/$tool" \
+      >>"$evidence/control-build.log" 2>&1; then
+      printf 'engine-contract: the NATS fixture helper did not build; see %s\n' "$evidence/control-build.log" >&2
+      exit 2
+    fi
+  done
   if ! go -C "$root/packages/envoy" build -tags testhooks -overlay "$scratch/overlay.json" \
-    -o "$scratch/bin/dispatch" ./cmd/dispatch >"$evidence/control-build.log" 2>&1; then
+    -o "$scratch/bin/dispatch" ./cmd/dispatch >>"$evidence/control-build.log" 2>&1; then
     printf 'engine-contract: the mutated Dispatch did not build; see %s\n' "$evidence/control-build.log" >&2
     exit 2
   fi

@@ -127,15 +127,18 @@ func testEngineWorkflowHandover(t *testing.T) {
 	for _, key := range []string{independent.Key, live.Key} {
 		c.call(http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": team.Key}, receiver, http.StatusOK)
 	}
-	// The released workflow had no claim, so its move transfers none; its new manager claims it.
-	c.claim(independent.Key, receiverID, receiver)
+	if after := c.record(independent.Key); after.Custodian != nil {
+		t.Fatalf("take-in installed a custodian on the unclaimed issue %s: %s", independent.Key, *after.Custodian)
+	}
+	adoptedID, adopted := c.session("LEGION")
+	c.claim(independent.Key, adoptedID, adopted)
 	c.restartDispatch()
 
 	for _, row := range []struct {
-		key    string
-		former func(*http.Request)
-		before engineevent.EngineWorkRecord
-	}{{independent.Key, former, independentBefore}, {live.Key, manager, liveBefore}} {
+		key, custodian  string
+		former, current func(*http.Request)
+		before          engineevent.EngineWorkRecord
+	}{{independent.Key, adoptedID, former, adopted, independentBefore}, {live.Key, receiverID, manager, receiver, liveBefore}} {
 		after := c.record(row.key)
 		if after.RunEpoch != row.before.RunEpoch || after.ModeEpoch != row.before.ModeEpoch {
 			t.Fatalf("takeover restarted %s: epochs %d/%d became %d/%d", row.key, row.before.RunEpoch, row.before.ModeEpoch, after.RunEpoch, after.ModeEpoch)
@@ -143,8 +146,8 @@ func testEngineWorkflowHandover(t *testing.T) {
 		if before, now := custodyPosition(row.before), custodyPosition(after); before != now {
 			t.Fatalf("handover discarded the original work record of %s:\nbefore\n%s\nafter\n%s", row.key, before, now)
 		}
-		if after.Custodian == nil || *after.Custodian != receiverID || after.ArchitectKind == nil || *after.ArchitectKind != "child" {
-			t.Fatalf("custody of %s did not move to the receiving team's architect: custodian %v, architect kind %v", row.key, after.Custodian, after.ArchitectKind)
+		if after.Custodian == nil || *after.Custodian != row.custodian || after.ArchitectKind == nil || *after.ArchitectKind != "child" {
+			t.Fatalf("custody of %s did not move to %s: custodian %v, architect kind %v", row.key, row.custodian, after.Custodian, after.ArchitectKind)
 		}
 		if before, now := custodyWork(t, row.before), custodyWork(t, after); !bytes.Equal(before, now) {
 			t.Fatalf("takeover changed the work record of %s beyond its manager:\nbefore %s\nafter  %s", row.key, before, now)
@@ -153,7 +156,7 @@ func testEngineWorkflowHandover(t *testing.T) {
 			t.Fatalf("%s is not under the receiving team's issue %s: parent %v", row.key, team.Key, parent)
 		}
 		c.call(http.MethodGet, "/api/v2/issues/"+row.key+"/work-record", nil, row.former, http.StatusForbidden)
-		c.call(http.MethodGet, "/api/v2/issues/"+row.key+"/work-record", nil, receiver, http.StatusOK)
+		c.call(http.MethodGet, "/api/v2/issues/"+row.key+"/work-record", nil, row.current, http.StatusOK)
 	}
 	if adopted := c.record(team.Key); len(adopted.Tasks) != 0 || len(adopted.SessionRequests) != 0 {
 		t.Fatalf("the receiving team's issue copied adopted work:\n%s", custodyPosition(adopted))
