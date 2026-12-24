@@ -1215,6 +1215,9 @@ func TestTheLargestMinuteIsPartedUnderTheCapAndAddsUpToItsOneMessage(t *testing.
 			if len(payload.Windows) != wantWindows {
 				t.Errorf("part seq %d holds %d windows, want %d: the windows in the first part alone", seq, len(payload.Windows), wantWindows)
 			}
+			if payload.Part != i+1 || payload.Parts != len(parts) {
+				t.Errorf("part seq %d is part %d of %d, want %d of %d", seq, payload.Part, payload.Parts, i+1, len(parts))
+			}
 			payloads = append(payloads, payload)
 			held = append(held, payload.HoldsSet...)
 		}
@@ -1225,6 +1228,55 @@ func TestTheLargestMinuteIsPartedUnderTheCapAndAddsUpToItsOneMessage(t *testing.
 			t.Errorf("the parts hold the holds %v, want the one message's %v, each once", held, one.HoldsSet)
 		}
 		t.Logf("leaving %v: the minute in %d parts", leaving, len(parts))
+	}
+}
+
+func TestAStopThatLosesItsLeavingMinutesLastPartSendsNoMessageThatClosesTheMinute(t *testing.T) {
+	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
+	identity := Identity{Program: ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: at.Add(-time.Hour)}
+	scope := InstallationScope(5341305, 171974194, "octo-org")
+	closes := func(payload map[string]any) bool {
+		return payload["leaving"] == true && payload["part"] == payload["parts"]
+	}
+	for _, refused := range []bool{false, true} {
+		accumulator := githubrate.NewAccumulator()
+		for i := range 60 {
+			for _, resource := range []string{"core", "graphql", "search"} {
+				for _, class := range []string{"2xx", "304", "3xx", "4xx", "5xx", "error", "refused"} {
+					accumulator.Record(githubrate.Call{Installation: scope.ID, Caller: fmt.Sprintf("a_long_caller_kind_name_%02d", i), Resource: resource, StatusClass: class})
+				}
+			}
+		}
+		var taken []map[string]any
+		sent := 0
+		pass := NewPass(Config{Identity: identity, Accumulator: accumulator, Clock: clocktest.New(at), Scopes: func() []Scope { return []Scope{scope} },
+			Log: slog.New(slog.DiscardHandler), StopBy: func() time.Time { return time.Now().Add(150 * time.Millisecond) },
+			Publish: func(_ context.Context, envelope listenerwire.Envelope) error {
+				sent++
+				if refused && envelope.SourceEventID != MessageID(identity, scope, 1) {
+					return errors.New("the stream refused the stop's last part")
+				}
+				var payload map[string]any
+				if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
+					return err
+				}
+				taken = append(taken, payload)
+				return nil
+			}})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		pass.Run(ctx)
+		var closing []bool
+		for _, payload := range taken {
+			closing = append(closing, closes(payload))
+		}
+		switch {
+		case !refused && (len(taken) < 2 || slices.Index(closing, true) != len(taken)-1):
+			t.Errorf("control: the stop's %d messages close the minute %v, want parts of which the last alone closes it", len(taken), closing)
+		case refused && (len(taken) != 1 || sent < 2 || closing[0]):
+			t.Errorf("the stream took %d of the stop's messages, closing the minute %v, after %d sends; want the first part alone, not closing it", len(taken), closing, sent)
+		}
+		t.Logf("refused %v: the stream took %d messages, closing the minute %v", refused, len(taken), closing)
 	}
 }
 

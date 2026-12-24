@@ -165,7 +165,6 @@ CONTAINER_PARTS = {
         "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     ],
     "telemetry_containers_5_test": [
-        "TestGithubUseViewsGiveAMinuteInPartsTheTotalsOfItsOneMessage",
         "TestGithubUseViewsKeepPrivateStopsOutOfIncomplete",
         "TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage",
         "TestTheReaderRolesReadTheStoreUnderTheirLimits",

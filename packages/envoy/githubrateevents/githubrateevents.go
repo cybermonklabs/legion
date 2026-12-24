@@ -127,7 +127,8 @@ func (s Scope) key() string {
 }
 
 // Payload is one github_rate message. Every time is UTC, so encoding/json writes each as RFC 3339
-// with Z; previous_read_at is null on a scope's first message and leaving is always written.
+// with Z; previous_read_at is null on a scope's first message and leaving is always written; part
+// and parts are written on each part of a minute sent in parts alone.
 type Payload struct {
 	ScopeKind        githubrate.ScopeKind     `json:"scope_kind"`
 	ScopeID          string                   `json:"scope_id"`
@@ -143,6 +144,8 @@ type Payload struct {
 	ReadAt           time.Time                `json:"read_at"`
 	PreviousReadAt   *time.Time               `json:"previous_read_at"`
 	Leaving          bool                     `json:"leaving"`
+	Part             int                      `json:"part,omitempty"`
+	Parts            int                      `json:"parts,omitempty"`
 	Windows          []githubrate.Window      `json:"windows"`
 	Callers          []githubrate.CallerCalls `json:"callers"`
 	HoldsSet         []githubrate.Hold        `json:"holds_set"`
@@ -638,12 +641,15 @@ func (p *Pass) reportDropped() {
 // MessageID.
 func Envelope(identity Identity, scope Scope, seq int64, at time.Time, previous *time.Time, leaving bool,
 	windows []githubrate.Window, callers []githubrate.CallerCalls, holds []githubrate.Hold) (listenerwire.Envelope, error) {
-	payload := Payload{
-		ScopeKind: scope.Kind, ScopeID: scope.ID, Account: scope.Account,
-		Deployment: identity.Deployment, Project: identity.Project, Program: identity.Program, Process: identity.Process,
-		ProcessStartedAt: identity.StartedAt.UTC(), Seq: seq, ReadAt: at.UTC(), Leaving: leaving,
-		Windows: utcWindows(windows), Callers: callers, HoldsSet: utcHolds(holds),
-	}
+	return envelopeOf(identity, scope, Payload{Seq: seq, ReadAt: at, Leaving: leaving}, previous, windows, callers, holds)
+}
+
+func envelopeOf(identity Identity, scope Scope, payload Payload, previous *time.Time,
+	windows []githubrate.Window, callers []githubrate.CallerCalls, holds []githubrate.Hold) (listenerwire.Envelope, error) {
+	payload.ScopeKind, payload.ScopeID, payload.Account = scope.Kind, scope.ID, scope.Account
+	payload.Deployment, payload.Project, payload.Program, payload.Process = identity.Deployment, identity.Project, identity.Program, identity.Process
+	payload.ProcessStartedAt, payload.ReadAt = identity.StartedAt.UTC(), payload.ReadAt.UTC()
+	payload.Windows, payload.Callers, payload.HoldsSet = utcWindows(windows), callers, utcHolds(holds)
 	if scope.AppID != 0 {
 		payload.AppID = new(scope.AppID)
 	}
@@ -666,9 +672,9 @@ func Envelope(identity Identity, scope Scope, seq int64, at time.Time, previous 
 			calls += call.Count
 		}
 	}
-	messageID := MessageID(identity, scope, seq)
+	messageID := MessageID(identity, scope, payload.Seq)
 	return contracts.GithubRateEnvelope(identity.Program, messageID, contracts.GithubRateSubject(string(scope.Kind), scope.ID, scope.Account),
-		contracts.GithubRateSummary(identity.Program, string(scope.Kind), scope.ID, seq, calls, len(holds)), encoded), nil
+		contracts.GithubRateSummary(identity.Program, string(scope.Kind), scope.ID, payload.Seq, calls, len(holds)), encoded), nil
 }
 
 func utcWindows(windows []githubrate.Window) []githubrate.Window {
@@ -716,7 +722,11 @@ func Envelopes(identity Identity, scope Scope, seq int64, at time.Time, previous
 	if size <= MaxStoredBytes {
 		return []listenerwire.Envelope{whole}, nil
 	}
-	m := &minute{identity: identity, scope: scope, seq: seq, at: at, previous: previous, leaving: leaving}
+	bound := 1 + len(holds)
+	for _, caller := range callers {
+		bound += max(len(caller.Calls), 1)
+	}
+	m := &minute{identity: identity, scope: scope, seq: seq, at: at, previous: previous, leaving: leaving, bound: bound}
 	if err := m.open(windows); err != nil {
 		return nil, err
 	}
@@ -740,6 +750,7 @@ type minute struct {
 	at       time.Time
 	previous *time.Time
 	leaving  bool
+	bound    int
 	parts    []part
 }
 
@@ -768,7 +779,8 @@ func (m *minute) previousOf(i int) *time.Time {
 func (m *minute) open(windows []githubrate.Window) error {
 	i := len(m.parts)
 	seq := m.seq + int64(i)
-	empty, err := Envelope(m.identity, m.scope, seq, m.at, m.previousOf(i), m.leaving, windows, nil, nil)
+	empty, err := envelopeOf(m.identity, m.scope, Payload{Seq: seq, ReadAt: m.at, Leaving: m.leaving, Part: m.bound, Parts: m.bound},
+		m.previousOf(i), windows, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -882,7 +894,8 @@ func (m *minute) addHold(hold githubrate.Hold) error {
 func (m *minute) envelopes() ([]listenerwire.Envelope, error) {
 	envelopes := make([]listenerwire.Envelope, len(m.parts))
 	for i, part := range m.parts {
-		envelope, err := Envelope(m.identity, m.scope, m.seq+int64(i), m.at, m.previousOf(i), m.leaving, part.windows, part.callers, part.holds)
+		envelope, err := envelopeOf(m.identity, m.scope, Payload{Seq: m.seq + int64(i), ReadAt: m.at, Leaving: m.leaving, Part: i + 1, Parts: len(m.parts)},
+			m.previousOf(i), part.windows, part.callers, part.holds)
 		if err != nil {
 			return nil, err
 		}
