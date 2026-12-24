@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 )
 
+const engineRuntimeService = "system:serviceaccount:legion:legion-runtime"
+
 func init() {
 	registerEngineContractCase("tokens", testEngineContractTokens)
 	registerEngineContractCase("runtime-token", testEngineRuntimeToken)
@@ -40,15 +42,22 @@ func (r *engineContractRig) token(role, project string) func(*http.Request) {
 		grant.Session += project
 	}
 	credentials := rankCredentials{t: t}
-	_, present := credentials.mint(ciphertest.Introspection{
-		Session: grant.Session, Scope: grant.Scope, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project},
-	})
+	answer := ciphertest.Introspection{
+		Session: grant.Session, Scope: grant.Scope, ProjectScope: "named", Projects: []string{project},
+	}
+	if role == "runtime" {
+		answer.Service = engineRuntimeService
+	} else {
+		answer.Person = "smoke@example.test"
+	}
+	_, present := credentials.mint(answer)
 	return present
 }
 
 type engineCaller struct {
 	Kind    string   `json:"kind"`
 	Person  string   `json:"person"`
+	Service string   `json:"service"`
 	Session string   `json:"session"`
 	Project string   `json:"project"`
 	Scopes  []string `json:"scopes"`
@@ -114,8 +123,9 @@ func testEngineRuntimeToken(t *testing.T) {
 	}
 	runtime := r.token("runtime", "LEGION")
 	caller := r.caller(runtime)
-	if caller.Project != "LEGION" || !slices.Contains(caller.Scopes, "legion-runtime") {
-		t.Fatalf("runtime token was not recognized as legion-runtime: %+v", caller)
+	if caller.Kind != "agent" || caller.Session != "legion-runtime:LEGION" || caller.Project != "LEGION" ||
+		caller.Person != "" || caller.Service != engineRuntimeService || !slices.Contains(caller.Scopes, "legion-runtime") {
+		t.Fatalf("runtime token was not recognized as the project's runtime service with no person: %+v", caller)
 	}
 	if status, _ := dispatchAnswerWith(t, d.base, http.MethodGet, path, nil, runtime); status != http.StatusOK {
 		t.Fatalf("runtime could not read %s: HTTP %d", path, status)

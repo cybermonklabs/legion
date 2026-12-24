@@ -60,7 +60,7 @@ func testEngineCloseBasis(t *testing.T) {
 	tap := r.startTap(true)
 	issue := createScratchDispatchIssue(t, d.base)
 	path := "/api/v2/issues/" + issue
-	person, architect := r.token("person", "LEGION"), r.token("architect", "LEGION")
+	architect := r.token("architect", "LEGION")
 	architectID := r.caller(architect).Session
 	request := func(method, route string, body any, who func(*http.Request), status int) []byte {
 		t.Helper()
@@ -77,9 +77,6 @@ func testEngineCloseBasis(t *testing.T) {
 		}
 	}
 	request(http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_repository": repo}, signedInAsThePerson, http.StatusOK)
-	request(http.MethodPut, "/api/v2/repositories/"+repo+"/protected-bases", engineevent.EngineProtectedBasesRequest{
-		RequestID: uuid.NewString(), AuthorityEpoch: json.RawMessage("null"), BaseRefs: []string{"main"},
-	}, person, http.StatusOK)
 	var verification struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -142,6 +139,19 @@ func testEngineCloseBasis(t *testing.T) {
 		}
 	}
 	closeIssue(http.StatusConflict, "delivery", "after_merge")
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "seed main from the non-train repository's GitHub default", func() bool {
+		var seeded, explicit bool
+		if err := db.QueryRow(t.Context(), `select
+			exists(select 1 from repository_protected_bases where repo=$1 and base_ref='main' and source='github_default'),
+			exists(select 1 from repository_protected_bases where repo=$1 and base_ref='main' and source='explicit')`,
+			repo).Scan(&seeded, &explicit); err != nil {
+			t.Fatal(err)
+		}
+		if explicit {
+			t.Fatal("main was configured explicitly; the merge must depend on the GitHub default")
+		}
+		return seeded
+	})
 	for _, merge := range []struct {
 		number    int
 		base      string
@@ -177,11 +187,6 @@ func testEngineCloseBasis(t *testing.T) {
 			}
 			return err == nil
 		})
-	}
-	var seeded bool
-	if err := db.QueryRow(t.Context(), `select exists(select 1 from repository_protected_bases
-		where repo=$1 and base_ref='main' and source='github_default')`, repo).Scan(&seeded); err != nil || !seeded {
-		t.Fatalf("the non-train repository did not seed its GitHub default: %t (%v)", seeded, err)
 	}
 	closeIssue(http.StatusConflict, "after_merge")
 	request(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]string{"check": "files", "verdict": "pass", "commit": commit, "observed": "Files are present."}, signedInAsThePerson, http.StatusCreated)
