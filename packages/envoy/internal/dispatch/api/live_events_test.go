@@ -64,6 +64,16 @@ func eventHead(t *testing.T, database *store.Store) int64 {
 	return head
 }
 
+func awaitRelayThroughHead(t *testing.T, rig *liveSocketRig) int64 {
+	t.Helper()
+	head := eventHead(t, rig.database)
+	testwait.Until(t, "the relay to advance through the event log's head", func() (int64, bool) {
+		published := relayPublished(rig.served.eventRelay)
+		return published, published >= head
+	})
+	return head
+}
+
 func subscribeEvents(t *testing.T, client *socketClient, sub string, since *int64) int64 {
 	t.Helper()
 	sendEventsSubscribe(t, client, sub, since)
@@ -231,6 +241,7 @@ func TestTheGlobalEventFeedOmitsControllerCopiesAndTheirReceipts(t *testing.T) {
 			('TEST', 101, 'role.undelivered', '{"kind":"system","id":"outbox"}',
 			 '{"event_type":"controller.feed","role":"legion-test-controller"}', false)`)
 	renameIssue(t, rig.handler, issue, "Visible after the controller copies")
+	awaitRelayThroughHead(t, rig)
 	replay := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, replay, "replay", &after)
 	for sub, socket := range map[string]*socketClient{"live": live, "replay": replay} {
@@ -262,25 +273,16 @@ func TestTheGlobalEventFeedHidesControllerReceiptsBySourceTypeAlone(t *testing.T
 	createPlainIssue(t, rig.handler, "TEST")
 	live := rig.dial(t, withBearer("agent-token"))
 	after := subscribeEvents(t, live, "live", nil)
-	waitThroughHead := func() int64 {
-		t.Helper()
-		head := eventHead(t, rig.database)
-		testwait.Until(t, "the relay to advance through the committed receipt", func() (int64, bool) {
-			published := relayPublished(rig.served.eventRelay)
-			return published, published >= head
-		})
-		return head
-	}
 	seedExec(t, rig.database, "controller receipt with an unreadable keep count", `
 		insert into events (project_key, seq, type, actor, payload, notify) values
 			('TEST', 100, 'role.undelivered', '{"kind":"system","id":"outbox"}',
 			 '{"event_type":"controller.feed","role":"legion-test-controller","keeps":"3"}', false)`)
-	waitThroughHead()
+	awaitRelayThroughHead(t, rig)
 	seedExec(t, rig.database, "ordinary receipt with an unreadable keep count", `
 		insert into events (project_key, seq, type, actor, payload, notify) values
 			('TEST', 101, 'role.undelivered', '{"kind":"system","id":"outbox"}',
 			 '{"event_type":"ask.answered","role":"reviewer","keeps":"3"}', false)`)
-	want := waitThroughHead()
+	want := awaitRelayThroughHead(t, rig)
 	replay := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, replay, "replay", &after)
 	for sub, socket := range map[string]*socketClient{"live": live, "replay": replay} {
