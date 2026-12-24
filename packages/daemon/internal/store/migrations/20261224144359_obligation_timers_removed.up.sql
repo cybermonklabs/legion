@@ -7,8 +7,10 @@
 -- No queued outage join is kept: nothing joins an outage after this release. Dispatch refuses
 -- the end of an item no join opened, and the outbox retries that refusal without limit, so an
 -- item keeps its queued ends only when one of its joins has left the outbox: no join of the item
--- is queued, or an obligation the table holds in the item has no queued join. A join that reached
--- Dispatch while its row stayed queued counts as not delivered, and its item's issue stays open.
+-- is queued, or a join of the item that core_events records is no longer queued. The event of
+-- each outage point keeps the join it queued, with the join's effect id, after the table prunes
+-- the join's obligation. A join that reached Dispatch while its row stayed queued counts as not
+-- delivered, and its item's issue stays open.
 -- The queued work, alert and outage points, the owner notices of work points, the alerts of
 -- alert points and the issue messages of those alerts, whose words promise an outage item, are
 -- deleted: this release knows none of them. core_outage_origins, read only to end an outage, is
@@ -53,15 +55,14 @@ delete from outbox d
     and exists (select 1 from outbox j
       where j.kind = 'core_outage' and j.payload->>'action' = 'join'
         and j.payload->'project' = d.payload->'project' and j.payload->'item' = d.payload->'item')
-    and not exists (select 1 from core_obligation_tables t
-      cross join jsonb_array_elements(case when jsonb_typeof(t.state->'Table'->'Entries') = 'array'
-        then t.state->'Table'->'Entries' else '[]'::jsonb end) e
-      where t.core = 'workflow' and t.project = d.payload->>'project' and e->'Outage' = d.payload->'item'
+    and not exists (select 1 from core_events v
+      cross join jsonb_array_elements(case when jsonb_typeof(v.effects) = 'array' then v.effects else '[]'::jsonb end) f
+      where v.core = 'workflow' and starts_with(v.key, 'point:' || (d.payload->>'project') || ':')
+        and f->>'Part' = 'table' and f->'Table'->>'Kind' = 'outage_join' and f->'Table'->'Item' = d.payload->'item'
         and not exists (select 1 from outbox j
           where j.kind = 'core_outage' and j.payload->>'action' = 'join'
             and j.payload->'project' = d.payload->'project' and j.payload->'item' = d.payload->'item'
-            and j.payload->'obligation' @> jsonb_build_object('kind', e->'ID'->'Kind',
-              'subject', e->'ID'->'Subject', 'episode', e->'ID'->'Episode')));
+            and j.payload->'effect' = f->'Table'->'ID'));
 
 delete from outbox where kind = 'core_outage' and payload->>'action' = 'join';
 
