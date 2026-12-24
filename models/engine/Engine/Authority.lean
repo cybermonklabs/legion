@@ -413,7 +413,7 @@ inductive Event where
   | authorAsk (id : Nat) (attempt : SessionId) | commitAsk (id : Nat) | answerAsk (id : Nat)
   | declarePersonWait (issue : IssueId) (id : Nat) (attempt : SessionId)
   | acceptPersonWait (issue : IssueId) | wakePersonWait (issue : IssueId)
-  | wakeDeclaredWait (issue : IssueId) | waitEvent (issue : IssueId) (kind : Nat)
+  | wakeDeclaredWait (issue : IssueId) | waitEvent (issue : IssueId) (waitId : Nat) (kind : Nat)
   deriving DecidableEq, Repr
 
 -- Every writer of the current design takes this transition. Historical
@@ -591,13 +591,34 @@ inductive Move : World → Part → Event → World → Prop where
       (accepted : s.daemon.acceptedWaits i = some w) :
       Move s .daemon (.wakeDeclaredWait i) { s with daemon := { s.daemon with
         acceptedWaits := put s.daemon.acceptedWaits i none } }
-  -- R54: the first arriving event of a kind the accepted wait names wakes it,
-  -- with the same write as its deadline wake.
-  | wakeOnWaitEvent (s : World) (i : IssueId) (kind : Nat) (w : WaitDeclaration)
-      (accepted : s.daemon.acceptedWaits i = some w) (named : kind ∈ w.kinds) :
-      Move s .daemon (.waitEvent i kind) { s with daemon := { s.daemon with
+  -- R54: an event of a kind the accepted wait names wakes it, with the same
+  -- write as its deadline wake. The wake names the wait identifier; a wake
+  -- for a superseded identifier is not a move, so it changes nothing.
+  | wakeOnWaitEvent (s : World) (i : IssueId) (waitId kind : Nat) (w : WaitDeclaration)
+      (accepted : s.daemon.acceptedWaits i = some w) (same : w.id = waitId) (named : kind ∈ w.kinds) :
+      Move s .daemon (.waitEvent i waitId kind) { s with daemon := { s.daemon with
         acceptedWaits := put s.daemon.acceptedWaits i none } }
   | reboot (s : World) : Move s .daemon .reboot s
+
+/-- R54: the deadline wake and the event wake of a declared wait make the
+same write, so a woken session is treated alike whichever ended its wait. -/
+theorem Move.declaredWakesShareWrite {s t t' : World} {i : IssueId} {waitId kind : Nat}
+    (deadline : Move s .daemon (.wakeDeclaredWait i) t) (event : Move s .daemon (.waitEvent i waitId kind) t') :
+    t = t' := by
+  cases deadline
+  cases event
+  rfl
+
+/-- R54: "A wake for a superseded identifier changes nothing." An event wake
+is a move only for the identifier of the wait accepted now. -/
+theorem Move.waitEventCurrentId {s t : World} {i : IssueId} {waitId kind : Nat}
+    (move : Move s .daemon (.waitEvent i waitId kind) t) :
+    ∃ w, s.daemon.acceptedWaits i = some w ∧ w.id = waitId ∧ kind ∈ w.kinds := by
+  cases move
+  exact ⟨_, by assumption, by assumption, by assumption⟩
+
+#print axioms Move.declaredWakesShareWrite
+#print axioms Move.waitEventCurrentId
 
 theorem Move.parentLinkGenerationUnchanged {s t : World} {p : Part} {e : Event}
     (step : Move s p e t) (child : IssueId) (unchanged : e ≠ .reparented child) :

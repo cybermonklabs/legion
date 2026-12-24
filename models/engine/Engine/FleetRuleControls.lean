@@ -174,9 +174,9 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
   | dropsDeadlineWake (s t : State) (i : IssueId) (mutant : variant = .dropsDeadlineWake)
       (actual : Step s .daemon (.base (.engine (.engine (.wakeDeclaredWait i)))) t) :
       MoveWith variant s .daemon (.base (.engine (.engine (.wakeDeclaredWait i)))) s
-  | dropsEventWake (s t : State) (i : IssueId) (kind : Nat) (mutant : variant = .dropsEventWake)
-      (actual : Step s .daemon (.base (.engine (.engine (.waitEvent i kind)))) t) :
-      MoveWith variant s .daemon (.base (.engine (.engine (.waitEvent i kind)))) s
+  | dropsEventWake (s t : State) (i : IssueId) (waitId kind : Nat) (mutant : variant = .dropsEventWake)
+      (actual : Step s .daemon (.base (.engine (.engine (.waitEvent i waitId kind)))) t) :
+      MoveWith variant s .daemon (.base (.engine (.engine (.waitEvent i waitId kind)))) s
   | staleVerdict (s : State) (i id : Nat) (x : Issue) (mutant : variant = .ignoresBlockerVerdict)
       (found : s.fleet.engine.world.dispatch.issues i = some x)
       (blocked : s.fleet.eligibility i = some ⟨x.row.basis, false⟩)
@@ -1032,24 +1032,68 @@ theorem deadlineWakeControl :
 
 #print axioms deadlineWakeControl
 
-private def eventEvent : Event := .base (.engine (.engine (.waitEvent 0 7)))
+private def eventEvent : Event := .base (.engine (.engine (.waitEvent 0 1 7)))
 
-private theorem eventWakeStep : Step waitAcceptedState .daemon eventEvent waitWokenState :=
-  liftWorld (.wakeOnWaitEvent _ 0 7 declaredWait rfl (List.mem_cons_self ..)) rfl trivial trivial trivial
-    ⟨declaredWait, active, rfl, List.mem_cons_self .., rfl, rfl, Or.inl rfl⟩
+/-- The typed event of kind 7 arrives after the wait is accepted. -/
+private def factState : State := { waitAcceptedState with waitFacts := put (fun _ => none) (0, 7) (some ()) }
+private def factWokenState : State := { waitWokenState with waitFacts := put (fun _ => none) (0, 7) (some ()) }
 
-/-- R54: an arriving event of a kind the accepted wait names ends the wait in
-the original; the mutant takes the same event and keeps the registration. -/
+private theorem eventWakeStep : Step factState .daemon eventEvent factWokenState :=
+  liftWorld (.wakeOnWaitEvent _ 0 1 7 declaredWait rfl rfl (List.mem_cons_self ..)) rfl trivial trivial trivial
+    ⟨declaredWait, active, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl⟩
+
+/-- R54: after the wait is accepted, an event of a kind it names arrives and
+wakes that exact wait in the original; the mutant takes the same wake and
+keeps the registration. -/
 theorem eventWakeControl :
-    Reachable waitAcceptedState ∧ waitAcceptedState.declaredWaitNames 0 7 ∧
-    MoveWith .original waitAcceptedState .daemon eventEvent waitWokenState ∧
-    waitWokenState.fleet.engine.world.daemon.acceptedWaits 0 = none ∧
-    MoveWith .dropsEventWake waitAcceptedState .daemon eventEvent waitAcceptedState ∧
-    waitAcceptedState.fleet.engine.world.daemon.acceptedWaits 0 ≠ none :=
-  ⟨reachedAcceptedWait, ⟨declaredWait, active, rfl, List.mem_cons_self .., rfl, rfl, Or.inl rfl⟩,
-    .native eventWakeStep, rfl, .dropsEventWake _ _ 0 7 rfl eventWakeStep, fun cleared => by cases cleared⟩
+    Reachable factState ∧ factState.declaredWaitNames 0 1 7 ∧
+    MoveWith .original factState .daemon eventEvent factWokenState ∧
+    factWokenState.fleet.engine.world.daemon.acceptedWaits 0 = none ∧
+    MoveWith .dropsEventWake factState .daemon eventEvent factState ∧
+    factState.fleet.engine.world.daemon.acceptedWaits 0 ≠ none :=
+  ⟨.next reachedAcceptedWait (.waitFact _ 0 7),
+    ⟨declaredWait, active, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl⟩,
+    .native eventWakeStep, rfl, .dropsEventWake _ _ 0 1 7 rfl eventWakeStep, fun cleared => by cases cleared⟩
 
 #print axioms eventWakeControl
+
+/-- The fact of kind 7 is already present when the wait is declared. -/
+private def earlyFactState : State := { waitDeclaredState with waitFacts := put (fun _ => none) (0, 7) (some ()) }
+private def earlyAcceptedState : State := { waitAcceptedState with waitFacts := put (fun _ => none) (0, 7) (some ()) }
+
+/-- A newer wait (identifier 2) supersedes identifier 1 on the same issue. -/
+private def newerWait : WaitDeclaration := ⟨2, 8, root, 1, 0, [7]⟩
+private def supersededState : State := withWorld factState { factState.fleet.engine.world with
+  daemon := { factState.fleet.engine.world.daemon with
+    acceptedWaits := put factState.fleet.engine.world.daemon.acceptedWaits 0 (some newerWait) } }
+
+/-- R54: "The daemon registers that wait before testing current state": a
+fact that arrived before the wait was accepted wakes it once it is accepted.
+"A wake for a superseded identifier changes nothing": once a newer wait is
+accepted, no step wakes the old identifier, while the newer one can wake. -/
+theorem declaredWaitWakeCases :
+    Step waitDeclaredState .daemon (.waitFact 0 7) earlyFactState ∧
+    Step earlyFactState .daemon (.base (.engine (.engine (.waitAccepted 0)))) earlyAcceptedState ∧
+    (∃ t, Step earlyAcceptedState .daemon eventEvent t) ∧
+    (∀ t, ¬ Step supersededState .daemon (.base (.engine (.engine (.waitEvent 0 1 7)))) t) ∧
+    (∃ t, Step supersededState .daemon (.base (.engine (.engine (.waitEvent 0 2 7)))) t) := by
+  refine ⟨.waitFact _ 0 7, ?_, ⟨_, liftWorld (.wakeOnWaitEvent _ 0 1 7 declaredWait rfl rfl
+      (List.mem_cons_self ..)) rfl trivial trivial trivial
+      ⟨declaredWait, active, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl⟩⟩, ?_,
+    ⟨_, liftWorld (.wakeOnWaitEvent _ 0 2 7 newerWait rfl rfl (List.mem_cons_self ..)) rfl trivial trivial trivial
+      ⟨newerWait, active, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl⟩⟩⟩
+  · exact liftWorld (.acceptWait _ declaredWait active rfl rfl rfl (by decide : none ≠ some declaredWait))
+      rfl trivial trivial trivial trivial
+  · intro t step
+    cases step with
+    | base _ _ _ _ _ guard =>
+      obtain ⟨w, _, accepted, same, _⟩ := guard
+      have current : supersededState.fleet.engine.world.daemon.acceptedWaits 0 = some newerWait := rfl
+      rw [current] at accepted
+      cases accepted
+      exact absurd same (by decide)
+
+#print axioms declaredWaitWakeCases
 
 private def releasing : State :=
   { pending with fleet := { pending.fleet with release := .active 1 }, releaseActor := some (.operator 4) }

@@ -375,7 +375,7 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         t.fleet.engine.world.daemon.personWaits issue = some id ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key
     | .base (.engine (.engine (.wakePersonWait issue))) => rules.permitsWake s issue
-    | .base (.engine (.engine (.wakeDeclaredWait issue))) | .base (.engine (.engine (.waitEvent issue _))) =>
+    | .base (.engine (.engine (.wakeDeclaredWait issue))) | .base (.engine (.engine (.waitEvent issue _ _))) =>
       Rules.permitsDeclaredWake s issue
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False

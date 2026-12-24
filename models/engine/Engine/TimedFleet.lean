@@ -64,6 +64,9 @@ structure State where
   refusalDecisions : Table RefusalAddress RecordedRefusal := fun _ => none
   /-- The runtime's process-exit report for each attempt, recorded as it arrives. -/
   exits : Table SessionId ExitCause := fun _ => none
+  /-- R54: typed facts present for each issue, by opaque event kind, recorded
+  as the events arrive. A wait registered later is tested against them. -/
+  waitFacts : Table (IssueId × Nat) Unit := fun _ => none
   drainReleaseStarts : Bool := true
   /-- Fleet records immediately before the latest actual reboot. Only the
   recovery controls inspect this snapshot. -/
@@ -81,11 +84,12 @@ inductive Event where
   | beginRelease (episode : Nat) | finishRelease (episode : Nat)
   | parentDelivered (key : ParentDutyKey) (id : SessionId)
   | refusalDecided (id : RefusalAddress)
+  | waitFact (issue : IssueId) (kind : Nat)
   deriving DecidableEq, Repr
 
 def Event.project : Event → Fleet.Action
   | .base e => e
-  | .tick | .parentDelivered .. | .refusalDecided _ | .processExit .. => .clock
+  | .tick | .parentDelivered .. | .refusalDecided _ | .processExit .. | .waitFact .. => .clock
   | .start k id => .engine (.retryArchitect k id)
   | .worker k id => .engine (.workerIntent k id)
   | .retryWorker k req id => .engine (.retryWorker k req id)
@@ -122,10 +126,13 @@ def State.declaredWakeDue (s : State) (issue : IssueId) : Prop :=
     s.fleet.engine.world.dispatch.issues issue = some row ∧
     w.key = row.key issue ∧ row.active
 
-/-- R54: the accepted declared wait of the current run names the arriving kind. -/
-def State.declaredWaitNames (s : State) (issue : IssueId) (kind : Nat) : Prop :=
+/-- R54: the accepted declared wait of the current run has this identifier and
+names this kind, and a fact of that kind is present. The fact may predate the
+registration: the daemon registers the wait before testing current state. -/
+def State.declaredWaitNames (s : State) (issue : IssueId) (waitId kind : Nat) : Prop :=
   ∃ w row,
-    s.fleet.engine.world.daemon.acceptedWaits issue = some w ∧ kind ∈ w.kinds ∧
+    s.fleet.engine.world.daemon.acceptedWaits issue = some w ∧ w.id = waitId ∧ kind ∈ w.kinds ∧
+    s.waitFacts (issue, kind) = some () ∧
     s.fleet.engine.world.dispatch.issues issue = some row ∧
     w.key = row.key issue ∧ row.active
 
@@ -155,7 +162,7 @@ def State.baseGuard (s : State) : Fleet.Action → Prop
       (s.current a.key → s.exits id ≠ some .lost)
   | .engine (.engine (.wakePersonWait i)) => s.wakeReady i
   | .engine (.engine (.wakeDeclaredWait i)) => s.declaredWakeDue i
-  | .engine (.engine (.waitEvent i kind)) => s.declaredWaitNames i kind
+  | .engine (.engine (.waitEvent i waitId kind)) => s.declaredWaitNames i waitId kind
   | _ => True
 
 def State.pending (s : State) (id : SessionId) (ticket : StartClock) : Prop :=
@@ -403,6 +410,10 @@ inductive Step : State → Part → Event → State → Prop where
       (live : s.fleet.engine.world.daemon.attempts architect = some ⟨duty.key, .architect, .running⟩) :
       Step s .agent (.refusalDecided id) { s with
         refusalDecisions := put s.refusalDecisions id (some ⟨decision, architect⟩) }
+  -- R54: a typed event arrives; its fact is recorded for the issue whether or
+  -- not a wait names it yet.
+  | waitFact (s : State) (i : IssueId) (kind : Nat) :
+      Step s .daemon (.waitFact i kind) { s with waitFacts := put s.waitFacts (i, kind) (some ()) }
 
 def Event.projectOwner (e : Event) (owner : Part) : Part :=
   match e with | .refusalDecided _ => .daemon | _ => owner
@@ -454,6 +465,7 @@ theorem Step.rebaseRecovery {s t : State} {p : Part} {e : Event} (move : Step s 
   case parentDelivered => exact ⟨_, .parentDelivered _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
   case refusalDecided => exact ⟨_, .refusalDecided _ _ _ _ _ _ _ (by assumption) (by assumption)
     (by assumption) (by assumption) (by assumption) (by assumption), rfl⟩
+  case waitFact => exact ⟨_, .waitFact _ _ _, rfl⟩
 
 theorem Step.recoveryEnabled {s : State} {p : Part} {e : Event} (snapshot : Option Fleet.State) :
     (∃ next, Step { s with recoverySnapshot := snapshot } p e next) ↔ ∃ next, Step s p e next := by

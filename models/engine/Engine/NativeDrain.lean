@@ -328,6 +328,7 @@ inductive NoAuthoring : TimedFleet.Event → Prop where
   | exitedWithoutAct (id : SessionId) : NoAuthoring (.exitedWithoutAct id)
   | processExit (id : SessionId) (cause : TimedFleet.ExitCause) : NoAuthoring (.processExit id cause)
   | processLost (id : SessionId) : NoAuthoring (.processLost id)
+  | waitFact (issue : IssueId) (kind : Nat) : NoAuthoring (.waitFact issue kind)
 
 theorem blankCaptureQueue {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : NoAuthoring e)
     (i : IssueId) (addr : Addr) : captureQueue {} f t e i addr = none := by

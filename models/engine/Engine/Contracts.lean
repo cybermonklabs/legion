@@ -175,6 +175,7 @@ def DaemonHandler : TimedFleet.Event → Prop
   | .base (.admission (.reserve _)) | .base (.admission (.release _))
   | .base (.engine (.enqueue _))
   | .base (.engine (.engine (.wakePersonWait _))) | .base (.engine (.engine (.wakeDeclaredWait _)))
+  | .base (.engine (.engine (.waitEvent ..)))
   | .finishRelease _ => True
   | _ => False
 
@@ -1222,15 +1223,28 @@ def DeclaredWakeDue {rules : Rules} (r : Runner rules) (m : Nat) (key : Escalati
   (timed (r.state m)).current key ∧ w.deadline ≤ (timed (r.state m)).now ∧
   (fleet (r.state m)).hasAdmittedSlot key
 
-/-- The same due wake must see its native owner and the connected replay
-view together, as an answered person wait's wake must. This promises neither
-selection nor clearing the registration. -/
+/-- R54: the accepted declared wait of the current run can wake now: its own
+deadline has come or a fact of a kind it names is present. The issue holds
+its slot and no urgent input is pending, as for a runnable person wake. -/
+def DeclaredWakeReady {rules : Rules} (r : Runner rules) (m : Nat) (key : EscalationKey)
+    (w : WaitDeclaration) : Prop :=
+  (world (r.state m)).daemon.acceptedWaits key.issue = some w ∧ w.key = key ∧
+  (timed (r.state m)).current key ∧ (fleet (r.state m)).hasAdmittedSlot key ∧
+  (r.state m).native.pendingInput = none ∧
+  (w.deadline ≤ (timed (r.state m)).now ∨
+    ∃ kind ∈ w.kinds, (timed (r.state m)).waitFacts (key.issue, kind) = some ())
+
+/-- The external premise approved by INFRA-3570's owner (2026-12-24 15:31Z):
+while this one exact owed wake (deadline or event) stays ready, its native
+owner and the connected replay view are available together at recurring
+cuts. It covers only delivering that wake; registering, clearing and
+superseding the wait hold without it. It promises neither selection nor
+clearing the registration. -/
 def DeclaredWakeAvailability {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
     (w : WaitDeclaration) : Prop :=
-  ∀ lower ≥ n, (∀ k ≥ lower, ∃ m ≥ k, DeclaredWakeDue r m key w) →
-    ∀ k ≥ lower, ∃ m ≥ k, DeclaredWakeDue r m key w ∧
+  ∀ lower ≥ n, (∀ k ≥ lower, ∃ m ≥ k, DeclaredWakeReady r m key w) →
+    ∀ k ≥ lower, ∃ m ≥ k, DeclaredWakeReady r m key w ∧
       RuleRunner.nativeDeciderOwns (r.state m).native.drain (timed (r.state m)) key ∧
-      (r.state m).native.pendingInput = none ∧
       (∀ cursor, (r.state m).gap = some cursor → cursor.connected = true)
 
 /-- The deadline wakes the exact accepted declared wait: the wake ends the
@@ -1242,25 +1256,29 @@ def ExactDeclaredWake {rules : Rules} (r : Runner rules) (m : Nat) (key : Escala
   (world (r.state (m + 1))).daemon.acceptedWaits key.issue = none ∧
   (fleet (r.state (m + 1))).hasAdmittedSlot key
 
-/-- An arriving event of a kind the accepted declared wait names wakes it:
-the wake ends the registration and keeps the issue's slot, as the deadline
-wake does. -/
-def ExactEventWake {rules : Rules} (r : Runner rules) (m : Nat) (key : EscalationKey) : Prop :=
+/-- A fact of a kind the exact accepted wait names wakes it, under that wait's
+identifier: the wake ends the registration and keeps the issue's slot, as the
+deadline wake does. -/
+def ExactEventWake {rules : Rules} (r : Runner rules) (m : Nat) (key : EscalationKey)
+    (w : WaitDeclaration) : Prop :=
+  (∃ kind ∈ w.kinds, Seen r m (.base (.engine (.engine (.waitEvent key.issue w.id kind))))) ∧
+  (world (r.state m)).daemon.acceptedWaits key.issue = some w ∧
   (world (r.state (m + 1))).daemon.acceptedWaits key.issue = none ∧
   (fleet (r.state (m + 1))).hasAdmittedSlot key
 
-/-- R54: "The first matching event or deadline wakes the session." A due
-declared wait is woken unless its run is replaced or a newer accepted wait
-supersedes it first. The first arriving event of a kind the wait names wakes
-it at once; event kinds are opaque. -/
+/-- R54: "The first matching event or deadline wakes the session. A wake for
+a superseded identifier changes nothing." A ready declared wait is woken, by
+its deadline or by a fact of a kind it names, unless its run is replaced or a
+newer accepted wait supersedes it first. Every event wake under the exact
+accepted identifier ends that wait and keeps the slot. -/
 def DeclaredWaitProgress {rules : Rules} (r : Runner rules) (_b : Boundary) : Prop :=
-  (∀ n key w, DeclaredWakeDue r n key w →
+  (∀ n key w, DeclaredWakeReady r n key w →
     (∃ m ≥ n, IssueReplaced r m key ∨
       ∃ newer, (world (r.state m)).daemon.acceptedWaits key.issue = some newer ∧ newer ≠ w) ∨
-    (DeclaredWakeAvailability r n key w → ∃ m ≥ n, ExactDeclaredWake r m key w)) ∧
+    (DeclaredWakeAvailability r n key w → ∃ m ≥ n, ExactDeclaredWake r m key w ∨ ExactEventWake r m key w)) ∧
   ∀ m key w kind, (world (r.state m)).daemon.acceptedWaits key.issue = some w → w.key = key →
     kind ∈ w.kinds → (fleet (r.state m)).hasAdmittedSlot key →
-    Seen r m (.base (.engine (.engine (.waitEvent key.issue kind)))) → ExactEventWake r m key
+    Seen r m (.base (.engine (.engine (.waitEvent key.issue w.id kind)))) → ExactEventWake r m key w
 
 def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, RegisteredWait (r.state n) key ask →
@@ -2253,6 +2271,8 @@ inductive Input where
   | ready (attempt : SessionId)
   /-- R49/R50: the runtime's report that the attempt's process ended or was lost. -/
   | processExit (attempt : SessionId) (cause : TimedFleet.ExitCause)
+  /-- R54: a typed event of an opaque kind arrives for the issue. -/
+  | waitEvent (issue : IssueId) (kind : Nat)
   | personAnswer (ask recipient : Nat)
   | dutyTaken (duty : DutyId) (attempt : SessionId)
   | stopFeed (receipt : StopReceipt)
@@ -2332,6 +2352,7 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   (∀ n stop, input.at n = some (.stopFeed stop) ↔ r.event n = .ingress (.stopFeed stop)) ∧
   (∀ n id, Seen r n (.connected id) → ∃ k ≤ n, input.at k = some (.ready id)) ∧
   (∀ n id cause, input.at n = some (.processExit id cause) ↔ Seen r n (.processExit id cause)) ∧
+  (∀ n issue kind, input.at n = some (.waitEvent issue kind) ↔ Seen r n (.waitFact issue kind)) ∧
   (∀ n ask, Seen r n (.base (.engine (.engine (.answerAsk ask)))) →
     ∃ a, (world (r.state n)).dispatch.personAsks ask = some a ∧ input.at n = some (.personAnswer ask a.recipient)) ∧
   (∀ n e, Seen r n (.beginRelease e) → input.at n = some (.releaseBegin e) ∨
@@ -3119,15 +3140,17 @@ def r12_02_deadlineWake : Prop :=
     (fun r _ n w => ∃ m ≥ n, ExactDeclaredWake r m w.1 w.2)
     (fun r _ n w => ∀ m ≥ n, ¬ IssueReplaced r m w.1 ∧
       (world (r.state m)).daemon.acceptedWaits w.1.issue = some w.2)
-/-- R54: the mutant takes an arriving event of a kind the accepted wait names
-but keeps the registration, so that event does not wake it. -/
+/-- R54: a fact of a kind the accepted wait names is present and its exact
+identifier is woken; the mutant takes that wake but keeps the registration,
+so the matching event does not wake it. -/
 def r12_02_eventWake : Prop :=
   ExactControl { fleet := .dropsEventWake } r9B false
     (fun r _ n (w : EscalationKey × WaitDeclaration × Nat) =>
       (world (r.state n)).daemon.acceptedWaits w.1.issue = some w.2.1 ∧ w.2.1.key = w.1 ∧
       w.2.2 ∈ w.2.1.kinds ∧ (fleet (r.state n)).hasAdmittedSlot w.1 ∧
-      Seen r n (.base (.engine (.engine (.waitEvent w.1.issue w.2.2)))))
-    (fun r _ n w => ExactEventWake r n w.1)
+      (timed (r.state n)).waitFacts (w.1.issue, w.2.2) = some () ∧
+      Seen r n (.base (.engine (.engine (.waitEvent w.1.issue w.2.1.id w.2.2)))))
+    (fun r _ n w => ExactEventWake r n w.1 w.2.1)
     (fun r _ n w => (world (r.state (n + 1))).daemon.acceptedWaits w.1.issue = some w.2.1)
 
 def r12_03_forceRefusal : Prop :=
