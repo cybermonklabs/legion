@@ -522,11 +522,6 @@ function AskShortRow({
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  // The question's words, one preview at both widths: on a phone its first two lines under the
-  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
-  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
-  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
-  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
   const question = (
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
@@ -4090,11 +4085,6 @@ function InboxBody({
     (filter.assignees === undefined ? 0 : Math.max(1, filter.assignees.length)) +
     answeredByChosen.length +
     INBOX_FILTER_FIELDS.reduce((count, field) => count + (filters[field]?.length ?? 0), 0);
-  // **Clear filters**, given while a chip is on: every narrowing of the Filter panel off at once
-  // - the four fields, who the list is for, Done's Answered by and the agent. What the reader
-  // typed, the order, the banding, which of the two lists is showing and the switch's choice are
-  // not narrowings of the panel and stay exactly as they are, so `section=needs-you` stays in the
-  // address.
   const clearFilters =
     filterCount === 0
       ? undefined
@@ -4401,23 +4391,10 @@ function InboxBody({
   // and a sibling of the scrolling list rather than an item in it: the controls stay put while
   // the rows move.
   //
-  // The header line holds the search box and one bar holds the switch, the sorting and the
-  // filtering, **Mark all read** in its **More** and **New message** as its main action; nothing
-  // else between the title and the first row draws a search box, a panel trigger or a chip. The
-  // credential requests stand under the bar, above the list they wait beside, and so does what a
-  // refused or stopped **Mark all read** says. Nothing the reader can press here makes the
-  // header taller: the bar is one line that
-  // never wraps, its chips in that line, and the filter panel, the display menu and **More** are
-  // portalled over the page (`AnchoredPanel`), and the selection bar is drawn over the list. The
-  // drawer is at most 28rem wide from 768 px, so in a window 768 px wide or wider its bar takes
-  // the narrow layout by its own width.
-  //
   // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
   // page's name with its count, Inbox search, which opens the row's search box in the bar,
   // Inbox options, and **New message** last as its filled icon. Inbox options opens the row's
   // panel over the list, which holds Answered by you, the switch, Filter, Mark all read and View.
-  // Opening it moves no row. The chips of a narrowed list stand in Filter, and the Options badge
-  // counts them even with the panel closed.
   const listControls = (
     <ControlRow
       actions={actions}
