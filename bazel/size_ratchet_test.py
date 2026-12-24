@@ -24,11 +24,13 @@ BASE = "a" * 40
 
 
 def workflow(pin=WORKFLOW_PIN):
-    return (
-        "jobs:\n  ci:\n    steps:\n      - run: |\n"
-        "          bazel test --config=ci //pkg:all \\\n"
-        f"            --test_timeout={pin}\n"
-    )
+    command = "      - run: bazel test --config=ci //pkg:all\n"
+    if pin is not None:
+        command = (
+            "      - run: |\n          bazel test --config=ci //pkg:all \\\n"
+            f"            --test_timeout={pin}\n"
+        )
+    return "jobs:\n  ci:\n    steps:\n" + command
 
 
 def row(
@@ -517,10 +519,23 @@ class SizeRatchetTest(unittest.TestCase):
 
         WORKFLOW.write_text(workflow("60,300,600,4200"))
         size_ratchet.RC.write_text(RC.replace(",900,", ",901,"))
-        self.check(
-            [rule(deadline=180)], row(),
-            errors=("CI long timeout rose from 600 to 901",),
-        )
+        self.check([rule(deadline=180)], row())
+
+    def test_removing_a_workflow_pin_compares_the_commands_effective_rc_fallback(self):
+        canary = "  main-cache:\n    steps:\n      - run: bazel test --config=ci //pkg:canary\n"
+        WORKFLOW.write_text(workflow(None) + canary)
+        for old_pin, errors in (
+            ("60,300,600,4200", ("effective CI long timeout rose from 600 to 900",)),
+            (WORKFLOW_PIN, ()),
+        ):
+            with self.subTest(old_pin=old_pin):
+                (self.base_files / WORKFLOW).write_text(workflow(old_pin) + canary)
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+    def test_a_lower_workflow_pin_is_compared_with_the_base_command_line_not_its_rc(self):
+        (self.base_files / WORKFLOW).write_text(workflow("60,300,1200,4200"))
+        WORKFLOW.write_text(workflow("60,300,1100,4200"))
+        self.check([rule(deadline=180)], row())
 
     def test_reads_shell_words_in_real_workflow_commands_not_fixtures(self):
         text = workflow().replace(
@@ -541,7 +556,6 @@ class SizeRatchetTest(unittest.TestCase):
 
     def test_refuses_missing_ambiguous_or_unreadable_workflow_pins(self):
         for command in (
-            "bazel test --config=ci //pkg:all",
             "echo 'bazel test --test_timeout=60,300,900,4200 //pkg:all'",
             "bazel test --test_timeout= //pkg:all",
             "bazel test --test_timeout=60,300,900 //pkg:all",
@@ -630,6 +644,7 @@ class SizeRatchetTest(unittest.TestCase):
         )
 
     def test_ci_rc_pins_are_optional_but_may_not_increase(self):
+        (self.base_files / WORKFLOW).write_text(workflow(None))
         for text, errors in (
             ("", ()),
             (RC + RC, ("expected at most one test:ci --test_timeout= line",)),
@@ -644,6 +659,7 @@ class SizeRatchetTest(unittest.TestCase):
             ),
         ):
             with self.subTest(text=text):
+                WORKFLOW.write_text(workflow(None if text else WORKFLOW_PIN))
                 size_ratchet.RC.write_text(text)
                 self.check([rule(deadline=180)], row(), errors=errors)
 

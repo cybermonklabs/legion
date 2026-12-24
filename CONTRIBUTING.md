@@ -28,7 +28,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Remove or lower exceptions as tests get smaller.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row. The replacement stays within the row's limits and the budget its runnable test had at the base.
-  It refuses increases to the four CI timeouts pinned in the workflow or in `.bazelrc`, and checks each test deadline against the pins.
+  It refuses increases to the four effective timeouts of each CI Bazel test command, using `.bazelrc` for an unpinned command. It checks each test deadline against those limits.
   If checker files change, the comparison base's checker runs on both trees concurrently. Before the candidate's checker starts, the comparison saves new findings from the base checker. A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.

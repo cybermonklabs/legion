@@ -567,7 +567,7 @@ def shell_commands(line):
     yield line[start:]
 
 
-def command_timeout_pins(line, *, required):
+def command_timeout_pins(line):
     spelling = re.sub(r"[\"'\\]", "", line)
     if not (BAZEL_TEST.search(spelling) or TIMEOUT_MENTION.search(spelling)):
         return
@@ -592,57 +592,67 @@ def command_timeout_pins(line, *, required):
             continue
         args = command[2:]
         indexes = [i for i, word in enumerate(args) if TIMEOUT_MENTION.search(word)]
-        if not indexes and not required:
+        if not indexes:
+            yield tuple(args), None
             continue
         if len(indexes) != 1 or ("--" in args and indexes[0] > args.index("--")):
-            raise ValueError("each Bazel test command must pass exactly one literal --test_timeout")
+            raise ValueError("each Bazel test command may pass only one literal --test_timeout")
         index = indexes[0]
         flag = args[index]
         if flag.startswith("--test_timeout="):
             value = flag.split("=", 1)[1]
+            end = index + 1
         elif flag == "--test_timeout" and index + 1 < len(args):
             value = args[index + 1]
+            end = index + 2
         else:
             raise ValueError(f"cannot read {flag!r} as a literal --test_timeout")
-        yield timeout_pin(value)
+        yield tuple(args[:index] + args[end:]), timeout_pin(value)
 
 
 def workflow_timeout_pins(path, *, required=True):
+    """The literal pin of each Bazel test command, or None when the command uses the rc."""
     try:
-        pins = {
-            pin
-            for script in workflow_runs(path.read_text())
-            for line in shell_lines(script)
-            for pin in command_timeout_pins(line, required=required)
-        }
-        if required and not pins:
-            raise ValueError("no Bazel test command with a literal --test_timeout")
-        return pins
+        commands = {}
+        occurrences = {}
+        for script in workflow_runs(path.read_text()):
+            for line in shell_lines(script):
+                for arguments, pin in command_timeout_pins(line):
+                    index = occurrences.get(arguments, 0)
+                    occurrences[arguments] = index + 1
+                    commands[arguments, index] = pin
+        if required and not commands:
+            raise ValueError("no direct Bazel test command")
+        return commands
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from error
 
 
-def timeout_caps(rc, pins):
-    limits = list(pins)
+def command_timeout_caps(rc, pin):
+    if pin is not None:
+        return dict(zip(TIMEOUTS, pin))
     if rc is not None:
-        limits.append(tuple(rc.values()))
-    if not limits:
-        raise ValueError(f"{CI_WORKFLOW} and {RC}: neither declares the base CI timeout limits")
+        return rc
+    raise ValueError(f"{CI_WORKFLOW} and {RC}: an unpinned Bazel test has no CI timeout limits")
+
+
+def timeout_caps(rc, commands):
+    limits = [command_timeout_caps(rc, pin).values() for pin in commands.values() or (None,)]
     return dict(zip(TIMEOUTS, map(min, zip(*limits))))
 
 
 def compare_timeout_pins(rc, pins, old_rc, old_pins, problems):
-    caps = timeout_caps(old_rc, old_pins)
-    if rc is not None:
-        for category, value in rc.items():
-            if (old_rc is None or value != old_rc[category]) and value > caps[category]:
-                problems.append(f"{RC}: CI {category} timeout rose from {caps[category]} to {value}")
-    for pin in sorted(pins):
-        for index, (category, value) in enumerate(zip(TIMEOUTS, pin)):
-            if value > caps[category] and all(value != previous[index] for previous in old_pins):
-                problems.append(
-                    f"{CI_WORKFLOW}: --test_timeout={value} exceeds the base's {category} timeout ({caps[category]} s)"
-                )
+    fallback = timeout_caps(old_rc, old_pins)
+    for command, pin in pins.items():
+        before = command_timeout_caps(old_rc, old_pins[command]) if command in old_pins else fallback
+        for category, value in command_timeout_caps(rc, pin).items():
+            if value <= before[category]:
+                continue
+            if pin is None:
+                message = f"effective CI {category} timeout rose from {before[category]} to {value} via {RC}"
+            else:
+                message = f"--test_timeout={value} exceeds the base's {category} timeout ({before[category]} s)"
+            problems.append(f"{CI_WORKFLOW}: {message}")
 
 
 def earlier_state(earlier_graph, before, caps):

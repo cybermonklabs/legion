@@ -200,13 +200,16 @@ class DeadlineTimeoutsTest(unittest.TestCase):
         self.assertIn("//a:odd_test runs under //bazel/sh:deadline.sh, whose first arg '$(SECONDS)' is no deadline "
                       "of whole seconds above 0", err)
 
-    def test_a_missing_workflow_pin_is_unreadable_despite_the_rc_pin(self):
-        status, _, err = self.run_check(
-            [rule("//a:held_test", deadline=60, timeout="short")],
-            workflow="jobs:\n  ci:\n    steps:\n      - run: bazel test --config=ci //a:all\n",
-        )
-        self.assertEqual(status, 2)
-        self.assertIn(".github/workflows/ci.yaml:", err)
+    def test_an_unpinned_workflow_command_uses_the_rc_cap(self):
+        workflow = "jobs:\n  ci:\n    steps:\n      - run: bazel test --config=ci //a:all\n"
+        for seconds, expected in ((900, 0), (901, 1)):
+            with self.subTest(seconds=seconds):
+                status, out, err = self.run_check(
+                    [rule("//a:held_test", deadline=seconds, timeout="long")], workflow=workflow
+                )
+                self.assertEqual(status, expected, out + err)
+                if expected:
+                    self.assertIn("deadline of 901 s is longer than its timeout long (900 s)", out)
 
     def test_an_unreadable_deadline_fails_as_unreadable(self):
         for tags in (["deadline:900", "deadline:60"], ["deadline:soon"], ["deadline:0"]):
