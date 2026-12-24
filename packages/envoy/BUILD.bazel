@@ -489,10 +489,7 @@ filegroup(
 # keep
 go_srcs(
     name = "listener_go_srcs",
-    visibility = [
-        "//packages/envoy/cmd/envoy-probe:__pkg__",
-        "//packages/envoy/internal/listenertest:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/listenertest:__pkg__"],
     deps = ["//packages/envoy/cmd/listener"],
 )
 
