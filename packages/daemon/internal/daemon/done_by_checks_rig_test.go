@@ -46,8 +46,6 @@ const (
 	doneByChecksRepoNodeID        = "R_kgDOdoneByChecks"
 	doneByChecksReadWait          = stepRecordsWait + time.Minute
 	doneByChecksOutboxSweep       = time.Second
-	doneByChecksDeployWorkflow    = ".github/workflows/deploy.yaml"
-	doneByChecksCIWorkflow        = ".github/workflows/ci.yaml"
 )
 
 const doneByChecksVerification = "# Verification\n\n:::check{#" + doneByChecksCheck +
@@ -128,8 +126,8 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	if r.dispatch.github != "" {
 		r.person(http.MethodPut, "/api/v1/settings/delivery", map[string]any{
-			"deploy_repo": liveRepo, "deploy_workflow_path": doneByChecksDeployWorkflow, "production_job_names": []string{"deploy"},
-			"pr_checks_workflow_path": doneByChecksCIWorkflow, "population_authors": []string{stepRecordsPerson},
+			"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
+			"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 		}, http.StatusOK, nil)
 		t.Logf("Dispatch reads GitHub at %s: delivery settings saved for %s", standIn.url, liveRepo)
 	}
@@ -1280,15 +1278,6 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("POST "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
-	routes.HandleFunc("GET "+repo+"/actions/workflows/{workflow}", func(w http.ResponseWriter, r *http.Request) {
-		path := r.PathValue("workflow")
-		switch path {
-		case doneByChecksDeployWorkflow, doneByChecksCIWorkflow:
-			g.write(w, http.StatusOK, map[string]string{"path": path, "state": "active"})
-		default:
-			g.noRoute(w, r)
-		}
-	})
 	handle := routes.ServeHTTP
 	if options.timeline {
 		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
