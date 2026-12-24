@@ -820,6 +820,7 @@ A hub without the auth service refuses the user `service`, so leave the setting 
 
 - The writer replaces `token` by renaming a new file over it inside that directory, never by writing it in place, which Dispatch could read half-written.
   Compose binds the directory, not the file, since a bind of the file itself would keep the file it found at start.
+  For the same reason the directory exists before Dispatch starts, and the writer never removes or recreates it: a bind keeps the directory it found at start.
 
 - Dispatch reads the file at each connect and reconnects with a later token 10 minutes before the one it holds expires, so the writer replaces the token more than 10 minutes before it expires.
 
