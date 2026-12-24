@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -74,22 +75,33 @@ func TestRecordedSpendMatchesMockBillingAtStreamCuts(t *testing.T) {
 	if start <= 2 || stop <= start {
 		t.Fatal("the mock did not send its separate start and terminal usage frames")
 	}
-	// This ASCII fixture emits two equal text deltas. The writer's billing checkpoints
-	// are complete wire frames, not the harness's interpretation of the usage events.
-	var deltaEnds []int
+	// Read the actual text bytes in the mock's complete emitted frames, independently
+	// of the SDK and the harness's usage accumulator.
+	type delta struct{ end, size int }
+	var deltas []delta
 	at := 0
 	for _, frame := range bytes.SplitAfter(wire, []byte("\n\n")) {
 		at += len(frame)
-		if bytes.Contains(frame, []byte(`"type":"text_delta"`)) {
-			deltaEnds = append(deltaEnds, at)
+		if !bytes.HasPrefix(frame, []byte("event: content_block_delta\n")) {
+			continue
 		}
+		_, data, ok := bytes.Cut(frame, []byte("\ndata: "))
+		var payload struct {
+			Delta struct {
+				Text string `json:"text"`
+			} `json:"delta"`
+		}
+		if !ok || json.Unmarshal(data, &payload) != nil || payload.Delta.Text == "" {
+			t.Fatalf("the mock emitted an unreadable text delta: %q", frame)
+		}
+		deltas = append(deltas, delta{at, len(payload.Delta.Text)})
 	}
-	if len(deltaEnds) != 2 {
-		t.Fatalf("the mock sent %d text deltas, want two", len(deltaEnds))
+	if len(deltas) != 2 {
+		t.Fatalf("the mock sent %d text deltas, want two", len(deltas))
 	}
 	cuts := []int{0, 1, start - 1, start, start + 1, stop - 1, stop, stop + 1, len(wire) - 1}
-	for _, end := range deltaEnds {
-		cuts = append(cuts, end-1, end, end+1)
+	for _, d := range deltas {
+		cuts = append(cuts, d.end-1, d.end, d.end+1)
 	}
 	random := rand.New(rand.NewPCG(44, 9156))
 	for range 24 {
@@ -110,9 +122,9 @@ func TestRecordedSpendMatchesMockBillingAtStreamCuts(t *testing.T) {
 				wantOut = generated
 			default:
 				generatedBytes := 0
-				for _, end := range deltaEnds {
-					if n >= end {
-						generatedBytes += len(st.Text) / 2
+				for _, d := range deltas {
+					if n >= d.end {
+						generatedBytes += d.size
 					}
 				}
 				wantOut = max(wantOut, (generatedBytes+3)/4)
