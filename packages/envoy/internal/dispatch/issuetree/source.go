@@ -24,6 +24,7 @@ type StoreSource struct {
 	viewer     []byte
 	beforeTime *time.Time
 	beforeID   string
+	window     *CommentWindow
 }
 
 func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model.Viewer) *StoreSource {
@@ -39,6 +40,64 @@ func visibleDocumentWith(a, actor, viewer string) string {
 }
 
 func (s *StoreSource) Before(at time.Time, id string) { s.beforeTime = &at; s.beforeID = id }
+
+// CommentPosition orders root comments with equal timestamps by their IDs.
+type CommentPosition struct {
+	MadeAt time.Time
+	ID     string
+}
+
+// CommentWindow bounds the root comments of one issue page. A root cursor
+// carries these endpoints so a new comment cannot shift an in-progress page.
+type CommentWindow struct {
+	Oldest   *CommentPosition
+	Newest   *CommentPosition
+	HasOlder bool
+}
+
+const rootCommentWindowSize = 200
+const liveRootComment = `c.deleted_at is null and c.reply_to is null and c.answers is null and c.ask_id is null and c.artifact_id is null`
+
+var readRootCommentWindow = `
+	with recent as (
+		select c.created_at,c.id
+		from comments c
+		where c.issue_key=$1 and ` + liveRootComment + ` and ` + refs.VisibleKind("comment", "c.id::text", "$2") + `
+		  and ($3::timestamptz is null or (c.created_at,c.id)<($3,$4::uuid))
+		order by c.created_at desc,c.id desc limit $5 + 1
+	), placed as (
+		select created_at,id,row_number() over (order by created_at desc,id desc) as position,count(*) over () as held
+		from recent
+	)
+	select created_at,id::text,held>$5 from placed
+	where position in (1,least(held,$5))
+	order by position`
+
+func (s *StoreSource) LoadCommentWindow(ctx context.Context) (*CommentWindow, error) {
+	var beforeID any
+	if s.beforeTime != nil {
+		beforeID = s.beforeID
+	}
+	rows, err := s.q.Query(ctx, readRootCommentWindow, s.issue, s.actor, s.beforeTime, beforeID, rootCommentWindowSize)
+	if err != nil {
+		return nil, fmt.Errorf("read root comment window: %w", err)
+	}
+	defer rows.Close()
+	window := &CommentWindow{}
+	for rows.Next() {
+		var pos CommentPosition
+		if err := rows.Scan(&pos.MadeAt, &pos.ID, &window.HasOlder); err != nil {
+			return nil, fmt.Errorf("decode root comment window: %w", err)
+		}
+		if window.Newest == nil {
+			window.Newest = &pos
+		}
+		window.Oldest = &pos
+	}
+	return window, rows.Err()
+}
+
+func (s *StoreSource) UseCommentWindow(window *CommentWindow) { s.window = window }
 
 func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, error) {
 	row := s.q.QueryRow(ctx, `with recursive placed(kind,id) as (
@@ -117,9 +176,12 @@ const roleDocument = `(a.is_primary or a.role in ('verification','plan','decisio
 // count query reads the same keys without reading their bodies.
 var candidates = `
 	select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
-	from comments c where p.kind='issue' and c.issue_key=p.id and c.deleted_at is null and c.reply_to is null and c.answers is null and c.ask_id is null and c.artifact_id is null
+	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `
 	and ` + visible("comment", "c.id::text") + `
 	and ($7::timestamptz is null or (c.created_at,c.id)<($7,$8::uuid))
+	and not $9::boolean
+	and ($10::timestamptz is null or (c.created_at,c.id)>=($10,$11::uuid))
+	and ($12::timestamptz is null or (c.created_at,c.id)<=($12,$13::uuid))
 	union all
 	select 'comment',c.id::text,'1' || c.created_at::text || '/' || c.id::text
 	from comments c where p.kind='comment' and c.issue_key=$6 and c.deleted_at is null and c.answers::text=p.id and ` + visible("comment", "c.id::text") + `
@@ -180,7 +242,8 @@ var candidates = `
 	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
 	`t.to_kind=p.kind and t.to_id=p.id and t.kind='part_of'`) + `) edge
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
-	where edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
+	where not ($7::timestamptz is not null and p.kind='issue')
+	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
 	  and ` + refs.VisibleNode("n.kind", "n.id", "$4") + ` and ` + access.ProjectClause("n.project_key", "$5")
 
 const parentsInput = `unnest($1::text[],$2::text[],$3::text[]) with ordinality p(kind,id,after,position)`
@@ -196,7 +259,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
 	d.block_id,d.artifact_id::text,da.slug,d.position
 	from ` + parentsInput + `
-	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $9) k
+	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
 	left join comments c on k.kind='comment' and c.id::text=k.id
 	left join messages m on k.kind='message' and m.id::text=k.id
@@ -216,7 +279,13 @@ func (s *StoreSource) arguments(positions []Position) []any {
 	if s.beforeTime != nil {
 		before = s.beforeID
 	}
-	return []any{kinds, ids, after, s.actor, s.viewer, s.issue, s.beforeTime, before}
+	var oldestAt, oldestID, newestAt, newestID any
+	if s.window != nil && s.window.Oldest != nil && s.window.Newest != nil {
+		oldestAt, oldestID = s.window.Oldest.MadeAt, s.window.Oldest.ID
+		newestAt, newestID = s.window.Newest.MadeAt, s.window.Newest.ID
+	}
+	return []any{kinds, ids, after, s.actor, s.viewer, s.issue, s.beforeTime, before,
+		s.window != nil && s.window.Oldest == nil, oldestAt, oldestID, newestAt, newestID}
 }
 
 func (s *StoreSource) counts(ctx context.Context, positions []Position, answers []Children) error {

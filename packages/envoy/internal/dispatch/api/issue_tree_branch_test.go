@@ -396,6 +396,12 @@ func TestTreeRootCommentWindows(t *testing.T) {
 			now, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
 			if page == 0 {
 				previous = now.CommentsBefore
+				if before == nil {
+					seedExec(t, database, "write a newer root between branch pages", `
+						insert into comments (issue_key,author,body,created_at)
+						select $1,'{"kind":"user","id":"alice"}','Newer comment',max(created_at)+interval '1 second'
+						from comments where issue_key=$1`, issue)
+				}
 			}
 			for _, node := range now.Nodes {
 				if node.Kind == "comment" && node.Parent != nil && node.Parent.ID == issue {
