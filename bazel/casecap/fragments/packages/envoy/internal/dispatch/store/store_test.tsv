@@ -36,6 +36,7 @@
 ["TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST"]	1800
 ["TestAHoldOfThePartitionKeyWhoseWorkPanicsGivesTheKeyBack"]	1800
 ["TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItCommits"]	1800
+["TestALaterMigrationKeepsOffAMarkedBuildsIndex"]	300
 ["TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool"]	1800
 ["TestAManyRowWriteBumpsItsDocumentOnce"]	1800
 ["TestAMultiVersionInsertReVectorsItsIssueOnce"]	1800
@@ -47,6 +48,7 @@
 ["TestARefreshOutcomeEndsReleasesOrNeverAsks"]	1800
 ["TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke"]	1800
 ["TestARefusalStampLogsNoDeliveryChange"]	1800
+["TestAReleaseListsAnIndexBeforeALaterOneRetiresIt"]	300
 ["TestAReleasedConnectionKeepsNoLargeArguments"]	1800
 ["TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim"]	1800
 ["TestARenameMovesTheTexts"]	1800
