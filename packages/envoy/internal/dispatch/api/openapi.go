@@ -789,7 +789,7 @@ func openAPIV2OperationCodes(route apiRoute) []apicode.Code {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
-	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+	if route.Auth == authBrowser || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0

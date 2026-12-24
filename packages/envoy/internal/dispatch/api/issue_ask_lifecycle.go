@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -227,8 +228,8 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 
 const specFormRestoreResolution = "resolved"
 
-func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, issueKey string, restore restoration, actor model.Actor) ([]*model.Event, error) {
-	appended, err := s.queueRestoredAskEvents(ctx, ledger, issueOwner(issueKey), restore, actor)
+func (s *server) recordRestoredAsksTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, issueKey string, restore restoration, actor model.Actor) ([]*model.Event, error) {
+	appended, err := s.queueRestoredAskEvents(ctx, tx, ledger, issueOwner(issueKey), restore, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -238,11 +239,15 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 	return appended, nil
 }
 
-func (s *server) queueRestoredAskEvents(ctx context.Context, ledger *docs.Ledger, eventOwner owner, restore restoration, actor model.Actor) ([]*model.Event, error) {
+func (s *server) queueRestoredAskEvents(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, eventOwner owner, restore restoration, actor model.Actor) ([]*model.Event, error) {
 	appended := make([]*model.Event, 0, len(restore.restored)+len(restore.leftResolved))
 	for index, restored := range restore.restored {
 		ask := restored.ask
-		changes, err := s.queueAskParts(ctx, ledger, ask, nil, restore.at, false, model.ReferenceChanges{})
+		blockHeld, err := refs.AskBlockHeld(ctx, tx, ask)
+		if err != nil {
+			return nil, err
+		}
+		changes, err := s.queueAskParts(ctx, ledger, ask, refs.AskIndexedText(ask, blockHeld), nil, restore.at, false, model.ReferenceChanges{})
 		if err != nil {
 			return nil, err
 		}
