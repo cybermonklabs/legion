@@ -123,6 +123,10 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   const leave = () => setOpen(undefined);
+  const toggleReply = (id: string) => {
+    const isOpen = open?.kind === "reply" && open.id === id;
+    setOpen(defaultPage && isOpen ? undefined : { id, kind: "reply" });
+  };
   const replyClosed = useRef(false);
   const replyBoxLeft = useFocusHandOff(
     (left) => entryControl(article.current, "data-entry-reply", left.dataset.threadBox),
@@ -261,8 +265,9 @@ export function OpenedRecord({
         {...(newest.id === post.id ? { markRef } : {})}
         {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
         onQuote={quoteEntry}
-        onReply={() => setOpen({ id: post.id, kind: "reply" })}
+        onReply={() => toggleReply(post.id)}
         post={post}
+        replyOpen={open?.kind === "reply" && open.id === post.id}
       />
     );
     return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
@@ -360,9 +365,10 @@ export function OpenedRecord({
             {askOpen ? null : (
               <p className="flex gap-2 text-xs">
                 <button
+                  aria-expanded={open?.kind === "reply" && open.id === record.root.id}
                   className={ENTRY_CONTROL}
                   data-entry-reply={record.root.id}
-                  onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
+                  onClick={() => toggleReply(record.root.id)}
                   type="button"
                   {...pageChrome}
                 >
