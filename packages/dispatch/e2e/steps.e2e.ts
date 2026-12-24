@@ -1,17 +1,35 @@
 /** @stack real the attempt is the server's count of the daemon's writes, and a start written twice
  *  keeps the server's first */
-import { createIssue, createProject, putStep } from "./api";
+import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
+import { putPlan } from "./issue-page-m";
 import { expect, test } from "./test";
 
 const at = (time: string) => `2026-11-16T${time}:00Z`;
 
 // SLOW(>=2s): four writes of three runs through the daemon's route, two issues' tabs read, and one
-test("the Steps tab lists each run of an issue's steps, a running run as running", async ({
+test("Plan opens only the addressed task and lists each run of its steps @phone", async ({
   page,
 }, testInfo) => {
   await createProject({ key: "LEG", name: "Legion" });
   const issue = await createIssue({ project: "LEG", title: "Records its steps" });
   const never = await createIssue({ project: "LEG", title: "Never ran in Legion" });
+  await createIssueArtifact(issue.key, {
+    name: "plan.md",
+    content: [
+      ":::plan_task{#docs}",
+      "Write the guide.",
+      ":::",
+      "",
+      ":::plan_task{#default}",
+      "Build the feature.",
+      ":::",
+      "",
+    ].join("\n"),
+  });
+  await putPlan(issue.key, [
+    { id: "docs", needs: [], steps: ["implementer"] },
+    { id: "default", needs: ["docs"], steps: ["planner", "implementer", "tester", "reviewer"] },
+  ]);
   const identity = (role: string, step: number, type: string) => ({
     agent: `legion-leg-${issue.key.toLowerCase()}-${role}`,
     generation: 1,
@@ -48,9 +66,18 @@ test("the Steps tab lists each run of an issue's steps, a running run as running
   await putStep(issue.key, review, { ...reviewer, started_at: at("10:01") });
   await putStep(issue.key, crypto.randomUUID(), { ...implementer, started_at: at("10:31") });
 
-  await page.goto(`/issues/${issue.key}/steps`);
-  await expect(page.getByRole("tab", { name: "Steps" })).toHaveAttribute("aria-selected", "true");
-  const table = page.getByRole("table", { name: "Steps of task default" });
+  await page.goto(`/issues/${issue.key}/plan`);
+  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const task = plan.getByTestId("plan-task").filter({ hasText: "Build the feature." });
+  const docs = plan.getByTestId("plan-task").filter({ hasText: "Write the guide." });
+  await expect(task).toBeVisible();
+  await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+  await expect(task.getByRole("table")).toBeHidden();
+  await task.getByText("Steps and runs", { exact: true }).click();
+  await expect(task.getByRole("list", { name: "Planned steps of task default" })).toContainText(
+    "4 reviewer failed"
+  );
+  const table = task.getByRole("table", { name: "Steps of task default" });
   const rows = table.locator("tbody tr");
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toContainText("implementer");
@@ -73,8 +100,15 @@ test("the Steps tab lists each run of an issue's steps, a running run as running
   await expect(rows.nth(1).getByRole("cell").nth(10)).toBeInViewport({ ratio: 1 });
   await page.screenshot({
     fullPage: true,
-    path: testInfo.outputPath("steps-tab-answered-by.png"),
+    path: testInfo.outputPath("plan-task-runs.png"),
   });
+
+  await page.goto(`/issues/${issue.key}/steps?task=default`);
+  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+  await expect(task.getByRole("table", { name: "Steps of task default" })).toBeVisible();
+  await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
+  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+  await expect(page).toHaveURL(/\/plan\?task=default$/);
 
   await page.goto(`/issues/${never.key}/steps`);
   await expect(page.getByRole("region", { name: "Steps empty state" })).toHaveText(
