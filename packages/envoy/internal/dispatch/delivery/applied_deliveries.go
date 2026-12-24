@@ -109,7 +109,9 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	var pruned int64
 	err := pool.QueryRow(ctx, `with removed as (
-			delete from applied_deliveries where applied_at < $1 returning delivery_id, effect
+			delete from applied_deliveries a where a.applied_at < $1 and not exists (
+				select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
+			) returning a.delivery_id, a.effect
 		), preserve as (
 			update ci_receipt_debts d set answered_through = d.raw_seq from removed a
 			where d.received_at >= $2 and d.answered_through < d.raw_seq

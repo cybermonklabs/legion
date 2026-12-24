@@ -20,6 +20,11 @@ test("only the architect role names a resolvable goal-check skill", () => {
   expect(Bun.YAML.parse(metadata?.[1] ?? "")).toHaveProperty("name", skill);
 });
 
+test("no Legion role carries the personal sdd skill", () => {
+  const holders = ROLE_SKILL_ROWS.filter((row) => roleSkills(row).legion.includes("sdd"));
+  expect(holders).toEqual([]);
+});
+
 test("a table the module cannot read is refused, naming what is wrong", () => {
   const row = { legion: [], superpowers: [], "compound-engineering": [] };
   const table = Object.fromEntries(ROLE_SKILL_ROWS.map((name) => [name, row]));
