@@ -1,14 +1,17 @@
 package admit
 
 import (
+	"context"
 	"math/big"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
 func TestFlowReadmittedMemberCompetesInRankOrder(t *testing.T) {
@@ -61,6 +64,33 @@ func TestFlowReadmittedMemberCompetesInRankOrder(t *testing.T) {
 			if got := openMemberFlowRun(t, db, row.member); got == 0 || outstandingFlowMember(t, db, row.member) {
 				t.Fatalf("member after a place opens: got run %d and pending=%t, want a run and no obligation\nline=%v slots=%v starts=%v\n%s",
 					got, outstandingFlowMember(t, db, row.member), waitingLine(t, db, testProject, nil), slots(t, db), memberStarts(t, db, row.member), logs)
+			}
+		})
+	}
+}
+
+func TestFlowSlotlessRestartChecksCeilingAndSignals(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []string{"ceiling", "signal"} {
+		t.Run(hold, func(t *testing.T) {
+			t.Parallel()
+			db, a, _, continuing := flowReadmittedTree(t, rmMerging, true)
+			if hold == "ceiling" {
+				a.cap = 1
+			} else {
+				a = owAdmission(t, signalsRule())
+				a.cap = 8
+				flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
+				a.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
+					return killsSnapshot(2, 2), true, nil
+				})
+			}
+			registerApprovedSpec(t, db, a, "root-gate")
+			if got := openMemberFlowRun(t, db, rmAccepting); got != continuing || len(memberStarts(t, db, rmAccepting)) == 0 {
+				t.Fatalf("already-open slotless member: got run %d and starts %v, want existing run %d resumed", got, memberStarts(t, db, rmAccepting), continuing)
+			}
+			if got := openMemberFlowRun(t, db, rmMerging); got != 0 || len(memberStarts(t, db, rmMerging)) != 0 {
+				t.Fatalf("slotless restart held by %s: got run %d and starts %v, want neither", hold, got, memberStarts(t, db, rmMerging))
 			}
 		})
 	}
