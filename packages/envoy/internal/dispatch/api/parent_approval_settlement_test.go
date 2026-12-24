@@ -17,7 +17,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	verification := f.verification(t, child.Key, checkStatesBlock("read", ciCheckOrdinary, parentApprovalReadCheck))
 	writeHead(t, database, ciJobRepository, 70, eachHeadH1, "open", child.Key)
 
-	served, _ := newSettlerServer(t, database, settlerServerOptions{})
+	served, _ := newSettlerServer(t, database)
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open settlement lease pool: %v", err)

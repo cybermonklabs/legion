@@ -28,11 +28,12 @@ import (
 )
 
 type pastResultsGitHub struct {
-	t     *testing.T
-	shut  atomic.Bool
-	asked atomic.Int64
-	mu    sync.Mutex
-	pulls func(repo, sha string) string
+	t      *testing.T
+	shut   atomic.Bool
+	asked  atomic.Int64
+	mu     sync.Mutex
+	pulls  func(repo, sha string) string
+	record *ciRecordRig
 }
 
 func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
@@ -79,13 +80,11 @@ func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"behind"}`)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
-		body, _ := json.Marshal(map[string]any{"total_count": 1, "check_runs": []any{completedRun(81, ciCheckRun, "success")}})
-		_, _ = w.Write(body)
-	})
+	github.record = newCIRecordRig(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
+		ciRecord:      github.record,
 	})
 	return handler, github, served
 }
@@ -112,6 +111,8 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	github.mu.Lock()
 	github.pulls = openPullAt(91, issue.Key)
 	github.mu.Unlock()
+	deliverCIRuns(t, github.record, "acme/widgets", headCommit, []map[string]any{completedRun(81, ciCheckRun, "success")})
+	deliverCIRuns(t, github.record, "acme/widgets", newHeadCommit, []map[string]any{completedRun(82, ciCheckRun, "success")})
 	cut := settledResultsCut(t, database, served)
 
 	results := "/api/v1/issues/" + issue.Key + "/results"
@@ -140,7 +141,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, contracts.DispatchAsOfHeader,
 			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
 	}
-	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands," +
+	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency," +
 		"/checks/*/sha256,/checks/*/version"
 	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != absent {
@@ -156,7 +157,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut holds %d checks, want k1, k2 and c1: %s", len(answer.Checks), response.Body.String())
 	}
 	for _, check := range answer.Checks {
-		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256"} {
+		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
 			if value, given := check[member]; given {
 				t.Errorf("check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
 			}
@@ -198,7 +199,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RSPC", "acme/widgets", "Respelled at a cut")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
@@ -272,7 +273,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RIDX", "acme/widgets", "Re-indexed in place")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
@@ -347,7 +348,7 @@ const indexedAfterTheCutBlockBound = 20
 func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.deferBlockIndexBlocks = indexedAfterTheCutBlockBound
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")

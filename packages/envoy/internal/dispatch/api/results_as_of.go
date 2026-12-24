@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// refuseResultsCommitAtCut refuses a read of the results at a cut that names a commit (?at=,
-// refuseParameterAtCut): the read compares a result with the commit through GitHub now, and a
 func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "at",
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
@@ -72,6 +70,7 @@ func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 		place := at(index)
 		leaveOut(ctx, place+"/version", place+"/sha256")
 		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
+		leaveOut(ctx, place+"/repo")
 		if validCICheck(*check, len(check.Results) > 0) {
 			leaveOut(ctx, place+"/ci")
 		}

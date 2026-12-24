@@ -139,7 +139,7 @@ func TestAPinnedPreviewRefusesAnEditDuringTheRequest(t *testing.T) {
 	release := make(chan struct{})
 	stop := t.Context().Done()
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-		func(_, _ string) (int, string) { return http.StatusOK, "identical" }, nil, gitHubRoute{
+		func(_, _ string) (int, string) { return http.StatusOK, "identical" }, gitHubRoute{
 			pattern: "GET /repos/" + repo + "/commits/" + headCommit,
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				if offerCheckRead(held, struct{}{}, stop) == nil && awaitCheckGate(release, stop) == nil {
@@ -610,7 +610,7 @@ func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
 			unblock := sync.OnceFunc(func() { close(proceed) })
 			defer unblock()
 			handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil,
+				func(string, string) (int, string) { return http.StatusOK, "diverged" },
 				gitHubRoute{"GET /repos/acme/widgets/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 					if offerCheckRead(checked, struct{}{}, t.Context().Done()) == nil &&
 						awaitCheckGate(proceed, t.Context().Done()) == nil {
