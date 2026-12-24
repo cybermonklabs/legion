@@ -115,7 +115,13 @@ func uploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
 		{Condition: apicode.PreconditionMalformed, Code: apicode.InvalidPrecondition},
 		fileStoreDownRefusal,
+		{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8},
 	}, more...)
+}
+
+func documentUploadRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return documentContentRefusals(uploadBodyRefusals(append(more,
+		apicode.Refusal{Condition: apicode.UploadTextHoldsNUL, Code: apicode.NULCharacter})...)...)
 }
 
 const artifactChangesText = "both versions read " +

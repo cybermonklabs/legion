@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Each `/api/v2` route declares every refusal code its handler answers, so the server no longer logs
+  `dispatch: refusal code not declared by its route` for an ordinary refusal, and the `/api/v2`
+  document and the problem-types page name the code with its condition. The codes declared now:
+  - `ASK_ID_INPUT` on the three Rewrite routes;
+  - `INVALID_QUERY` on the reads of an issue's checks, a session's answers, an issue's and a document's events, the caller's threads, a project's plans and the related-check stats;
+  - `INVALID_JSON` on `PATCH /api/v2/me/marks`;
+  - `CAP_EXCEEDED` (413) on `POST /api/v2/issues/{key}/handoffs`;
+  - `JSON_CONTENT_TYPE`, `INVALID_JSON` and `REQUEST_TOO_LARGE` on `POST /api/v2/session-moves`;
+  - `INVALID_BODY`, `CAP_EXCEEDED`, `DECISION_BLOCK_IN_BODY`, `ISSUE_CLOSED`, `STATUS_WRITE_NOT_PERMITTED` and `PARENT_CONTENDED` on `POST /api/v2/projects/{key}/legion-outages`;
+  - `DECISIONS_ARE_NODES` on a rename or an issue upload named `decisions.md`;
+  - `INVALID_UTF8` on the three uploads, and `NUL_CHARACTER` on the issue and project uploads;
+  - `ENVOY_UNAVAILABLE` on `GET /api/v2/messages/{id}` and its corrections;
+  - `DOCUMENT_RETIRED`, and `DECISIONS_ARE_NODES` for a retired decisions document, on each route that writes a document's text.
+time: 2026-12-24T17:15:00Z
+custom:
+    Issue: INFRA-7350

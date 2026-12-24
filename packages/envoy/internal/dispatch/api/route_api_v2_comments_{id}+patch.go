@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
-		Refusals: documentRefusals(
+		Refusals: documentWriteRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
 			bodyDecisionBlockRefusal, postDeletedRefusal, documentPastSizeBoundRefusal,
 		),

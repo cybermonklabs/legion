@@ -195,6 +195,40 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			})
 		}
 	})
+	t.Run("outage-end of a protected child", func(t *testing.T) {
+		rig.broker.Says("outage-daemon", liveDaemonToken(agent.jkt))
+		path := "/api/v2/projects/" + brokerTestProject + "/legion-outages"
+		opened := rig.serve(agent.presenting(t, http.MethodPost, path, "outage-daemon", outageJoin(3, 1, "dispatch", "start failed")))
+		if opened.Code != http.StatusOK {
+			t.Fatalf("open outage: %d %s", opened.Code, opened.Body.String())
+		}
+		outage := decodeBody[legionOutageRecord](t, opened).Issue
+		root := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": brokerTestProject, "title": "A Legion root", "labels": []string{"legion"},
+		})
+		if root.Code != http.StatusCreated {
+			t.Fatalf("create the Legion root: %d %s", root.Code, root.Body.String())
+		}
+		moved := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+outage, map[string]any{
+			"parent": decodeBody[model.Issue](t, root).Key, "status": "triage",
+		})
+		if moved.Code != http.StatusOK {
+			t.Fatalf("move the outage issue under the Legion root, in triage: %d %s", moved.Code, moved.Body.String())
+		}
+		ended := rig.serve(agent.presenting(t, http.MethodPost, path, "outage-daemon", map[string]any{"action": "end", "item": 3, "effect": 2}))
+		if code := responseCode(t, ended); ended.Code != http.StatusForbidden || code != "STATUS_WRITE_NOT_PERMITTED" {
+			t.Fatalf("the daemon's end of a triage child: %d %s, want 403 STATUS_WRITE_NOT_PERMITTED", ended.Code, ended.Body.String())
+		}
+		if _, ended, found, err := readOutageItem(t.Context(), rig.database.Pool, brokerTestProject, 3); err != nil || !found || ended {
+			t.Fatalf("read refused outage end: ended=%t found=%t err=%v", ended, found, err)
+		}
+		if reopened := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+outage, map[string]any{"status": "todo"}); reopened.Code != http.StatusOK {
+			t.Fatalf("move the outage issue to todo: %d %s", reopened.Code, reopened.Body.String())
+		}
+		if ended := rig.serve(agent.presenting(t, http.MethodPost, path, "outage-daemon", map[string]any{"action": "end", "item": 3, "effect": 3})); ended.Code != http.StatusOK {
+			t.Fatalf("the daemon's end of a todo child: %d %s, want 200", ended.Code, ended.Body.String())
+		}
+	})
 	t.Run("outage-end", func(t *testing.T) {
 		rig.broker.Says("outage-daemon", liveDaemonToken(agent.jkt))
 		path := "/api/v2/projects/" + brokerTestProject + "/legion-outages"

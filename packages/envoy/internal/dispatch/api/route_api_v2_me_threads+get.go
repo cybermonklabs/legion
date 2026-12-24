@@ -3,8 +3,11 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPositionOutsideDismissed, Code: apicode.InvalidQuery}
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -52,6 +55,6 @@ var _ = declareRow(func(s *server) routeRow {
 				"listMyThreadsV2 calls).",
 		},
 		OAuthScopes: routeScopeSet{model.ScopePerson},
-		Refusals:    listRefusals(positionRefusal),
+		Refusals:    listRefusals(positionRefusal, myThreadsPositionRefusal),
 	}
 })

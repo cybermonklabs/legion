@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -114,6 +115,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
+		files:                    filestest.NewMemory(),
 	})
 	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}

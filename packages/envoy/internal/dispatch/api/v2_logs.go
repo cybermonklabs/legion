@@ -27,6 +27,8 @@ var (
 	positionRefusal      = apicode.Refusal{Condition: apicode.PositionMalformed, Code: apicode.PositionInvalid}
 )
 
+var eventIDsPastCapRefusal = apicode.Refusal{Condition: apicode.OwnerEventIDsPastCap, Code: apicode.InvalidQuery}
+
 func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{undeclaredKeyRefusal, limitRefusal, offsetRefusal}, more...)
 }

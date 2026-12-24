@@ -62,6 +62,19 @@ func documentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
+	retiredDocumentWrittenRefusal  = apicode.Refusal{Condition: apicode.RetiredDocumentWritten, Code: apicode.DocumentRetired}
+	retiredDecisionsWrittenRefusal = apicode.Refusal{Condition: apicode.RetiredDecisionsDocumentWritten, Code: apicode.DecisionsAreNodes}
+)
+
+func retiredWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, retiredDocumentWrittenRefusal, retiredDecisionsWrittenRefusal)
+}
+
+func documentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return documentRefusals(retiredWriteRefusals(more...)...)
+}
+
+var (
 	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	askBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
 	ciCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
@@ -79,11 +92,11 @@ func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentRefusals(markdownWriteRefusals(more...)...)
+	return documentWriteRefusals(markdownWriteRefusals(more...)...)
 }
 
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentRefusals(append(more, targetMissingRefusal, quoteAmbiguousRefusal, documentPastSizeBoundRefusal,
+	return documentWriteRefusals(append(more, targetMissingRefusal, quoteAmbiguousRefusal, documentPastSizeBoundRefusal,
 		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing}, documentDeletedRefusal)...)
 }
 

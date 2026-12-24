@@ -1,0 +1,5 @@
+package apicode
+
+// RetiredDocumentWritten is a write of new text to a retired document, such as one a pre-mortem
+// conversion turned into a lens, answered DOCUMENT_RETIRED.
+var RetiredDocumentWritten = Condition{"retired document written"}

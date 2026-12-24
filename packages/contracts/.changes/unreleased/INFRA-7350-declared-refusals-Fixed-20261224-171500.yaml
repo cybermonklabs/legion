@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In the `/api/v2` document, the `x-refusal-codes` of 19 operations name codes their handlers answer:
+  - `DOCUMENT_RETIRED` and `DECISIONS_ARE_NODES` on the 15 operations that write a document's text (the uploads, edits, rebuilds, versions, and the comment and ask writes);
+  - `DECISIONS_ARE_NODES` on `PATCH /api/v2/artifacts/{id}`;
+  - `ENVOY_UNAVAILABLE` on `GET /api/v2/messages/{id}` and its corrections;
+  - `INVALID_BODY`, `CAP_EXCEEDED`, `DECISION_BLOCK_IN_BODY`, `ISSUE_CLOSED`, `STATUS_WRITE_NOT_PERMITTED` and `PARENT_CONTENDED` on `POST /api/v2/projects/{key}/legion-outages`.
+time: 2026-12-24T17:15:00Z
+custom:
+    Issue: INFRA-7350

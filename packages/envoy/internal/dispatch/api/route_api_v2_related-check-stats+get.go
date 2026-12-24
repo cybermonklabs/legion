@@ -6,6 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
+var relatedCheckStatsWindowRefusal = apicode.Refusal{Condition: apicode.RelatedCheckStatsWindowInvalid, Code: apicode.InvalidQuery}
+
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/related-check-stats", Auth: authAny, Versions: onlyV2,
@@ -31,6 +33,6 @@ var _ = declareRow(func(s *server) routeRow {
 		TimeFields: []string{"created_at"}, CrossProject: true,
 		Query:    relatedCheckStatsV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: relatedCheckStatsV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, queryProjectMalformedRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, queryProjectMalformedRefusal, relatedCheckStatsWindowRefusal},
 	}
 })

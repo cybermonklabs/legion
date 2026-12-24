@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -24,9 +26,8 @@ var _ = declareRow(func(s *server) routeRow {
 		WritesContent:      true,
 		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		RefusesClosedOwner: true,
-		Refusals: documentContentRefusals(
-			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal,
-				earlierPageRefusedRefusal, deletedSinceReadRefusal)...,
-		),
+		Refusals: documentUploadRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal,
+			documentDeletedRefusal, earlierPageRefusedRefusal, deletedSinceReadRefusal,
+			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}),
 	}
 })

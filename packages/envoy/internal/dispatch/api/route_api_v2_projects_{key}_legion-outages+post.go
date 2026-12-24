@@ -28,6 +28,11 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.OutageCallerProvesNoSession, Code: apicode.ActorKind},
 			parentStatusConflictRefusal,
 			{Condition: apicode.OutageIssueWithoutGrant, Code: apicode.IssueCreateScopeRequired},
+			{Condition: apicode.LegionOutageInputInvalid, Code: apicode.InvalidBody},
+			valuePastBoundRefusal, bodyDecisionBlockRefusal,
+			{Condition: apicode.LegionOutageEndedAgain, Code: apicode.IssueClosed},
+			{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
+			{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 		},
 	}
 })

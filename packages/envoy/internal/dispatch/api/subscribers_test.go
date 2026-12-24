@@ -79,7 +79,8 @@ type fakeListener struct {
 	failUnsubscribe bool
 	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
-	refuseList func(w http.ResponseWriter, path string) bool
+	refuseList        func(w http.ResponseWriter, path string) bool
+	pendingSuccessors map[string]bool
 }
 
 type unsubscribeCall struct {
@@ -174,9 +175,32 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		}
 		WriteJSON(w, http.StatusOK, state.sessions)
 	})
+	mux.HandleFunc("/v1/sessions/{id}/successors", func(w http.ResponseWriter, r *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if !state.pendingSuccessors[r.PathValue("id")] {
+			http.NotFound(w, r)
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"session_id": r.PathValue("id"), "successors": []string{}, "read_pending": true})
+	})
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
 	return server.URL, state
+}
+
+func (f *fakeListener) holdSuccessors(session string) func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pendingSuccessors == nil {
+		f.pendingSuccessors = map[string]bool{}
+	}
+	f.pendingSuccessors[session] = true
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.pendingSuccessors, session)
+	}
 }
 
 func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {

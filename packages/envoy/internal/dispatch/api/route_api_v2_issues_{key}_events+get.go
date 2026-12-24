@@ -20,6 +20,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    ownerEventsV2Query{},
 		List:     listBounds{Default: maxEventPage, Max: maxEventPage},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[model.Event]{}},
-		Refusals: listRefusals(positionRefusal, issueMissingRefusal),
+		Refusals: listRefusals(positionRefusal, issueMissingRefusal, eventIDsPastCapRefusal),
 	}
 })

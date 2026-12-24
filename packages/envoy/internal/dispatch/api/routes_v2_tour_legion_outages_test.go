@@ -37,3 +37,18 @@ func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[strin
 		As:   tourCaller{Token: token, Broker: caller},
 	}
 }
+
+func refusalOutageEndedAgain(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	route := tour.requireMounted(t, http.MethodPost, "/projects/{key}/legion-outages")
+	if joined := tour.send(t, route, request, "outage-join-"+request.Path["key"]); joined.Code != http.StatusOK {
+		t.Fatalf("the join before the ends: %d %s", joined.Code, joined.Body.String())
+	}
+	end := request
+	end.Body = map[string]any{"action": "end", "item": 1, "effect": 2}
+	if ended := tour.send(t, route, end, "outage-end-"+request.Path["key"]); ended.Code != http.StatusOK {
+		t.Fatalf("the first end: %d %s", ended.Code, ended.Body.String())
+	}
+	end.Body = map[string]any{"action": "end", "item": 1, "effect": 3}
+	return end
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -44,6 +45,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/agents/{session_id}/answers": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
+		{Name: "a to that is not after its from", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/agents/{session_id}/artifacts": {
 		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
@@ -78,6 +80,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/related-check-stats": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
+		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
@@ -144,6 +147,8 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a quote the spec does not hold", Change: refusalBody("ops", []map[string]any{{"op": "replace", "find": "words the tour never wrote", "with": "new words"}}), Code: apicode.TargetNotFound},
 		{Name: "a quote the spec holds in several places", Change: refusalBody("ops", []map[string]any{{"op": "replace", "find": "a", "with": "the"}}), Code: apicode.TargetAmbiguous},
 		{Name: "a check block that breaks a rule of a check CI proves", Change: refusalBody("ops", []map[string]any{{"op": "insert", "after": "end", "markdown": tourCICheckBroken}}), Code: apicode.InvalidCICheck},
+		{Name: "an edit of a retired document", Change: refusalOnRetiredDocument, Code: apicode.DocumentRetired},
+		{Name: "an edit of a retired decisions document", Change: refusalOnRetiredDecisions, Code: apicode.DecisionsAreNodes},
 	},
 	"POST /api/v2/artifacts/{id}/comments": {
 		{Name: "a quote the document does not hold", Change: refusalDocumentAnchor("quote", "words the tour never wrote"), Code: apicode.TargetNotFound},
@@ -193,6 +198,11 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a check that breaks a rule of a check CI proves", Change: refusalBody("content", tourCICheckBroken), Code: apicode.InvalidCICheck},
 		{Name: "a precondition behind the document it replaces", Change: refusalStaleIssueUpload, Code: apicode.PreconditionFailed},
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/issues/{key}/artifacts"), Code: apicode.PreconditionFailed},
+		{Name: "a document named decisions.md", Change: refusalBody("name", "decisions.md"), Code: apicode.DecisionsAreNodes},
+		{Name: "an upload over a retired document", Change: refusalUploadOverRetired(false), Code: apicode.DocumentRetired},
+		{Name: "a file upload under a retired document's name", Change: refusalUploadOverRetired(true), Code: apicode.DocumentRetired},
+		{Name: "a markdown file that is not UTF-8", Change: refusalUploadedFile("tour-notes.md", "text/markdown", "# a\xffb\n"), Code: apicode.InvalidUTF8},
+		{Name: "a markdown file holding U+0000", Change: refusalUploadedFile("tour-notes.md", "text/markdown", "a\x00b"), Code: apicode.NULCharacter},
 	},
 	"POST /api/v2/projects/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
@@ -201,6 +211,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"POST /api/v2/agents/{session_id}/artifacts": {
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed},
+		{Name: "a file whose Content-Type is not UTF-8", Change: refusalUploadedFile("tour-blob.bin", "application/octet-stream; x=\"a\xffb\"", "blob"), Code: apicode.InvalidUTF8},
 	},
 	"POST /api/v2/agents/{session_id}/interrupts": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
@@ -254,6 +265,50 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/asks/{id}/rewrites/stream": {
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
+	},
+	"GET /api/v2/issues/{key}/checks": {
+		{Name: "an at that is no commit", Change: refusalQuery("at", "not-a-commit"), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/projects/{key}/plans": {
+		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/me/threads": {
+		{Name: "an after outside the dismissed threads", Change: refusalQuery("after", "1"), Code: apicode.InvalidQuery},
+	},
+	"POST /api/v2/projects/{key}/legion-outages": {
+		{Name: "an action that is neither join nor end", Change: refusalBody("action", "pause"), Code: apicode.InvalidBody},
+		{Name: "a start error past its comment's block bound", Change: refusalBody("last_error", strings.Repeat("x", contracts.DispatchBlockUnits+1)), Code: apicode.CapExceeded},
+		{Name: "a start error that holds an ask block", Change: refusalBody("last_error", "\n\n:::ask{urgency=\"med\"}\nWhich one?\n:::"), Code: apicode.DecisionBlockInBody},
+		{Name: "a second end of an ended item", Change: refusalOutageEndedAgain, Code: apicode.IssueClosed},
+	},
+	"GET /api/v2/issues/{key}/events": {
+		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/artifacts/{id}/events": {
+		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
+	},
+	"PATCH /api/v2/me/marks": {
+		{Name: "a mark whose members are not its kind's", Change: refusalBody("items", []map[string]any{{"kind": "issue", "id": "TOUR-1", "pinned": "yes"}}), Code: apicode.InvalidJSON},
+	},
+	"POST /api/v2/issues/{key}/handoffs": {
+		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
+	},
+	"POST /api/v2/session-moves": {
+		{Name: "a body that is no JSON", Change: refusalAsUpload, Code: apicode.JSONContentType},
+		{Name: "a sandbox_uid that is no string", Change: refusalBody("sandbox_uid", 1), Code: apicode.InvalidJSON},
+		{Name: "a body past its byte bound", Change: refusalBody("registration_proof", strings.Repeat("a", contracts.JSONRequestMaxBytes)), Code: apicode.RequestTooLarge},
+	},
+	"PATCH /api/v2/artifacts/{id}": {
+		{Name: "a rename to a decisions document", Change: refusalBody("name", "decisions.md"), Code: apicode.DecisionsAreNodes},
+	},
+	"POST /api/v2/artifacts/{id}/versions": {
+		{Name: "a version of a retired document", Change: refusalOnRetiredDocument, Code: apicode.DocumentRetired},
+	},
+	"GET /api/v2/messages/{id}": {
+		{Name: "a direct thread read while the listener reads its successors", Change: refusalSuccessorsPending, Code: apicode.EnvoyUnavailable},
+	},
+	"GET /api/v2/messages/{id}/corrections": {
+		{Name: "a direct thread read while the listener reads its successors", Change: refusalSuccessorsPending, Code: apicode.EnvoyUnavailable},
 	},
 }
 
@@ -363,6 +418,18 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 		request.Query = withQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+func refusalReversedWindow(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	query := url.Values{}
+	for key, values := range request.Query {
+		query[key] = slices.Clone(values)
+	}
+	now := time.Now().UTC()
+	query.Set("from", now.Add(-time.Hour).Format(time.RFC3339))
+	query.Set("to", now.Add(-2*time.Hour).Format(time.RFC3339))
+	request.Query = query
+	return request
 }
 
 func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
@@ -516,5 +583,64 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		`, request.Path["id"], request.Path["number"], markdown)
 		request.Query = withQueryValue(request.Query, "include", "blocks")
 		return request
+	}
+}
+
+func eventIDsPastCap() string {
+	ids := make([]string, maxEventIDs+1)
+	for i := range ids {
+		ids[i] = strconv.Itoa(i + 1)
+	}
+	return strings.Join(ids, ",")
+}
+
+func refusalOnRetiredDocument(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	document := tour.issueDocument(t, tour.issue(t).Key, "notes.md", "# Notes\n\nWhat a conversion retired.\n")
+	retireTestDocument(t, tour.database, document.ID)
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = document.ID
+	return request
+}
+
+func refusalOnRetiredDecisions(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	decisions := seedDecisionsDocument(t, tour.database, tour.served.deps.Docs.(contentWriteRecorder).Service, tour.issue(t).Key,
+		"# Decisions\n\n## The tour retires this\n\nThe spec holds this decision now.\n")
+	retireTestDocument(t, tour.database, decisions)
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = decisions
+	return request
+}
+
+func refusalUploadOverRetired(file bool) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		const name = "notes.md"
+		document := tour.issueDocument(t, request.Path["key"], name, "# Notes\n\nWhat a conversion retired.\n")
+		retireTestDocument(t, tour.database, document.ID)
+		if file {
+			request.Body = tourUpload{Fields: map[string]string{"name": name}, Filename: name, ContentType: "text/plain", Content: []byte("plain text\n")}
+		} else {
+			request.Body = map[string]any{"name": name, "content": "# Notes\n\nNew words for a retired document.\n"}
+		}
+		return request
+	}
+}
+
+func refusalUploadedFile(name, contentType, content string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Body = tourUpload{Fields: map[string]string{"name": name}, Filename: name, ContentType: contentType, Content: []byte(content)}
+		return request
+	}
+}
+
+func refusalSuccessorsPending(t *testing.T, tour *routeTour, _ tourRequest) tourRequest {
+	t.Helper()
+	t.Cleanup(tour.listener.holdSuccessors(tourRecipient))
+	return tourRequest{
+		Path:  map[string]string{"id": tour.directMessage(t)},
+		Query: url.Values{"session": {"session-tour-successor"}},
+		As:    tourBearer("agent-token"),
 	}
 }
