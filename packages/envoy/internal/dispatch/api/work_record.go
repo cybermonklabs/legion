@@ -97,9 +97,9 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		return record, err
 	}
 	var set engineevent.EngineWorkDeliverySet
-	err := tx.QueryRow(ctx, `select record_revision, verification_version, delivers, pull_requests,
+	err := tx.QueryRow(ctx, `select record_revision, verification_version, delivers, pull_requests, delivery_check,
 		invalidated_at_revision is not null from work_delivery_sets where issue_key = $1`, key).
-		Scan(&set.RecordRevision, &set.VerificationVersion, &set.Delivers, &set.PullRequests, &set.Obsolete)
+		Scan(&set.RecordRevision, &set.VerificationVersion, &set.Delivers, &set.PullRequests, &set.DeliveryCheck, &set.Obsolete)
 	if err == nil {
 		record.DeliverySet = &set
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -125,6 +125,13 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		}
 		if err := readWorkReportChecks(ctx, tx, &record); err != nil {
 			return record, err
+		}
+		passes, err := readWorkIndependentPasses(ctx, tx, key)
+		if err != nil {
+			return record, err
+		}
+		if len(passes) != 0 {
+			record.IndependentPasses = &passes
 		}
 	}
 	if err := readWorkTasks(ctx, tx, &record); err != nil {

@@ -82,7 +82,8 @@ var _ = declareRoute(routeDecl{
 		"ci gives the first matching head's read. Use pass_stands for the verdict: a fail or a failed read at the named commit in any of those repositories prevents yes. " +
 		"If Dispatch reads heads but none match, ci answers no_result for not_derived_at, with the named commit, no repo and a detail that lists the heads read and no other. " +
 		"If the check's pull requests hold no head to read at all, ci answers no_result for no_head. Neither case reads a run at the named commit. " +
-		"A value that is not " + commitid.Words + ", is 400 INVALID_QUERY. An issue with no Verification document answers no checks." +
+		"A value that is not " + commitid.Words + ", is 400 INVALID_QUERY. " +
+		independentPassCheckDescription +
 		"\n\n" +
 		"dispatch results prints every result, including its observation. The --brief option can shorten " +
 		"readings that do not stand at a compared commit.\n\n" +

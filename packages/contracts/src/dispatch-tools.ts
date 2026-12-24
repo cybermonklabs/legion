@@ -3301,7 +3301,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_work_delivery_set",
     example: { issue: "CORE-1", file: "delivery.json" },
     description:
-      "Bind the pull requests that deliver the work to their tasks and the approved verification revision.",
+      "Bind each pull request to its primary task and any additional implementation tasks in contributing_tasks. For work that makes no repository change, name its approved verification check in delivery_check.",
     arguments: (z) => ({
       issue: z.string().describe("Issue key."),
       file: z.string().describe("Path to the delivery set JSON, or - for stdin."),

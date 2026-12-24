@@ -90,13 +90,28 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 	if err := settler.prepareEngineCheckStateHooks(ctx, r.issueKey, &computed); err != nil {
 		t.Fatal(err)
 	}
-	if written, err := settler.publish(ctx, r.issueKey, nil, 0, computed); err != nil || len(written) != 1 {
-		t.Fatalf("only the own push must change its existing pass: %v (%v)", written, err)
+	written, err := settler.publish(ctx, r.issueKey, nil, 0, computed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidenceChanges, passChanges int
+	for _, event := range written {
+		switch event.Type {
+		case "evidence.standing_changed":
+			evidenceChanges++
+		case "pull_request.independent_pass_changed":
+			passChanges++
+		}
+	}
+	if evidenceChanges != 1 || passChanges != 2 {
+		t.Fatalf("want one evidence change and one independent check change per head: %v", written)
 	}
 	moved := read().Checks
 	if len(moved) != 2 || moved[0].PullRequest == nil || *moved[0].PullRequest != 31 || moved[0].Standing != "stale" || moved[1].Standing != "holds" {
 		t.Fatalf("base-only merge did not differ from own push: %+v", moved)
 	}
+	independentTestCheck(t, r.brokerTokenRig, r.issueKey, 31, own, "no", "no_result")
+	independentTestCheck(t, r.brokerTokenRig, r.issueKey, 32, carried, "yes", "")
 	if _, err := r.database.Pool.Exec(ctx, `update pull_request_heads set head_sha=$2 where issue_key=$1`, r.issueKey, head); err != nil {
 		t.Fatal(err)
 	}

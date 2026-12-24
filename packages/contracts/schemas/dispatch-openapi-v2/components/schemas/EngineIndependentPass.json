@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "contributor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EnginePlanNeed"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "head",
+    "contributor",
+    "state",
+    "reason"
+  ],
+  "type": "object"
+}

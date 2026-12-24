@@ -458,10 +458,18 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		return issueCheckResults{}, nil, 0, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
+	_, atCut := asof.CutFrom(ctx)
+	var independent []displaymodel.CheckBlock
+	if !atCut {
+		independent, err = s.independentPassChecks(ctx, issueKey, at, claims)
+		if err != nil {
+			return issueCheckResults{}, nil, 0, err
+		}
+	}
 	if !held {
+		body.Checks = append(body.Checks, independent...)
 		return body, nil, 0, nil
 	}
-	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
@@ -523,7 +531,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 			}
 		}
 	}
-	body.Checks = checks
+	body.Checks = append(checks, independent...)
 	return body, reader, ciHeads, nil
 }
 

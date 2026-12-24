@@ -84,6 +84,11 @@ func (s *server) creditReviewReceipt(ctx context.Context, tx pgx.Tx, issue engin
 			return false, err
 		}
 	}
+	if verdict == "approve" && !slices.Contains(report.Attests, report.TaskID) {
+		if err := s.captureReportStanding(ctx, tx, issue, actor, &report, revision, []string{report.TaskID}, true); err != nil {
+			return false, err
+		}
+	}
 	if standing == "unread" {
 		_, err := tx.Exec(ctx, `select check_states_owe($1)`, issue.Key)
 		return err == nil, err

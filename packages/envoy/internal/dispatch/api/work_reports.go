@@ -236,6 +236,19 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	if err := s.appendWorkReportRecorded(ctx, tx, issue, actor, *report); err != nil {
 		return err
 	}
+	if err := s.recomputeIndependentPass(ctx, tx, issue, actor); err != nil {
+		return err
+	}
+	if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, report.TaskID); err != nil {
+		return err
+	}
+	for _, task := range report.Attests {
+		if task != report.TaskID {
+			if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, task); err != nil {
+				return err
+			}
+		}
+	}
 	return s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor)
 }
 

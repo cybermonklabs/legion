@@ -66,6 +66,12 @@
         "null"
       ]
     },
+    "independent_passes": {
+      "items": {
+        "$ref": "#/components/schemas/EngineIndependentPass"
+      },
+      "type": "array"
+    },
     "issue_key": {
       "type": "string"
     },

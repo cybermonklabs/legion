@@ -362,6 +362,15 @@ function checkLines(
     return ciCheckLines(check, check.ci, pass, brief, at);
   }
   const bases = check.compared_with ?? [];
+  if (check.block_id.startsWith("independent_pass:") && pass !== undefined) {
+    const head = bases[0];
+    if (head?.repo !== undefined && head.pull_request !== undefined && head.commit !== undefined) {
+      const state = pass.answer === "yes" ? "holds" : "missing";
+      return [
+        `- Required independent pass: ${state} at ${head.repo}#${head.pull_request} at ${head.commit}. ${check.text}`,
+      ];
+    }
+  }
   const reason = check.compared_nothing;
   const open = (
     pass === undefined ? bases : (pass.subjects ?? []).map((subject) => subject.basis)

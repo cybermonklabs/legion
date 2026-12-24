@@ -614,6 +614,7 @@
         "record_revision": { "type": "integer", "minimum": 0 },
         "verification_version": { "type": "integer", "minimum": 1 },
         "delivers": { "enum": ["repository", "no_repository_change"] },
+        "delivery_check": { "type": "string", "minLength": 1 },
         "obsolete": { "type": "boolean" },
         "pull_requests": {
           "type": "array",
@@ -797,6 +798,21 @@
         "answered_at": { "type": "string", "format": "date-time" }
       }
     },
+    "EngineIndependentPass": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "number", "head", "contributor", "state", "reason"],
+      "properties": {
+        "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
+        "number": { "type": "integer", "minimum": 1 },
+        "head": { "$ref": "engine-events.schema.json#/$defs/CommitKey" },
+        "contributor": {
+          "anyOf": [{ "$ref": "engine-requests.schema.json#/$defs/EnginePlanNeed" }, { "type": "null" }]
+        },
+        "state": { "enum": ["holds", "failed", "unknown"] },
+        "reason": { "type": "string" }
+      }
+    },
     "EngineWorkRecord": {
       "type": "object",
       "additionalProperties": false,
@@ -844,6 +860,7 @@
         "reports": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkReport" } },
         "answers": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkAskAnswer" } },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkCheck" } },
+        "independent_passes": { "type": "array", "items": { "$ref": "#/$defs/EngineIndependentPass" } },
         "obligations": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkObligation" } },
         "delivery_set": {
           "anyOf": [{ "$ref": "#/$defs/EngineWorkDeliverySet" }, { "type": "null" }]

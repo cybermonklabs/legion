@@ -244,6 +244,7 @@ type EngineWorkDeliverySet struct {
 	RecordRevision      int64                       `json:"record_revision"`
 	VerificationVersion int64                       `json:"verification_version"`
 	Delivers            string                      `json:"delivers"`
+	DeliveryCheck       *string                     `json:"delivery_check,omitempty"`
 	Obsolete            bool                        `json:"obsolete"`
 	PullRequests        []EngineDeliveryPullRequest `json:"pull_requests"`
 }
@@ -314,28 +315,38 @@ type EngineWorkAskAnswer struct {
 	AnsweredAt   string     `json:"answered_at"`
 }
 
+type EngineIndependentPass struct {
+	Repo        RepositoryKey   `json:"repo"`
+	Number      int64           `json:"number"`
+	Head        CommitKey       `json:"head"`
+	Contributor *EnginePlanNeed `json:"contributor"`
+	State       string          `json:"state"`
+	Reason      string          `json:"reason"`
+}
+
 type EngineWorkRecord struct {
-	IssueKey        IssueKey                   `json:"issue_key"`
-	RecordRevision  int64                      `json:"record_revision"`
-	RunEpoch        int64                      `json:"run_epoch"`
-	Mode            EngineMode                 `json:"mode"`
-	ModeEpoch       int64                      `json:"mode_epoch"`
-	AuthorityEpoch  int64                      `json:"authority_epoch"`
-	Custodian       *SessionKey                `json:"custodian"`
-	Plan            *EngineWorkPlan            `json:"plan"`
-	Tasks           []EngineWorkTask           `json:"tasks"`
-	SubOwnerOf      []EngineWorkSubOwnerOf     `json:"sub_owner_of"`
-	Decisions       []EngineWorkDecision       `json:"decisions"`
-	SessionRequests []EngineWorkSessionRequest `json:"session_requests"`
-	Reports         []EngineWorkReport         `json:"reports"`
-	Answers         []EngineWorkAskAnswer      `json:"answers"`
-	Checks          []EngineWorkCheck          `json:"checks"`
-	Obligations     []EngineWorkObligation     `json:"obligations"`
-	DeliverySet     *EngineWorkDeliverySet     `json:"delivery_set"`
-	Finalized       []EngineWorkFinalized      `json:"finalized"`
-	SessionFacts    []EngineWorkSessionFact    `json:"session_facts"`
-	Acceptances     []EngineAcceptanceStanding `json:"acceptances"`
-	ReviewVerdicts  []EngineReviewStanding     `json:"review_verdicts"`
+	IssueKey          IssueKey                   `json:"issue_key"`
+	RecordRevision    int64                      `json:"record_revision"`
+	RunEpoch          int64                      `json:"run_epoch"`
+	Mode              EngineMode                 `json:"mode"`
+	ModeEpoch         int64                      `json:"mode_epoch"`
+	AuthorityEpoch    int64                      `json:"authority_epoch"`
+	Custodian         *SessionKey                `json:"custodian"`
+	Plan              *EngineWorkPlan            `json:"plan"`
+	Tasks             []EngineWorkTask           `json:"tasks"`
+	SubOwnerOf        []EngineWorkSubOwnerOf     `json:"sub_owner_of"`
+	Decisions         []EngineWorkDecision       `json:"decisions"`
+	SessionRequests   []EngineWorkSessionRequest `json:"session_requests"`
+	Reports           []EngineWorkReport         `json:"reports"`
+	Answers           []EngineWorkAskAnswer      `json:"answers"`
+	Checks            []EngineWorkCheck          `json:"checks"`
+	IndependentPasses *[]EngineIndependentPass   `json:"independent_passes,omitempty"`
+	Obligations       []EngineWorkObligation     `json:"obligations"`
+	DeliverySet       *EngineWorkDeliverySet     `json:"delivery_set"`
+	Finalized         []EngineWorkFinalized      `json:"finalized"`
+	SessionFacts      []EngineWorkSessionFact    `json:"session_facts"`
+	Acceptances       []EngineAcceptanceStanding `json:"acceptances"`
+	ReviewVerdicts    []EngineReviewStanding     `json:"review_verdicts"`
 }
 
 type EngineFinishedIssue struct {

@@ -113,7 +113,7 @@ func testEngineIndependentPass(t *testing.T) {
 	report("tester", architectSession, "writer", architect, []string{"implementation"})
 	var obligationEvent string
 	if err := db.QueryRow(t.Context(), `select e.engine_payload->>'event_id' from events e
-		where e.issue_key=$1 and e.type='work.obligation_opened' and e.architect_payload->'payload'->>'kind'='attester_missing'`, key).Scan(&obligationEvent); err != nil {
+		where e.issue_key=$1 and e.type='work.obligation_opened' and e.payload->'payload'->>'kind'='attester_missing'`, key).Scan(&obligationEvent); err != nil {
 		t.Fatalf("the implementer's second session left no attester_missing event: %v", err)
 	}
 	tap.await("notifications.dispatch.engine.LEGION."+key+".work.obligation_opened", obligationEvent)

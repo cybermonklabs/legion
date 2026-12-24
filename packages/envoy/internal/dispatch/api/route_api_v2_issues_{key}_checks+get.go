@@ -108,7 +108,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"not_derived_at, whose commit is that commit and whose detail names each head the check is derived at " +
 			"and no other, and where the check's pull requests hold no open or merged head at all no_result for the " +
 			"case no_head: either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; " +
-			"an issue with no Verification document answers no checks. A caller that sent " +
+			independentPassCheckDescription + "A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
 			"404 ISSUE_NOT_FOUND.",

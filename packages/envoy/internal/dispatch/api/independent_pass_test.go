@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -100,7 +101,14 @@ func (r workReportRig) independentTestReport(t *testing.T, task, role, session, 
 	report["evidence"] = map[string]any{"start_commit": nil, "end_commit": nil, "link": nil, "pull_requests": []map[string]any{
 		{"repo": independentTestRepo, "number": number, "head": head},
 	}}
-	requireWorkEngineStatus(t, r.postReport(t, r.provenSession(t, session), report), http.StatusOK)
+	caller := newBrokerCaller(t)
+	token := liveNamedToken(caller.jkt)
+	token.Session = session
+	r.broker.Says(session, token)
+	ask := caller.presenting(t, http.MethodPost, "/api/v2/issues/"+r.issueKey+"/work-record/reports", session, report)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	requireWorkEngineStatus(t, r.serve(ask.WithContext(ctx)), http.StatusOK)
 }
 
 func independentTestSettle(t *testing.T, rig *brokerTokenRig, key string) {
@@ -124,6 +132,12 @@ func TestIndependentPassRejectsTheImplementersOtherSessionAndAcceptsAFreshAgent(
 		t.Fatal(err)
 	}
 	r.independentTestReport(t, "implementation", "implementer", "implementer", "same-author", head, number)
+	var missing bool
+	if err := r.database.Pool.QueryRow(t.Context(), `select exists (select 1 from work_obligations
+		where addressed_issue=$1 and kind='attester_missing' and source_id=$2)`,
+		key, key+":implementation:"+head).Scan(&missing); err != nil || !missing {
+		t.Errorf("an exact-head implementing pass must owe an independent attester before another session reports: %t (%v)", missing, err)
+	}
 	r.independentTestReport(t, "implementation", "tester", "second-session", "same-author", head, number, "implementation")
 	resp := dispatchRequest(t, r.handler, http.MethodGet, "/api/v2/issues/"+key+"/work-record", nil, "alice")
 	requireWorkEngineStatus(t, resp, http.StatusOK)
@@ -135,11 +149,11 @@ func TestIndependentPassRejectsTheImplementersOtherSessionAndAcceptsAFreshAgent(
 	var obligations, changes int
 	if err := r.database.Pool.QueryRow(t.Context(), `select
 		(select count(*) from work_obligations where addressed_issue=$1 and kind='attester_missing' and source_id=$2),
-		(select count(*) from events where issue_key=$1 and type='pull_request.independent_pass_changed' and payload->>'state'='failed')`,
+		(select count(*) from events where issue_key=$1 and type='pull_request.independent_pass_changed' and payload->'payload'->>'state'='failed')`,
 		key, key+":implementation:"+head).Scan(&obligations, &changes); err != nil || obligations != 1 || changes != 1 {
 		t.Errorf("only the implementer passed: want one obligation and one failed event, got %d and %d (%v)", obligations, changes, err)
 	}
-	r.independentTestReport(t, "implementation", "tester", "fresh-tester", "fresh-key", head, number, "implementation")
+	r.independentTestReport(t, "implementation", "tester", "fresh-tester", "fresh-key", head, number)
 	if same := independentTestCheck(t, r.brokerTokenRig, key, number, head, "yes", ""); same != id {
 		t.Errorf("check identity changed on pass: %q to %q", id, same)
 	}
@@ -248,6 +262,15 @@ func TestIndependentPassReadsQualifiedContributorBeforeTheDeliveryOwnerSettles(t
 	requireWorkEngineStatus(t, r.worker.send(t, http.MethodPut, "/api/v2/issues/"+owner+"/work-record/delivery-set", body), http.StatusOK)
 	r.independentTestReport(t, "implementation", "tester", "delivery-tester", "delivery-tester", head, number, "implementation")
 	independentTestGate(t, r.brokerTokenRig, owner, head, number, true)
+	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v2/issues/"+owner+"/work-record", nil, "alice")
+	requireWorkEngineStatus(t, response, http.StatusOK)
+	record := decodeBody[engineevent.EngineWorkRecord](t, response)
+	if record.IndependentPasses == nil || !slices.ContainsFunc(*record.IndependentPasses, func(p engineevent.EngineIndependentPass) bool {
+		return p.Number == number && p.Head == head && p.State == "unknown" && p.Contributor != nil &&
+			p.Contributor.IssueKey != nil && *p.Contributor.IssueKey == source && p.Contributor.TaskID == "implementation"
+	}) {
+		t.Errorf("work record did not name the qualified contributor missing its pass: %s", response.Body)
+	}
 	independentTestSettle(t, r.brokerTokenRig, owner)
 	ownerTx, err := r.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -266,12 +289,12 @@ func TestIndependentPassReadsQualifiedContributorBeforeTheDeliveryOwnerSettles(t
 		if err := r.database.Pool.QueryRow(t.Context(), `select
 			(select count(*) from check_states_owed where issue_key=$1),
 			(select count(*) from events where issue_key=$1 and type='pull_request.independent_pass_changed'
-				and payload->>'task_id'=$2 and payload->>'state'='holds')`, owner, source+":implementation").Scan(&owed, &published); err != nil {
+				and payload->'payload'->>'task_id'='implementation' and payload->'payload'->>'state'='holds')`, owner).Scan(&owed, &published); err != nil {
 			t.Fatal(err)
 		}
 	}
 	read()
-	if owed == 0 || published != 0 {
+	if owed == 0 || published != 1 {
 		t.Errorf("source report must durably owe the owner, not publish in its lock: owed=%d, published=%d", owed, published)
 	}
 	if err := ownerTx.Commit(t.Context()); err != nil {
@@ -280,7 +303,7 @@ func TestIndependentPassReadsQualifiedContributorBeforeTheDeliveryOwnerSettles(t
 	independentTestSettle(t, r.brokerTokenRig, owner)
 	independentTestSettle(t, r.brokerTokenRig, owner)
 	read()
-	if owed != 0 || published != 1 {
+	if owed != 0 || published != 2 {
 		t.Errorf("a new settler must publish exactly once: owed=%d, published=%d", owed, published)
 	}
 }
@@ -312,7 +335,9 @@ func TestDocumentOnlyDeliveryNamesACheckOfItsApprovedVerification(t *testing.T) 
 		if response.Code != want {
 			t.Errorf("delivery check %q: HTTP %d, want %d: %s", check, response.Code, want, response.Body)
 		} else if want == http.StatusConflict {
-			if answer := decodeBody[map[string]any](t, response); answer["reason"] != "delivery_check_not_in_verification" {
+			answer := decodeBody[map[string]any](t, response)
+			detail, _ := answer["result"].(map[string]any)
+			if answer["reason"] != "plan_cannot_run" || detail["detail"] != "delivery_check_not_in_verification" {
 				t.Errorf("delivery check %q refused for the wrong reason: %s", check, response.Body)
 			}
 		}
@@ -325,5 +350,47 @@ func TestDocumentOnlyDeliveryNamesACheckOfItsApprovedVerification(t *testing.T) 
 	record := decodeBody[map[string]any](t, response)
 	if got, ok := record["delivery_set"].(map[string]any); !ok || got["delivery_check"] != "delivery" {
 		t.Errorf("work record lost the approved delivery check: %s", response.Body)
+	}
+}
+
+func TestBeforeMergeStateEventsAndResultsKeepPartAndWholeHeadsSeparate(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesBlock("p", ciCheckOrdinary+` branches="`+settlerPartBranch+`"`, "The part passes.")+"\n"+
+		checkStatesBlock("w", ciCheckOrdinary, "The rest passes."))
+	now := time.Now().UTC()
+	writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerPartBranch, "", formerA, now)
+	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerWholeBranch, "", formerB, now)
+	recordStored(t, rig.handler, rig.issue, "p", formerA)
+	recordStored(t, rig.handler, rig.issue, "w", formerB)
+	events := settleOwed(t, rig)
+	for _, want := range []stateWant{{"p", formerA, "yes", ""}, {"w", formerB, "yes", ""}} {
+		if !slices.ContainsFunc(events, func(event checkStatesEvent) bool { return wantOf(event) == want }) {
+			t.Errorf("missing %v in the first settle: %v", want, events)
+		}
+	}
+	requireNoSettlerState(t, rig, formerA, "w")
+	requireNoSettlerState(t, rig, formerB, "p")
+	checks := readResults(t, rig.handler, rig.issue)
+	requireBranchCheck(t, "both open", checkOf(t, checks, "p"), []string{formerA}, []string{formerA}, "yes", "")
+	requireBranchCheck(t, "both open", checkOf(t, checks, "w"), []string{formerB}, []string{formerB}, "yes", "")
+	merge := func(number int, branch, head string, at time.Time) {
+		t.Helper()
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: ciJobRepository, Number: number, HeadRef: branch, HeadSHA: head, BaseRef: "main",
+			IssueKey: &rig.issue, AttributionSource: "title", AttributionComplete: true, State: "merged", MergedAt: &at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merge(1, settlerPartBranch, formerA, now)
+	merge(2, settlerWholeBranch, formerC, now.Add(time.Second))
+	checks = readResults(t, rig.handler, rig.issue)
+	requireBranchCheck(t, "both merged", checkOf(t, checks, "p"), []string{formerA}, []string{formerA}, "yes", "")
+	whole := checkOf(t, checks, "w")
+	if len(whole.ComparedWith) != 1 || whole.ComparedWith[0].Commit != formerC || !whole.ComparedWith[0].Merged ||
+		whole.PassStands.Answer == "yes" || len(whole.PassStands.Subjects) != 1 ||
+		whole.PassStands.Subjects[0].Basis.Commit != formerC || whole.PassStands.Subjects[0].Answer != "no" ||
+		whole.PassStands.Subjects[0].Reason != "no_result" {
+		t.Errorf("whole check must read missing at final head %s: %+v", formerC, whole)
 	}
 }

@@ -83,13 +83,22 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if !known {
 			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
 		}
-		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
+		documentChecks := slices.DeleteFunc(checkapplyChecks(atHead), func(check checkapply.Check) bool {
+			return strings.HasPrefix(check.ID, independentPassPrefix)
+		})
+		applicable = checkapply.ChecksForPR(checkapply.DocOf(documentChecks), row.Repo, row.ApplicabilityBranch())
 	}
 	passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	results := gateResultsOf(atHead, applicable, known)
+	for _, check := range atHead {
+		if strings.HasPrefix(check.BlockID, independentPassPrefix) &&
+			(!known || len(check.ComparedWith) != 1 || !strings.EqualFold(check.ComparedWith[0].Commit, head) || check.PassStands.Answer != model.PassStandsYes) {
+			results.Failing = append(results.Failing, check.BlockID)
+		}
+	}
 	if len(results.Failing) > 0 {
 		results.StaleHead = stale
 	}
