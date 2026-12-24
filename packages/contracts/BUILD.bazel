@@ -221,7 +221,6 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
-        "testdata/approval-readers.json",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -298,15 +297,6 @@ filegroup(
 )
 
 all_files()
-
-# keep
-exports_files(
-    ["testdata/approval-readers.json"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
 
 # keep
 exports_files(
@@ -481,6 +471,7 @@ exports_files(
         "fixtures/envoy-native/presence.json",
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",

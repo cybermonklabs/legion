@@ -138,6 +138,7 @@ func init() {
 		{family: native.BrokerWakePrefix + ">", read: noProject},
 		{family: "notifications.envoy.resume.>", read: noProject},
 		{family: GithubRateTopicPrefix + ">", read: noProject},
+		{family: "envoy.private.direct_send.>", read: noProject},
 		{family: "notifications.envoy.takeover.>", read: func(rest []string) (string, string) {
 			if len(rest) == 4 {
 				return projectOfToken(rest[0]), ""
