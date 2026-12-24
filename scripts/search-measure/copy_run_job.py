@@ -39,7 +39,7 @@ import copy_snapshot
 import quality_run
 import quality_score
 from copy_frames import FrameWriter, start_heartbeat
-from copy_rates import CACHE_PORT, DEADLINE_SECONDS, DEFAULT_AZURE_DEPLOYMENT
+from copy_rates import CACHE_PORT, DEADLINE_SECONDS, DEFAULT_AZURE_DEPLOYMENT, DEFAULT_SEARCH_ITEMS_VACUUM_TIMEOUT_SECONDS
 from dispatch_read import ReadOnlyDispatch
 from quality_dispatch import ItemReads, jsonl_object_lines
 from quality_set import item_key
@@ -155,6 +155,7 @@ SEARCH_ITEMS_REFRESH_ERRORS = {
     "search-items-refresh-timeout": "search_items_refresh did not finish within the wait limit",
     "search-items-refresh-read": "could not read search_items_refresh",
     "search-items-vacuum-failed": "VACUUM (FULL, ANALYZE) on search_items failed",
+    "search-items-vacuum-timeout": "VACUUM (FULL, ANALYZE) on search_items did not finish within its budget",
 }
 
 
@@ -162,6 +163,18 @@ class SearchItemsRefreshError(JobError):
     def __init__(self, build, code):
         self.build, self.code = build, code
         super().__init__(f"{build}: {code}: {SEARCH_ITEMS_REFRESH_ERRORS[code]}")
+
+
+@contextmanager
+def cleanup_preserving_refusal(writer, step):
+    refusal = sys.exception()
+    try:
+        yield
+    except (JobError, OSError, subprocess.SubprocessError) as error:
+        if not isinstance(refusal, SearchItemsRefreshError):
+            raise
+        writer.write({"kind": "cleanup_failure", "step": step,
+                      "reason": "timeout" if isinstance(error, subprocess.TimeoutExpired) else "failed"})
 
 
 def installed_versions(plan):
@@ -1292,10 +1305,26 @@ class CopyJob:
                     raise SearchItemsRefreshError(name, "search-items-refresh-timeout") from None
                 raise SearchItemsRefreshError(name, "search-items-refresh-read") from None
         with self.stage("search-items-vacuum", build=name):
+            budget = self.plan.get("search_items_vacuum_timeout_seconds", DEFAULT_SEARCH_ITEMS_VACUUM_TIMEOUT_SECONDS)
+            now = time.monotonic()
+            # Leave time to stop psql, Dispatch and PostgreSQL and finish framing the refusal.
+            deadline = min(now + budget, self.deadline - 60)
+            if deadline <= now:
+                raise SearchItemsRefreshError(name, "search-items-vacuum-timeout")
+            timeout_ms = int((deadline - now) * 1000) + 1
             try:
-                self.psql("VACUUM (FULL, ANALYZE) public.search_items;")
+                # pg_textsearch 1.5.1 can misbuild partial indexes with parallel maintenance.
+                self.psql("SET max_parallel_maintenance_workers = 0;\n"
+                          f"SET statement_timeout = {timeout_ms};\n"
+                          "VACUUM (FULL, ANALYZE) public.search_items;", deadline=deadline)
+            except subprocess.TimeoutExpired:
+                raise SearchItemsRefreshError(name, "search-items-vacuum-timeout") from None
             except JobError:
-                raise SearchItemsRefreshError(name, "search-items-vacuum-failed") from None
+                code = "search-items-vacuum-timeout" if time.monotonic() >= deadline else "search-items-vacuum-failed"
+                raise SearchItemsRefreshError(name, code) from None
+            else:
+                if time.monotonic() >= deadline:
+                    raise SearchItemsRefreshError(name, "search-items-vacuum-timeout")
 
     def serve(self, index, build, set_path, *, runs=None, last=False, prepare_only=False):
         name, commit = build["name"], build["commit"]
@@ -1328,9 +1357,10 @@ class CopyJob:
             raise
         finally:
             if self.server is not None:
-                with self.stage("stop", build=name):
-                    stop_child(self.server)
-                    self.server = None
+                with cleanup_preserving_refusal(self.writer, "stop"):
+                    with self.stage("stop", build=name):
+                        stop_child(self.server)
+                self.server = None
         with self.stage("clear-processes", build=name):
             self.psql("DELETE FROM public.server_processes;")
         if self.cache:
@@ -1560,7 +1590,8 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
                 job.run()
         finally:
             if job is not None:
-                job.close()
+                with cleanup_preserving_refusal(writer, "job-close"):
+                    job.close()
     except SearchItemsRefreshError as error:
         writer.write({"kind": "build_refused", "build": error.build, "code": error.code})
         status = 1

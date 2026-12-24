@@ -313,10 +313,12 @@ def load_spec(path, profile, *, env=None):
     raw = expand(_json(path), profile, os.environ if env is None else env)
     _object(raw, "spec", required=("source", "record_issue"), optional=(
         "rates_issue", "set", "builds", "cache", "gateway_token", "test", "deadline_seconds", "probe",
-        "gate", "dry_run", "models_under_test", "search_items_refresh_timeout_seconds"))
+        "gate", "dry_run", "models_under_test", "search_items_refresh_timeout_seconds",
+        "search_items_vacuum_timeout_seconds"))
     spec = {"rates_issue": None, "set": None, "builds": [], "cache": None, "gateway_token": None,
             "test": {}, "probe": None, "gate": None, "dry_run": None,
-            "search_items_refresh_timeout_seconds": copy_rates.DEFAULT_SEARCH_ITEMS_REFRESH_TIMEOUT_SECONDS, **raw}
+            "search_items_refresh_timeout_seconds": copy_rates.DEFAULT_SEARCH_ITEMS_REFRESH_TIMEOUT_SECONDS,
+            "search_items_vacuum_timeout_seconds": copy_rates.DEFAULT_SEARCH_ITEMS_VACUUM_TIMEOUT_SECONDS, **raw}
     source = spec["source"]
     _object(source, "source", required=("kind",),
             optional=("night", "list_only", "scale", "seed_commit", "round_trip", "plan_check"))
@@ -386,8 +388,8 @@ def load_spec(path, profile, *, env=None):
         raise Refused("at most one build can set rewrites_search_items")
     if rewrite_count and len(spec["builds"]) == 1 and source.get("round_trip", {}).get("prepare_vectors"):
         raise Refused("the rewrite build cannot also boot to prepare vectors before the round-trip restore")
-    _int(spec["search_items_refresh_timeout_seconds"], "search_items_refresh_timeout_seconds",
-         maximum=copy_rates.DEADLINE_SECONDS)
+    for field in ("search_items_refresh_timeout_seconds", "search_items_vacuum_timeout_seconds"):
+        _int(spec[field], field, maximum=copy_rates.DEADLINE_SECONDS)
     names = [build["name"] for build in spec["builds"]]
     if len(set(names)) != len(names):
         raise Refused("builds: build names must be unique")
@@ -566,7 +568,7 @@ def build_run_plan(profile, spec, builds, estimate, *, tool_commit, main_commit,
     if "seed_commit" in source:
         source["seed_commit"] = _resolve_commit(source["seed_commit"], main_commit, tool_commit)
     return {key: spec[key] for key in ("set", "record_issue", "cache", "gateway_token", "test", "probe",
-                                       "search_items_refresh_timeout_seconds")} | {
+                                       "search_items_refresh_timeout_seconds", "search_items_vacuum_timeout_seconds")} | {
         "builds": plan_builds, "profile": job_profile, "tool_commit": tool_commit, "main_commit": main_commit,
         "main_build": main_build(spec, builds, main_commit), "session_id": session_id, "run_id": run_id,
         "source": source,
@@ -733,7 +735,8 @@ def estimate_run(spec, builds, tree, runner, client):
     return copy_rates.estimate(builds, "copy" if kind == "export" else "seeded", items=items,
                                restore_seconds=restore if kind != "probe" else 0, test=spec["test"],
                                rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None,
-                               search_items_refresh_timeout_seconds=spec["search_items_refresh_timeout_seconds"])
+                               search_items_refresh_timeout_seconds=spec["search_items_refresh_timeout_seconds"],
+                               search_items_vacuum_timeout_seconds=spec["search_items_vacuum_timeout_seconds"])
 
 
 def _local_cluster(run):
@@ -1138,7 +1141,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
              "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready", "keyword_hits",
              "search_indexes", "answers_indexed", "restored_search_items", "snapshot_provision", "skewed_items",
-             "build_refused"}
+             "build_refused", "cleanup_failure"}
     for row in records:
         kind = row["kind"]
         if kind == "probe_chunk":

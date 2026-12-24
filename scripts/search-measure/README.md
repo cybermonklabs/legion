@@ -518,6 +518,7 @@ The command leaves these placeholders for the Job:
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
 | `search_items_refresh_timeout_seconds` | How long a rewrite build may wait for `search_items_refresh.done`, in whole seconds from 1 to 43,200. Defaults to 21,600 (six hours). |
+| `search_items_vacuum_timeout_seconds` | Time budget in seconds for rebuilding `search_items` after a rewrite, from 1 to 43,200. Defaults to 3,600 (one hour). |
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
 | `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
@@ -548,8 +549,10 @@ Set `rewrites_search_items: true` for a build that rewrites `search_items` after
 The command runs that build last and refuses a second rewrite build because it would see the first one's changes.
 If any earlier build uses a different embedder or embedded text version, set `mark: true` on the rewrite build so it cannot reuse the earlier build's vectors.
 After the rewrite build is healthy, the Job waits for `search_items_refresh` to report completion, then runs `VACUUM (FULL, ANALYZE) search_items` to rebuild the indexes before any search or named script.
-The estimate reserves the configured wait and assumes one hour for the vacuum until a measurement is available.
-If the table is missing, the wait expires, or the vacuum fails, the command saves the earlier builds' answers but refuses the run without scoring a comparison.
+The vacuum disables parallel index maintenance in its PostgreSQL session because pg_textsearch 1.5.1 can build partial indexes incorrectly in parallel.
+The estimate reserves the configured wait and vacuum budgets; these are limits, not measured durations.
+The Job cuts the vacuum short if it needs the remaining time to stop its processes and write the run's final log frames.
+If the table is missing, the wait expires, or the vacuum fails or times out, the command saves the earlier builds' answers but refuses the run without scoring a comparison.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, an object `files`, and a boolean `snippet_safe` (default `false`), which lets an export run record the script's output.
 The command checks the script in the commit of its own build.
