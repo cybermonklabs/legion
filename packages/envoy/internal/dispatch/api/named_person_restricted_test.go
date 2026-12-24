@@ -279,8 +279,9 @@ func TestARestrictedMemberNamesOnlyPeopleItSees(t *testing.T) {
 				ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}, mentionEvent: "comment.created"},
 			{name: "explicit mention in document comment", method: http.MethodPost, path: "/artifacts/{id}/comments", id: docID, input: mentionExplicit,
 				ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}, mentionEvent: "comment.created", explicitMention: true},
+			// Release 1's message route posts a comment, so its write is a comment.created event.
 			{name: "mention in issue message", method: http.MethodPost, path: "/issues/{id}/messages", id: f.issue, input: mentionBody,
-				ok: http.StatusCreated, mentionEvent: "message.created"},
+				ok: http.StatusCreated, mentionEvent: "comment.created"},
 		} {
 			t.Run(version[5:]+"/"+route.name, func(t *testing.T) { f.checkNamedPersonRoute(t, version, route) })
 		}
