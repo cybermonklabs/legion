@@ -42,6 +42,7 @@ const vendor: VendorBaseModule = {
 };
 const trial = (assignee = "person@example.com", now = Date.parse("2026-01-15T00:00:00Z")) =>
   createVendorBaseTrial({
+    assignees: new Map(),
     configPath,
     now: () => now,
     assigneeOf: async () => assignee,
@@ -122,6 +123,7 @@ describe("createVendorBaseTrial", () => {
   test("a module whose request replacement throws leaves the request and reports a failed exposure", async () => {
     const issueKey = keyIn("vendor");
     const throwing = createVendorBaseTrial({
+      assignees: new Map(),
       configPath,
       now: () => Date.parse("2026-01-15T00:00:00Z"),
       assigneeOf: async () => "person@example.com",
@@ -146,6 +148,7 @@ describe("createVendorBaseTrial", () => {
     let now = Date.parse("2026-01-15T00:00:00Z");
     let reads = 0;
     const flaky = createVendorBaseTrial({
+      assignees: new Map(),
       configPath,
       now: () => now,
       assigneeOf: async () => {
@@ -161,6 +164,13 @@ describe("createVendorBaseTrial", () => {
     now += 11 * 60_000;
     expect(await run()).toBe("applied");
     expect(reads).toBe(2);
+    // The failed refresh saved its time: the next read waits the full interval.
+    now += 60_000;
+    expect(await run()).toBe("applied");
+    expect(reads).toBe(2);
+    now += 10 * 60_000;
+    expect(await run()).toBe("applied");
+    expect(reads).toBe(3);
   });
 
   test("in the control arm nothing changes and the exposure says control", async () => {
@@ -197,6 +207,7 @@ describe("createVendorBaseTrial", () => {
   test("without a trial file the trial is off", () => {
     expect(
       createVendorBaseTrial({
+        assignees: new Map(),
         configPath: undefined,
         now: Date.now,
         assigneeOf: async () => undefined,
@@ -204,6 +215,26 @@ describe("createVendorBaseTrial", () => {
       }).enabled
     ).toBe(false);
   });
+});
+
+test("instances that share a cache read an issue's assignee once", async () => {
+  const issueKey = keyIn("vendor");
+  const assignees = new Map();
+  let reads = 0;
+  const make = () =>
+    createVendorBaseTrial({
+      assignees,
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => {
+        reads += 1;
+        return "person@example.com";
+      },
+      importModule: async () => vendor,
+    });
+  await make().blocks({ blocks: ["base"], model, subagent: false, issueKey });
+  await make().blocks({ blocks: ["base"], model, subagent: true, issueKey });
+  expect(reads).toBe(1);
 });
 
 describe("a subagent's issue", () => {

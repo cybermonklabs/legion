@@ -73,6 +73,7 @@ import {
   hasPreparedTrialPolicy,
   hasTrialJournalEntry,
   type LaunchTrialPrompt,
+  latestVendorBaseRecord,
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
   type TrialPromptLineage,
@@ -674,8 +675,6 @@ export default function legionExtension(pi: PiApi): void {
     },
     importModule: async (modulePath) => await import(modulePath),
   });
-  // A top-level claimed session registers its issue in the trial lineage, which a subagent's own extension
-  // instance, in this thread or a worker, asks for it (`TrialPromptLineage.issueOf`).
   const vendorBaseInput = async (context: SessionContext) => {
     const sessionID = context.sessionManager.getSessionId();
     const subagent = context.agent?.kind === "sub";
@@ -699,23 +698,13 @@ export default function legionExtension(pi: PiApi): void {
       },
     };
   };
-  // Each change of a session's exposure is one journal entry. The journal, not process memory, holds the
-  // latest one, so a revived subagent or a new instance writes nothing twice, and a return to an earlier
-  // exposure is written again.
   const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
     const record = {
       v: 1,
       live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
     };
-    const entries = context.sessionManager.getBranch?.() ?? [];
-    const latest = entries.findLast((entry) => {
-      const data = Reflect.get(Object(entry), "data");
-      return (
-        Reflect.get(Object(entry), "customType") === "experiments" &&
-        Reflect.get(Object(Reflect.get(Object(data), "live")), "transform") === "vendor-base"
-      );
-    });
-    if (latest !== undefined && Bun.deepEquals(Reflect.get(Object(latest), "data"), record)) return;
+    const latest = latestVendorBaseRecord(context.sessionManager.getBranch?.() ?? []);
+    if (latest !== undefined && Bun.deepEquals(latest, record)) return;
     pi.appendEntry("experiments", record);
   };
   pi.on("before_agent_start", async (event, context) => {

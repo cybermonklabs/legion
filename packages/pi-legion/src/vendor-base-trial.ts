@@ -56,6 +56,10 @@ interface TrialConfig {
 const BUCKETS = 10_000;
 const ASSIGNEE_TTL_MS = 10 * 60_000;
 
+type AssigneeCache = Map<string, { readonly value: string | undefined; readonly at: number }>;
+
+const sharedAssignees: AssigneeCache = new Map();
+
 function fnv1a32(text: string): number {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
@@ -131,6 +135,11 @@ export interface TrialDependencies {
   readonly now: () => number;
   readonly assigneeOf: (issueKey: string) => Promise<string | undefined>;
   readonly importModule: (path: string) => Promise<VendorBaseModule>;
+  /**
+   * The assignee cache; when omitted, one cache shared by every instance in the thread, so a subagent finds its
+   * root's assignee. A failed refresh keeps the last value read and waits the full interval before the next read.
+   */
+  readonly assignees?: AssigneeCache;
 }
 
 interface TrialInput {
@@ -146,7 +155,7 @@ interface TrialInput {
 export function createVendorBaseTrial(deps: TrialDependencies) {
   let cached: { stamp: string; config?: TrialConfig; error?: string } | undefined;
   let loaded: { stamp: string; module: Promise<VendorBaseModule> } | undefined;
-  const assignees = new Map<string, { value: string | undefined; at: number }>();
+  const assignees = deps.assignees ?? sharedAssignees;
 
   const stampOf = (path: string): string => {
     const info = statSync(path);
@@ -177,7 +186,6 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       loaded = { stamp, module: deps.importModule(`${path}?v=${encodeURIComponent(stamp)}`) };
     return loaded.module;
   };
-  // A refresh that fails keeps the last assignee read, so a Dispatch outage does not move a session's arm.
   const assignee = async (issueKey: string): Promise<string | undefined> => {
     const hit = assignees.get(issueKey);
     if (hit && deps.now() - hit.at < ASSIGNEE_TTL_MS) return hit.value;
@@ -186,8 +194,9 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       assignees.set(issueKey, { value, at: deps.now() });
       return value;
     } catch (error) {
-      if (hit) return hit.value;
-      throw error;
+      if (!hit) throw error;
+      assignees.set(issueKey, { value: hit.value, at: deps.now() });
+      return hit.value;
     }
   };
   const decide = async (

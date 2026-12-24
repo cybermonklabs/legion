@@ -21,7 +21,7 @@ const child = agent("trial-child", "sub", "trial-child-session", root.id);
 const foreignRoot = agent("foreign-root", "main", "foreign-root-session");
 const foreignChild = agent("foreign-child", "sub", "foreign-child-session", foreignRoot.id);
 
-type WorkerRequest = boolean | { sessionID: string };
+type WorkerRequest = boolean | { sessionID: string } | { issueOf: readonly string[] };
 
 if (parentPort) {
   const port = parentPort;
@@ -38,7 +38,12 @@ if (parentPort) {
   const lookup = (sessionID: string) => lineage.resolveChild(sessionID);
 
   port.on("message", async (request: WorkerRequest) => {
-    if (typeof request === "object") {
+    if (typeof request === "object" && "issueOf" in request) {
+      port.postMessage({
+        isMainThread,
+        issues: await Promise.all(request.issueOf.map((sessionID) => lineage.issueOf(sessionID))),
+      });
+    } else if (typeof request === "object") {
       plugin({
         name: "trial-prompt-test-host",
         setup(build) {
@@ -145,6 +150,28 @@ if (parentPort) {
       unrelated.forget("foreign-root-session");
       await worker.terminate();
     }
+  });
+
+  test("a Task worker thread asks the host for the issue its claimed root registered", async () => {
+    const lineage = trialLineageFor({ list: () => [root, child, foreignRoot, foreignChild] });
+    const asked = { issueOf: ["trial-child-session", "foreign-child-session"] };
+    try {
+      expect(await requestOnWorker(asked)).toEqual({
+        isMainThread: false,
+        issues: [undefined, undefined],
+      });
+      lineage.registerIssue("trial-root-session", "REPO-43");
+      expect(await requestOnWorker(asked)).toEqual({
+        isMainThread: false,
+        issues: ["REPO-43", undefined],
+      });
+    } finally {
+      lineage.forget("trial-root-session");
+    }
+    expect(await requestOnWorker(asked)).toEqual({
+      isMainThread: false,
+      issues: [undefined, undefined],
+    });
   });
 
   async function requestOnWorker(request: WorkerRequest, env: NodeJS.ProcessEnv = {}) {

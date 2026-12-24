@@ -9525,19 +9525,20 @@ describe("the skills of the session's row", () => {
 });
 
 describe("the vendor base trial", () => {
-  test("a Task child of a claimed root takes the root's issue key and arm", async () => {
+  test("a Task child of a claimed root takes the root's issue key and vendor arm in both hooks", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "vendor-base-trial-"));
     temporaryPaths.push(dir);
     await writeFile(
       path.join(dir, "vendor-base.ts"),
       'export const VERSION = "v-test";\n' +
         'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
-        "export function vendorBasePayload() { return undefined; }\n"
+        'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
     );
+    // vendor-base-hook-4 draws the vendor arm for REPO-43 (assignArm, 1:1 weights).
     await writeFile(
       path.join(dir, "trial.json"),
       JSON.stringify({
-        experiment: "vendor-base-hook",
+        experiment: "vendor-base-hook-4",
         startsAt: "2026-01-01T00:00:00Z",
         endsAt: "2099-01-01T00:00:00Z",
         arms: [
@@ -9565,6 +9566,20 @@ describe("the vendor base trial", () => {
       issue: "REPO-43",
       sessionId: "ses_vendor_root",
     });
+    process.env.DISPATCH_URL = "http://dispatch.trial.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    const issueReads: string[] = [];
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.host === "dispatch.trial.test") {
+        issueReads.push(url.pathname);
+        return url.pathname === "/api/v1/issues/REPO-43"
+          ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
+          : new Response(null, { status: 404 });
+      }
+      return paneFetch(input, init);
+    }) as typeof fetch;
     const child = await createPi({ bindEnvoy: false });
     legionExtension(child.pi);
     const childContext: SessionContext = {
@@ -9583,13 +9598,17 @@ describe("the vendor base trial", () => {
       }
     );
     await worker.start();
-    await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Work.", systemPrompt: ["base"] },
+    const rootStart = await hook(worker.handlers, "before_agent_start")(
+      { prompt: "Work.", systemPrompt: ["base", "context"] },
       worker.context
     );
     await hook(child.handlers, "session_start")({}, childContext);
-    await hook(child.handlers, "before_agent_start")(
-      { prompt: "Work.", systemPrompt: ["base"] },
+    const childStart = await hook(child.handlers, "before_agent_start")(
+      { prompt: "Work.", systemPrompt: ["base", "context"] },
+      childContext
+    );
+    const childRequest = await hook(child.handlers, "before_provider_request")(
+      { payload: { system: "base", messages: [] } },
       childContext
     );
     const vendorRecords = (entries: readonly AppendedEntry[]) =>
@@ -9597,16 +9616,20 @@ describe("the vendor base trial", () => {
         .filter((entry) => entry.customType === "experiments")
         .map((entry) => Reflect.get(Object(entry.data), "live"))
         .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
-    expect(vendorRecords(worker.entries).at(-1)).toMatchObject({
-      experiment: "vendor-base-hook",
-      issueKey: "REPO-43",
-    });
-    expect(vendorRecords(child.entries).at(-1)).toMatchObject({
-      experiment: "vendor-base-hook",
-      issueKey: "REPO-43",
-    });
-    expect(Reflect.get(Object(vendorRecords(child.entries).at(-1)), "detail")).not.toBe(
-      "no issue key"
-    );
+    for (const entries of [worker.entries, child.entries]) {
+      expect(vendorRecords(entries)).toEqual([
+        expect.objectContaining({
+          experiment: "vendor-base-hook-4",
+          arm: "vendor",
+          issueKey: "REPO-43",
+          status: "applied",
+          version: "v-test",
+        }),
+      ]);
+    }
+    expect(Reflect.get(Object(rootStart), "systemPrompt")).toContain("VENDOR");
+    expect(Reflect.get(Object(childStart), "systemPrompt")).toContain("VENDOR");
+    expect(childRequest).toEqual({ system: "VENDOR", messages: [] });
+    expect(issueReads.filter((path) => path === "/api/v1/issues/REPO-43").length).toBe(1);
   });
 });

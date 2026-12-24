@@ -301,6 +301,13 @@ export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown)
   return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
 }
 
+/** The data of the session's latest vendor base trial record, by the same one-pass journal walk. */
+export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
+  return trialJournal(entries).findLast(
+    (row) => recordOf(recordOf(row.data)?.live)?.transform === "vendor-base"
+  )?.data;
+}
+
 export function readLaunchTrialPrompt(
   manifestPath: string,
   bootTokenPath: string,
