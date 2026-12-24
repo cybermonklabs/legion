@@ -389,7 +389,7 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 }
 
 func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckBlock, version int) error {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	markdown, offsets, err := pmdoc.RenderUnsearched(tree)
 	if err != nil {
 		return err
 	}

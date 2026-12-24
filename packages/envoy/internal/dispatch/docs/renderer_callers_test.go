@@ -441,6 +441,10 @@ var rendererCallerTable = map[string]rendererCallerRow{
 	// Results, footnotes, changes, duplicates and references.
 	"internal/dispatch/api.blockContent": {ruleUnsearched,
 		"results: a typed block's content from the parse of the document's rendering"},
+	"internal/dispatch/api.checkWordsMemo.recordedCheckText": {ruleUnsearched,
+		"results: a check's recorded words, from the parse of the Verification version the result names"},
+	"internal/dispatch/api.stampChecksFromStoredVersion": {ruleUnsearched,
+		"results: each check's digest, from the parse of the approved Verification version"},
 	"internal/dispatch/api.nestedBlocks": {ruleUnsearched,
 		"footnotes: a version's parse rendered again and compared with it byte for byte"},
 	"internal/dispatch/api.readCutVersion": {ruleUnsearched,

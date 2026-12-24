@@ -1,10 +1,16 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -77,4 +83,63 @@ func TestTheDuplicatesGateHoldsACraftedSpecAsItsSeedStoresIt(t *testing.T) {
 		t.Fatalf("the gate holds the spec as %q, want it as written, %q", stored, spec)
 	}
 	pmdoctest.RequireReadsBackAs(t, "gate's stored spec", stored, pmdoctest.TitledParagraphTree())
+}
+
+// craftedCheck is a check block whose body is the titled paragraph, as a Verification version
+// stores it.
+const craftedCheck = `:::check{#k1 run="go test ./..." when="before_merge"}` + "\n" + pmdoctest.TitledParagraph + "\n:::"
+
+// An approved Verification version's checks are stamped with the digest of each check's text in
+// the version's parse (stampChecksFromStoredVersion): a check holding a crafted paragraph is
+// stamped with the digest of its stored bytes.
+func TestAnApprovedChecksDigestIsOfItsCraftedParagraphAsStored(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.ParseRendering(craftedCheck + "\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := []displaymodel.CheckBlock{{BlockID: "k1"}}
+	if err := stampChecksFromStoredVersion(tree, checks, 3); err != nil {
+		t.Fatal(err)
+	}
+	if want := refs.BlockTextSum(craftedCheck); checks[0].Version != 3 || checks[0].SHA256 != want {
+		t.Fatalf("the check is stamped version %d digest %s, want version 3 and the digest of its stored bytes, %s", checks[0].Version, checks[0].SHA256, want)
+	}
+}
+
+// A result's check words with no recorded text are read from the Verification version the result
+// names (checkWordsMemo.recordedCheckText): a check holding a crafted paragraph is answered as that
+// version stores it, so its digest matches the one the result recorded.
+func TestARecordedChecksWordsAreItsCraftedParagraphAsStored(t *testing.T) {
+	t.Parallel()
+	var memo checkWordsMemo
+	text, err := memo.recordedCheckText(t.Context(), craftedVersionQueryer{}, "a", "k1", 3, refs.BlockTextSum(craftedCheck))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != craftedCheck {
+		t.Fatalf("the check's recorded words are %q, want its stored bytes, %q", text, craftedCheck)
+	}
+}
+
+// craftedVersionQueryer answers a document that records no block text and whose version 3 stores
+// craftedCheck.
+type craftedVersionQueryer struct{}
+
+func (craftedVersionQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("unexpected row-set query")
+}
+
+func (craftedVersionQueryer) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
+	return checkWordsRow(func(dest ...any) error {
+		if _, recorded := args[1].(string); recorded {
+			*dest[0].(*string) = ""
+			return nil
+		}
+		stored := craftedCheck + "\n"
+		*dest[0].(**string) = &stored
+		*dest[1].(*int) = pmdoc.SchemaVersion()
+		*dest[2].(*bool) = false
+		return nil
+	})
 }
