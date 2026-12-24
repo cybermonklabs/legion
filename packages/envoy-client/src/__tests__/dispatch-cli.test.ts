@@ -23,6 +23,7 @@ import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
   MARKDOWN_DOCUMENT_MAX_BYTES,
+  NO_ROUTE_RETRY_DELAYS_MS,
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
@@ -762,28 +763,32 @@ function keyedDispatch(failing: number): {
   return { fetchImpl, keys, probes };
 }
 
-const RETRY_PAUSE_STEP_MS = 50;
+interface RetryWaits {
+  readonly ended: () => boolean;
+  readonly waiting: (fromMs: number, toMs: number) => boolean;
+}
 
-async function withRetryPausesOnFakeClock<T>(
+async function withRetryWaits<T>(
   fetchImpl: typeof fetch,
-  call: (fetchImpl: typeof fetch) => Promise<T>
+  call: (fetchImpl: typeof fetch) => Promise<T>,
+  drive: (waits: RetryWaits) => Promise<void>
 ): Promise<T> {
+  jest.useFakeTimers();
+  const faked = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    delays.push(delay ?? 0);
+    return faked(handler, delay, ...rest);
+  }) as unknown as typeof setTimeout;
   let inFlight = 0;
-  let lastFailed = false;
   const counted = (async (input: RequestInfo | URL, init?: RequestInit) => {
     inFlight += 1;
     try {
-      const response = await fetchImpl(input, init);
-      lastFailed = !response.ok;
-      return response;
-    } catch (error) {
-      lastFailed = true;
-      throw error;
+      return await fetchImpl(input, init);
     } finally {
       inFlight -= 1;
     }
   }) as typeof fetch;
-  jest.useFakeTimers();
   try {
     let ended = false;
     const running = call(counted);
@@ -791,17 +796,15 @@ async function withRetryPausesOnFakeClock<T>(
       ended = true;
     };
     running.then(end, end);
-    await turnsUntil(
-      "the command to end, the fake clock moving only while it waits to ask again after a failed request",
-      () => ended,
-      {
-        each: () => {
-          if (inFlight === 0 && lastFailed) jest.advanceTimersByTime(RETRY_PAUSE_STEP_MS);
-        },
-      }
-    );
+    await drive({
+      ended: () => ended,
+      waiting: (fromMs, toMs) =>
+        inFlight === 0 && delays.some((delay) => fromMs <= delay && delay <= toMs),
+    });
+    await turnsUntil("the command to end", () => ended);
     return await running;
   } finally {
+    globalThis.setTimeout = faked;
     jest.useRealTimers();
   }
 }
@@ -1329,8 +1332,20 @@ describe("the dispatch CLI", () => {
   test(
     "answers against a Dispatch without the route says its build is older than the answers route, exit 1",
     async () => {
-      const { code, stdout } = await withRetryPausesOnFakeClock(fetch, (fetchImpl) =>
-        run(["answers"], omp, "", { fetchImpl })
+      const { code, stdout } = await withRetryWaits(
+        fetch,
+        (fetchImpl) => run(["answers"], omp, "", { fetchImpl }),
+        async (waits) => {
+          for (const [index, delay] of NO_ROUTE_RETRY_DELAYS_MS.entries()) {
+            await turnsUntil(
+              `the client waiting to ask again after its failed request ${index + 1}`,
+              () =>
+                waits.ended() ||
+                (requests.length === index + 1 && waits.waiting(delay * 0.75, delay * 1.25))
+            );
+            jest.advanceTimersByTime(delay * 1.25);
+          }
+        }
       );
       expect(code).toBe(1);
       expect(stdout).toBe(
@@ -2852,8 +2867,17 @@ describe("the dispatch CLI", () => {
   test("a failed write is asked again under its key in a call of its own, and the state keeps nothing of the keyed layer", async () => {
     const message = ["message", "--issue", "DSP-1", "--body", "Deliverable landed."];
     const stalled = keyedDispatch(1);
-    const { code, stdout } = await withRetryPausesOnFakeClock(stalled.fetchImpl, (fetchImpl) =>
-      run(message, omp, "", { fetchImpl })
+    const { code, stdout } = await withRetryWaits(
+      stalled.fetchImpl,
+      (fetchImpl) => run(message, omp, "", { fetchImpl }),
+      async (waits) => {
+        const pause = DISPATCH_WRITE_RETRY.pausesMs[0] ?? 0;
+        await turnsUntil(
+          "the client waiting to ask the write again after its failed attempt",
+          () => waits.ended() || (stalled.keys.length === 1 && waits.waiting(pause, pause))
+        );
+        jest.advanceTimersByTime(pause);
+      }
     );
     expect(code, stdout).toBe(0);
     expect(stalled.keys).toHaveLength(2);
@@ -2873,8 +2897,20 @@ describe("the dispatch CLI", () => {
     nextProcess("ses-1");
     const stalled = keyedDispatch(1);
 
-    const { code } = await withRetryPausesOnFakeClock(stalled.fetchImpl, (fetchImpl) =>
-      run(["message", "--issue", "DSP-1", "--body", "Deliverable landed."], omp, "", { fetchImpl })
+    const { code } = await withRetryWaits(
+      stalled.fetchImpl,
+      (fetchImpl) =>
+        run(["message", "--issue", "DSP-1", "--body", "Deliverable landed."], omp, "", {
+          fetchImpl,
+        }),
+      async (waits) => {
+        const pause = DISPATCH_WRITE_RETRY.pausesMs[0] ?? 0;
+        await turnsUntil(
+          "the client waiting to ask the write again after its failed attempt",
+          () => waits.ended() || (stalled.keys.length === 1 && waits.waiting(pause, pause))
+        );
+        jest.advanceTimersByTime(pause);
+      }
     );
 
     expect(code).toBe(0);
