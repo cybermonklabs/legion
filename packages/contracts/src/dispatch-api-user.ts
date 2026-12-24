@@ -3,6 +3,7 @@ import type { WhoamiAgent, WhoamiUser } from "./dispatch-api.generated";
 
 export interface AuthenticatedUser {
   readonly kind: "user";
+  readonly former?: true;
   readonly login: string;
   readonly origins?: readonly string[];
   readonly principal_key?: string;
