@@ -319,6 +319,7 @@ go_test(
         "crafted_holds_spellingjob_test.go",
         "crafted_places_spellingjob_test.go",
         "crafted_races_spellingjob_test.go",
+        "crafted_respell_spellingjob_test.go",
         "crafted_writes_spellingjob_test.go",
         "created_document_event_test.go",
         "created_document_settlement_test.go",

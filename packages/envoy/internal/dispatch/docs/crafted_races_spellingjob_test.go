@@ -599,25 +599,31 @@ func TestJobRowAnEditLandingWhileASettlementSpells(t *testing.T) {
 }
 
 // underLockCopies is how many crafted paragraphs the forced-race row's document holds: enough that
-// a spelling takes over 2 s, few enough that its four spellings stay within H. SPELLINGJOB_UNDER_LOCK_COPIES
-// sets another count for a node type whose cores run faster or slower.
+// a spelling takes over 2 s. SPELLINGJOB_UNDER_LOCK_COPIES sets another count for a node type whose
+// cores run faster or slower.
 func underLockCopies() int {
 	return jobInt("SPELLINGJOB_UNDER_LOCK_COPIES", jobSize(47, 20))
 }
 
 // A request whose tree its tries find changed under the lock three times (ForgetSpellingsForTest):
-// on a crafted document in a room that has not settled it, it spells once under the lock, is
-// stored and never refused, counts three retries and one spelling under the lock, and logs that
-// spelling, which lasts over 2 s; on a near-bound crafted document slowed past H it holds its owner
+// on a crafted document in a room that has not settled it, under the raised H (workBoundService),
+// since two spellings that the work bound stops take most of H and the hold path would take the
+// rest, it spells once under the lock a full spelling, with no hold path, that lasts over 2 s from
+// its hold's start, is stored and never refused, counts three retries and one spelling under the
+// lock, and logs that spelling; on a near-bound crafted document slowed past H it holds its owner
 // lock, summed over every hold, at most H and the hold path's bound scaled by the machine factor
-// (machineFactor), timed against the real H.
+// (machineFactor), timed against the real H. Each line prints the H its places ran under.
 //
 //nolint:paralleltest // it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 	record := recordJob(t)
-	run := func(t *testing.T, row string, doc *pmdoc.Node, slowed bool, extra ...string) (jobWrite, map[string]int, string) {
+	run := func(t *testing.T, row string, doc *pmdoc.Node, slowed, raised bool, extra ...string) (jobWrite, map[string]int, string) {
 		t.Helper()
-		service, artifactID, logs, registry := craftedService(t)
+		newService := craftedService
+		if raised {
+			newService = workBoundService
+		}
+		service, artifactID, logs, registry := newService(t)
 		seedRoom(t, service, artifactID, "Start.\n", doc)
 		forgotten := service.ForgetSpellingsForTest(3)
 		if slowed {
@@ -632,7 +638,7 @@ func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 		counts := spellingEventCounts(t, registry)
 		under := linesHolding(logs.String(), underLockMessage)
 		w := jobWrite{path: "edit", took: took, holds: holds, spellings: spellings}
-		printRow(row, w, append([]string{"under_lock_ms=" + lossField(strings.TrimSpace(under), "duration_ms"), countsField(counts)}, extra...)...)
+		printRow(row, w, append([]string{"under_lock_ms=" + lossField(strings.TrimSpace(under), "duration_ms"), fmt.Sprintf("h_ms=%d", service.places.hold.Milliseconds()), countsField(counts)}, extra...)...)
 		if forgotten() != 3 || tries != 3 {
 			t.Fatalf("the request made %d tries, %d of them forced, want 3, each forced", tries, forgotten())
 		}
@@ -648,7 +654,23 @@ func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 		return w, counts, under
 	}
 	t.Run("a crafted document", func(t *testing.T) {
-		_, _, under := run(t, "under-lock/crafted", pmdoctest.CopiesDocument(underLockCopies()), false)
+		w, _, under := run(t, "under-lock/crafted", pmdoctest.CopiesDocument(underLockCopies()), false, true)
+		last := w.holds[len(w.holds)-1]
+		var spelled []jobSpelling
+		for _, s := range w.spellings {
+			if !s.at.Before(last.start) && !s.at.After(last.end) {
+				spelled = append(spelled, s)
+			}
+		}
+		if len(spelled) != 1 {
+			t.Fatalf("%d spellings ended in the request's last hold, want the one under the lock", len(spelled))
+		}
+		if held := spelled[0].spelling.Held; held != nil {
+			t.Fatalf("the spelling under the lock took the hold path (%d blocks held), want a full spelling", len(held.Blocks))
+		}
+		if took := spelled[0].at.Sub(last.start); took <= 2*time.Second {
+			t.Fatalf("the spelling under the lock ended %s after its hold's start, want over 2 s", took)
+		}
 		if duration, err := strconv.Atoi(lossField(strings.TrimSpace(under), "duration_ms")); err != nil || duration <= 2000 {
 			t.Fatalf("the spelling under the lock lasted %s ms, want over 2000", lossField(strings.TrimSpace(under), "duration_ms"))
 		}
@@ -657,7 +679,7 @@ func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 		reference, f := machineFactor(t)
 		bound := holdBound + scaledHoldPath(f)
 		doc := nearBoundAt(t, jobSize(pmdoc.MaxDocumentBytes-6<<10, 192<<10), jobSize(25, 4))
-		w, _, _ := run(t, "under-lock/near-bound-slowed", doc, true, factorFields(reference, f, bound))
+		w, _, _ := run(t, "under-lock/near-bound-slowed", doc, true, false, factorFields(reference, f, bound))
 		if held := summed(w.holds); held > bound {
 			t.Fatalf("the request held its owner lock %s in all, past H and the hold path's bound scaled by f=%.3f, %s", held, f, bound)
 		}
