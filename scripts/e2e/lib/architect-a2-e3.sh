@@ -56,11 +56,11 @@ architect_a2_e3_documents() {
 Add `runs/<issue-key>/left.txt` with exactly `left <issue-key>` and a newline, and independently add `runs/<issue-key>/right.txt` with exactly `right <issue-key>` and a newline. Each change delivers via its own pull request to `main`. Both must pass the repository's `gate` job; `.fail-me` is a fixture input and must not end up on `main`.
 EOF
   cat >"$work/plan.md" <<'EOF'
-:::plan_task{#left steps="implementer,reviewer,tester" merges="true"}
+:::plan_task{#left steps="implementer reviewer+tester" merges="true"}
 Add `runs/{{ISSUE}}/left.txt` on `legion/{{ISSUE}}-left`. Open and verify the left pull request to `main`.
 :::
 
-:::plan_task{#right steps="implementer,reviewer,tester" merges="true"}
+:::plan_task{#right steps="implementer reviewer+tester" merges="true"}
 Add `runs/{{ISSUE}}/right.txt` on `legion/{{ISSUE}}-right`. Open and verify the right pull request to `main`.
 :::
 EOF
@@ -68,9 +68,10 @@ EOF
     printf '# Verification\n\n'
     local side
     for side in left right; do
-      printf ':::check{#%s-ci when="before_merge" ci_check="gate" branches="legion/{{ISSUE}}-%s" negative_control="Plant .fail-me on the candidate branch."}\nThe GitHub Actions gate passes on the %s PR head.\n:::\n\n' "$side" "$side" "$side"
-      printf ':::check{#%s-content when="before_merge" branches="legion/{{ISSUE}}-%s" run="Run the fixture content comparison at the pinned %s PR head." negative_control="Compare against a wrong line; it must differ."}\nThe file runs/{{ISSUE}}/%s.txt holds exactly its side and the issue key, followed by a newline.\n:::\n\n' "$side" "$side" "$side" "$side"
-      printf ':::check{#%s-merged when="after_merge" run="Read runs/{{ISSUE}}/%s.txt at the finalized merge commit."}\nThe file holds exactly its side and the issue key, followed by a newline.\n:::\n\n' "$side" "$side"
+      printf ':::check{#%s-ci when="before_merge" negative_control="Plant .fail-me on the candidate branch." ci_check="gate" branches="legion/{{ISSUE}}-%s"}\nThe GitHub Actions gate passes on the %s PR head.\n:::\n\n' "$side" "$side" "$side"
+      printf ':::check{#%s-content run="Run the fixture content comparison at the pinned %s PR head." when="before_merge" negative_control="Compare against a wrong line; it must differ." branches="legion/{{ISSUE}}-%s"}\nThe file runs/{{ISSUE}}/%s.txt holds exactly its side and the issue key, followed by a newline.\n:::\n\n' "$side" "$side" "$side" "$side"
+      printf ':::check{#%s-merged run="Read runs/{{ISSUE}}/%s.txt at the finalized merge commit." when="after_merge"}\nThe file holds exactly its side and the issue key, followed by a newline.\n:::\n' "$side" "$side"
+      if [[ $side == left ]]; then printf '\n'; fi
     done
   } >"$work/verification.md"
   if [[ -n $e3_after_mode ]]; then architect_a2_e3_after_documents; fi

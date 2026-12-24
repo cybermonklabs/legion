@@ -39,7 +39,7 @@ architect_a2_e3_after_documents() {
   if [[ $e3_after_mode == fix* ]]; then
     cat >>"$work/verification.md" <<'EOF'
 
-:::check{#right-flaky when="before_merge" ci_check="fixture-flaky-once" branches="legion/{{ISSUE}}-right" negative_control="The marker makes the job fail on the first run attempt."}
+:::check{#right-flaky when="before_merge" negative_control="The marker makes the job fail on the first run attempt." ci_check="fixture-flaky-once" branches="legion/{{ISSUE}}-right"}
 The outside-failure job passes on the right pull request's unchanged head after its one job-only retry.
 :::
 EOF
