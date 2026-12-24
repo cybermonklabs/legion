@@ -60,6 +60,9 @@
     "repo": {
       "type": "string"
     },
+    "report": {
+      "$ref": "#/components/schemas/CheckReport"
+    },
     "results": {
       "items": {
         "$ref": "#/components/schemas/CheckResult"

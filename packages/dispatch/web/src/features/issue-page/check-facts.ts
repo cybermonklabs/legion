@@ -9,3 +9,7 @@ export function resultRoleWords(result: CheckResult): string {
     ? "no role of this issue"
     : `no role of ${result.issue_key}`;
 }
+
+export function testReportReasonFact(reason: string) {
+  return { draw: "text" as const, name: "test_report_reason", value: reason };
+}

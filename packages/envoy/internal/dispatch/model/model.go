@@ -1683,6 +1683,35 @@ type PassStandsSubject struct {
 	CI      *CheckCI   `json:"ci,omitempty"`
 }
 
+type CheckReportTest struct {
+	TestID    string `json:"test_id"`
+	Outcome   string `json:"outcome" enum:"pass,fail,not_run"`
+	Revision  int    `json:"revision"`
+	Freshness string `json:"freshness" enum:"fresh,stale"`
+}
+
+type CheckReportObservation struct {
+	ReportID        int64             `json:"report_id"`
+	RunID           int64             `json:"run_id"`
+	RunAttempt      int               `json:"run_attempt"`
+	RunKind         string            `json:"run_kind" enum:"pull_request,group,main"`
+	State           string            `json:"state" enum:"pass,fail,unknown,not_run,stale,none"`
+	Tests           []CheckReportTest `json:"tests"`
+	Applicable      bool              `json:"applicable"`
+	AttemptConflict bool              `json:"attempt_conflict"`
+}
+
+type CheckReport struct {
+	RunID        int64                    `json:"run_id"`
+	RunAttempt   int                      `json:"run_attempt"`
+	RunKind      string                   `json:"run_kind" enum:",pull_request,group,main"`
+	RunURL       string                   `json:"run_url,omitempty"`
+	Tests        []CheckReportTest        `json:"tests"`
+	MissingTests []string                 `json:"missing_tests,omitempty"`
+	Reason       string                   `json:"reason"`
+	History      []CheckReportObservation `json:"history,omitempty"`
+}
+
 // The reasons a pass_stands answer and its subjects give. PassStandsReasonPassAndFail is a pass
 // and a fail that count at one commit, from any role. PassSubjectReasonReadFailed is a subject
 // alone: the check runs at that head, of a check CI proves, could not be read.
@@ -1992,7 +2021,7 @@ type CheckStateChangedEventPayload struct {
 	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
-	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous,test_pass,test_fail,test_unknown,test_not_run,test_stale"`
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
 }

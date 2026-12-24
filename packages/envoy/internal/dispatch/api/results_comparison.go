@@ -75,21 +75,23 @@ type comparisonKey struct {
 const noCommitNamed = ""
 
 type comparison struct {
-	bases        []model.CheckBasis
-	branchMerge  mergeAnswer
-	linked       []model.CheckBasis
-	reason       string
-	unread       string
-	mergeUnread  string
-	subjects     []headSubject
-	unordered    bool
-	headReadErr  error
-	ci           map[ciHeadKey]*model.CheckCI
-	live         bool
-	program      string
-	deploy       *displaymodel.CheckDeploy
-	deployHolds  model.ResultCommitStands
-	deployReason string
+	bases          []model.CheckBasis
+	branchMerge    mergeAnswer
+	linked         []model.CheckBasis
+	reason         string
+	unread         string
+	mergeUnread    string
+	subjects       []headSubject
+	unordered      bool
+	headReadErr    error
+	ci             map[ciHeadKey]*model.CheckCI
+	report         testReportEvidence
+	subjectReports map[ciHeadKey]testReportEvidence
+	live           bool
+	program        string
+	deploy         *displaymodel.CheckDeploy
+	deployHolds    model.ResultCommitStands
+	deployReason   string
 }
 
 func (c comparison) served() []model.CheckBasis {
@@ -163,7 +165,7 @@ const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
 
-func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock, reports testReportRead) error {
 	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
@@ -181,6 +183,15 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
+	if len(reports.candidates) != 0 {
+		var repo string
+		if own, _ := c.repositoryOf(ctx, check.IssueKey); own != nil {
+			repo = *own
+		}
+		if err := reports.compare(ctx, c.server.deps.Store.Pool, check, &compared, repo); err != nil {
+			return err
+		}
+	}
 	check.PassStands = passStandsOf(*check, compared)
 	return nil
 }

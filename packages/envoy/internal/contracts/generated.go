@@ -539,6 +539,7 @@ var DispatchEventTypes = []string{
 	"subscription.removed",
 	"suggestion.accepted",
 	"suggestion.rejected",
+	"test_report.recorded",
 	"thread.follower_added",
 	"thread.follower_removed",
 	"user_agent_state.updated",
@@ -565,6 +566,15 @@ var CheckCICasesNotEnded = []string{
 	"read_failed",
 	"not_started",
 	"ambiguous",
+}
+
+// CheckCICasesTestReport are the cases Dispatch computes from accepted test reports.
+var CheckCICasesTestReport = []string{
+	"test_pass",
+	"test_fail",
+	"test_unknown",
+	"test_not_run",
+	"test_stale",
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the

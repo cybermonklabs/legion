@@ -80,6 +80,8 @@ func (d *resultsDispatch) tokens(t *testing.T) []string {
 type resultsEnvironment struct {
 	databaseURL string
 	env         []string
+	cluster     *oidctest.Issuer
+	clusterKey  *oidctest.Key
 	github      *oidctest.Issuer
 	githubKey   *oidctest.Key
 	apiToken    string
@@ -95,6 +97,7 @@ func newResultsEnvironment(t *testing.T, extra ...string) *resultsEnvironment {
 	env := append(resultsExchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), dispatch.env()...)
 	return &resultsEnvironment{
 		databaseURL: databaseURL, env: append(env, extra...), github: github,
+		cluster: cluster, clusterKey: clusterKey,
 		githubKey: github.PublishKey(t, "github-key"), apiToken: accountToken(t, cluster, clusterKey, apiAccount), dispatch: dispatch,
 	}
 }
@@ -121,7 +124,12 @@ type resultGrant struct {
 
 func (e *resultsEnvironment) grant(t *testing.T, b *resultsBroker, run string) resultGrant {
 	t.Helper()
-	status, body := postTokenAt(t, b.Addr, "http://"+b.Addr, askedForThePlaceholder(runForm(mintResultRunToken(t, e.github, e.githubKey, resultsBranch, run), "")))
+	return e.grantForSubject(t, b, run, mintResultRunToken(t, e.github, e.githubKey, resultsBranch, run))
+}
+
+func (e *resultsEnvironment) grantForSubject(t *testing.T, b *resultsBroker, run, subject string) resultGrant {
+	t.Helper()
+	status, body := postTokenAt(t, b.Addr, "http://"+b.Addr, askedForThePlaceholder(runForm(subject, "")))
 	held, _ := body["access_token"].(string)
 	grantID, _ := body[oauthwire.ExtraGrantID].(string)
 	airlock, _ := body[oauthwire.ExtraProxy].(map[string]any)
