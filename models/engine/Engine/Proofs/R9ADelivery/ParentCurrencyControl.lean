@@ -1634,7 +1634,8 @@ private theorem parentTailCurrentKey (merge : OpaqueMerge.State) (n : Nat) (key 
       exact present
     have same := Option.some.inj exactRow
     subst row
-    simpa only [zero] using exactKey
+    rw [zero] at exactKey
+    exact exactKey.trans (show _ = parentKey from rfl)
   by_cases one : key.issue = 1
   · have exactRow : some {childRow with row := (childRow.row.edit .todo false).edit .todo false} = some row := by
       rw [one] at present
