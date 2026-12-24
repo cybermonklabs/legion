@@ -800,13 +800,14 @@ test("on Dashboard the margin reads answered asks once the reader opens its Comm
         everyAsk.push(url);
       }
     });
-    await page.goto(`/issues/${issue.key}`);
+    await page.goto(`/issues/${issue.key}/dashboard`);
     await expect(page.getByRole("tab", { exact: true, name: "Dashboard" })).toHaveAttribute(
       "aria-selected",
       "true"
     );
     const margin = page.getByRole("complementary", { name: "Review margin" });
     await expect(margin).toBeVisible();
+    await page.waitForLoadState("networkidle");
     await expect(marginCard(page, ask.id)).toHaveCount(0);
     expect(everyAsk, "the margin read every ask before the reader reached for it").toEqual([]);
 
