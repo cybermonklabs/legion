@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestCloseWaitsForTheServingGoroutineBeforeReleasingTheSocket(t *testing.T) {
@@ -25,16 +26,10 @@ func TestCloseWaitsForTheServingGoroutineBeforeReleasingTheSocket(t *testing.T) 
 	go func() { <-gate; _ = s.server.Serve(listener); close(done) }()
 	closed := make(chan error, 1)
 	go func() { closed <- s.Close() }()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Lstat(path); os.IsNotExist(err) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("listener did not close")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Eventually(t, "Close to remove the socket", func() bool {
+		_, err := os.Lstat(path)
+		return os.IsNotExist(err)
+	})
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned before Serve finished: %v", err)
