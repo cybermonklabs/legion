@@ -6,7 +6,10 @@ import (
 	"testing"
 )
 
-const coreRunnerVersion = 20261217084903
+const (
+	coreRunnerVersion              = 20261217084903
+	approvalHandoverRetiredVersion = 20261222185553
+)
 
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
@@ -38,6 +41,7 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	migrateThrough(t, before, coreRunnerVersion-1)
 	applyVersion(t, before, projectReleaseVersion)
 	applyVersion(t, before, DismissedReviewsVersion)
+	applyVersion(t, before, approvalHandoverRetiredVersion)
 	applyVersion(t, before, terminalCapabilityHashVersion)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)

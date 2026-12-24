@@ -44,6 +44,7 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	migrateThrough(t, before, retroEndCausesVersion-1)
 	applyVersion(t, before, projectReleaseVersion)
 	applyVersion(t, before, DismissedReviewsVersion)
+	applyVersion(t, before, approvalHandoverRetiredVersion)
 	applyVersion(t, before, terminalCapabilityHashVersion)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
