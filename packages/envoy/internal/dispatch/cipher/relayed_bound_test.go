@@ -32,8 +32,7 @@ var relayedCalls = []struct {
 // at least cipherwire.CallerMargin after the bound the broker gives the two routes Dispatch relays
 // (cipherwire.RelayedDeadline), so a store that stalls on either ends the call as the broker's own
 // failure, with its line, before Dispatch gives up rather than as Dispatch's leaving, which writes
-// none. The broker's half, internal/cipher/api's TestEachBoundedRouteEndsBeforeItsCallersGiveUp,
-// holds each of those routes to a bound of RelayedDeadline at most.
+// none.
 func TestCallTimeoutOutlastsTheRelayedBound(t *testing.T) {
 	if left := CallTimeout - cipherwire.RelayedDeadline; left < cipherwire.CallerMargin {
 		t.Fatalf("CallTimeout %s ends %s after the broker's relayed bound %s, want at least %s: a store that stalls would end as Dispatch's leaving, with no failure line",
