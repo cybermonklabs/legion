@@ -303,9 +303,23 @@ const issueListFilterTerms = `
 
 const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
-		  and ($19::text[] is null or i.key = any($19::text[]))`
+		  and ($19::text[] is null or i.key = any($19::text[]))
+		  and ($20::text = ''
+		    or strpos(lower(i.key collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0
+		    or strpos(lower(i.title collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0)
+		  and (not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))
+		  and ($22::text is null or i.last_seq > coalesce((
+		    select mark.last_read_seq from user_issue_state mark
+		    where mark.issue_key = i.key and mark.login = $22
+		  ), 0))
+		  and (not $23::boolean or i.parent_key is null)
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and (not $25::boolean or i.claimed_by is null)`
 
-const issueListFiltersV2Parameters = 19
+const issueListFiltersV2Parameters = 25
 
 const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`
@@ -897,7 +911,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 			scope = rankScopeAll
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus); !ok {
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus, nil); !ok {
 			return
 		}
 		if listed != nil {

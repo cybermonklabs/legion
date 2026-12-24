@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -444,13 +443,13 @@ func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 	query := v2Query[ciReconcilePassesV2Query](r)
 	from := query.From
 	if from == nil && query.To != nil {
-		from = new(query.To.Add(-cireconcile.PassWindow))
+		from = new(query.To.Add(-ciPassWindow))
 	}
 	if from != nil && query.To != nil && !from.Before(*query.To) {
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
+	passes, err := ciPassesWithin(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

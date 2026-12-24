@@ -27,7 +27,6 @@ func (s *server) resultsNow() time.Time {
 	return time.Now()
 }
 
-// refuseUnknownCommit takes the commit to be that repository's; results_linked.go) is walked
 type comparisonReader struct {
 	server            *server
 	words             checkWordsMemo
@@ -124,9 +123,9 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
-func newComparisonReader(ctx context.Context, s *server, at string, readOnly bool) *comparisonReader {
+func newComparisonReader(ctx context.Context, s *server, at string, readOnly bool, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: readOnly, at: at, repos: map[string]repositoryAnswer{},
+		server: s, readOnly: readOnly, at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
@@ -153,6 +152,9 @@ const noMergedBranch = ""
 const noDefaultBranchNamed = ""
 
 func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
+		check.Repo = *repo
+	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
@@ -1032,9 +1034,9 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	repo, answered := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
-	c.repos[issueKey] = repositoryAnswer{repo: repo, answered: answered}
-	return repo, answered
+	answer := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
+	c.repos[issueKey] = answer
+	return answer.repo, answer.answered
 }
 
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
