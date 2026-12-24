@@ -25,20 +25,20 @@ theorem attachedDutyWrite {s t : RuleRunner.State} {p event issue}
   subst issue
   rfl
 
-/-- Both phase writers close the same frozen A2 duty cut. This reads the
-actual sidecar write, using the configured mode mirror only on its own route. -/
-theorem cutoverWritesTypedConclusion (r : Runner Original) (m issue generation : Nat)
+/-- Read the exact sidecar installation from either native or attached
+compare-and-set, including legacy handoff of previously native debt. -/
+theorem cutoverWritesTypedConclusion (r : Runner Original) (m issue generation : Nat) {old : Mode}
     (target : Mode) (abort : Bool) (limits : Limits)
     (configured : (r.state m).native.limits = some limits)
-    (conclusion : CutoverConclusion r m issue generation .a2 target abort) :
+    (conclusion : CutoverConclusion r m issue generation old target abort) :
     let before := (r.state m).native.dutyDrain
     let installed := if abort then generation + 1 else generation
-    let decided := before.conclude (timed (r.state m)) issue .a2 (generation - 1)
-      (if abort then .a2 else target) installed
+    let decided := before.conclude (timed (r.state m)) issue old (generation - 1)
+      (if abort then old else target) installed
     (r.state (m + 1)).native.dutyDrain =
       before.installWorkerNudges decided (timed (r.state m)) issue generation installed := by
   obtain ⟨_, route, phase, epoch, _⟩ := conclusion
-  change ((r.state m).native.drain.ledger (timed (r.state m)) issue).phase = .draining .a2 target at phase
+  change ((r.state m).native.drain.ledger (timed (r.state m)) issue).phase = .draining old target at phase
   have pinned : r.policy m = Original := by simp [Runner.policy]
   rcases route with native | ⟨bound, mirrored⟩
   · have actual := r.nativeStepAt m _ native (by intro _ impossible; cases impossible)
