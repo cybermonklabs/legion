@@ -16,6 +16,10 @@ package api
 // assignment and whose review reader could not read the commits.
 const sha256ReviewHeadsContract = 20261224203006
 
+// DaemonAPISHA256ReviewHeads is the first contract whose pods' role-init prepares a review of a
+// 64-digit head: a review launch at such a head waits for a pod made at or above it.
+func DaemonAPISHA256ReviewHeads() int { return entryNumber(sha256ReviewHeadsContract) }
+
 func init() {
 	registerEntry(contractEntry{id: sha256ReviewHeadsContract, slug: "sha256-review-heads"})
 }

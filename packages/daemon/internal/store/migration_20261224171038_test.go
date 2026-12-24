@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,9 +28,29 @@ func TestAReviewAssignmentAndASubmittedReviewTakeASHA256Head(t *testing.T) {
 	}
 }
 
-func TestTheReviewHeadWayBackRestoresThe40DigitChecks(t *testing.T) {
+func TestTheReviewHeadWayBackKeepsEveryReviewOfEitherWidth(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
+	sha1, sha256 := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
+	execAll(t, store,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('LEGION-208', 'LEGION-208', 'LEGION', 'sha1', 'implementing', 1, 'in_progress', 'A', 1),
+			('LEGION-209', 'LEGION-209', 'LEGION', 'sha256', 'implementing', 1, 'in_progress', 'B', 1)`,
+		`insert into review_assignments (issue, generation, tree_generation, own_pull_request, repo, number, head, assigned_by, assigned_at) values
+			('LEGION-208', 1, 0, 7, 'acme/widgets', 8, '`+sha1+`', 'architect', now()),
+			('LEGION-209', 1, 0, 9, 'acme/proofs', 10, '`+sha256+`', 'architect', now())`,
+		`insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, review_id, submitted_at, recorded_at) values
+			('`+strings.Repeat("1", 64)+`', 'LEGION-208', 'acme/widgets', 8, '`+sha1+`', 'approve', 'legion-LEGION-208-reviewer', 'ses_1', 1, 101, now(), now()),
+			('`+strings.Repeat("2", 64)+`', 'LEGION-209', 'acme/proofs', 10, '`+sha256+`', 'approve', 'legion-LEGION-209-reviewer', 'ses_2', 1, 102, now(), now())`)
+	const reviews = `select 'assignment ' || issue || ' ' || head from review_assignments
+		union all select 'submission ' || issue || ' ' || head || ' ' || review_id::text from submitted_reviews order by 1`
+	want := []string{
+		"assignment LEGION-208 " + sha1, "assignment LEGION-209 " + sha256,
+		"submission LEGION-208 " + sha1 + " 101", "submission LEGION-209 " + sha256 + " 102",
+	}
+	if got := rowsAsText(t, store, reviews); !slices.Equal(got, want) {
+		t.Fatalf("control: the seeded reviews = %q, want %q", got, want)
+	}
 	wayBack := wayBackOf(t, reviewHeadsSHA256Version, "the release that takes a SHA-256 review head")
 	conn := openWayBackConn(t, store)
 	for run := 1; run <= 2; run++ {
@@ -40,9 +61,19 @@ func TestTheReviewHeadWayBackRestoresThe40DigitChecks(t *testing.T) {
 	if got := timesRecorded(t, store, reviewHeadsSHA256Version); got != 0 {
 		t.Fatalf("after the way back %d is recorded %d times, want 0", reviewHeadsSHA256Version, got)
 	}
+	if got := rowsAsText(t, store, reviews); !slices.Equal(got, want) {
+		t.Fatalf("the reviews after the way back = %q, want every one of either width kept, with its GitHub review id", got)
+	}
 	for _, table := range []string{"review_assignments", "submitted_reviews"} {
-		if check := headCheck(t, store, table); strings.Contains(check, "{64}") || !strings.Contains(check, "{40}") {
-			t.Errorf("%s_head_check after the way back = %s, want the validated 40-digit check", table, check)
+		if check := headCheck(t, store, table); !strings.Contains(check, "{40}") || !strings.Contains(check, "{64}") {
+			t.Errorf("%s_head_check after the way back = %s, want the widened check the release before writes under", table, check)
 		}
+	}
+	applyVersion(t, store, reviewHeadsSHA256Version)
+	if got := timesRecorded(t, store, reviewHeadsSHA256Version); got != 1 {
+		t.Fatalf("after the roll forward %d is recorded %d times, want 1", reviewHeadsSHA256Version, got)
+	}
+	if got := rowsAsText(t, store, reviews); !slices.Equal(got, want) {
+		t.Fatalf("the reviews after the roll forward = %q, want %q", got, want)
 	}
 }

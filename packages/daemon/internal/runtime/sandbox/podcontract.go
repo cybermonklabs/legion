@@ -20,6 +20,7 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 type Contracts struct {
 	Daemon, Floor, FirstFloor, MergedHeads, ResumeInCWD, ReviewRoles int
 	GitHubNarrowed, GitHubInstallationWide                           int
+	SHA256ReviewHeads                                                int
 }
 
 type PodContract struct {

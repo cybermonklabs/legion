@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -142,6 +143,92 @@ func TestAReviewFetchesAHeadItsCloneLacksFromAnOriginInEitherFormat(t *testing.T
 			diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, git, ws.Dir, base, head, "")
 			if err != nil || diff.From != base || !strings.Contains(string(diff.Patch), "+reviewed\n") {
 				t.Fatalf("review diff after the fetch = %+v, %v; want review.txt added from %s", diff, err, base)
+			}
+		})
+	}
+}
+
+// objectFiles lists every file under a clone's objects directory with its size, so a test can say
+// that a refused preparation wrote nothing there.
+func objectFiles(t *testing.T, gitDir string) map[string]int64 {
+	t.Helper()
+	files := map[string]int64{}
+	root := filepath.Join(gitDir, "objects")
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		files[strings.TrimPrefix(path, root)] = info.Size()
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestAReviewRefusesIDsOfAnotherFormatThanItsCloneBeforeItFetches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ origin, clone string }{{"sha256", "sha1"}, {"sha1", "sha256"}} {
+		t.Run(tc.origin+" ids into a "+tc.clone+" clone", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			git := fixturegit.CompiledGit(t)
+			fixture := fixturegit.Isolated(t, root)
+			init := func(format, dir string, bare bool) {
+				args := []string{git, "init", "--quiet", "--object-format=" + format, "--initial-branch=main"}
+				if bare {
+					args = append(args, "--bare")
+				}
+				fixture.Run(root, append(args, dir)...)
+			}
+			commit := func(work, name string) string {
+				if err := os.WriteFile(filepath.Join(work, name), []byte(name+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fixture.Run(work, git, "add", "--", name)
+				fixture.Run(work, git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "-m", "add "+name)
+				return fixture.Run(work, git, "rev-parse", "HEAD")
+			}
+			origin, work := filepath.Join(root, "origin.git"), filepath.Join(root, "work")
+			init(tc.origin, origin, true)
+			init(tc.origin, work, false)
+			base := commit(work, "README.md")
+			head := commit(work, "review.txt")
+			fixture.Run(work, git, "push", "--quiet", origin, "main", "HEAD:refs/heads/review")
+
+			cloneOrigin, cloneWork := filepath.Join(root, "clone-origin.git"), filepath.Join(root, "clone-work")
+			init(tc.clone, cloneOrigin, true)
+			init(tc.clone, cloneWork, false)
+			own := commit(cloneWork, "own.txt")
+			fixture.Run(cloneWork, git, "push", "--quiet", cloneOrigin, "main")
+			ws, err := Location(root, ghrepo.MustParse("example/review"), "LEGION-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture.Run(root, git, "clone", "--quiet", "--no-local", cloneOrigin, ws.Clone)
+			fixture.Run(ws.Clone, git, "worktree", "add", "--quiet", "--detach", ws.Dir, own)
+			if got := fixture.Run(ws.Clone, git, "rev-parse", "--show-object-format"); got != tc.clone {
+				t.Fatalf("control: the shared clone stores %s objects, want %s", got, tc.clone)
+			}
+			gitDir := filepath.Join(ws.Clone, ".git")
+			before := objectFiles(t, gitDir)
+
+			run := NewRunnerIn(procgroup.NoReaper, fixture.Env, CommandTimeout, map[string]string{"git": git})
+			fetch := ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }}
+			err = PrepareReviewObjects(t.Context(), run, ws.Dir, base, head, fetch)
+			if err == nil || !strings.Contains(err.Error(), "stores "+tc.clone+" objects") || !strings.Contains(err.Error(), tc.origin) {
+				t.Fatalf("prepare a review of %s ids in a %s clone = %v; want a refusal naming both formats", tc.origin, tc.clone, err)
+			}
+			if after := objectFiles(t, gitDir); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the refused preparation changed the clone's objects from %v to %v; want nothing written", before, after)
+			}
+			if out, err := fixture.Try(ws.Clone, git, "fsck", "--no-progress"); err != nil {
+				t.Fatalf("git fsck of the clone after the refusal: %v: %s", err, out)
 			}
 		})
 	}
