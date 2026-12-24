@@ -1013,12 +1013,6 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	listings, reads := client.listingCount(), installs.reads("implement zeta/tools")
 	facts := rowCount(t, w, "select count(*) from processed_events")
 	refresher.run(t, 10*w.reads().retry.Max)
-	if got := client.listingCount(); got != listings {
-		t.Fatalf("Dispatch listed %d times more once recovered, want none", got-listings)
-	}
-	if got := installs.reads("implement zeta/tools"); got != reads {
-		t.Fatalf("zeta/tools read %d times more once recovered, want none", got-reads)
-	}
 	var moreFacts, moreNotices int
 	if testwait.Holds(10*w.reads().retry.Max, testwait.Poll, func() bool {
 		moreFacts = rowCount(t, w, "select count(*) from processed_events") - facts
@@ -1029,6 +1023,12 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 			t.Fatalf("%d more facts applied once recovered, want none", moreFacts)
 		}
 		t.Fatalf("%d controller notices queued by the recovery, want none", moreNotices)
+	}
+	if got := client.listingCount(); got != listings {
+		t.Fatalf("Dispatch listed %d times more once recovered, want none", got-listings)
+	}
+	if got := installs.reads("implement zeta/tools"); got != reads {
+		t.Fatalf("zeta/tools read %d times more once recovered, want none", got-reads)
 	}
 	if armed := refresher.settle(t); len(armed) != 0 {
 		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
