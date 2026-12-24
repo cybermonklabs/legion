@@ -14,8 +14,8 @@ set -u
 # Each run is capped at CAP seconds (default 3600). TLC exits 0 when the search completes, 12 on an
 # invariant violation, 13 on a temporal one; timeout exits 124. OUT names the output directory (default
 # /work/fi-out); INVARIANTS_ONLY=1 stops a split run after its invariants, NO_FAULTS=1 leaves out its
-# faults, TEMPORAL names its temporal properties in order, and CASE_ONLY=1 stops a guided run after its
-# case search.
+# faults, TEMPORAL names its temporal properties in order, CASE_ONLY=1 stops a guided run after its case
+# search, and LEAVE_OUT names invariants that the combined run leaves out.
 kind=$1 config=$2
 shift 2
 out=${OUT:-/work/fi-out}
@@ -48,19 +48,21 @@ case $kind in
   depth) module=follow_intent_depth_$config ;;
   *) echo "unknown kind $kind" >&2; exit 64 ;;
 esac
-names=$(python3 - "$dir" "$module" <<'PY'
+names=$(python3 - "$dir" "$module" "${LEAVE_OUT:-}" <<'PY'
 import re, sys
 model = open(f'{sys.argv[1]}/follow_intent.qnt').read()
 checks = open(f'{sys.argv[1]}/follow_intent_checks.qnt').read()
 body = re.search(r'^  val allSafety =(.*?)\n\n', model, re.M | re.S).group(1)
 inv = [n for n in re.findall(r'\w+', body) if n != 'and']
+if not set(sys.argv[3].split()) <= set(inv):
+    sys.exit(f'LEAVE_OUT names no invariant: {sorted(set(sys.argv[3].split()) - set(inv))}')
 temporal = [n for n in re.findall(r'^  temporal (\w+)', model, re.M) if not n.startswith('fair')]
 block = re.search(r'^module ' + sys.argv[2] + r' \{\n(.*?)\n\}', checks, re.M | re.S).group(1)
 missing = [n for n in inv if f'  val {n} = M::{n}' not in block] + \
     [n for n in temporal if f'  temporal {n} = M::{n}' not in block]
 if missing:
     sys.exit(f'{sys.argv[2]} does not re-export {missing}')
-print(' /\\ '.join(inv))
+print(' /\\ '.join(n for n in inv if n not in sys.argv[3].split()))
 print(' '.join(temporal))
 PY
 ) || exit 91
