@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,8 +18,9 @@ var staticRecipientRules = recipients.Rules{
 	RoleRoutePattern:         model.RoleRoutePattern,
 	SessionRoutePattern:      model.SessionRoutePattern,
 	PersonWordsTypes:         model.PersonWordsEventTypesSQL,
+	RoleSubjectPrefix:        contracts.RoleTopicPrefix,
 	MaxSessionAddresseeBytes: store.MaxSessionAddresseeBytes,
-	MaxRoleAddresseeBytes:    model.MaxRoleAddresseeBytes,
+	MaxRoleSubjectBytes:      model.MaxRoleSubjectBytes,
 }
 
 // The statement finds the event as store.LatestEventID, so it is queued right after

@@ -889,10 +889,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
 		return
 	}
+	var requestedBy *model.Actor
 	attempt, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
-		select `+inboxsql.CommentDeliveryColumns+`
+		select `+inboxsql.CommentDeliveryColumns+`, requested_by
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
-	`, comment.ID, target, input.Attempt))
+	`, comment.ID, target, input.Attempt), &requestedBy)
 	if err != nil {
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
 		return
@@ -1098,14 +1099,22 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
 			return err
 		}
-		if attempt.State != model.DeliveryStatePending {
+		if model.DeliveryTaken(attempt.State) {
 			return nil
 		}
 		sent := attempt
 		sent.State, sent.Error, sent.ReplyID = model.DeliveryStateSent, nil, &reply.ID
-		return s.deps.Events.QueueAppend(b, commentDeliveryReceipt(comment, actor, sent), func(receipt model.Event) {
+		requester := comment.Author
+		if requestedBy != nil {
+			requester = *requestedBy
+		}
+		if err := s.deps.Events.QueueAppend(b, commentDeliveryReceipt(comment, requester, sent), func(receipt model.Event) {
 			published = append(published, receipt)
-		})
+		}); err != nil {
+			return err
+		}
+		queueIntentReceipt(b, model.IntentPostComment, comment.ID, attempt.Target, attempt.Attempt)
+		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -900,6 +900,15 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		title := ""
+		if !model.DeliveryTaken(attempt.State) && attempt.SessionID != "" {
+			titles, err := delivery.ResolveSessionTitles(r.Context(), tx, []string{attempt.SessionID})
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			title = titles[attempt.SessionID]
+		}
 		events = append(events, answered)
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
@@ -911,14 +920,26 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			}, actor, answered.CreatedAt, answered.ID); err != nil {
 				return err
 			}
-			if attempt.State != model.DeliveryStatePending {
+			if model.DeliveryTaken(attempt.State) {
 				return nil
 			}
 			sent := attempt
 			sent.State, sent.Error = model.DeliveryStateSent, nil
-			return s.deps.Events.QueueAppend(b, messageDeliveryReceipt(message, actor, sent, ""), func(receipt model.Event) {
+			requester := message.Author
+			if attempt.RequestedBy != nil {
+				requester = *attempt.RequestedBy
+			}
+			if err := s.deps.Events.QueueAppend(b, messageDeliveryReceipt(message, requester, sent, title), func(receipt model.Event) {
 				events = append(events, receipt)
-			})
+			}); err != nil {
+				return err
+			}
+			postKind := model.IntentPostMessage
+			if message.BroadcastID != nil {
+				postKind = model.IntentPostBroadcast
+			}
+			queueIntentReceipt(b, postKind, message.ID, messageTarget(message.Target), attempt.Attempt)
+			return nil
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

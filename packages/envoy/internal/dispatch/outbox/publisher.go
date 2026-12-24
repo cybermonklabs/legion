@@ -476,11 +476,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// accepted and releases the rest.
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 		defer cancel()
-		inARole, err := sessionsInARole(record, deps, settled)
+		reads, err := readGraphFacts(record, deps, settled)
 		if err != nil {
 			return done, fmt.Errorf("record the batch's outcome: %w", err)
 		}
-		reached := deliveredGraph(settled, inARole, time.Now())
+		reached := deliveredGraph(settled, reads, time.Now())
 		holds, err := recordBatch(record, deps, outcomes, holder, reached)
 		done.holds = holds
 		return done, err
@@ -762,7 +762,7 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 		// event_recipients_session keys a session's row by its addressee, and Postgres refuses an
 		// index row past about 2,704 bytes: one such row would fail the batch's one record
 		// statement and hold back every event of the owner. The write leaves the same sessions out
-		// of its rows; a role past its bound is no destination at all (addRole).
+		// of its rows; a role whose subject is past its cap is no destination at all (addRole).
 		if row.Kind == model.RecipientKindSession && len(row.Addressee) > store.MaxSessionAddresseeBytes {
 			continue
 		}
@@ -1657,16 +1657,17 @@ func addRoute(d *destinations, route *string) error {
 	return nil
 }
 
-// addRole adds a copy to role, unless role is past model.MaxRoleAddresseeBytes, the bound that
-// keeps a role's subject within the index of published_destinations, into which the record of a
-// person's event writes each destination's subject: a refused subject fails the batch's record on
-// every try and holds back every later event of the owner.
+// addRole adds a copy to role, unless the subject the record of a person's event would append to
+// published_destinations for it is past model.MaxRoleSubjectBytes, which that column's index
+// sets: a refused subject fails the batch's record on every try and holds back every later event
+// of the owner.
 func (d *destinations) addRole(role, label, id, route, reason string) {
-	if len(role) > model.MaxRoleAddresseeBytes {
+	subject := contracts.RoleTopicPrefix + role
+	if len(subject) > model.MaxRoleSubjectBytes {
 		return
 	}
 	dest := destination{
-		subject: contracts.RoleTopicPrefix + role, label: label, id: id,
+		subject: subject, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
 		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
 		route: route, reason: reason,

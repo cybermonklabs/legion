@@ -104,35 +104,32 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 		t.Errorf("the follower's answers hold %d item(s) %+v, want the reply %s on the ask it follows", listed.Total, listed.Items, reply)
 	}
 
-	atBound := randText(model.MaxRoleAddresseeBytes)
-	toRole := commentOn("role:" + atBound)
-	if reason := recordedReasonOf(t, database, toRole, model.RecipientKindRole, atBound); reason != model.RecipientReasonRoute {
-		t.Errorf("the comment's event records the role of %d bytes with the reason %q, want %q", len(atBound), reason, model.RecipientReasonRoute)
+	// 2,696 bytes is the largest subject events_person_words_destinations takes uncompressed
+	// (measured on PostgreSQL 18), and a person's comment records its role's subject there.
+	atCap := randText(2696 - len(contracts.RoleTopicPrefix))
+	toRole := commentOn("role:" + atCap)
+	if reason := recordedReasonOf(t, database, toRole, model.RecipientKindRole, atCap); reason != model.RecipientReasonRoute {
+		t.Errorf("the comment's event records the role of %d bytes with the reason %q, want %q", len(atCap), reason, model.RecipientReasonRoute)
 	}
 	awaitOutboxSettled(t, database, issue.Key, reply)
-	if !forwardedTo(published, atBound, toRole) {
-		t.Errorf("the comment's event was forwarded to no holder of the role of %d bytes", len(atBound))
+	if !forwardedTo(published, atCap, toRole) {
+		t.Errorf("the comment's event was forwarded to no holder of the role of %d bytes", len(atCap))
 	}
 
-	// The shortest role whose subject, in the legacy form the outbox records, an entry of
-	// events_person_words_destinations refuses: 2,697 bytes of subject (measured on PostgreSQL 18).
-	refused := 2697 - len(contracts.RoleTopicPrefix)
-	for _, bytes := range []int{model.MaxRoleAddresseeBytes + 1, refused} {
-		role := randText(bytes)
-		event := commentOn("role:" + role)
-		if reasons := recordedReasons(t, database, event); slices.Contains(reasons, model.RecipientReasonRoute) {
-			t.Errorf("routed to a role of %d bytes, the comment's event records rows of the reasons %v, want no row of its route", bytes, reasons)
-		}
-		warnings := logs.Lines("level=WARN")
-		if !strings.Contains(warnings, "event_id="+strconv.FormatInt(event, 10)) || !strings.Contains(warnings, "route=role:"+role) {
-			t.Errorf("routed to a role of %d bytes, the warnings %.300q do not name event %d and its route", bytes, warnings, event)
-		}
-		// awaitOutboxSettled waits for every event of the issue to publish, this later one included.
-		commentOn("session:" + randText(32))
-		awaitOutboxSettled(t, database, issue.Key, reply)
-		if forwardedTo(published, role, event) {
-			t.Errorf("the comment's event was forwarded to the holder of the role of %d bytes", bytes)
-		}
+	overCap := randText(len(atCap) + 1)
+	pastCap := commentOn("role:" + overCap)
+	if reasons := recordedReasons(t, database, pastCap); slices.Contains(reasons, model.RecipientReasonRoute) {
+		t.Errorf("routed to a role of %d bytes, the comment's event records rows of the reasons %v, want no row of its route", len(overCap), reasons)
+	}
+	warnings = logs.Lines("level=WARN")
+	if !strings.Contains(warnings, "event_id="+strconv.FormatInt(pastCap, 10)) || !strings.Contains(warnings, "route=role:"+overCap) {
+		t.Errorf("routed to a role of %d bytes, the warnings %.300q do not name event %d and its route", len(overCap), warnings, pastCap)
+	}
+	// awaitOutboxSettled waits for every event of the issue to publish, this later one included.
+	commentOn("session:" + randText(32))
+	awaitOutboxSettled(t, database, issue.Key, reply)
+	if forwardedTo(published, overCap, pastCap) {
+		t.Errorf("the comment's event was forwarded to the holder of the role of %d bytes", len(overCap))
 	}
 }
 

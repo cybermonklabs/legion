@@ -14,12 +14,13 @@ body: |-
   longer changes who receives that write's event. An event that a server before this release
   wrote has no mark: the outbox chooses its recipients as before, and records them as rows. At
   the write, a route that does not parse, a session longer than 1,905 bytes (the longest session
-  id Envoy holds) or a role longer than 2,538 bytes gets no row and no copy, holds back none of
-  the event's other copies, and the write logs a warning naming such a route. On that older path
-  a session past the bound gets no row, and a role past the bound is no destination at all. On the
-  release before, a person's event routed to a role whose subject is longer than 2,696 bytes failed
-  the outbox's record on every try, since the index of `published_destinations` refuses such a
-  subject, and held back every later event of the issue; this release sends that role nothing.
+  id Envoy holds) or a role whose subject (`notifications.role.` and the role) is longer than
+  2,696 bytes gets no row and no copy, holds back none of the event's other copies, and the write
+  logs a warning naming such a route. On that older path a session past the bound gets no row,
+  and a role past the cap is no destination at all. 2,696 bytes is the longest subject the index
+  of `published_destinations` takes when it does not compress. On the release before, a person's
+  event routed to a role whose subject that index refused failed the outbox's record on every try
+  and held back every later event of the issue; this release sends that role nothing.
 
   An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
   lists an item from its write's commit, before any copy is sent: a routed item from its rows, and

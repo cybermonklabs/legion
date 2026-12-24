@@ -288,18 +288,14 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 		return insertUnmarkedEvent(t, database, model.Event{IssueKey: new(key), Type: "comment.created", Actor: alice,
 			Payload: map[string]any{"id": uuid.NewString()}}).ID
 	}
-	atBound := randRole(model.MaxRoleAddresseeBytes)
-	routeIssue("T-2", 2, atBound)
+	// 2,696 bytes is the largest subject events_person_words_destinations takes uncompressed
+	// (measured on PostgreSQL 18), and a person's comment records its role's subject there.
+	atCap := randRole(2696 - len(contracts.RoleTopicPrefix))
+	routeIssue("T-2", 2, atCap)
 	routed := personsComment("T-2")
-	// The shortest role whose subject, in the legacy form the outbox records, an entry of
-	// events_person_words_destinations refuses: 2,697 bytes of subject (measured on PostgreSQL 18).
-	pastRoles := []string{randRole(model.MaxRoleAddresseeBytes + 1), randRole(2697 - len(contracts.RoleTopicPrefix))}
-	var pastEvents [][2]int64
-	for index, role := range pastRoles {
-		key := fmt.Sprintf("T-%d", index+3)
-		routeIssue(key, index+3, role)
-		pastEvents = append(pastEvents, [2]int64{personsComment(key), personsComment(key)})
-	}
+	overCap := randRole(len(atCap) + 1)
+	routeIssue("T-3", 3, overCap)
+	pastCap := []int64{personsComment("T-3"), personsComment("T-3")}
 
 	publisher := &recordingPublisher{}
 	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
@@ -329,30 +325,28 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	}
 
 	if row := readEventRow(t, database, routed); row.publishedAt == nil {
-		t.Fatalf("the batch did not publish the comment %d on the issue of the role at the bound", routed)
+		t.Fatalf("the batch did not publish the comment %d on the issue of the role at the cap", routed)
 	}
-	if rows := rowsInBrief(t, database, routed); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", model.MaxRoleAddresseeBytes)}) {
-		t.Errorf("the comment %d on the issue of the role at the bound has the rows %v, want its route's", routed, rows)
+	if rows := rowsInBrief(t, database, routed); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(atCap))}) {
+		t.Errorf("the comment %d on the issue of the role at the cap has the rows %v, want its route's", routed, rows)
 	}
 	if !roleForwarded(publisher, routed) {
-		t.Errorf("the comment %d was forwarded to no holder of the role of %d bytes", routed, len(atBound))
+		t.Errorf("the comment %d was forwarded to no holder of the role of %d bytes", routed, len(atCap))
 	}
-	for index, events := range pastEvents {
-		for _, id := range events {
-			row := readEventRow(t, database, id)
-			if row.publishedAt == nil {
-				t.Errorf("the batch did not publish the comment %d on the issue of the role of %d bytes", id, len(pastRoles[index]))
-				continue
-			}
-			if slices.ContainsFunc(row.destinations, func(subject string) bool { return strings.HasPrefix(subject, contracts.RoleTopicPrefix) }) {
-				t.Errorf("the comment %d records a role's subject among its destinations, want none past the bound", id)
-			}
-			if rows := rowsInBrief(t, database, id); len(rows) != 0 {
-				t.Errorf("the comment %d on the issue of the role of %d bytes has the rows %v, want none", id, len(pastRoles[index]), rows)
-			}
-			if roleForwarded(publisher, id) {
-				t.Errorf("the comment %d was forwarded to the holder of the role of %d bytes", id, len(pastRoles[index]))
-			}
+	for _, id := range pastCap {
+		row := readEventRow(t, database, id)
+		if row.publishedAt == nil {
+			t.Errorf("the batch did not publish the comment %d on the issue of the role of %d bytes", id, len(overCap))
+			continue
+		}
+		if slices.ContainsFunc(row.destinations, func(subject string) bool { return strings.HasPrefix(subject, contracts.RoleTopicPrefix) }) {
+			t.Errorf("the comment %d records a role's subject among its destinations, want none past the cap", id)
+		}
+		if rows := rowsInBrief(t, database, id); len(rows) != 0 {
+			t.Errorf("the comment %d on the issue of the role of %d bytes has the rows %v, want none", id, len(overCap), rows)
+		}
+		if roleForwarded(publisher, id) {
+			t.Errorf("the comment %d was forwarded to the holder of the role of %d bytes", id, len(overCap))
 		}
 	}
 }

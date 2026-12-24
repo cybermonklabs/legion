@@ -11,13 +11,15 @@ import (
 
 // Rules are the rules that the arms and Statement read, since this package imports no package of
 // the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
-// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsEventTypesSQL; and
-// store.MaxSessionAddresseeBytes and model.MaxRoleAddresseeBytes, the longest session and role
-// Statement records.
+// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsEventTypesSQL;
+// store.MaxSessionAddresseeBytes, the longest session Statement records; and
+// contracts.RoleTopicPrefix and model.MaxRoleSubjectBytes, the prefix of a role's subject and the
+// longest subject of a role Statement records.
 type Rules struct {
 	MentionSession, MentionAbandoned                        func(row string) string
 	RoleRoutePattern, SessionRoutePattern, PersonWordsTypes string
-	MaxSessionAddresseeBytes, MaxRoleAddresseeBytes         int
+	RoleSubjectPrefix                                       string
+	MaxSessionAddresseeBytes, MaxRoleSubjectBytes           int
 }
 
 // Event is what the arms read of an event: its type, whether it notifies (events.Broker.Notify),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -827,7 +829,9 @@ func TestAReplyWhoseRouteReadFailsIsNotRefused(t *testing.T) {
 // or message, or accept a direct message as its turn, before the relay runs. Another session
 // cannot answer or accept it. A reply moves the attempt out of pending, so it commits the
 // attempt's receipt with its own event: no relay runs here, and the post's own intent is listed
-// as pending until a receipt for its attempt says otherwise.
+// as pending until a receipt for its attempt says otherwise. That receipt is the attempt's one
+// sent receipt, so it reads as the relay's would: its actor is the attempt's requester, else the
+// post's author (alice wrote both posts), and a message's names the session by its stored title.
 func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_pending_a", "ses_pending_b"
@@ -848,7 +852,7 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 			t.Fatal("the mention's attempt holds no reply after the session it names answered it")
 		}
 		requireReplyReceipts(t, rig.database, "comment", mine.ID, reply.ID, replyReceipt{
-			state: model.DeliveryStateSent, sessionID: addressed, replyID: reply.ID, inReplyCommit: true,
+			state: model.DeliveryStateSent, sessionID: addressed, replyID: reply.ID, actor: "user:alice", inReplyCommit: true,
 		})
 		theirs := rig.pendingMention(t, "session:"+addressed, "And the second spec?")
 		replyRefused(t, "another session's reply to a pending mention",
@@ -860,6 +864,13 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 	})
 
 	t.Run("the targeted session replies, and no other session does", func(t *testing.T) {
+		const title = "Pending reader"
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
+			on conflict (session_id) do update set title = excluded.title, titled_at = excluded.titled_at
+		`, addressed, title); err != nil {
+			t.Fatalf("store the title of %s: %v", addressed, err)
+		}
 		mine := rig.pendingDirect(t, addressed, "How far is the plan?")
 		response := rig.replyMessage(t, mine, addressed, map[string]any{"body": "Half-way; the seed is next."}, false)
 		if response.Code != http.StatusCreated {
@@ -874,7 +885,7 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 			t.Fatal("the message's attempt holds no reply after the session it was sent to answered it")
 		}
 		requireReplyReceipts(t, rig.database, "message", mine.ID, reply.ID, replyReceipt{
-			state: model.DeliveryStateSent, sessionID: addressed, inReplyCommit: true,
+			state: model.DeliveryStateSent, sessionID: addressed, actor: "user:alice", title: title, inReplyCommit: true,
 		})
 		theirs := rig.pendingDirect(t, addressed, "And the seed?")
 		replyRefused(t, "another session's reply to a pending direct message",
@@ -906,14 +917,15 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 }
 
 type replyReceipt struct {
-	state, sessionID, replyID string
-	inReplyCommit             bool
+	state, sessionID, replyID, actor, title string
+	inReplyCommit                           bool
 }
 
 func requireReplyReceipts(t *testing.T, database *store.Store, kind, postID, replyID string, want ...replyReceipt) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select r.payload ->> 'state', coalesce(r.payload ->> 'session_id', ''), coalesce(r.payload ->> 'reply_id', ''),
+		       concat(r.actor ->> 'kind', ':', r.actor ->> 'id'), coalesce(r.payload ->> 'title', ''),
 		       coalesce(r.created_at = a.created_at, false)
 		from events r
 		left join events a on a.type = $4 and a.payload ->> 'id' = $5
@@ -925,7 +937,7 @@ func requireReplyReceipts(t *testing.T, database *store.Store, kind, postID, rep
 	}
 	receipts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (replyReceipt, error) {
 		var receipt replyReceipt
-		err := row.Scan(&receipt.state, &receipt.sessionID, &receipt.replyID, &receipt.inReplyCommit)
+		err := row.Scan(&receipt.state, &receipt.sessionID, &receipt.replyID, &receipt.actor, &receipt.title, &receipt.inReplyCommit)
 		return receipt, err
 	})
 	if err != nil {
@@ -934,5 +946,59 @@ func requireReplyReceipts(t *testing.T, database *store.Store, kind, postID, rep
 	if !slices.Equal(receipts, want) {
 		t.Fatalf("the %s.delivery receipts of attempt 1 of %s = %+v, want %+v, each committed with the reply's %s.answered",
 			kind, postID, receipts, want, kind)
+	}
+}
+
+// A session's error callback fails its delivery and appends that attempt's receipt, which takes
+// the item out of its list. A session that replaced it may still reply to the attempt, which moves
+// it from failed to sent under the first session and puts the item back in that list. So the reply
+// commits the attempt's sent receipt, an event that names the post: the first session's after
+// read from a cursor between the two callbacks names the item once, and the read after it nothing.
+func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixtureWith(t, nil, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions/"+answersSession+"/successors" {
+			return false
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": answersSession, "successors": []string{answersOther}})
+		return true
+	})
+	for _, kind := range []string{model.SessionAnswerKindComment, model.SessionAnswerKindMessage} {
+		t.Run(kind, func(t *testing.T) {
+			var id, reply string
+			attempt := map[string]any{"attempt": 1}
+			if kind == model.SessionAnswerKindComment {
+				id = f.comment(t, map[string]any{
+					"body": "Run the migration, please.", "mentions": []map[string]any{{"target": "session:" + answersSession}},
+				}, "alice")
+				reply, attempt["target"] = "/api/v1/comments/"+id+"/reply", "session:"+answersSession
+			} else {
+				id = f.direct(t, answersSession, map[string]any{"body": "Run the migration, please.", "delivery": "steer"}, "alice")
+				reply = "/api/v1/messages/" + id + "/reply"
+			}
+			refusal := maps.Clone(attempt)
+			refusal["error"] = "No migration tool on this host."
+			f.write(t, http.MethodPost, reply, refusal, answersSession)
+			f.publishOutbox(t)
+			f.catchUpAnswers(t)
+			failed := f.list(t, answersSession, "")
+			if slices.ContainsFunc(failed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == id }) {
+				t.Fatalf("%s's list after its error callback holds %s %s, want it gone with its failed attempt", answersSession, kind, id)
+			}
+
+			answer := maps.Clone(attempt)
+			answer["body"] = "Ran it: 2 passed."
+			f.write(t, http.MethodPost, reply, answer, answersOther)
+			f.publishOutbox(t)
+			f.catchUpAnswers(t)
+			changes := f.changesAfter(t, answersSession, failed.Cursor)
+			if len(changes.Changed) != 1 || changes.Changed[0].Kind != kind || changes.Changed[0].ID != id || len(changes.Removed) != 0 {
+				t.Fatalf("%s's after read past its error callback names %+v changed and %+v removed, want only %s %s",
+					answersSession, changes.Changed, changes.Removed, kind, id)
+			}
+			if quiet := f.changesAfter(t, answersSession, changes.Cursor); len(quiet.Changed) != 0 || len(quiet.Removed) != 0 {
+				t.Fatalf("%s's next after read names %+v changed and %+v removed, want nothing", answersSession, quiet.Changed, quiet.Removed)
+			}
+		})
 	}
 }

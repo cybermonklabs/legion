@@ -16,9 +16,9 @@ import (
 // Each arm's session rows are held to rules.MaxSessionAddresseeBytes, Envoy's bound on a session
 // id: event_recipients_session keys a session's addressee, and no session id that a row of the
 // database names carries a length bound of its own, so a longer one would fail the write that
-// names it. Each arm's role rows are held to rules.MaxRoleAddresseeBytes, so that the role's
-// subject fits the index of the published_destinations the outbox records its copy in. Such an
-// addressee gets no row, and so no copy.
+// names it. Each arm's role rows are held to their subject, rules.RoleSubjectPrefix and the role,
+// of at most rules.MaxRoleSubjectBytes, the subject the outbox records the role's copy under in
+// published_destinations. Such an addressee gets no row, and so no copy.
 //
 // The rows are inserted in (event_id, addressee_kind, addressee) order, as every writer of
 // event_recipients inserts them, so two writers of one event's keys cannot deadlock.
@@ -33,7 +33,8 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 	if len(arms) == 0 {
 		return "", false
 	}
-	sessionBound, roleBound := strconv.Itoa(rules.MaxSessionAddresseeBytes), strconv.Itoa(rules.MaxRoleAddresseeBytes)
+	sessionBound := strconv.Itoa(rules.MaxSessionAddresseeBytes)
+	roleSubjectPrefix, roleSubjectCap := bind(rules.RoleSubjectPrefix), strconv.Itoa(rules.MaxRoleSubjectBytes)
 	var statement strings.Builder
 	statement.WriteString(`
 	with e as (
@@ -52,8 +53,8 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 			statement.WriteString("\n\tunion all")
 		}
 		statement.WriteString("\n\tselect " + strconv.Itoa(arm.Order) + ", chosen.rank, chosen.reason, chosen.kind, chosen.addressee from (" +
-			arm.Select + "\n\t) as chosen where octet_length(chosen.addressee) <= case chosen.kind when 'session' then " +
-			sessionBound + " else " + roleBound + " end")
+			arm.Select + "\n\t) as chosen where case chosen.kind when 'session' then octet_length(chosen.addressee) <= " + sessionBound +
+			" else octet_length(" + roleSubjectPrefix + "::text || chosen.addressee) <= " + roleSubjectCap + " end")
 	}
 	routed := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Order == routeOrder })
 	statement.WriteString(`
