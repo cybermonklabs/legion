@@ -16,11 +16,7 @@ abbrev terminalRules (faulty : Bool) : Rules :=
 
 private theorem normalTerminal (s : RuleRunner.NativeState) :
     Original.allowsNormal s ↔ (terminalRules true).allowsNormal s := by
-  cases h : s.pendingInput
-  · change True ↔ True
-    rfl
-  · rename_i frame
-    cases frame <;> rfl
+  cases h : s.pendingInput <;> simp [RuleRunner.Rules.allowsNormal, h]
 
 private theorem nativeTerminal (s : RuleRunner.State) (t : TimedFleet.State) (event : TimedFleet.Event)
     (prior : Original.permitsNativeFleet s event t) : (terminalRules true).permitsNativeFleet s event t := by
@@ -35,8 +31,18 @@ private theorem nativeTerminal (s : RuleRunner.State) (t : TimedFleet.State) (ev
     cases event <;> try exact gate
     case worker key id => exact ⟨gate.1, gate.2.1, gate.2.2.1,
       Or.inl (gate.2.2.2.resolve_right (fun impossible => by cases impossible))⟩
+    case send =>
+      refine ⟨trivial, fun attempt found => ?_⟩
+      obtain ⟨allowed, epoch⟩ := gate.2 attempt found
+      exact ⟨Or.inl (allowed.resolve_right (fun impossible => by cases impossible.1)), epoch⟩
+    case beginRelease =>
+      rcases gate with ⟨empty, _⟩ | queued
+      · exact Or.inl ⟨empty, Or.inl (by decide)⟩
+      · exact Or.inr queued
     case base action =>
       cases action <;> try exact gate
+      case work action => cases action <;> exact gate
+      case admission action => cases action <;> exact gate
       case engine action =>
         cases action <;> try exact gate
         case engine event => cases event <;> exact gate
@@ -85,11 +91,21 @@ private def workerUp (merge : OpaqueMerge.State) : Prefix Original 4 :=
 private def terminalBootTape (merge : OpaqueMerge.State) : Prefix Original 24 :=
   appendPrefix (reportWorkPrefix merge false) (workerUp merge) (reportWorkPrefixEnds merge false).symm rfl
 
+private theorem terminalTapeNoSender (merge : OpaqueMerge.State) (n : Nat) (earlier : n < 24) :
+    (terminalBootTape merge).senderEvent n = none := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+    first | rfl | omega
+
 private theorem terminalBootStep (merge : OpaqueMerge.State) (n : Nat) (earlier : n < 24) :
     let p := terminalBootTape merge
     RuleRunner.Step (terminalRules true) (p.state n) (p.owner n) (p.event n) (p.state (n + 1)) := by
   let p := terminalBootTape merge
-  have step := (p.valid n earlier).1
+  have composed := p.valid n earlier
+  change ComposedStep Original (p.state n) (p.sender n) (p.owner n) (p.event n) (p.senderEvent n)
+    (p.state (n + 1)) (p.sender (n + 1)) at composed
+  have tag : p.senderEvent n = none := terminalTapeNoSender merge n earlier
+  rw [tag] at composed
+  have step := composed.1
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
   all_goals first
     | exact liftTerminalFleet step
@@ -108,8 +124,13 @@ private def terminalBoot (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (t
       state := p.state, owner := p.owner, event := p.event, sender := p.sender, senderEvent := p.senderEvent
       valid := ?_ }
     intro n earlier
-    have urgent := (p.valid n earlier).2.2
-    refine ⟨terminalBootStep merge n earlier, rfl, ?_⟩
+    have composed := p.valid n earlier
+    change ComposedStep Original (p.state n) (p.sender n) (p.owner n) (p.event n) (p.senderEvent n)
+      (p.state (n + 1)) (p.sender (n + 1)) at composed
+    have tag : p.senderEvent n = none := terminalTapeNoSender merge n earlier
+    rw [tag] at composed
+    have urgent := composed.2.2
+    refine ⟨terminalBootStep merge n earlier, composed.2.1, ?_⟩
     cases pending : (p.state n).native.pendingInput with
     | none => exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, pending]))
     | some input =>
@@ -148,9 +169,15 @@ private def terminalSubmitted (merge : OpaqueMerge.State) (faulty : Bool) : Pref
     subst n
     cases faulty <;> exact ⟨RootShutdown.submitStop (terminalContext merge _), rfl, Or.inr (Or.inl trivial)⟩
 
+private theorem terminalBootEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (terminalBoot merge faulty).state 24 = runningWorker merge ∧ (terminalBoot merge faulty).sender 24 = {} := by
+  have atEnd := appendPrefixEnd (reportWorkPrefix merge false) (workerUp merge)
+    (reportWorkPrefixEnds merge false).symm rfl
+  cases faulty <;> exact ⟨atEnd.1.trans rfl, atEnd.2.trans rfl⟩
+
 private def beforeTerminalSubmit (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 25 :=
-  appendPrefix (terminalBoot merge faulty) (terminalWorkerEnds merge faulty) (by cases faulty <;> rfl)
-    (by cases faulty <;> rfl)
+  appendPrefix (terminalBoot merge faulty) (terminalWorkerEnds merge faulty)
+    (terminalBootEnds merge faulty).1.symm (terminalBootEnds merge faulty).2.symm
 
 def queuedTerminalPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 26 :=
   appendPrefix (beforeTerminalSubmit merge faulty) (terminalSubmitted merge faulty) rfl rfl
@@ -192,6 +219,7 @@ noncomputable def terminalRecoveryAnswer (merge : OpaqueMerge.State) (faulty : B
     { s with native := s.native.captureFleet s.fleet RootShutdown.answer s.fleet }
   else RootShutdown.stopped (stoppedWorkerWithSnapshot merge)
 
+set_option maxHeartbeats 1500000 in
 theorem terminalRecoveryAnswers (merge : OpaqueMerge.State) (faulty : Bool) :
     RuleRunner.Step (terminalRules faulty) (terminalRecovered merge) .dispatch
       (.fleet RootShutdown.answer) (terminalRecoveryAnswer merge faulty) := by
@@ -303,7 +331,8 @@ private theorem terminalChoiceQuiet (merge : OpaqueMerge.State) (n : Nat) :
       · exact prior
       · exact (noTerminalCandidate merge n k stamp candidate).elim
     · exact Or.inl
-  have frame : ({ choice with candidate := (choice.capture s.fleet s.fleet).candidate
+  have frame : ({ choice with
+      candidate := (choice.capture s.fleet s.fleet).candidate
       superseded := (choice.capture s.fleet s.fleet).superseded } : NativeChoice.State) = choice := by
     rw [candidates, superseded]
     cases choice
@@ -318,9 +347,9 @@ private theorem noTerminalCommit (merge : OpaqueMerge.State) (n i : Nat) (addr :
   simp [NativeDrain.captureCommit, RootShutdown.answer, show
     (terminalDroppedAt merge n).fleet.fleet.finalReplies id = none from rfl]
 
+set_option maxHeartbeats 1400000 in
 /-- Repeated Dispatch service in the receipt control is a real selected
 terminal-answer edge. It never records a reply to the immutable intent. -/
-set_option maxHeartbeats 1400000 in
 theorem terminalRecoveryStutters (merge : OpaqueMerge.State) (n : Nat) :
     let s := terminalDroppedAt merge n
     RuleRunner.Step (terminalRules true) s .dispatch (.fleet RootShutdown.answer) s ∧
@@ -347,12 +376,14 @@ theorem terminalRecoveryStutters (merge : OpaqueMerge.State) (n : Nat) :
   have cfg : s.native.limits = some {} := rfl
   have pending : s.native.pendingRelease = none := rfl
   have frame : s.native.captureFleet s.fleet RootShutdown.answer s.fleet = s.native := by
-    have choice := terminalChoiceQuiet merge n
+    have choice : s.native.choice.capture s.fleet s.fleet = s.native.choice := terminalChoiceQuiet merge n
     have observes : NativeChoice.observesFleet RootShutdown.answer = true := rfl
     have duties : s.native.duties.captureFleet s.fleet s.fleet RootShutdown.answer = s.native.duties := rfl
     simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome,
       ite_true, meter, drainFrame, pending, observes, Bool.and_true, duties, choice,
-      RootShutdown.answer, RuleRunner.NativeState.captureWorkerEnd]
+      RuleRunner.NativeState.captureReleasePendingQuiet s.native s.fleet (.terminalAnswer 4),
+      RuleRunner.NativeState.captureReleaseDebtQuiet s.native s.fleet (.terminalAnswer 4),
+      RuleRunner.NativeState.captureWorkerEndQuiet s.native s.fleet s.fleet (.terminalAnswer 4), Option.bind]
     generalize s.native = previous at cfg pending ⊢
     cases previous
     cases cfg
@@ -360,6 +391,8 @@ theorem terminalRecoveryStutters (merge : OpaqueMerge.State) (n : Nat) :
     rfl
   have move := RuleRunner.Step.fleet (rules := terminalRules true) s dropped
     (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+  change RuleRunner.Step (terminalRules true) s .dispatch (.fleet RootShutdown.answer)
+    { s with native := s.native.captureFleet s.fleet RootShutdown.answer s.fleet } at move
   rw [frame] at move
   exact ⟨move, frame⟩
 
@@ -469,15 +502,18 @@ private noncomputable def terminalDispositions (merge : OpaqueMerge.State) (faul
       · exact CloseMail.normalLocalStep stutters trivial
       · omega
 
+private theorem terminalDispositionsStarts (merge : OpaqueMerge.State) (faulty : Bool) :
+    (terminalDispositions merge faulty).state 0 = (terminalRecoveryPrefix merge faulty).state 28 := by
+  cases faulty
+  · exact (terminalRecoveryPrefixEnds merge false).1.symm
+  · rw [(terminalRecoveryPrefixEnds merge true).1]
+    let atCut := terminalDroppedAt merge 0
+    change atCut = { atCut with native := atCut.native.captureFleet atCut.fleet RootShutdown.answer atCut.fleet }
+    rw [(terminalRecoveryStutters merge 0).2]
+
 noncomputable def terminalMatchedPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (terminalRules faulty) 37 :=
   appendPrefix (terminalRecoveryPrefix merge faulty) (terminalDispositions merge faulty)
-    (by cases faulty
-        · exact (terminalRecoveryPrefixEnds merge false).1.symm
-        · rw [(terminalRecoveryPrefixEnds merge true).1]
-          change terminalDroppedAt merge 0 =
-            { terminalDroppedAt merge 0 with native := (terminalDroppedAt merge 0).native.captureFleet
-              (terminalDroppedAt merge 0).fleet RootShutdown.answer (terminalDroppedAt merge 0).fleet }
-          rw [(terminalRecoveryStutters merge 0).2])
+    (terminalDispositionsStarts merge faulty)
     (by cases faulty <;> exact (terminalRecoveryPrefixEnds merge _).2.symm)
 
 #print axioms terminalRecoveredMail
@@ -488,13 +524,7 @@ theorem terminalMatchedPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
     (terminalMatchedPrefix merge faulty).state 37 = terminalRecoveredEnd merge faulty ∧
       (terminalMatchedPrefix merge faulty).sender 37 = terminalRecoveredMail faulty := by
   have cut := appendPrefixEnd (terminalRecoveryPrefix merge faulty) (terminalDispositions merge faulty)
-    (by cases faulty
-        · exact (terminalRecoveryPrefixEnds merge false).1.symm
-        · rw [(terminalRecoveryPrefixEnds merge true).1]
-          change terminalDroppedAt merge 0 =
-            { terminalDroppedAt merge 0 with native := (terminalDroppedAt merge 0).native.captureFleet
-              (terminalDroppedAt merge 0).fleet RootShutdown.answer (terminalDroppedAt merge 0).fleet }
-          rw [(terminalRecoveryStutters merge 0).2])
+    (terminalDispositionsStarts merge faulty)
     (by cases faulty <;> exact (terminalRecoveryPrefixEnds merge _).2.symm)
   cases faulty <;> exact cut
 
@@ -520,9 +550,11 @@ private theorem terminalEndNoWorker (merge : OpaqueMerge.State) (faulty : Bool) 
 noncomputable def terminalUnansweredRunTail (merge : OpaqueMerge.State) : Runner (terminalRules true) :=
   pulseTailWithOwner (terminalRecoveredEnd merge true) (terminalRecoveredMail true)
     0 .dispatch (.fleet RootShutdown.answer)
-    (fun n => CloseMail.normalLocalStep (terminalRecoveryStutters merge n).1 trivial)
-    (fun n => CloseMail.normalLocalStep (settledClockStep (rules := terminalRules true)
-      (terminalRecoveredEnd merge true) n rfl rfl rfl rfl (terminalEndNoWorker merge true)) trivial)
+    (fun n => by
+      simpa only [Nat.zero_add] using CloseMail.normalLocalStep (terminalRecoveryStutters merge n).1 trivial)
+    (fun n => by
+      simpa only [Nat.zero_add] using CloseMail.normalLocalStep (settledClockStep (rules := terminalRules true)
+        (terminalRecoveredEnd merge true) n rfl rfl rfl rfl (terminalEndNoWorker merge true)) trivial)
 
 noncomputable def terminalAnsweredRunTail (merge : OpaqueMerge.State) : Runner Original where
   state := atClock (terminalRecoveredEnd merge false)
@@ -546,9 +578,11 @@ theorem terminalUnansweredTailServicesExactReply (merge : OpaqueMerge.State) :
       (terminalUnansweredRunTail merge).owner m = .dispatch ∧
       (terminalUnansweredRunTail merge).event m = .fleet RootShutdown.answer :=
   pulseTailWithOwnerScheduled _ _ 0 .dispatch _
-    (fun n => CloseMail.normalLocalStep (terminalRecoveryStutters merge n).1 trivial)
-    (fun n => CloseMail.normalLocalStep (settledClockStep (rules := terminalRules true)
-      (terminalRecoveredEnd merge true) n rfl rfl rfl rfl (terminalEndNoWorker merge true)) trivial)
+    (fun n => by
+      simpa only [Nat.zero_add] using CloseMail.normalLocalStep (terminalRecoveryStutters merge n).1 trivial)
+    (fun n => by
+      simpa only [Nat.zero_add] using CloseMail.normalLocalStep (settledClockStep (rules := terminalRules true)
+        (terminalRecoveredEnd merge true) n rfl rfl rfl rfl (terminalEndNoWorker merge true)) trivial)
 
 #print axioms terminalMatchedPrefixEnds
 #print axioms terminalUnansweredRunTail
