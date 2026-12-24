@@ -14,6 +14,7 @@ const (
 // The registry's README states the order the registry publishes, one class a line between its
 // markers, each line "- `<class>`".
 func TestTheREADMEStatesThePublishedOrder(t *testing.T) {
+	t.Parallel()
 	const path = "README.md"
 	note, err := os.ReadFile(path)
 	if err != nil {

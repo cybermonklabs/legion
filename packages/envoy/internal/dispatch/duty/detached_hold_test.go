@@ -17,8 +17,9 @@ import (
 // A lease session that the pool detached at the lease exit leaves the pool, so the pool's
 // BeforeClose never sees it: its own close ends the lease's hold, and the hold histogram counts it
 // once the callback returns.
+//
+//nolint:paralleltest // the lock timers are the process's own, so a parallel lease would count too.
 func TestADetachedLeaseSessionEndsItsHoldWhenItCloses(t *testing.T) {
-	// Not parallel: the lock timers are the process's own, so a parallel lease would count too.
 	met := metrics.New()
 	advisorystore.Instrument(met)
 	database := storetest.Open(t)

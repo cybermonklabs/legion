@@ -19,8 +19,9 @@ import (
 // second. Behind another session's 0.3 s hold of that owner's lock, after the write queued behind
 // it, its wait is at least 0.3 s. In both, the owner row's statement after the lock still reads its
 // own answer, the issue's project, through its callback (QueueOwnerRow).
+//
+//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary observes, and holds a lock for 0.3 s of real time that its bounds measure.
 func TestAQueuedOwnerLockIsTimedByTheServer(t *testing.T) {
-	// Not parallel: it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary observes, and holds a lock for 0.3 s of real time that its bounds measure.
 	s := openTestStore(t)
 	ctx := testwait.Context(t)
 	if _, err := s.Pool.Exec(ctx, `

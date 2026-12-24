@@ -39,8 +39,9 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 // that holds the person's sessions exclusive (accessrule.RecordReachedProjects takes them so), a
 // tie sent on a bare connection gives up at the role's default with SQLSTATE 57014 and writes no
 // tie.
+//
+//nolint:paralleltest // it holds the tie to answering SQLSTATE 57014 within 3 s (3 * roleDefault) of its start under the 1 s role default it gives its database, a wall-clock bound parallel tests' load could push past.
 func TestATieOfASessionWaitsUnderItsStatementsBound(t *testing.T) {
-	// Not parallel: it gives the role a default statement_timeout in the test's database.
 	const login, roleDefault = "waits@example.test", time.Second
 	ctx := context.Background()
 	database := storetest.Open(t)
