@@ -84,14 +84,14 @@ func appliedFactKinds(t *testing.T) []string {
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
-			DispatchResultChanged
+			DispatchResultChanged EngineNews
 			ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
 			OlderPluginTask OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
-			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
+			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost SessionRequested
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
@@ -468,6 +468,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.DefectReport{}, intake.DefectWithdrawal{},
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
+		intake.SessionRequested{Issue: planning}, intake.EngineNews{Issue: planning, Type: "work.obligation_opened"},
 	} {
 		if name := factName(fact); name == kind {
 			return fact

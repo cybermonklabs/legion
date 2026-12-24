@@ -17,3 +17,5 @@ const PullRequestDraftVersion = 20261212225005
 const AttestationBlockIdentityVersion = 20261222161400
 
 const DismissedReviewsVersion = 20261222161500
+
+const A2EngineStateVersion = 20261224083819
