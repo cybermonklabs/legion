@@ -267,7 +267,7 @@ The cache check is the replacement operation's first step, before it reads the c
 A wait, a refusal or a live check past its bound holds the round, logs that it waits for the cache, tells the controller once past the bound, and writes no decision; an unread repository holds the round the same way and logs that it is unread, with no notice; the next walk checks again.
 A round that can keep its pod (drift that does not break it, or a round that reads every head) is not held from its read, since a cold cache does not hold a round whose read keeps the pod: the operation probes instead.
 The probe reads the workspace and checks the cache every quarter of the sweep interval (15 seconds), and while the cache holds it tells the controller once, when it finds the bound passed.
-A read that ends first and keeps the pod ends the round; any other read that ends first has the probe check the cache once more, and the probe then asks for a walk at once if the cache is ready, or else logs the cache wait and leaves the round to the next periodic walk.
+A read that ends first and keeps the pod ends the round; any other read that ends first has the probe tell the controller if the bound has passed, then check the cache once more, and the probe then asks for a walk at once if the cache is ready, or else logs the cache wait and leaves the round to the next walk.
 A cache that turns ready first cancels the read, drops it without waiting for it to return, and asks for a walk at once, which decides the round on a read of its own.
 A keep whose record cannot be written leaves the round open, and the next walk reads the workspace again.
 The probe writes no decision and no replacement record.

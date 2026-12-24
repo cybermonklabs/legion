@@ -144,6 +144,25 @@ func (r *podUpdateRig) wantAskedOnce(role claim.Role, round string) {
 	}
 }
 
+func (r *podUpdateRig) walkHeld(hold func(during func()), what string) (free func(), finished <-chan struct{}) {
+	r.t.Helper()
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var enter, letGo sync.Once
+	free = func() { letGo.Do(func() { close(release) }) }
+	hold(func() {
+		enter.Do(func() { close(entered) })
+		<-release
+	})
+	claims := r.snapshot()
+	go func() {
+		defer close(done)
+		r.s.walkAndStart(r.ctx, claims, make(chan struct{}, 1), func(op func()) { op() }, true)
+	}()
+	r.t.Cleanup(func() { free(); <-done })
+	testwait.Receive(r.t, what, entered)
+	return free, done
+}
+
 // TestPodUpdateARoleStartedInTheRoundsPodIsAskedWithinTwoMinutes starts the passes in their slowest
 // order, the role ready just after an ask pass, and wants the ask written 20 s inside the two
 // minutes, the passes' own time: a walk that holds the round joins the role, so the ask pass after

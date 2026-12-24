@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -93,25 +94,6 @@ func (r *podUpdateRig) walkAway() <-chan struct{} {
 		})
 	}()
 	return done
-}
-
-func (r *podUpdateRig) walkHeld(hold func(during func()), what string) (free func(), finished <-chan struct{}) {
-	r.t.Helper()
-	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var enter, letGo sync.Once
-	free = func() { letGo.Do(func() { close(release) }) }
-	hold(func() {
-		enter.Do(func() { close(entered) })
-		<-release
-	})
-	claims := r.snapshot()
-	go func() {
-		defer close(done)
-		r.s.walkAndStart(r.ctx, claims, make(chan struct{}, 1), func(op func()) { op() }, true)
-	}()
-	r.t.Cleanup(func() { free(); <-done })
-	testwait.Receive(r.t, what, entered)
-	return free, done
 }
 
 func (r *podUpdateRig) awaitTimer(kind supervise.TimerKind) time.Duration {
@@ -576,5 +558,89 @@ func TestPodUpdateAProbeTellsTheControllerOnceTheBoundPassesUnderItsHold(t *test
 	}
 	if got := rig.outcomes(); len(got) != 1 || got[0] != "cache-wait" {
 		t.Fatalf("operations ended %v, want one probe that waits for the cache", got)
+	}
+}
+
+func TestPodUpdateAProbeTellsTheControllerBeforeItsLastCacheCheck(t *testing.T) {
+	t.Parallel()
+	rig, gate := coldRoundRig(t, podUpdateBound.Add(-time.Minute), true)
+	release := make(chan struct{})
+	rig.rt.HoldWorkspaceWork(release)
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	walked := rig.walkAway()
+	testwait.Eventually(t, "the probe's read to begin", func() bool { return rig.workspaceReads() == 1 })
+	rig.awaitTimer(podUpdateCacheTimer)
+	rig.clockAt(podUpdateBound.Add(time.Second))
+	gate.setReady(roundTestRepository, true)
+	entered, answer := gate.holdNextCheck()
+	t.Cleanup(answer)
+	free()
+	testwait.Receive(t, "the probe's last cache check, when its read ends", entered)
+	if notices := rig.notices(); len(notices) != 1 {
+		t.Fatalf("the controller was told %+v while the probe's last cache check ran, want once before it", notices)
+	}
+	answer()
+	testwait.Receive(t, "the walks to end", walked)
+}
+
+func TestPodUpdateAProbeTellsTheControllerAgainAfterANoticeThatFailed(t *testing.T) {
+	t.Parallel()
+	rig, _ := coldRoundRig(t, podUpdateBound.Add(-time.Minute), true)
+	enqueue := rig.s.plan.enqueue
+	var attempts atomic.Int32
+	rig.s.plan.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+		for _, payload := range payloads {
+			if _, notice := payload.(record.ControllerNotice); notice && attempts.Add(1) == 1 {
+				return false, errors.New("the outbox did not take the notice")
+			}
+		}
+		return enqueue(ctx, issue, payloads...)
+	}
+	release := make(chan struct{})
+	rig.rt.HoldWorkspaceWork(release)
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	walked := rig.walkAway()
+	testwait.Eventually(t, "the probe's read to begin", func() bool { return rig.workspaceReads() == 1 })
+	rig.awaitTimer(podUpdateCacheTimer)
+	rig.clockAt(podUpdateBound.Add(time.Second))
+	for range 2 {
+		rig.fireTimer(podUpdateCacheTimer)
+		rig.awaitTimer(podUpdateCacheTimer)
+	}
+	free()
+	testwait.Receive(t, "the walk to end", walked)
+	if notices, n := rig.notices(), attempts.Load(); len(notices) != 1 || n != 2 {
+		t.Fatalf("the controller was told %+v after %d attempts, want once, on the attempt after the one that failed", notices, n)
+	}
+}
+
+func TestPodUpdateAProbeWhoseContextEndsInItsLastCacheCheckLogsAnError(t *testing.T) {
+	t.Parallel()
+	rig, gate := keepCapableColdRig(t)
+	release := make(chan struct{})
+	rig.rt.HoldWorkspaceWork(release)
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	ctx, cancel := context.WithCancel(rig.ctx)
+	defer cancel()
+	claims := rig.snapshot()
+	walked := make(chan struct{})
+	go func() {
+		defer close(walked)
+		rig.s.walkAndStart(ctx, claims, make(chan struct{}, 1), func(op func()) { op() }, true)
+	}()
+	testwait.Eventually(t, "the probe's read to begin", func() bool { return rig.workspaceReads() == 1 })
+	gate.setReady(roundTestRepository, true)
+	entered, answer := gate.holdNextCheck()
+	t.Cleanup(answer)
+	free()
+	testwait.Receive(t, "the probe's last cache check, when its read ends", entered)
+	cancel()
+	testwait.Receive(t, "the walk to end", walked)
+	ops := rig.operations()
+	if len(ops) != 1 || ops[0]["outcome"] != "error" || !strings.Contains(fmt.Sprint(ops[0]["error"]), context.Canceled.Error()) {
+		t.Fatalf("operations %+v, want one probe ended by its context in its last cache check, with the context's error", ops)
 	}
 }

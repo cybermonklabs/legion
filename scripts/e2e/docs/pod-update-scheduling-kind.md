@@ -23,9 +23,9 @@ Kind's node container requires privilege.
 Run it on an amd64 Linux VM with a privileged Docker daemon, as [Running end-to-end proofs](running-proofs.md#proof-scripts) says.
 A GKE build or grade worker cannot run this proof: those workers reject privileged containers.
 Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
-The script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest when `LEGION_E2E_IMAGE` is unset, and fails naming the tag if it is absent.
-If the tag does not exist, publish it first with a `worker-image.yaml` dispatch from that ref.
-An explicit digest must also be built from that exact head: the image's own `legion version` is checked before the builds, and its output is retained as `worker-image-version.txt`.
+`LEGION_E2E_IMAGE` names, by digest, the worker image built from the tested commit.
+Where it is unset, the script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest and fails naming the tag if it is absent; a `worker-image.yaml` dispatch from that ref publishes the tag.
+The image's own `legion version` is checked against that head before the builds, and its output is retained as `worker-image-version.txt`.
 An older compatible image or a merge-ref image is not accepted.
 
 ## Real parts and substitutions
@@ -245,10 +245,10 @@ They include no asynchronous replacement time.
 `startedAt` is the decision for a decided replacement, so the line covers its workspace read, and the probe's start for a probe.
 An operation that a gate or a cache hold stops before any read writes no line.
 `outcome` is `completed`, `refused`, `released`, `error`, `kept`, `unrecorded`, `cache-wait` or `cancelled`, and an `error` field carries the error where there is one.
-The outcome `error` covers a runtime call that failed, a store that refused to finish the replacement's record, and a probe whose context ended.
+The outcome `error` covers a runtime call that failed, a store that refused to finish the replacement's record, and a probe whose context ended, its last cache check included.
 `released` is a call that the project release's hold refused: the record is forgotten, nothing was replaced, and the round stays open.
 `kept` is a replacement or a probe whose read of the workspace kept the pod and whose keep was recorded, and `unrecorded` a replacement whose record, or a keep whose record, the store refused, which leaves the round open; neither names an operation, so `operation` is empty.
-`cache-wait` is a decided replacement that found the replacement pod's repository cache not ready, or its repository unread, after its read and before it wrote a record, or a probe whose read ended without keeping the pod and whose check at that end still found the cache held: it names no operation, and the next periodic walk decides the round again.
+`cache-wait` is a decided replacement that found the replacement pod's repository cache not ready, or its repository unread, after its read and before it wrote a record, or a probe whose read ended without keeping the pod and whose check at that end still found the cache held: it names no operation, and the next walk decides the round again.
 `cancelled` is a probe that found the cache ready before its read ended, or at its check when the read ended: it dropped the read, which keeps nothing, and asked for a walk, which decides the round on a read of its own.
 A cache found not ready by the runtime's last check inside the call is `refused`, with the operation of the record it forgets.
 A record that another act's finish took is `completed`: the pod was replaced, and that finish ended the round as its act.
