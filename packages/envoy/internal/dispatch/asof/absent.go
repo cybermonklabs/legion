@@ -57,9 +57,6 @@ const (
 	// not publication to each topic (sessionanswers.ErrPublicationAtCutUnknown).
 	ReasonSessionPublication = "An event in the window names the session's topic, but the outbox did not settle it by the cut. " +
 		"No event records when the outbox reached that topic."
-	// reasonReplyBlock covers text, removed and, for Dispatch-Trees: 1, text_tree. Reconciliation
-	// dates its rewrite by the post's last edit (refs.IndexOwedItemBlocks), so an unchanged post
-	// gives no proof either. A post deleted at any time gives a removed block with no text, not
 	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		ReasonParts
 	// ReasonAnchorBlock applies to the place of an anchored block.
@@ -78,8 +75,6 @@ const (
 	// Reconciliation re-indexes a version in place.
 	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
-	reasonCheckRepository = "A migration filled each project's default repository with no event. " +
-		"So the records at a cut do not always give the repository that a check's issue resolved to."
 	reasonAnchorOrphaned = "No record gives the time at which the mark of this anchor went out of the document. " +
 		"Only an anchor refresh event gives that time."
 	// ReasonAnchorBlockID applies when the newest event at the cut names no block and the
@@ -106,7 +101,7 @@ const (
 	// ReasonParts applies to all asks in past-time answers and to ask events, even if the
 	// ask has not changed since the cut.
 	ReasonParts          = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
-	ReasonProjectDefault = "The person comes from a project default from before the first event of that default."
+	ReasonProjectDefault = "No event at the cut gives the project default, or a limited member cannot see the historical waiting person today."
 	ReasonMigrationFill  = "A migration filled this value with no event. " +
 		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
 	reasonBody = "The records at the cut do not give the body. " +

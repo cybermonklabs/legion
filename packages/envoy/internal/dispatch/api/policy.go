@@ -24,6 +24,7 @@ type Policy struct {
 	Sight                   SightClass
 	AdminsReach             bool
 	AccessAccountsReach     bool
+	PrivacyStoresReach      bool
 	Read                    Read
 	Scope                   WriteScope
 	ProjectOf               ProjectPath
@@ -97,7 +98,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 }
 
 var operationOnlyFields = []string{
-	"Auth", "Sight", "AdminsReach", "AccessAccountsReach", "OAuthScopes", "OAuthAlternative", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Auth", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "OAuthScopes", "OAuthAlternative", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
 	"Delegation", "DelegationState", "DelegationRead",
@@ -120,7 +121,7 @@ func (row routeRow) policy() Policy {
 		projectOf = projectPathOf(row.Pattern)
 	}
 	return Policy{
-		Auth: row.Auth, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach,
+		Auth: row.Auth, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
 		OAuthScopes: row.OAuthScopes, OAuthAlternative: row.OAuthAlternative, Authorities: row.Authorities, Read: row.Read,
 		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
@@ -171,7 +172,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes, OAuthAlternative: p.OAuthAlternative,
-		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach,
+		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
 		SessionPath: p.SessionPath, IDs: p.IDs, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
