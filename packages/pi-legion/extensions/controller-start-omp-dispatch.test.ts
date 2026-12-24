@@ -88,6 +88,5 @@ test.skipIf(skip || !dispatchStackEnabled)(
       await waitIdle(session);
     }
     expect(session.turns).toHaveLength(3);
-  },
-  300_000
+  }
 );

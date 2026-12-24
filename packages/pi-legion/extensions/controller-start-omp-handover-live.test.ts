@@ -193,8 +193,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       await waitIdle(session);
     }
     expect(session.turns).toHaveLength(2);
-  },
-  300_000
+  }
 );
 
 test.skipIf(skip || !dispatchStackEnabled)(
@@ -231,6 +230,5 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(cards).toHaveLength(1);
     const stored = await live.asPerson<unknown>("GET", `/api/v1/messages/${id}`);
     expect(JSON.stringify(stored)).not.toContain("The message was not sent");
-  },
-  300_000
+  }
 );

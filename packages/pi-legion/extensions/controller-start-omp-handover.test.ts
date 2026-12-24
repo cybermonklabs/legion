@@ -52,8 +52,7 @@ test.skipIf(skip)(
     wake.reply("Read the fresh card.");
     await waitIdle(session);
     expect(session.turns).toHaveLength(2);
-  },
-  300_000
+  }
 );
 
 for (const variant of ["the start claim never answers", "the start command never runs"] as const) {
@@ -198,6 +197,5 @@ test.skipIf(skip)(
     for (const { request } of session.turns) {
       expect(conversation(request)).not.toContain(afterMention.summary);
     }
-  },
-  300_000
+  }
 );

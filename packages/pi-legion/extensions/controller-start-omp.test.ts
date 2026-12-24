@@ -404,8 +404,7 @@ test.skipIf(skip)(
     await submit(session, START_COMMAND);
     await settled("the role claim after /legion-controller-start is retried", landed.promise);
     expect(session.turns).toHaveLength(0);
-  },
-  300_000
+  }
 );
 
 // If this test fails because it is brittle, delete it.
@@ -546,8 +545,7 @@ test.skipIf(skip)(
     expect(newUsers).toHaveLength(1);
     expect(newUsers?.[0]).toContain(typed);
     expect(session.turns).toHaveLength(1);
-  },
-  300_000
+  }
 );
 
 test.skipIf(skip)(
@@ -664,8 +662,7 @@ test.skipIf(skip)(
       (await session.state()).isSettled ? true : undefined
     );
     expect(session.turns).toHaveLength(1);
-  },
-  300_000
+  }
 );
 
 test.skipIf(skip)(
@@ -707,8 +704,7 @@ test.skipIf(skip)(
       (line) => line.includes('"custom_message"') && line.includes(card.summary)
     );
     expect(delivered).toHaveLength(1);
-  },
-  300_000
+  }
 );
 
 const STUCK_TURN_GUARD_MS = 25_000;

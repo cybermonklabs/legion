@@ -62,97 +62,88 @@ test.skipIf(skip)(
     expect(JSON.stringify(users[0])).toContain(typed);
     expect(conversation(first.request)).not.toContain(START_COMMAND);
     expect(session.turns).toHaveLength(1);
-  },
-  300_000
+  }
 );
 
-test.skipIf(skip)(
-  "the operator can steer a turn started by their first input",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController({ waitForInputReady: true });
-    const input = `FIRST-${randomUUID().slice(0, 8)}`;
-    await submit(session, input);
-    const first = await session.nextTurn("the first input's model request");
-    expect(newestMessage(first.request.body)).toContain(input);
-    await session.shows("the busy row while the first request is held", input, BUSY);
-    const typed = `TYPED-${randomUUID().slice(0, 8)}`;
-    session.terminal.write(typed);
-    await session.shows("the typed text in the composer", typed);
-    session.terminal.write("\r");
-    await session.shows("the typed text queued as a steer", "Steering", `1. ${typed}`);
-    expect(session.turns.length).toBe(1);
+test.skipIf(skip)("the operator can steer a turn started by their first input", async () => {
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const session = await startController({ waitForInputReady: true });
+  const input = `FIRST-${randomUUID().slice(0, 8)}`;
+  await submit(session, input);
+  const first = await session.nextTurn("the first input's model request");
+  expect(newestMessage(first.request.body)).toContain(input);
+  await session.shows("the busy row while the first request is held", input, BUSY);
+  const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+  session.terminal.write(typed);
+  await session.shows("the typed text in the composer", typed);
+  session.terminal.write("\r");
+  await session.shows("the typed text queued as a steer", "Steering", `1. ${typed}`);
+  expect(session.turns.length).toBe(1);
 
-    first.reply("First input answered.");
-    const next = await session.nextTurn("the typed message's model request");
-    const held = conversation(next.request);
-    const firstAt = held.indexOf(input);
-    expect(firstAt).toBeGreaterThanOrEqual(0);
-    expect(held.indexOf(typed)).toBeGreaterThan(firstAt);
-    expect(newestMessage(next.request.body)).toContain(typed);
-    next.reply("Typed message answered.");
-    await settledOn(session, "Typed message answered.");
-  },
-  300_000
-);
+  first.reply("First input answered.");
+  const next = await session.nextTurn("the typed message's model request");
+  const held = conversation(next.request);
+  const firstAt = held.indexOf(input);
+  expect(firstAt).toBeGreaterThanOrEqual(0);
+  expect(held.indexOf(typed)).toBeGreaterThan(firstAt);
+  expect(newestMessage(next.request.body)).toContain(typed);
+  next.reply("Typed message answered.");
+  await settledOn(session, "Typed message answered.");
+});
 
-test.skipIf(skip)(
-  "Esc interrupts the operator's first turn without starting another",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const claimed = Promise.withResolvers<void>();
-    const session = await startController({ onRoleClaim: () => claimed.resolve() });
-    await settled("the terminal controller's role claim", claimed.promise);
-    const input = `FIRST-${randomUUID().slice(0, 8)}`;
-    await submit(session, input);
-    const first = await session.nextTurn("the first input's model request");
-    expect(newestMessage(first.request.body)).toContain(input);
-    await session.shows("the busy row while the first request is held", input, BUSY);
-    session.terminal.write("\x1b");
-    const noRequestAfterAbort = (): void => {
-      const extra = session.turns[1];
-      if (extra !== undefined) {
-        throw new Error(
-          `a model request came before the probe, on ${newestMessage(extra.request.body)}`
-        );
-      }
-    };
-    await session.until("the interrupted turn's assistant entry", async () => {
-      noRequestAfterAbort();
-      return (await session.messages()).find(
-        ({ message }) =>
-          message.role === "assistant" &&
-          message.stopReason === "aborted" &&
-          message.errorMessage === "Interrupted by user"
+test.skipIf(skip)("Esc interrupts the operator's first turn without starting another", async () => {
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const claimed = Promise.withResolvers<void>();
+  const session = await startController({ onRoleClaim: () => claimed.resolve() });
+  await settled("the terminal controller's role claim", claimed.promise);
+  const input = `FIRST-${randomUUID().slice(0, 8)}`;
+  await submit(session, input);
+  const first = await session.nextTurn("the first input's model request");
+  expect(newestMessage(first.request.body)).toContain(input);
+  await session.shows("the busy row while the first request is held", input, BUSY);
+  session.terminal.write("\x1b");
+  const noRequestAfterAbort = (): void => {
+    const extra = session.turns[1];
+    if (extra !== undefined) {
+      throw new Error(
+        `a model request came before the probe, on ${newestMessage(extra.request.body)}`
       );
-    });
-    await session.until("the busy row to leave the screen", () => {
-      noRequestAfterAbort();
-      return session.terminal.screen().includes(BUSY) ? undefined : true;
-    });
-    await span(
-      3_000,
-      "a turn the host does not start leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
+    }
+  };
+  await session.until("the interrupted turn's assistant entry", async () => {
+    noRequestAfterAbort();
+    return (await session.messages()).find(
+      ({ message }) =>
+        message.role === "assistant" &&
+        message.stopReason === "aborted" &&
+        message.errorMessage === "Interrupted by user"
     );
-    expect(session.turns.length).toBe(1);
+  });
+  await session.until("the busy row to leave the screen", () => {
+    noRequestAfterAbort();
+    return session.terminal.screen().includes(BUSY) ? undefined : true;
+  });
+  await span(
+    3_000,
+    "a turn the host does not start leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
+  );
+  expect(session.turns.length).toBe(1);
 
-    const probe = `PROBE-${randomUUID().slice(0, 8)}`;
-    session.terminal.write(probe);
-    await session.shows("the probe in the composer", probe);
-    session.terminal.write("\r");
-    const next = await session.nextTurn("the probe's model request");
-    expect(newestMessage(next.request.body)).toContain(probe);
-    next.reply("Probe answered.");
-    await session.until("the session to settle on the probe's reply", async () => {
-      const extra = session.turns[2];
-      if (extra !== undefined) {
-        throw new Error(
-          `a model request came after the probe, on ${newestMessage(extra.request.body)}`
-        );
-      }
-      return (await isSettledOn(session, "Probe answered.")) ? true : undefined;
-    });
-    expect(session.turns).toHaveLength(2);
-  },
-  300_000
-);
+  const probe = `PROBE-${randomUUID().slice(0, 8)}`;
+  session.terminal.write(probe);
+  await session.shows("the probe in the composer", probe);
+  session.terminal.write("\r");
+  const next = await session.nextTurn("the probe's model request");
+  expect(newestMessage(next.request.body)).toContain(probe);
+  next.reply("Probe answered.");
+  await session.until("the session to settle on the probe's reply", async () => {
+    const extra = session.turns[2];
+    if (extra !== undefined) {
+      throw new Error(
+        `a model request came after the probe, on ${newestMessage(extra.request.body)}`
+      );
+    }
+    return (await isSettledOn(session, "Probe answered.")) ? true : undefined;
+  });
+  expect(session.turns).toHaveLength(2);
+});
