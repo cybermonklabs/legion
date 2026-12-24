@@ -2020,6 +2020,20 @@ test("closing a pull request does not refresh verification results", () => {
   ]);
 });
 
+test("ordinary issue status and parent changes refresh the work record", () => {
+  const workRecord = { queryKey: ["issue", "CORE-1", "work-record"], exact: true };
+  for (const incoming of [
+    event("issue.updated", { changed: ["status"] }),
+    event("issue.updated", { changed: ["parent"] }),
+    event("issue.closed", { changed: ["status"] }),
+  ]) {
+    expect(eventRefreshTargets(incoming, "alice")).toContainEqual(workRecord);
+  }
+  expect(
+    eventRefreshTargets(event("issue.updated", { changed: ["title"] }), "alice")
+  ).not.toContainEqual(workRecord);
+});
+
 // A retraction moves exactly the two reads a record moves, for the same reason: the result
 // stays in both listings and stops counting as evidence there. A tab that did not refetch would
 // keep showing a retracted result as proof.
