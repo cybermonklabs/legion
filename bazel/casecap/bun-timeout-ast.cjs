@@ -12,8 +12,11 @@ const unknownMock = (api) => /^(?:mock|jest|vi)\.unknown(?:\.|$)/.test(api ?? ""
 const loaderApi = (api) => /^bun\.(?:plugin|unknown)(?:\.|$)/.test(api ?? "");
 const retry = new Set(["retry", "repeat", "repeats"]);
 const globalObjects = new Set(["globalThis", "global", "self"]);
-const memberAlias = (value, member) =>
-  value === "*" ? (member === "default" ? "*" : (member ?? "unknown")) : `${value}.${member ?? "unknown"}`;
+const computedBun = "computed-bun";
+function memberAlias(value, member) {
+  if (value === "*") return member === "default" ? "*" : (member ?? "unknown");
+  return `${value === computedBun ? "bun" : value}.${member ?? "unknown"}`;
+}
 
 
 function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
@@ -95,15 +98,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       const receiver = ts.skipOuterExpressions(expr.expression);
       const member = memberName(expr);
       if (ts.isIdentifier(receiver) && !symbol(receiver)?.declarations?.length && globalObjects.has(receiver.text))
-        return member === "Bun" || member === null ? "bun" : undefined;
+        return member === "Bun" ? "bun" : member === null ? computedBun : undefined;
       const left = callee(expr.expression);
       return left ? memberAlias(left, member) : undefined;
     }
     if (ts.isCallExpression(expr)) {
-      const target = ts.skipOuterExpressions(expr.expression);
-      if (propertyAccess(target) && memberName(target) === "jest" && callee(target.expression) === "bun")
-        return "*";
-      return callee(target);
+      const api = callee(expr.expression);
+      return api === "bun.jest" ? "*" : api;
     }
   }
   function collect(node) {
@@ -202,11 +203,12 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       return true;
     }
     const root = value.split(".")[0];
-    if (root !== "*" && root !== "unknown" && root !== "bun" && !roots.has(root) && !mockRoots.has(root))
+    if (root !== "*" && root !== "unknown" && root !== "bun" && root !== computedBun &&
+        !roots.has(root) && !mockRoots.has(root))
       return false;
     if (root === "bun" && value !== "bun" && !loaderApi(value)) return false;
     if (!ts.isObjectBindingPattern(name)) {
-      transformsModules ||= root === "bun";
+      transformsModules ||= root === "bun" || root === computedBun;
       unread.set(name, "a Bun registration is used as a value, so its timeout is UNKNOWN");
       return false;
     }
@@ -220,7 +222,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         updated = bindPattern(item.name, value, unread) || updated;
       } else if (item.dotDotDotToken || member === null || item.initializer) {
         unread.set(item, "computed Bun registration or mock binding is UNKNOWN");
-        transformsModules ||= root === "bun";
+        transformsModules ||= root === "bun" || root === computedBun;
       } else {
         updated = bindPattern(item.name, memberAlias(value, member), unread) || updated;
       }
