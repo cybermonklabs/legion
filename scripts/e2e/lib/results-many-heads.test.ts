@@ -4,15 +4,6 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { accessLinesOf } from "../results-many-heads";
 
-// results-many-heads.ts's accessLinesOf, the read of the server's log that each cell's `access`
-// list, its cell.json, its notes (`access: status=… elapsed_ms=… db_calls=… bytes=…`) and the
-// summary's access rows are made of. The drive runs the head and a baseline build, and a build
-// writes its log in either form: testdata/dispatch-log/text.stderr holds a local start of a build
-// whose handler is slog's text handler, as the head's is, and head.stderr one of a build whose
-// handler is logging.NewCloudHandler, each serving a read of the results route and of the v2
-// checks route on the agent token among the server's other lines (head.stderr also another
-// route's access lines).
-
 const logs = temporaryDirectories("results-many-heads");
 const captured = (name: "text" | "head") =>
   readFileSync(join(import.meta.dir, "testdata", "dispatch-log", `${name}.stderr`), "utf8");

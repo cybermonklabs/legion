@@ -66,7 +66,6 @@ _WEB_DATA = _WEB_LANE_DATA + [
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
-# Run the Inbox list and Dismissed window apart from the send matrices.
 bun_test(
     name = "bun_test_web_inbox",
     size = "medium",
@@ -935,7 +934,6 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# If this test fails because it is brittle, delete it.
 tool_step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -974,7 +972,6 @@ tool_step_test(
     tools = ["postgresql_server"],
 )
 
-# keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
     before = _HOST_BROWSER_BEFORE,
@@ -1012,7 +1009,6 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# If this test fails because it is brittle, delete it.
 step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",

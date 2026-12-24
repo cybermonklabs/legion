@@ -35,8 +35,6 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
 	options := dispatchOptions{SettleDelay: time.Hour}
-	// counted requires the sample lines of the two counters on the process's /metrics to read
-	// wantReplacements and wantRepairs.
 	counted := func(process *dispatchProcess, after string, wantReplacements, wantRepairs int) {
 		t.Helper()
 		answer := process.send(t, http.MethodGet, "/metrics", "", nil)
@@ -58,8 +56,6 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 			}
 		}
 	}
-	// upload stores content under notes.md on the issue, naming no token, and answers the
-	// document's id.
 	upload := func(process *dispatchProcess, key, content string) string {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"name": "notes.md", "content": content})

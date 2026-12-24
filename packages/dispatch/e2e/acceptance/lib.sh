@@ -404,15 +404,8 @@ container_log() {
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
 }
 
-# The jq definitions every read of Dispatch's lines takes (dispatch-lines.jq beside this file says
-# what each does), which a read of `gcloud logging read --format=json`, or of a server's own
-# stderr, prefixes to its program. They are a file of their own so that a script outside these
-# drivers reads them without sourcing this file. Not readonly: a driver that sources
-# lib-baseline.sh sources this file twice.
 entry_fields="$(<"$(dirname "${BASH_SOURCE[0]}")/dispatch-lines.jq")"
 
-# The term of a Logging filter that matches Dispatch's access line in either form a build writes
-# it. Not readonly, as entry_fields.
 access_term='(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")'
 
 access_log() {
@@ -431,14 +424,6 @@ request_numbers() {
   elapsed=$((10#$2))
 }
 
-# announcements [FLAG...] [TERM...]: the server's announcements of a build in production's
-# container logs that each TERM of a Logging filter matches as well, in either form
-# (entry_fields): the line whose message is `dispatch: every live server process serves one build;
-# announced it`, which the server writes once, when every live server process serves one build
-# (packages/envoy/internal/dispatch/startup/started.go). container_log reads them with each FLAG
-# and then --format=json. Writes $work/announcements, one line each in the order Logging answers
-# them (entry_fields' `record`): the entry's time and the line's `commit`. An answer that is no
-# list of entries ends the look, which cannot measure.
 announcements() {
   local message='dispatch: every live server process serves one build; announced it'
   local -a flags=()
@@ -453,10 +438,6 @@ announcements() {
     cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
 }
 
-# announced_at COMMIT TIME: sets `announced_s`, TIME, the entry time of the announcement of COMMIT,
-# in seconds since the epoch, a fraction of a second counted as a whole one, so that a window from
-# it never holds a second of the build before. A time not as Logging writes it ends the look,
-# which cannot measure.
 # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
 announced_at() {
   local whole fraction

@@ -49,11 +49,6 @@ func (r rule) checkPassless(root, goarch string, releaseTags []string) ([]string
 	return diagnostics, nil
 }
 
-// passless is each Go file under root, the module's directory, that no pass reads, parsed into
-// fset with its path within the module: those of a directory none of whose Go files a linux tag set
-// compiles (builtBySomeSet), so that neither go vet nor nogo makes a pass of its package, and its
-// files are read by their syntax alone. The directories go skips (testdata, vendor, a name that
-// starts with . or _) and another module's (one that holds a go.mod) hold none.
 func passless(fset *token.FileSet, root, goarch string, releaseTags []string) ([]heldFile, error) {
 	var held []heldFile
 	var walk func(directory string) error
@@ -92,8 +87,6 @@ func passless(fset *token.FileSet, root, goarch string, releaseTags []string) ([
 	return held, err
 }
 
-// unbuilt is names, the Go files of one directory under root, parsed into fset, where no linux tag
-// set compiles any of them, and none where one compiles some: the header alone of each decides it.
 func unbuilt(fset *token.FileSet, root string, names []string, goarch string, releaseTags []string) ([]heldFile, error) {
 	for _, name := range names {
 		header, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.PackageClauseOnly|parser.ParseComments)

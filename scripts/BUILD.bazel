@@ -6,7 +6,6 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":text_reader_files.bzl", "text_reader_files")
 
-# The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
 live_proofs()
 
 # gazelle:exclude nats-census

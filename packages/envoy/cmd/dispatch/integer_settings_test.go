@@ -37,7 +37,6 @@ import (
 // name starts during the upgrade.
 func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 	// Not parallel: the DISPATCH_REVIEWER_APP_ID case replaces the process's default logger
-	// (logtest.SetDefault).
 	integerRows := map[string]*integerRule{}
 	for _, row := range settings() {
 		if row.Integer != nil {
@@ -47,8 +46,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 	refusal := func(name, value string) string {
 		return fmt.Sprintf("%s=%q (expected %s)", name, value, integerRows[name].Expected)
 	}
-	// startsThenRefusesThePlus resolves the boot of env with name set to digits, which must start,
-	// and then to "+" and digits, which must be refused at start in the parser's form.
 	startsThenRefusesThePlus := func(t *testing.T, env map[string]string, name, digits string) {
 		t.Helper()
 		env[name] = digits
@@ -72,8 +69,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_PORT": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_PORT", "8766")
-			// Beside an inherited socket the set port is read by the same parser before it is
-			// compared with the socket's own.
 			descriptor, address := listeningFD(t, "tcp4", "127.0.0.1:0")
 			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_LISTEN_FD": descriptor}), "DISPATCH_PORT", strconv.Itoa(address.Port))
 		},
@@ -86,9 +81,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"ENVOY_NATS_REPLICAS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), bus.ReplicasEnvVar, "3")
-			// redeliver-webhooks reads it for itself, for the bucket it opens, and refuses the plus
-			// as the server does. The run without the plus opens its one-copy bucket on this one
-			// server and lists the App's deliveries.
 			database := storetest.Open(t)
 			_, url := testnats.Start(t)
 			key, pemText := githubtest.Key(t)
@@ -135,7 +127,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(testModelsEnv(nil)), "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE", "40000")
 		},
 		"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
-			// Read where the boot reads the cancel App, from the DISPATCH_CANCEL_APP_* rows.
 			_, pem := githubtest.Key(t)
 			load := func(value string) (*auth.AppConfig, error) {
 				var problems settingProblems
@@ -160,8 +151,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			}), "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID", "123456")
 		},
 		"DISPATCH_APP_ID": func(t *testing.T) {
-			// Read where the boot reads the App, from the DISPATCH_APP_* rows once
-			// DISPATCH_APP_CLIENT_ID names one.
 			load := func(value string) (*auth.AppConfig, error) {
 				app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": value}), t.TempDir())
 				return app, err
@@ -183,7 +172,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 				t.Errorf("DISPATCH_REVIEWER_APP_ID=5: VerdictAppID = %q, want 5", boot.VerdictAppID)
 			}
 			start := len(logged.String())
-			// The former name starts with the value the parser refuses, and keeps it as set.
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "+5"}); boot.VerdictAppID != "+5" {
 				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: VerdictAppID = %q, want +5, which matches no App", boot.VerdictAppID)
 			}
@@ -198,8 +186,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			if !slices.Equal(warnings, []string{"WARNING value=+5"}) {
 				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: lines naming the setting %q; want one warning line with value +5, in %q", warnings, logged.String()[start:])
 			}
-			// The kept value matches no App where the pass reads it: a pass built from +5 drops
-			// the `tester` check run App 5 created, which a pass built from 5 records.
 			if !reconcilePassRecordsTester(t, "5") {
 				t.Error("the CI reconcile pass with VerdictAppID 5 did not record App 5's tester check run")
 			}
@@ -222,11 +208,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 	}
 }
 
-// reconcilePassRecordsTester runs one CI reconcile pass, built as main builds it (ciReconciler)
-// with verdict as its VerdictAppID, over one open pull request's head whose `tester` check run
-// App 5 created, and answers whether the head's record holds that run. The pass records the head's
-// `build` run of another App too, which the record must hold: without it, a record missing the
-// tester run would be a head the pass never read rather than the verdict rule's drop.
 func reconcilePassRecordsTester(t *testing.T, verdict string) bool {
 	t.Helper()
 	database := storetest.Open(t)
@@ -241,7 +222,6 @@ func reconcilePassRecordsTester(t *testing.T, verdict string) bool {
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconcile pass with VerdictAppID %q: %+v, %v", verdict, reconciler, err)
 	}
-	// Before the client connectSettingsBus made closes, as the shutdown ends it.
 	t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
 	reconciler.Pass(t.Context())
 	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)

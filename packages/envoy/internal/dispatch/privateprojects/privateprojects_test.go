@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// rig is a database holding two projects, PRIV private and PUB public, and a NATS server on which
-// the writer connects as a user holding grant, with the test's own administrator beside it.
 type rig struct {
 	database *store.Store
 	bucket   *envoybus.PrivateProjects
@@ -37,8 +35,6 @@ type rig struct {
 	logs     *logtest.Buffer
 }
 
-// dispatchAnswer is what the auth service answers Dispatch with: natsgrant.Dispatch, then the
-// private-projects bucket's writes.
 func dispatchAnswer() natsgrant.Permissions {
 	grant := natsgrant.Dispatch("example-dispatch")
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
@@ -79,13 +75,10 @@ func (r *rig) provision(t *testing.T) {
 	require.NoError(t, bustest.ProvisionPrivateProjects(r.admin, 1))
 }
 
-// writer is a Writer of the rig's bucket and database, passing each interval and on wake, its
-// lines in the rig's log.
 func (r *rig) writer(interval time.Duration, wake <-chan struct{}) *Writer {
 	return &Writer{Bucket: r.bucket, DB: r.database.Pool, Wake: wake, Interval: interval, Logger: slog.New(slog.NewTextHandler(r.logs, nil))}
 }
 
-// run runs a Writer of the rig's bucket, passing each interval and on wake, until the test ends.
 func (r *rig) run(t *testing.T, interval time.Duration, wake <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -97,8 +90,6 @@ func (r *rig) run(t *testing.T, interval time.Duration, wake <-chan struct{}) {
 	})
 }
 
-// keys are the project keys the bucket holds - every key but the writer's completion marker
-// (bus.PrivateProjectsSyncedKey) - and false where there is no bucket.
 func (r *rig) keys(t *testing.T) ([]string, bool) {
 	t.Helper()
 	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
@@ -116,7 +107,6 @@ func (r *rig) keys(t *testing.T) ([]string, bool) {
 	return keys, true
 }
 
-// awaitKeys waits until the bucket holds exactly want.
 func (r *rig) awaitKeys(t *testing.T, want ...string) {
 	t.Helper()
 	testwait.Eventually(t, "the private-projects bucket to hold exactly "+strings.Join(want, ", "), func() bool {

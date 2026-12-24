@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// textTreeFillDeferral is the line a process booted with DISPATCH_TEXT_TREE_FILL=off logs, as an
-// operator reads it in the boot log. It is written out rather than taken from
-// startup_store_loops.go's textTreeFillDeferredLine, so the test holds the text itself.
 var textTreeFillDeferral = logLine("dispatch: the display tree fill is deferred; this process fills and drops no display tree", "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 
-// textTreeFillCursor is the display tree fill's cursor row at this build's version: how far its
-// pass has reached and whether it has finished.
 type textTreeFillCursor struct {
 	through time.Time
 	done    bool
@@ -36,8 +31,6 @@ func readTextTreeFillCursor(t *testing.T, database *store.Store) textTreeFillCur
 	return cursor
 }
 
-// storedBodies is which of bodies the table holds a body-mode tree of at this build's version,
-// the row a broadcast's reader is served.
 func storedBodies(t *testing.T, database *store.Store, bodies []string) []bool {
 	t.Helper()
 	keys := make([]texttrees.Key, len(bodies))

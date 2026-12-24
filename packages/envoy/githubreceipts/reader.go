@@ -366,10 +366,6 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 		}
 		body = bytes.TrimSpace(body)
 		message, attrs, logErr := dispatchlog.JSONRecord(string(body))
-		// A bare receipt, written with no log envelope, is read too: JSONRecord refuses it as a log
-		// line but returns its members, which receiptFields takes only where each is one of
-		// githubrate.Receipt's, so a refused envelope's time, level or message still makes the line
-		// malformed.
 		if attrs == nil || logErr == nil && message != githubrate.ReceiptMsg {
 			r.problem("%s:%d malformed receipt", name, line)
 			continue

@@ -19,7 +19,6 @@ import (
 func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	// Build before staging the ages: compilation must not spend the young table's headroom.
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	const threshold = int64(10000)
 	const (
@@ -39,9 +38,6 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		`create table freeze_inventory.without_hnsw (id integer primary key, embedding vector(3))
 			with (autovacuum_enabled = false)`,
 		`insert into freeze_inventory.without_hnsw values (0, '[1,0,0]')`,
-		// Each insert assigns a subtransaction an xid, then rolls its row back. This ages the
-		// first two tables in one round trip, without changing any server-wide setting or
-		// editing pg_catalog. A top-level pg_current_xact_id() alone would reuse one xid.
 		`do $$
 		begin
 			for i in 1..20000 loop
@@ -78,8 +74,6 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		t.Fatalf("fixture has %d valid, ready HNSW indexes, want one on each side of the threshold", validIndexes)
 	}
 
-	// This oracle reads every HNSW table independently of the worker's implementation. In
-	// particular, embeddings has several HNSW indexes but belongs in the inventory only once.
 	type catalogTable struct {
 		frozenXID string
 		ageBefore int64
@@ -141,8 +135,6 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		},
 	})
 	process.waitHealthy(t)
-	// Only the threshold is overridden, under the fixture's DISPATCH_TEST_HOOKS=1. An hourly
-	// loop must make its first pass at startup; shortening its interval would hide that defect.
 	var inventoryLine logtest.Line
 	testwait.Until(t,
 		"the first HNSW freeze pass to log its complete startup inventory (including below-threshold tables, distinct from vacuum run lines)",
@@ -185,8 +177,6 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 			t.Errorf("startup inventory omits HNSW table %s's age: %s", table.Table, inventory)
 			continue
 		}
-		// Startup writes can advance xids, and the freeze can change relfrozenxid. Read the
-		// upper bound from the captured xid, not from the table the pass may have frozen.
 		var ageAfter int64
 		if err := database.Pool.QueryRow(ctx, `select pg_catalog.age($1::xid)::bigint`, catalog.frozenXID).Scan(&ageAfter); err != nil {
 			t.Fatalf("read the post-inventory age of %s's captured relfrozenxid: %v", table.Table, err)
@@ -205,8 +195,6 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		}
 	}
 
-	// The inventory marks the end of the first pass. Stop the process before reading the final
-	// log so an hourly second pass cannot race the assertions, even on a stalled test runner.
 	process.Terminate(t)
 	process.WaitExit(t, "the startup inventory was read and SIGTERM was sent")
 	inventoryLines, aboveRuns := 0, 0

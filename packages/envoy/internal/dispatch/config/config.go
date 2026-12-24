@@ -223,12 +223,8 @@ func readConfigFile(path string, kind fileKind, userPath string) (*EnvoyConfig, 
 	return cfg, nil
 }
 
-// envoyFile is one envoy.json as decodeFile reads it: each member Dispatch knows, in its Go type.
-// Every other top-level member is another program's, and is skipped unread.
 type envoyFile struct {
-	Schema member[string]
-	// NatsURLs is whether the file holds a top-level natsUrls. The NATS URLs are envoy.natsUrls, so
-	// it is refused whatever it holds, and its value is skipped unread.
+	Schema   member[string]
 	NatsURLs bool
 	Dispatch member[dispatchSection]
 	Envoy    member[envoySection]
@@ -238,8 +234,7 @@ type dispatchSection struct {
 	Enabled   member[bool]
 	ServerURL member[string]
 	Token     member[string]
-	// Unknown names each member the section does not have, once, in the file's order.
-	Unknown []string
+	Unknown   []string
 }
 
 type envoySection struct {
@@ -250,25 +245,15 @@ type envoySection struct {
 	NatsSeed member[string]
 	NatsAuth member[string]
 	Inbound  member[string]
-	// Unknown names each member the section does not have, once, in the file's order.
-	Unknown []string
+	Unknown  []string
 }
 
-// member is one member of envoy.json that Dispatch knows: Set when the file holds it, and its
-// Value. Mistyped is a value of another JSON type than Value's, null included, which every member
-// refuses, as the clients' schema does; such a value is not read, except that a string array keeps
-// each element of another type as "".
 type member[T any] struct {
 	Set      bool
 	Mistyped bool
 	Value    T
 }
 
-// decodeFile decodes data, one envoy.json, in one pass: it reads each member Dispatch knows once,
-// into its field's type, and skips every other value unread. It reads the file as the clients'
-// readFile and JSON.parse do: a name matches only in its own letters, an object that gives a name
-// two times holds its last value, and a byte of a string that is not UTF-8 reads as U+FFFD. Its
-// error is the file's JSON syntax: a *jsontext.SyntacticError, or io.EOF for a file with no value.
 func decodeFile(data []byte) (member[envoyFile], error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	file, err := decodeValue(dec, "{", readFile)
@@ -276,7 +261,6 @@ func decodeFile(data []byte) (member[envoyFile], error) {
 		return member[envoyFile]{}, placeError(dec, data, err)
 	}
 	if dec.PeekKind() != 0 {
-		// The decoder reads a stream of values; a file holds one.
 		return member[envoyFile]{}, &jsontext.SyntacticError{ByteOffset: skipSpace(data, dec.InputOffset()), Err: errors.New("text after the JSON value")}
 	}
 	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
@@ -285,10 +269,6 @@ func decodeFile(data []byte) (member[envoyFile], error) {
 	return file, nil
 }
 
-// placeError places err, the decoder's refusal, where the TS validator places it
-// (envoy-client/src/json-position.ts) in the two cases where the decoder does not: an object's name
-// that is not a string, which the decoder reads whole before it refuses it, and the closer after a
-// trailing comma, where the decoder refuses the comma. Each is placed at its own first byte.
 func placeError(dec *jsontext.Decoder, data []byte, err error) error {
 	var syntax *jsontext.SyntacticError
 	if !errors.As(err, &syntax) {
@@ -312,7 +292,6 @@ func placeError(dec *jsontext.Decoder, data []byte, err error) error {
 	return err
 }
 
-// skipSpace is the offset of the first byte of data from at on that is not JSON whitespace.
 func skipSpace(data []byte, at int64) int64 {
 	for at < int64(len(data)) && strings.IndexByte(" \t\r\n", data[at]) >= 0 {
 		at++
@@ -320,8 +299,6 @@ func skipSpace(data []byte, at int64) int64 {
 	return at
 }
 
-// decodeValue reads the value at dec into a member: with read when the value's kind is one of
-// kinds, and any other value, null included, is skipped and Mistyped.
 func decodeValue[T any](dec *jsontext.Decoder, kinds string, read func(*jsontext.Decoder) (T, error)) (member[T], error) {
 	if strings.IndexByte(kinds, byte(dec.PeekKind())) < 0 {
 		return member[T]{Set: true, Mistyped: true}, dec.SkipValue()
@@ -330,8 +307,6 @@ func decodeValue[T any](dec *jsontext.Decoder, kinds string, read func(*jsontext
 	return member[T]{Set: true, Value: value}, err
 }
 
-// decodeObject reads the object at dec, giving each member's name to decodeMember, which reads or
-// skips its value.
 func decodeObject(dec *jsontext.Decoder, decodeMember func(name string) error) error {
 	if _, err := dec.ReadToken(); err != nil {
 		return err
@@ -413,8 +388,6 @@ func readEnvoy(dec *jsontext.Decoder) (section envoySection, err error) {
 	return section, err
 }
 
-// decodeStrings reads a string array into a member. An element that is null reads as "", which is
-// refused as empty, and so does an element of another type, which makes the member Mistyped too.
 func decodeStrings(dec *jsontext.Decoder) (member[[]string], error) {
 	list := member[[]string]{Set: true}
 	if dec.PeekKind() != '[' {
@@ -462,7 +435,6 @@ func readBool(dec *jsontext.Decoder) (bool, error) {
 	return token.Bool(), nil
 }
 
-// addName adds name to names unless names holds it.
 func addName(names []string, name string) []string {
 	if slices.Contains(names, name) {
 		return names
@@ -523,7 +495,6 @@ func parseAndValidate(data []byte, kind fileKind, userPath string) (*EnvoyConfig
 	return cfg, nil
 }
 
-// mistyped refuses m, field's member, when its value is null or of another type than want.
 func mistyped[T any](field, want string, m member[T]) []string {
 	if m.Mistyped {
 		return []string{field + ": Expected " + want}
@@ -531,7 +502,6 @@ func mistyped[T any](field, want string, m member[T]) []string {
 	return nil
 }
 
-// unrecognized refuses each name of a section the section does not have.
 func unrecognized(section string, names []string) []string {
 	issues := make([]string, 0, len(names))
 	for _, name := range names {

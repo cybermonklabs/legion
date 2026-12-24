@@ -49,10 +49,6 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		}
 	}
 	ctx := testwait.Context(t)
-	// Apply the candidate's own migrations first, beside the earlier processes, as a migrate step
-	// does while they serve. A real migration of the candidate that also takes projects would
-	// otherwise fail on the lock below before migrate reached the planted one, so only
-	// twobuild_blocked is left pending when the lock is taken.
 	if err := b.database.Migrate(ctx); err != nil {
 		t.Fatalf("apply the candidate's migrations before the planted one: %v", err)
 	}
@@ -120,7 +116,6 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
 	if hasLaneMigrate(t, build.path("envoy-dispatch")) {
-		// CI also pairs the candidate with itself; use the pinned historical binary if present.
 		build = openRollbackFloorBuild(t)
 	}
 	for _, mode := range []string{"unset", "on"} {
@@ -204,9 +199,6 @@ func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
 	b.migrateLane(t, b.executable)
 	old.createProject(t, "TICK", "The earlier build writes asks")
 	issue, _ := old.createIssueIn(t, "TICK", "The decisions step", "# Decisions\n")
-	// These rows commit with the writes they witness. An ask counts as marked once its asks row
-	// names its node, whoever wrote the node; the node insert and each ask fact have witnesses of
-	// their own.
 	migrateSQL(t, b.database, `
 		create schema twobuild_harness;
 		create table twobuild_harness.ask_writes (
@@ -270,22 +262,10 @@ func markedAsk(t *testing.T, db *store.Store, ask string) bool {
 		from asks a where a.id = $1::uuid`, ask)
 }
 
-// askStated is the ask's INSERT and UPDATE witness times and its stating tick's start.
 type askStated struct {
 	opened, marked, started time.Time
 }
 
-// requireAskTick joins the ask's committed marker and fact witnesses to the candidate's source-side
-// batch log (requireAskWriteSource) by ask ID, backend and transaction. The floor writes the ask's
-// node in the transaction that inserts its asks row, so the node witness must be that
-// transaction's, and the candidate's asks pass, not its object pass, is the one that states the
-// row. It then requires the first tick whose actual batch membership includes ask to be its facts
-// writer.
-// The answered argument is the test's time after the floor's 201: the insert trigger and the 201
-// bracket that commit, which commits the ask's node too, and no tick before the stating one may
-// have read the asks owed after the 201, in a pass that can find the ask, without it
-// (requireFirstAskTick). It answers the stating tick's times: when the ask was opened, when it was
-// marked and when that tick started.
 func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) askStated {
 	t.Helper()
 	opened := readAskWrite(t, b.database, ask, "INSERT")
@@ -334,10 +314,6 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	return askStated{opened: opened.At, marked: marked.At, started: started}
 }
 
-// requireStatedWithinInterval requires the tick that stated ask to start within one tick
-// interval (docs.BlockIndexReconcileInterval) after the earlier build's 201, answered.
-// requireAskTick's wait still allows two intervals so that a late writer's evidence is present
-// when this tighter bound fails.
 func requireStatedWithinInterval(t *testing.T, ask string, stated askStated, answered time.Time) {
 	t.Helper()
 	t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(stated.marked.Sub(stated.opened).Microseconds())/1000)
@@ -368,8 +344,6 @@ func readAskWrite(t *testing.T, db *store.Store, ask, action string) askWriteWit
 	return witness
 }
 
-// The unanchored question created by openEarlierAsk owes its author and answer state.
-// Both must be caused by its opening event and commit in the transaction that marks the ask.
 func requireAskFactWitnesses(t *testing.T, db *store.Store, ask string, marked askWriteWitness) {
 	t.Helper()
 	var author model.Actor
@@ -418,14 +392,8 @@ func askBatchWriteLines(output, ask, writer string) []string {
 	return found
 }
 
-// requireAskWriteSource answers the one committed-write line of writer that holds ask and joins
-// witness: its backend_pid is the witness's, and either its transaction_id is the witness's or,
-// for a line that names no transaction (an object pass batch off a decisions tick), its
-// committed_at is no earlier than the witness at the log's millisecond precision.
 func requireAskWriteSource(t *testing.T, output, ask, writer string, witness askWriteWitness) string {
 	t.Helper()
-	// The log carries milliseconds and the witness microseconds, so a commit logged in the
-	// millisecond of its write compares at the log's precision.
 	written := witness.At.Truncate(time.Millisecond)
 	var matches []string
 	for _, line := range askBatchWriteLines(output, ask, writer) {
@@ -448,20 +416,6 @@ func requireAskWriteSource(t *testing.T, output, ask, writer string, witness ask
 	return matches[0]
 }
 
-// requireFirstAskTick answers the first tick whose asks-pass read holds ask. It uses actual
-// membership, not an aggregate count or the time of a different read: seeing ask proves its insert
-// committed before that read's SQL snapshot, including a read that began while the floor's request
-// was still committing. The floor writes the ask's node with its row, so no object-pass read may
-// hold the ask.
-//
-// It also fails each asks-pass read of a tick before stating that could not have missed ask, and
-// did (answered is the test's time after the floor's 201, which follows the commit of the ask's row
-// and node):
-//   - it succeeded;
-//   - it started after the 201: read_at is logged truncated to the millisecond, so a read_at after
-//     answered proves it;
-//   - it began below the ask's id: its after, in the uuid text order the reads page in;
-//   - and its ask_ids do not hold the ask.
 func requireFirstAskTick(t *testing.T, output, ask string, opened, answered, stating time.Time) time.Time {
 	t.Helper()
 	type reads struct{ objects, asks int }
@@ -545,8 +499,6 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, answered, sta
 	return first
 }
 
-// completeLines answers each line of output that ends in a newline and holds every one of parts,
-// without its newline, so a line the candidate is still writing is never read.
 func completeLines(output string, parts ...string) []string {
 	var lines []string
 	for line := range strings.Lines(output) {
@@ -557,8 +509,6 @@ func completeLines(output string, parts ...string) []string {
 	return lines
 }
 
-// requireStatingTick checks the existing one-row asks report. The per-ask SQL witnesses and
-// source write, rather than this aggregate, establish which tick stated the ask.
 func requireStatingTick(t *testing.T, output, backfill, ask string) time.Time {
 	t.Helper()
 	lines := completeLines(output, backfill)
@@ -568,8 +518,6 @@ func requireStatingTick(t *testing.T, output, backfill, ask string) time.Time {
 	return decisionStepLogTime(t, lines[0], "tick_started")
 }
 
-// waitForAskTickFinished waits for the stating tick to end. Every read of that tick and all earlier
-// ticks is then present, even if a later phase failed.
 func waitForAskTickFinished(t *testing.T, p *dispatchProcess, started time.Time) string {
 	t.Helper()
 	var output string
@@ -605,8 +553,6 @@ func decisionStepLogAttr(t *testing.T, line, key string) string {
 	return value
 }
 
-// laneRead gives requests a deadline above the runner's per-attempt lock wait. The caller can
-// still judge a tighter latency bound against the measured request time.
 func laneRead(ctx context.Context, p *dispatchProcess, path string) (time.Duration, error) {
 	begin := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 2*pgmigrate.LockTimeout+5*time.Second)
@@ -644,8 +590,6 @@ type laneReadStream struct {
 	done           <-chan struct{}
 }
 
-// startLaneReadStream stops submitting, but does not cancel, requests when stop is called.
-// Joining observes every answer, including any request blocked when the stream stopped.
 func startLaneReadStream(t *testing.T, p *dispatchProcess, path string, pace time.Duration) *laneReadStream {
 	t.Helper()
 	stream := &laneReadStream{p: p, path: path}

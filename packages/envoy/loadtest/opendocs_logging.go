@@ -85,8 +85,6 @@ type openDocsLogListResponse struct {
 	NextPageToken string             `json:"nextPageToken"`
 }
 
-// openDocsLogEntry is one Cloud Logging entry: a line of the JSON form is its jsonPayload, one of
-// the text form its textPayload.
 type openDocsLogEntry struct {
 	TextPayload string          `json:"textPayload"`
 	JSONPayload json.RawMessage `json:"jsonPayload"`
@@ -96,7 +94,6 @@ type openDocsLogEntry struct {
 	} `json:"resource"`
 }
 
-// payload is the entry's line: its jsonPayload where it has one, else its textPayload.
 func (e openDocsLogEntry) payload() string {
 	if len(e.JSONPayload) > 0 {
 		return string(e.JSONPayload)

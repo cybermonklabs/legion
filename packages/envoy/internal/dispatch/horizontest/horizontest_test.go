@@ -20,7 +20,6 @@ import (
 func TestFromLineReadsAStallWarningOfEitherForm(t *testing.T) {
 	t.Parallel()
 	const ownDatabase = "dispatch_test_ab"
-	// Whole milliseconds, the precision slog's text handler writes a time at.
 	at := time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC)
 	since := at.Add(-7 * time.Second)
 	warning := slog.NewRecord(at, slog.LevelWarn, events.StallWarning, 0)

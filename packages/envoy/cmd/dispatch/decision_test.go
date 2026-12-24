@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/going/decision_models.json TestTheRecordNamesItsChosenModel os.ReadFile (../../going/decision_models.json): the committed record names one chosen model, and each model it holds builds a decider
-
 import (
 	"encoding/json"
 	"errors"
@@ -28,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// decisionEnvironment is a server configured with the decision model: the measured model, its
-// https endpoint and a token file's path, with overrides on top.
 func decisionEnvironment(overrides map[string]string) map[string]string {
 	return withOverrides(map[string]string{
 		"DISPATCH_DECISION_MODEL":            "jev-latest",
@@ -56,7 +52,6 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 	},
 })
 
-// systemOneStandIn answers a typed question and records the fake bearer it received.
 type systemOneStandIn struct {
 	url     string
 	mu      sync.Mutex
@@ -84,14 +79,12 @@ func newSystemOneStandIn(t *testing.T) *systemOneStandIn {
 	return standIn
 }
 
-// calls are the bearers the stand-in was presented, one per call it received.
 func (s *systemOneStandIn) calls() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.bearers...)
 }
 
-// decide makes one decision through decider with the questions the server asks.
 func decide(t *testing.T, decider *api.Decider) error {
 	t.Helper()
 	questions := map[string]agentloop.Question{"fixture": {Type: "noul", Instructions: "Does the fixture match?"}}
@@ -133,11 +126,7 @@ func TestDecisionModelRefusesAShapeItCannotUse(t *testing.T) {
 	refusedWith(t, decisionEnvironment(map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": ""}),
 		"DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set")
 	const endpointShape = "(expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)"
-	// withheld is how the refusal quotes an endpoint redact.URL does not print: one with no scheme
-	// or no host, since such a value could hold a credential no check can find.
 	const withheld = `DISPATCH_DECISION_MODEL_ENDPOINT="` + redact.NotPrinted + `" ` + endpointShape
-	// queried is the refusal of a query or a fragment, which credentialURLRefusal names by the
-	// setting alone, as it does a user name, a password and an "@" past the host.
 	const queried = "DISPATCH_DECISION_MODEL_ENDPOINT cannot be read: it holds a query or a fragment, which an endpoint's URL has none of"
 	for _, row := range []struct{ endpoint, naming string }{
 		{"http://decide.example", `DISPATCH_DECISION_MODEL_ENDPOINT="http://decide.example" ` + endpointShape},
@@ -193,7 +182,6 @@ func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 	if decider == nil {
 		t.Fatal("newDecider built no decider for the measured model")
 	}
-	// In order: the file is absent first, then written empty.
 	for _, name := range []string{"absent", "empty"} {
 		if name == "empty" {
 			writeConfigFile(t, missing, " \n")
@@ -297,7 +285,6 @@ func TestDecisionModelBootServesLeasedSocketClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Endpoint validation is exercised above. Redirect this fixture to the local System One fake.
 	boot.Decision.Endpoint = standIn.url
 	const origin = "http://127.0.0.1"
 	app, err := appContextFor(t, boot, routes.AppContextOptions{ServerURL: origin, Store: db, Lifetime: t.Context(),

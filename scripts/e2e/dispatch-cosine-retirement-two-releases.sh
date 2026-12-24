@@ -253,7 +253,6 @@ drop_waits() {
   [ "$(scalar -c "select count(*) from pg_stat_activity where datname = current_database()
     and query like 'drop index concurrently%embeddings_cosine%' and pid in (select pid from pg_locks where not granted)")" != 0 ]
 }
-# dispatch_log_lines reads the head's line by its message, in whichever form the line takes.
 head_logged() { [ -n "$(dispatch_log_lines "$work/logs/head.log" "$1")" ]; }
 
 begin prerequisites
@@ -394,7 +393,6 @@ call POST "/api/v1/issues/$lexical_key/comments" "{\"body\":\"A write while the 
 past_documents head "$head_url"
 past_documents reader "$reader_url"
 graph_check
-# until_true discards a poll's output, so the jq definitions are read before the first poll.
 read_entry_fields
 until_true 420 "the retirement release to log its deferred attempt" \
   head_logged 'dispatch: the retirement of an index is deferred behind maintenance of its table; trying again later'

@@ -20,13 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deliverySweepInterval is how often the maintenance loop runs the delivery sweep
-// (api.MaintenanceSweepInterval), in whichever process holds its lease for that interval.
 const deliverySweepInterval = api.MaintenanceSweepInterval
 
-// sweepMargin is how long past the bound a test states the last send may land: one pass the
-// leased loop may skip, because another process held the lease for that interval, plus the boot
-// of the process that sends it, its sends and the poll that sees them settled.
 const sweepMargin = deliverySweepInterval + 15*time.Second
 
 // A deploy can stop Dispatch with a mention's send in flight - its session's listener still
@@ -79,7 +74,6 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	letAnswer()
 	process.WaitExit(t, "SIGTERM")
 
-	// Read once the process is gone: what it wrote before it exited is all there is.
 	attempt := func(commentID string) (state, intent string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -115,7 +109,6 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	}
 }
 
-// mention posts a comment on the issue key mentioning each of targets and returns its id.
 func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...string) string {
 	t.Helper()
 	id, err := p.postMention(key, body, targets...)
@@ -125,8 +118,6 @@ func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...str
 	return id
 }
 
-// postMention posts a comment on the issue key mentioning each of targets and returns its id. It
-// reports failures rather than ending the test, so a goroutine can call it.
 func (p *dispatchProcess) postMention(key, body string, targets ...string) (string, error) {
 	mentions := make([]map[string]string, 0, len(targets))
 	for _, target := range targets {
@@ -153,16 +144,8 @@ func (p *dispatchProcess) postMention(key, body string, targets ...string) (stri
 	return comment.ID, nil
 }
 
-// handover is one send a handoverListener took: the session it was for and its idempotency key.
 type handover struct{ session, key string }
 
-// handoverListener is a stand-in Envoy listener for the mention tests that run Dispatch: every
-// session it is asked about is live and takes a steer. It takes a send as handed to its recipient
-// when it arrives, before it answers, as the real one publishes before it answers; so a resend
-// repeats an idempotency key it has seen, and it answers that repeat as a duplicate without
-// handing it over again, as the real listener's stream and its hosts drop a repeated Dispatch key.
-// No send is answered until the test calls letAnswer. It notes when the last send arrived, by the
-// test's clock, so a test that pauses (t.Parallel) still reads when the sends it waits for came.
 type handoverListener struct {
 	url       string
 	letAnswer func()
@@ -220,8 +203,6 @@ func newHandoverListener(t *testing.T) *handoverListener {
 	return l
 }
 
-// awaitSends waits up to 10 s for n sends to arrive, and fails the test with process's output when
-// they do not.
 func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n int) {
 	t.Helper()
 	for range n {
@@ -233,11 +214,8 @@ func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n 
 	}
 }
 
-// receipt is one comment handed to one session.
 type receipt struct{ comment, session string }
 
-// handedComments counts the times each session was handed each comment, by the comment id that
-// leads each idempotency key.
 func (l *handoverListener) handedComments() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -249,7 +227,6 @@ func (l *handoverListener) handedComments() map[receipt]int {
 	return got
 }
 
-// sendCounts counts the sends the listener took of each comment to each session, repeats included.
 func (l *handoverListener) sendCounts() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -261,17 +238,12 @@ func (l *handoverListener) sendCounts() map[receipt]int {
 	return got
 }
 
-// lastSend is when the last send reached the listener.
 func (l *handoverListener) lastSend() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.last
 }
 
-// waitForSent waits until all want attempts of comments are sent, reading them from the database.
-// The wait has no bound of its own: a relay that never sends them fails it naming the count it
-// last read, with process's output, and how long the sends took is its caller's verdict, read off
-// when the listener took the last one.
 func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, comments []string, want int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the %d attempts of %v to be sent (the count sent)", want, comments), func() (withOutput[int], bool) {
@@ -387,7 +359,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	successor.waitHealthy(t)
 	key, artifactID := old.createIssue(t)
-	// The issue's spec settles on its own timer, which would queue behind the lock too.
 	waitForSettlementOwed(t, database, artifactID, false)
 
 	inFlight := old.mention(t, key, "In flight at SIGTERM.", "session:s1")
@@ -441,8 +412,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
 
-	// The send SIGTERM cut off is made again by the successor, under the key the old process
-	// used, which the listener answers as a duplicate and hands over no second time.
 	sends := listener.sendCounts()
 	t.Logf("the sends the listener took: %v", sends)
 	for send, count := range sends {

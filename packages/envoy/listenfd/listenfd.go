@@ -26,12 +26,9 @@ type Setting struct {
 // PortNumber is a process's port setting that its caller has read as a number already, which
 // CheckAgainstNumber compares with an inherited socket's port.
 type PortNumber struct {
-	// Name is what a refusal calls the setting, such as DISPATCH_PORT.
-	Name string
-	// Number is the port the setting names, compared only when Set.
+	Name   string
 	Number int
-	// Set is whether the setting was given at all, as opposed to defaulted.
-	Set bool
+	Set    bool
 }
 
 func Inspect(name, value string) (Socket, error) {

@@ -510,10 +510,6 @@ function serverLog(path: string): ServerLog {
   return requests.sort((a, b) => a.whenMs - b.whenMs);
 }
 
-/** The request `line` records, in either form: a record of a run is of whichever build that run
- *  tested, which writes slog's text line, as this tree's server does, or one JSON object of
- *  `logging.NewCloudHandler`. Undefined for any other line, and for a request line without its
- *  time, method, route, status or time taken. */
 export function requestOf(line: string): Request | undefined {
   const fields = logFields(line);
   if (fields?.message !== REQUEST) return undefined;

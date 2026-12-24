@@ -8,8 +8,6 @@ import (
 
 const requestLineMessage = "dispatch: request"
 
-// readServerLine accepts raw stderr and Cloud Logging payloads because the load-test tools read
-// both local runs and stored production entries.
 func readServerLine(line string) (dispatchlog.Line, error) {
 	if strings.HasPrefix(line, "{") {
 		return dispatchlog.CloudLineOrPayload(line)

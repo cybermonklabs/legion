@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// pprofListeningAddress is the address the line Dispatch writes once the profiler listens (startPprof)
-// names, and false where output holds no such line.
 func pprofListeningAddress(output string) (string, bool) {
 	for _, line := range logtest.ServerLines(output) {
 		if line.Message == "dispatch: pprof listening" {
@@ -37,7 +35,6 @@ func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
 		Env: map[string]string{"DISPATCH_PPROF_PORT": "0"},
 	})
 	process.waitHealthy(t)
-	// The profiler binds before the server serves, so the line is in the output by now.
 	address, listening := pprofListeningAddress(process.Output.String())
 	if !listening {
 		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())

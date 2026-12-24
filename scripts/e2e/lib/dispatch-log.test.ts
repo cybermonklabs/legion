@@ -5,16 +5,6 @@ import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { dispatchJsonLogLine } from "./dispatch-log-line";
 
-// lib/rig.sh's dispatch_log_lines and dispatch_log_level_lines, which envoy-session-states.sh reads
-// its held event's lines through. testdata/dispatch-log/held-event.stderr holds two lines of a local
-// start of a build that logs through logging.NewCloudHandler (its listening line and an access
-// line), then the outbox's held event as logging.NewCloudHandler writes it: three attempts of one
-// event at internal/dispatch/outbox's waitForHolders, and backOffAttempt's ERROR line of another
-// event at the dead-letter threshold, rendered from the writers' own messages and attributes
-// through the handler, its holder a session id as a pane mints it and its times in order.
-// held-event-text.stderr is the same records through slog's text handler, the form this tree's
-// server writes. A host without bash or jq skips the rows by name outside CI and fails them under
-// GITHUB_ACTIONS.
 const host = hostGate({ programs: ["bash", "jq"] });
 
 const root = join(import.meta.dir, "..", "..", "..");
@@ -26,8 +16,6 @@ const logs = temporaryDirectories("dispatch-log");
 const waits = "dispatch outbox: event waits for its role's holder";
 const holder = "holder=01a28b6c-f0c2-7619-8898-6c61e1e644cb";
 
-/** The rig as a drive sources it, with the note and the fail every drive defines; $1 is the
- *  checkout, $2 the function and the rest its arguments. */
 const rig = `set -euo pipefail
 note() { :; }
 fail() { echo "$*" >&2; exit 1; }
@@ -39,7 +27,6 @@ timeout_hook=''
 "\${@:2}"
 `;
 
-/** The lines the function printed, each as its fields with its message and severity. */
 function printed(...argv: string[]): Record<string, unknown>[] {
   const run = Bun.spawnSync(["bash", "-c", rig, "rig", root, ...argv], {
     stderr: "pipe",

@@ -104,17 +104,11 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 	}, 0, "OK")
 }
 
-// configCheckCase is a value config check refuses for its setting, with the companions set beside
-// it. A value of "" is the setting left unset, the setting missing where its companions need it,
-// so the case builders leave it out of the environment (withCase): a File row's two forms and a
-// row whose name ends in _FILE set but empty are refused whatever their companions say
-// (refuseBlankFileSettings), and TestEachFileSettingRefusesABlankValueAtStart holds that rule.
 type configCheckCase struct {
 	value string
 	also  map[string]string
 }
 
-// withCase sets name to value in env as configCheckCase gives it, "" leaving name unset.
 func withCase(env map[string]string, name, value string) map[string]string {
 	if value == "" {
 		delete(env, name)
@@ -124,8 +118,6 @@ func withCase(env map[string]string, name, value string) map[string]string {
 	return env
 }
 
-// The DATABASE_URL case splits out "@" because the pre-push leak check refuses a whole
-// Postgres URL with a user name and password.
 const configCheckAt = "@"
 
 var configCheckCases = map[string]configCheckCase{
@@ -283,8 +275,6 @@ var configCheckCases = map[string]configCheckCase{
 
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": {"invalid-secret", nil},
 
-	// The rows of settings_writing.go and settings_command_bar.go and the test pool budget. Each
-	// case sets the group its row belongs to whole, except for the row it refuses.
 	"DISPATCH_TEST_POOL_BUDGET":                        {"invalid-secret", nil},
 	"DISPATCH_REVIEWER_RULES":                          {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":               {"invalid-secret", nil},
@@ -324,18 +314,12 @@ var configCheckCases = map[string]configCheckCase{
 	}},
 }
 
-// groupWithout is group with the setting name left out, for a case that sets that setting itself.
 func groupWithout(group map[string]string, name string) map[string]string {
 	rest := maps.Clone(group)
 	delete(rest, name)
 	return rest
 }
 
-// These rows do not refuse a value in their boot reader. Some are flags whose
-// reader only tests equality; others are paths the caller reads at use time, or
-// a secret taken as written. The browser RUM rows turn RUM
-// off with a warning when their set is incomplete. DISPATCH_SIGNIN_WORKSPACE_DOMAINS,
-// DISPATCH_NATIVE_REMOVAL_STEP and DISPATCH_PUSH_VAPID_KEY have no reader.
 var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
@@ -382,24 +366,12 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	}
 }
 
-// configCheckException is a case TestConfigCheckNamesEveryCaseInOneRun does not require named,
-// since whether its value is refused depends on its governing settings. fix holds values of some of
-// them under which the case's value is taken, a value of "" unsetting the setting, and why says
-// how they decide it.
 type configCheckException struct {
 	governing []string
 	fix       map[string]string
 	why       string
 }
 
-// configCheckTogetherUnnamed are the cases neither all-at-once run requires named. Each is refused
-// in its own case only by what its governing settings say there, and in the all-at-once runs they
-// say otherwise: most hold another case's refused value, which a fix may change so that this
-// case's value is taken, as fix does; ENVOY_ALLOW_REMOTE_NATS and DISPATCH_CLICKHOUSE_URL hold a
-// value the run sets for another case, under which this case's value is taken in the run. The test
-// proves each: with fix applied to the run's settings config check still refuses, but names neither
-// the case nor any setting fix sets, and its own case, which names it, names none of its governing
-// settings.
 var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_AZURE_EMBED_DEPLOYMENT": {[]string{"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER"}, map[string]string{"DISPATCH_DEV_EMBEDDER": "", "DISPATCH_EMBEDDER": "azure"},
 		"read under the azure place alone, which takes any deployment name, and refused as set under the others"},
@@ -444,18 +416,11 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
 }
 
-// configCheckSignInGoverning are the settings that decide whether the rows of the shared Azure
-// sign-in are taken: the embedder's place, Rewrite and Define's kind and the test models' list
-// choose whether anything reads them, and the Azure embedding key, in either form, is the azure
-// embedder's other credential, beside which it refuses them.
 var configCheckSignInGoverning = []string{
 	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODELS",
 	"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
 }
 
-// configCheckTogetherWithHooksUnnamed are the cases only the all-at-once run with the test hooks
-// does not require named, proved as configCheckTogetherUnnamed's are. Without the hooks each is
-// named for want of them.
 var configCheckTogetherWithHooksUnnamed = map[string]configCheckException{
 	"DISPATCH_TEST_MODELS_AZURE_API_VERSION": {[]string{"DISPATCH_TEST_MODELS"}, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure"},
 		"read by a listed azure kind, which takes any api-version, and refused as set by a list that leaves the kind out"},
@@ -465,9 +430,6 @@ var configCheckTogetherWithHooksUnnamed = map[string]configCheckException{
 		"unset, it is needed only beside no stand-in model, which a fix of a stand-in URL refused under the test hooks may set"},
 }
 
-// configCheckNames are the settings config check names in env, by their names alone. Every env
-// it is given holds a setting config check refuses, so it requires exit 1: a run that crashes, or
-// that refuses nothing, names nothing.
 func configCheckNames(t *testing.T, env map[string]string) map[string]bool {
 	t.Helper()
 	code, out, errOut := runReleaseCommand(t, env, "config", "check")
@@ -524,7 +486,7 @@ func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 	}
 	for _, run := range []struct {
 		name    string
-		hooks   string // DISPATCH_TEST_HOOKS in the run
+		hooks   string
 		unnamed map[string]configCheckException
 	}{
 		{"without the test hooks", "", configCheckTogetherUnnamed},
@@ -673,15 +635,11 @@ func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T)
 // refuses is named.
 func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing.T) {
 	t.Parallel()
-	// A quota of 100 is not more than the least a call of the group is charged, so each ceiling and
-	// quota of 100 below is refused.
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, true)
 	host := strings.TrimPrefix(peer.URL, "https://")
 	database := "postgres://" + host + "/dispatch"
-	// refused is the peer over plain HTTP, which an azure group refuses.
 	refused := "http://" + host
-	// outside is plain HTTP to a host outside the cluster, which a group of either kind refuses.
 	const outside = "http://outside.example"
 	const azureTestModels = "DISPATCH_TEST_MODELS_AZURE_"
 	group := func(overrides map[string]string) map[string]string {
@@ -693,7 +651,7 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"the group's refused endpoint beside its ceiling", group(map[string]string{rewriteDefineModel + "TOKENS_PER_MINUTE": "100"}),
 			[]string{rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "TOKENS_PER_MINUTE: invalid"}},
@@ -738,7 +696,7 @@ func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"beside a ceiling of the kind it lists", map[string]string{
 			"DATABASE_URL":         database,
@@ -788,7 +746,7 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"each kind's settings beside the stand-in", withOverrides(hooks, map[string]string{
 			"DISPATCH_TEST_MODEL_URL":                          "http://" + host,
@@ -862,7 +820,7 @@ func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *test
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"groups set as beside the stand-in", standIn(nil), []string{"DISPATCH_TEST_MODEL_URL: invalid"}},
 		{"an endpoint the kind refuses and one it takes", standIn(map[string]string{
@@ -922,7 +880,7 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		set  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"a plain-http broker on the network beside two unset", map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example"},
 			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_URL: invalid"}},
@@ -978,8 +936,6 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	if err := os.WriteFile(keyFile, []byte("embed-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// rum is the browser RUM settings set whole beside overrides, so an intake origin taken as a
-	// local fixture's turns RUM on, rather than leaving it off with a warning on stderr.
 	rum := func(overrides map[string]string) map[string]string {
 		return withOverrides(rumFixtureSettings(), overrides)
 	}
@@ -988,7 +944,7 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		set  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"a cancel App set in part, with an ID and a key of no form",
 			map[string]string{"DISPATCH_CANCEL_APP_ID": "the-cancel-app", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
@@ -1237,7 +1193,7 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the names config check prints, in its order
+		want []string
 	}{
 		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
 		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID, check, repos}},
@@ -1304,7 +1260,7 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the names config check prints, in its order
+		want []string
 	}{
 		{"a WAL rate beside a valid duty", map[string]string{duty: "0.5", walRate: configCheckCases[walRate].value}, []string{walRate}},
 		{"a duty and a WAL rate", map[string]string{duty: configCheckCases[duty].value, walRate: configCheckCases[walRate].value}, []string{duty, walRate}},
@@ -1369,7 +1325,6 @@ func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 	}
 }
 
-// releaseNetworkRecorder counts accepted connections even when the client sends no HTTP request.
 func releaseNetworkRecorder(t *testing.T, calls *atomic.Int64, tls bool) *httptest.Server {
 	t.Helper()
 	server := httptest.NewUnstartedServer(http.NotFoundHandler())
@@ -1435,7 +1390,6 @@ func TestConfigCheckAndMigrateReadTheSeedFileOnce(t *testing.T) {
 				written <- errors.Join(err, f.Close())
 			}()
 			t.Cleanup(func() {
-				// Unblock the writer where the command never opened the FIFO.
 				if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
 					_ = r.Close()
 				}

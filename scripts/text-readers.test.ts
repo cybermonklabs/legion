@@ -1,5 +1,3 @@
-// The rule's own rows, and its run over the repository: bun test scripts/text-readers.test.ts, and
-// TEXT_READERS_STALE=1 bun test scripts/text-readers.test.ts for the stale mode.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +23,6 @@ import {
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const SERVER_MESSAGES = serverMessages(readFileSync(resolve(REPO_ROOT, MESSAGES), "utf8"));
 
-/** The reads of one tree, each as `<path>:<line>`. */
 function readsOf(files: Record<string, string>): string[] {
   return rawTextReads(new Map(Object.entries(files)), SERVER_MESSAGES).map(
     ({ path, line }) => `${path}:${line}`
@@ -289,11 +286,6 @@ test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the G
   expect(list("HISTORY_NAMES")).toEqual([...HISTORY_NAMES].sort());
 });
 
-/**
- * One file of the tree for each kind the walk reads, outside the fixture directories, so a walk or a
- * Bazel filter that drops a kind fails; a kind no such file of the tree has today is null, and
- * skipped.
- */
 const KIND_WITNESSES: Record<string, string | null> = {
   ".sh": "packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh",
   ".bash": null,
@@ -313,7 +305,6 @@ const KIND_WITNESSES: Record<string, string | null> = {
   ".yaml": ".github/workflows/ci.yaml",
   ".yml": ".github/actions/architecture-check/action.yml",
 };
-/** One file of each other kind the walk reads: a script without an extension, and each Go root's. */
 const OTHER_WITNESSES = [
   ".github/scripts/ci-log-command",
   "packages/daemon/cmd/legion/main.go",
@@ -322,8 +313,6 @@ const OTHER_WITNESSES = [
 
 test("the repository reads the server's lines through the shared readers, but for the reads TEXT_READERS admits", () => {
   const files = treeFiles(REPO_ROOT);
-  // A walk that lost the tree to a wrong root reads nothing, and would pass; a walk or a Bazel
-  // filter that drops a kind passes every read of that kind.
   expect(files.size).toBeGreaterThan(10_000);
   expect(Object.keys(KIND_WITNESSES).sort()).toEqual([...READ_KINDS].sort());
   expect(
@@ -338,6 +327,4 @@ test("the repository reads the server's lines through the shared readers, but fo
   );
   expect(described(unadmitted)).toEqual([]);
   expect(stale).toEqual([]);
-  // The walk reads every file of the tree, which outlasts Bun's 5 s default; under Bazel the
-  // target's short timeout, 60 s, bounds the whole run, so this one stays below it.
 }, 50_000);

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-// commandBarModel is the prefix of the command bar's model group's settings.
 const commandBarModel = "DISPATCH_COMMAND_BAR_MODEL_"
 
 // The command bar's model group reads its five settings into the group the card's answerer is
@@ -109,8 +108,6 @@ func TestTheSharedAzureSignInWithNoReaderRefusesBoot(t *testing.T) {
 	resolveWith(t, withOverrides(azureGroup(rewriteDefineModel, nil), signIn))
 }
 
-// cardRequests is a stand-in Anthropic Messages service that keeps each request body it is sent and
-// answers each with a short text reply.
 type cardRequests struct {
 	mu     sync.Mutex
 	bodies []map[string]any
@@ -138,8 +135,6 @@ func (c *cardRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// firstCardRequest is the body of the first model call the card's answerer, built from the
-// command bar's group at the stand-in, sends for one question.
 func firstCardRequest(t *testing.T) map[string]any {
 	t.Helper()
 	model := &cardRequests{}

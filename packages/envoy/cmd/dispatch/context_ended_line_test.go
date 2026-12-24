@@ -7,12 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// contextEndedLine is the message of the line Dispatch writes under DISPATCH_TEST_HOOKS when a
-// request's context ends while its route's handler still runs (api's reportsContextEnd).
 const contextEndedLine = "dispatch: test hook: a request's context ended while its handler ran"
 
-// contextEndedFor names the context-ended lines (contextEndedLine) of the POST to path that came
-// from remote, the client's own address for its connection.
 func contextEndedFor(path, remote string) lineWant {
 	return logLine(contextEndedLine, "method", http.MethodPost, "path", path, "remote", remote)
 }

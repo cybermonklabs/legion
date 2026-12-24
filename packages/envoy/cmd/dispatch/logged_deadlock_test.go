@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// loggedDeadlocks is each line of a Dispatch process's log output that names a deadlock Postgres
-// broke (pgerrcode.DeadlockDetected), trimmed. A line names one with pgx's error text, which ends
-// in "(SQLSTATE <code>)" (read with store.TextNamesSQLState), or with the sqlstate field that
-// Dispatch's own logs write for a database error without its message: a document room failure's
-// sqlstate, and docs.LoggedFault's sqlstate, which a failed request logs inside its error group.
-// A field is read in either form, through logtest's reader: the JSON form nests the group as an
-// object, error, and the text form writes it as the key error.sqlstate. The code's characters
-// inside another value, such as an id, are no such sign.
 func loggedDeadlocks(output string) []string {
 	byField := map[string]bool{}
 	for _, line := range logtest.ServerLinesEitherForm(output) {
@@ -37,8 +29,6 @@ func loggedDeadlocks(output string) []string {
 	return deadlocks
 }
 
-// sqlStateFields is each SQLSTATE code line holds in a sqlstate field of its own or of its error
-// group.
 func sqlStateFields(line logtest.Line) []string {
 	var codes []string
 	for _, name := range []string{"sqlstate", "error.sqlstate"} {

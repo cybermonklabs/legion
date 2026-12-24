@@ -4,16 +4,6 @@ import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-// lib/dispatch-request-lines.jq's request_lines, which dispatch-doc-links.sh reads its server's
-// access lines through, after the jq definitions of Dispatch's lines
-// (packages/dispatch/e2e/acceptance/dispatch-lines.jq), as that script takes them, over lines
-// captured from two local starts of one Dispatch tree: built as it is (slog's text, as this tree's
-// server writes) and with logging.NewCloudHandler (the Cloud form); `slog` is the text start's two
-// lines, each line's record (its time, level, message and attributes) written through
-// slog.NewJSONHandler(os.Stdout, nil).Handle by a throwaway program run with go run. The last rows
-// read one line of each form through json_line_fields, JSON objects of neither JSON form through
-// line_fields, and the entry Logging stores of each form through fields. A host without jq skips
-// the rows by name outside CI and fails them under GITHUB_ACTIONS.
 const host = hostGate({ programs: ["jq"] });
 
 const lines = join(
@@ -25,7 +15,6 @@ const lines = join(
 );
 const logs = temporaryDirectories("dispatch-request-lines");
 
-/** The definitions of Dispatch's lines as dispatch-doc-links.sh takes them, then the file's own. */
 function definitions(): string {
   return (
     readFileSync(lines, "utf8") +
@@ -48,7 +37,6 @@ const captured = {
   ],
 };
 
-/** The fields every reader gives `captured`'s second line of each form, slog's WARN as WARNING. */
 const warning = {
   address: "127.0.0.1",
   entry: "2",
@@ -59,7 +47,6 @@ const warning = {
 };
 const warningFields = "{message, severity, entry: (.entry | tostring), address, user_agent, path}";
 
-/** What the jq `program` gives each line of `stderr`, after the definitions, as JSON. */
 function jq(stderr: string, program: string): unknown {
   const log = join(logs(), "run.stderr");
   writeFileSync(log, stderr);
@@ -119,8 +106,6 @@ host.test(
   }
 );
 
-// Go's dispatchlog.TextLine takes a text line only where it opens with time=, level= and msg=, so
-// another program's line that holds a key=value is no line of the server's.
 const textNearMisses = [
   '["trace level=ERROR msg=other"]',
   'go: downloading example.com/m v1.0.0 level=ERROR msg="dispatch: request"',
@@ -160,10 +145,6 @@ host.test("line_fields and fields read no text line with a field slog does not w
   });
 });
 
-// Logging stores a JSON line as its entry's jsonPayload, a Cloud line with its severity moved onto
-// the entry, and a text line as its textPayload. The text and slog entries here are at ERROR, as
-// Logging stores a text line, so a read of the entry's severity in place of the line's own level
-// tells; the Cloud payload has no level, so it reads its entry's.
 host.test("fields reads the entry of each stored form by its message and its line's level", () => {
   const { severity, ...cloudPayload } = JSON.parse(captured.json[1]);
   const entries = [

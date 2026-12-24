@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// messagesTxt is the census of the server's messages as this file's directory holds it.
-//
 //go:embed messages.txt
 var messagesTxt string
 
@@ -18,14 +16,10 @@ var Messages = parseMessages(messagesTxt)
 
 // Message is one line of messages.txt.
 type Message struct {
-	// Text is the message, or the start a family of messages shares.
-	Text string
-	// Writers are the files or directories, within packages/envoy, that write it.
+	Text    string
 	Writers []string
 }
 
-// parseMessages reads messages.txt's form: a line "<message>\t<writer> <writer>..." for each
-// message, a line that starts with # a comment. A line it cannot read stops the tool.
 func parseMessages(text string) []Message {
 	var messages []Message
 	for number, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
@@ -41,7 +35,6 @@ func parseMessages(text string) []Message {
 	return messages
 }
 
-// alternation is the regular expression of any of messages' texts.
 func alternation(messages []Message) string {
 	quoted := make([]string, 0, len(messages))
 	for _, message := range messages {

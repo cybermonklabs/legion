@@ -136,8 +136,6 @@ import (
 // TextReaders does not admit, and with its flag stale each census line that says nothing.
 var Analyzer = newAnalyzer(TextReaders, Messages)
 
-// newAnalyzer is the rule over readers, the census of the reads it admits, and messages, the
-// server's messages: the module's own (TextReaders, Messages), or a test's.
 func newAnalyzer(readers map[string]map[string]Entry, messages []Message) *analysis.Analyzer {
 	analyzer := &analysis.Analyzer{
 		Name: "textreaders",
@@ -146,7 +144,6 @@ func newAnalyzer(readers map[string]map[string]Entry, messages []Message) *analy
 	stale := analyzer.Flags.Bool("stale", false, "also report each entry of textreaders.TextReaders that admits fewer reads than its count (judged in the pass that reads its file) or whose file the module lacks (judged in the pass of package textreaders), and each writer of messages.txt that holds no text of its message (judged in the pass that reads it) or that the module lacks (judged in the pass of package textreaders)")
 	built := newRule(readers, messages, false)
 	analyzer.Run = func(pass *analysis.Pass) (any, error) {
-		// The flag holds its value only once go vet has parsed it, after the analyzer is built.
 		r := built
 		r.stale = *stale
 		return nil, r.run(pass)
@@ -154,15 +151,12 @@ func newAnalyzer(readers map[string]map[string]Entry, messages []Message) *analy
 	return analyzer
 }
 
-// censusPackage is this package's path within packages/envoy, whose stale pass checks entry paths.
 const censusPackage = "internal/lint/textreaders"
 
 // Passed are the packages, by their paths within packages/envoy, whose files the rule does not
 // read: the shared readers', which read every form, and this one, whose census names the reads.
 var Passed = []string{"dispatchlog", "internal/logtest", censusPackage}
 
-// rule is one run's rule: the census of the reads it admits, the server's messages and the pattern
-// of what follows msg= in a raw read of them, and whether it reports what says nothing.
 type rule struct {
 	readers  map[string]map[string]Entry
 	messages []Message
@@ -170,24 +164,17 @@ type rule struct {
 	stale    bool
 }
 
-// newRule is the rule over readers and messages, reporting what says nothing where stale holds.
 func newRule(readers map[string]map[string]Entry, messages []Message, stale bool) rule {
 	return rule{readers: readers, messages: messages, message: messageAfterKey(messages), stale: stale}
 }
 
-// reporter reports a diagnostic at pos whose message is the analyzer's name, ": " and the
-// formatted text.
 type reporter func(pos token.Pos, format string, args ...any)
 
-// textReaderRule is what a raw read is told: how the server's lines are read, and what the rule
-// passes over.
 const textReaderRule = "The server's lines are read through the shared readers, which take each form the server and its writers " +
 	"write (logtest.ServerLines, logtest.ServerLinesEitherForm, dispatchlog). A test's captured line, which starts with a whole time= stamp " +
 	"and holds no pattern, is no raw read; textreaders.TextReaders names, by its file and text, with its class, evidence and count, " +
 	"each raw read that stays"
 
-// heldFile is a file a pass reads, with its path within the module, the type checker's record of
-// it, which a file the build leaves out has none of, and its lines.
 type heldFile struct {
 	syntax *ast.File
 	path   string
@@ -216,8 +203,6 @@ func (r rule) run(pass *analysis.Pass) error {
 			held = append(held, heldFile{file, site.Path, pass.TypesInfo, pass.Fset.File(file.Package)})
 		}
 	}
-	// A file the build leaves out that a linux tag set compiles is judged in that set, with the type
-	// checker; only one no set compiles is read here, by its syntax alone.
 	reads := func(name string) bool { return strings.HasSuffix(name, ".go") }
 	for file := range astread.IgnoredFiles(pass, parser.ParseComments|parser.SkipObjectResolution, "a Go file", reads) {
 		site, ok := report.SiteOf(pass, file.Package)
@@ -254,9 +239,6 @@ func (r rule) runCensus(pass *analysis.Pass) error {
 	return reportGoneWriters(pass, root, r.messages)
 }
 
-// judge reports each value of file that holds a raw read no entry of its census admits, and returns
-// how many places of each text of the census stand over a raw read's key, and in the stale mode
-// every string value it holds.
 func (r rule) judge(reportf reporter, file heldFile) (counts map[string]int, values []string) {
 	census := allowance{entries: r.readers[file.path], counts: map[string]int{}}
 	census.texts = slices.Sorted(maps.Keys(census.entries))
@@ -289,24 +271,17 @@ func (r rule) judge(reportf reporter, file heldFile) (counts map[string]int, val
 	return census.counts, values
 }
 
-// place is where a text of a census stands in a value.
 type place struct {
 	start int
 	text  string
 }
 
-// allowance is a file's census, with the number of places of each of its texts over a raw read's
-// key that the file's values counted so far hold.
 type allowance struct {
 	entries map[string]Entry
 	texts   []string
 	counts  map[string]int
 }
 
-// admit reports whether a place of a text of the census over key, a raw read's key in value, admits
-// the read, and otherwise the text of a place over it that is beyond its count, if one is. Each
-// place, the nearest first as scripts/text-readers.ts takes them, counts once in the file (places
-// holds those of value counted so far) and admits while its text's count is within its entry's.
 func (a allowance) admit(value string, key int, places map[place]bool) (admitted bool, beyond string) {
 	for _, text := range a.texts {
 		for end := min(key+len(text), len(value)); ; {
@@ -332,7 +307,6 @@ func (a allowance) admit(value string, key int, places map[place]bool) (admitted
 	return admitted, beyond
 }
 
-// excerpt is value cut to its first 160 runes, so a long line does not fill the report.
 func excerpt(value string) string {
 	if utf8.RuneCountInString(value) <= 160 {
 		return value

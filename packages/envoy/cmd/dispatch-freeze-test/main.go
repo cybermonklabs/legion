@@ -535,6 +535,4 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	return freezetest.Process{Logs: logs, Stop: stop, URL: baseURL}, nil
 }
 
-// isListeningLine is whether line is the one a server writes once it serves. The seed control's
-// build of main (--main-binary) can write it in slog's text form, so start reads both forms.
 func isListeningLine(line logtest.Line) bool { return line.Message == "dispatch: listening" }

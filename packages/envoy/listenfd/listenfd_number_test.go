@@ -11,8 +11,6 @@ import (
 // InspectFD refuses a number no descriptor can have, which Inspect's parse never hands it, before
 // it looks at any descriptor, naming the variable and the number.
 func TestInspectFDRefusesANumberNoDescriptorHas(t *testing.T) {
-	// Past what 31 bits hold where an int has 64; where it has 32, the conversion wraps below
-	// zero, which is refused too.
 	var past int64 = math.MaxInt32 + 1
 	for _, fd := range []int{-1, math.MinInt32, int(past)} {
 		_, err := InspectFD("TEST_LISTEN_FD", fd)
@@ -30,14 +28,12 @@ func TestCheckAgainstNumber(t *testing.T) {
 	host := Setting{Name: "TEST_HOST", Value: "127.0.0.1", Set: true}
 	otherHost := Setting{Name: "TEST_HOST", Value: "127.0.0.2", Set: true}
 	port := func(n int) PortNumber { return PortNumber{Name: "TEST_PORT", Number: n, Set: true} }
-	// Unset settings carry values that would be refused if compared.
 	noHost := Setting{Name: "TEST_HOST", Value: "10.9.9.9"}
 	noPort := PortNumber{Name: "TEST_PORT", Number: 70000}
 	for _, tc := range []struct {
-		name string
-		host Setting
-		port PortNumber
-		// refused lists what the refusal names; none means the check passes.
+		name    string
+		host    Setting
+		port    PortNumber
 		refused []string
 	}{
 		{"unset", noHost, noPort, nil},

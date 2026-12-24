@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// defaultMuxSentinel is a route on http.DefaultServeMux that the pprof listener must not serve.
-// It is registered once per test binary, since DefaultServeMux refuses a pattern twice and a run
-// with -count=N runs the test N times in one process.
 const defaultMuxSentinel = "/debug/pprof-default-mux-sentinel"
 
 var registerDefaultMuxSentinel = sync.OnceFunc(func() {
@@ -94,8 +91,6 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "goroutine") {
 		t.Fatalf("GET /debug/pprof/ = %d %q; want the pprof index", response.StatusCode, body)
 	}
-	// Only the pprof routes, from a mux of its own: neither the server's routes nor anything on
-	// http.DefaultServeMux (where importing net/http/pprof also registers the profiler) is here.
 	registerDefaultMuxSentinel()
 	for _, path := range []string{"/healthz", defaultMuxSentinel} {
 		if response, err := http.Get("http://" + bound.String() + path); err != nil || response.StatusCode != http.StatusNotFound {
@@ -106,9 +101,6 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 	}
 
 	cancel()
-	// Each dial waits under the shared wait's context, so a dial a loaded machine answers late is
-	// waited for, and only a refusal reads as a listener that has stopped: any other answer, an
-	// accepted connection included, is the reading the wait prints.
 	dialing := testwait.Context(t)
 	var dialer net.Dialer
 	testwait.Until(t, "the pprof listener to refuse connections once the shutdown context ended", func() (string, bool) {

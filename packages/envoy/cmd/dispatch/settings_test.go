@@ -68,7 +68,6 @@ func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
 			t.Errorf("%s: Description %q, want one line", row.Name, row.Description)
 		}
 	}
-	// A removed setting refuses startup, so it can never also be a row the server reads.
 	for _, removed := range removedSettings {
 		if seen[removed.Name] {
 			t.Errorf("%s is both a settings row and a removed setting", removed.Name)
@@ -176,8 +175,6 @@ func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
 	}
 }
 
-// bootEnvironment is an environment resolveBootConfig accepts, with overrides applied; an override
-// of "" leaves the variable empty. It is a production cookie server: signInEnvironment's.
 func bootEnvironment(overrides map[string]string) settingValues {
 	return envGetter(signInEnvironment(overrides))
 }
@@ -397,8 +394,6 @@ func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
 	return config
 }
 
-// listenerBearers serves GET /api/v1/agents with Dispatch resolved from overrides against a listener
-// stand-in that answers 401 to every bearer but taken, and returns every Authorization it received.
 func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
 	t.Helper()
 	authorizations := make(chan string, 8)
@@ -443,7 +438,6 @@ func refusedWith(t *testing.T, overrides map[string]string, naming string) {
 	}
 }
 
-// writeFile writes contents under a test directory and returns its path.
 func writeFile(t *testing.T, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -456,8 +450,6 @@ func writeFile(t *testing.T, name, contents string) string {
 	return path
 }
 
-// envoyJSONHome is a home directory whose user envoy.json names a dashboard origin and NATS
-// servers, for the settings that override it.
 func envoyJSONHome(t *testing.T) string {
 	t.Helper()
 	path := writeFile(t, filepath.Join(".config", "legion", "envoy.json"),
@@ -465,9 +457,6 @@ func envoyJSONHome(t *testing.T) string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(path)))
 }
 
-// routerFor is the router main serves for boot, built through appContextOptions as main builds it.
-// built is what main makes from the rest of the configuration, holding what a case's requests reach
-// (the GitHub App, the store, the dashboard origin) and nil elsewhere.
 func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) http.Handler {
 	t.Helper()
 	built.Lifetime = t.Context()
@@ -482,19 +471,8 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	return handler
 }
 
-// testSigningKey is the one-key set appContextFor gives the router.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
-// appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
-// and the request identity main builds for boot (requestIdentityFor) filled in, so a request
-// carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). The signing key
-// is testSigningKey and the session store holds every session at generation 0 (currentSessions)
-// unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
-// case that gives no document service (built.Docs) gets one over the router's store, event broker,
-// identity and server URL, which is shut down once t ends. The identity and the router share one
-// identity cache, as main's do: built.IdentityCache where the case gives one on a clock it moves
-// (signInRouterOn), and otherwise one on the real clock, as main builds it.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	if built.SigningKey.Empty() {
@@ -527,24 +505,17 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 	return routes.BuildAppContext(options)
 }
 
-// testPeople is a people store over a fresh test database, with the pool it writes through, so a
-// test can date a confirmation back in SQL (ageConfirmation): the store dates every confirmation
-// by the database's clock.
 type testPeople struct {
 	*peoplestore.PgPeopleStore
 	pool *store.Pool
 }
 
-// peopleStore is a people store over a fresh test database, for a case whose requests record people,
-// sealing refresh tokens under the signing key appContextFor gives the router, as main does.
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
 	pool := storetest.Open(t).Pool
 	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
 }
 
-// currentSessions is a session store holding every login's session at generation 0, as a fresh
-// database holds it after the login's first sign-in.
 type currentSessions struct{}
 
 func (currentSessions) EnsureSession(context.Context, string) (int64, error) { return 0, nil }
@@ -555,7 +526,6 @@ func (currentSessions) CurrentSessionGeneration(context.Context, string) (int64,
 
 func (currentSessions) RevokeSessions(context.Context, string) error { return nil }
 
-// signedIn adds to request the session cookie a sign-in as login sets.
 func signedIn(t *testing.T, request *http.Request, login string) *http.Request {
 	t.Helper()
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, 0, testSigningKey, true))
@@ -566,8 +536,6 @@ func signedIn(t *testing.T, request *http.Request, login string) *http.Request {
 	return request
 }
 
-// devSignIn answers GET /auth/_dev/signin?login=<login> as a browser on this machine sends it to
-// the dashboard origin, from the router main serves for boot.
 func devSignIn(t *testing.T, boot bootConfig, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, devSignInOrigin+"/auth/_dev/signin?login="+url.QueryEscape(login), nil)
@@ -577,9 +545,6 @@ func devSignIn(t *testing.T, boot bootConfig, login string) *httptest.ResponseRe
 	return response
 }
 
-// signInPool is a sign-in pool on this machine with Dispatch's app client, clientID and
-// clientSecret, the one DISPATCH_SIGNIN_ISSUER names in a case, registering the callback the
-// router signInRouter builds names for the Host startSignIn's request carries, dispatch.test.
 func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 	t.Helper()
 	pool := oidctest.New(t)
@@ -587,19 +552,11 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 	return pool
 }
 
-// signInRouter is the router main serves for boot over people, with the sign-in pool's code flow
-// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), which the test arms with its
-// give-up (docs/testing/a-product-bound-a-test-does-not-measure.md), and a store of its own, whose
-// event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
 	return signInRouterOn(t, boot, people, nil)
 }
 
-// signInRouterOn is signInRouter whose identity and router keep their entries in cache, a case's
-// own on a clock it moves, so a case that dates a confirmation back by SQL can also move the cache
-// past the entry the confirmation's last read kept (identity.IdentityCacheTTL): what the hour that
-// dating stands for would do. A nil cache is one on the real clock, as main builds it.
 func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
 	t.Helper()
 	flow := signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t)))
@@ -609,8 +566,6 @@ func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cach
 	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
 }
 
-// startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization
-// endpoint, with the state cookie.
 func startSignIn(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -621,9 +576,6 @@ func startSignIn(t *testing.T, handler http.Handler) *httptest.ResponseRecorder 
 	return response
 }
 
-// poolSignIn runs a whole sign-in through handler, a router signInRouter built, against pool: start,
-// the pool's sign-in as a person the federated provider names alice@example.com in groups, and the
-// callback, whose answer it returns.
 func poolSignIn(t *testing.T, handler http.Handler, pool *oidctest.Issuer, groups ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	return codeFlowSignIn(t, handler, pool, map[string]any{
@@ -634,8 +586,6 @@ func poolSignIn(t *testing.T, handler http.Handler, pool *oidctest.Issuer, group
 	})
 }
 
-// googleSignIn runs a whole sign-in through handler against issuer standing in for Google, as a
-// verified account alice@example.com whose Workspace domain is hd.
 func googleSignIn(t *testing.T, handler http.Handler, issuer *oidctest.Issuer, hd string) *httptest.ResponseRecorder {
 	t.Helper()
 	return codeFlowSignIn(t, handler, issuer, map[string]any{
@@ -646,8 +596,6 @@ func googleSignIn(t *testing.T, handler http.Handler, issuer *oidctest.Issuer, h
 	})
 }
 
-// codeFlowSignIn runs a whole sign-in through handler against issuer as the person claims names:
-// start, the issuer's sign-in, and the callback, whose answer it returns.
 func codeFlowSignIn(t *testing.T, handler http.Handler, issuer *oidctest.Issuer, claims map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	issuer.SignInAs(claims)
@@ -662,7 +610,6 @@ func codeFlowSignIn(t *testing.T, handler http.Handler, issuer *oidctest.Issuer,
 	return response
 }
 
-// whoamiAfter answers GET /auth/whoami from handler carrying the session cookie signIn set.
 func whoamiAfter(handler http.Handler, signIn *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 	for _, cookie := range signIn.Result().Cookies() {
@@ -675,8 +622,6 @@ func whoamiAfter(handler http.Handler, signIn *httptest.ResponseRecorder) *httpt
 	return response
 }
 
-// ageConfirmation dates email's last confirmation two hours back by the database's clock, so their
-// next request finds it older than the hour.
 func ageConfirmation(t *testing.T, people testPeople, email string) {
 	t.Helper()
 	membership, found, err := people.Membership(context.Background(), email)
@@ -688,12 +633,10 @@ func ageConfirmation(t *testing.T, people testPeople, email string) {
 	}
 }
 
-// sessionCookieSet reports whether response set Dispatch's session cookie.
 func sessionCookieSet(response *httptest.ResponseRecorder) bool {
 	return slices.ContainsFunc(response.Result().Cookies(), func(cookie *http.Cookie) bool { return cookie.Name == "dsession" && cookie.Value != "" })
 }
 
-// errorCode is the code of a JSON error response.
 func errorCode(response *httptest.ResponseRecorder) string {
 	var body struct {
 		Code string `json:"code"`
@@ -702,10 +645,6 @@ func errorCode(response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// natsConnect connects to url as the server does: the boot resolves its NATS credential from the
-// environment values holds (resolveBootConfig), and the connect is handed that credential
-// (bus.WithCredential) and the table's lookup. It closes the client when the connect succeeds: a
-// case reads only its error.
 func natsConnect(values map[string]string, url string) error {
 	env := bootEnvironment(values)
 	boot, err := resolveBootConfig(env)
@@ -719,15 +658,10 @@ func natsConnect(values map[string]string, url string) error {
 	return err
 }
 
-// localNATS is a NATS URL nothing listens on. Each of TestEverySettingReachesItsReader's cases
-// that connects to it fails before it dials, on the setting it names;
-// TestTheNATSSOCKS5ProxyCarriesTheConnect hands it to a proxy that refuses the connect.
 const localNATS = "nats://127.0.0.1:1"
 
-// settingReaderCases is registered by each setting feature's own test file.
 var settingReaderCases = map[string]func(t *testing.T){}
 
-// declareSettingReaderCases adds a feature's reader tests and refuses duplicate setting names.
 func declareSettingReaderCases(cases map[string]func(t *testing.T)) bool {
 	for name, test := range cases {
 		if _, found := settingReaderCases[name]; found {
@@ -881,10 +815,6 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	}
 }
 
-// stageThePlanRoleInTheStore moves plan_role's creatable_since in database's store to the version
-// after this build's, as an unrelated later raise would leave it: the node's attributes and a later
-// tuple of the value, both by a writer of the test's own. A process started on the store installs
-// its schema from these nodes, so it reads plan_role and creates none.
 func stageThePlanRoleInTheStore(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -935,10 +865,6 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select owner from projects where key = 'STRAY'`).Scan(&owner); err != nil || owner != "operator@example.com" {
 		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
 	}
-	// The grant is recorded as an operator's grant is: one project.access_changed of
-	// change owner on STRAY, by the fallback's system actor, carrying STRAY's visibility and the
-	// delivery-rank revision STRAY holds, and the server's record of it, naming no previous owner
-	// and the operator as the owner it left.
 	var appended, records int
 	var revision int64
 	var actor, payload, recordOwner string
@@ -1023,10 +949,6 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	}
 }
 
-// documentCapReachesTheService hands name, one of the document service's caps, to the service
-// main builds (newDocumentService) through the settings read alone, and reads back the cap it
-// sets (capOf of docs.Service.RoomCapsForTest): unset, the service's own default of 1,000; set,
-// its value; and a value that is not a positive integer refuses startup naming it.
 func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
 	t.Helper()
 	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
@@ -1046,8 +968,6 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 	}
 }
 
-// whoamiAs is GET /api/v1/whoami from handler with token as the bearer, from behind a load
-// balancer that saw the caller at the end of forwardedFor when it is not empty.
 func whoamiAs(handler http.Handler, token, forwardedFor string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -1059,8 +979,6 @@ func whoamiAs(handler http.Handler, token, forwardedFor string) *httptest.Respon
 	return response
 }
 
-// answersSharedToken reports whether a whoami response names the shared token: an agent with no
-// owner.
 func answersSharedToken(response *httptest.ResponseRecorder) bool {
 	var caller struct {
 		Kind  string  `json:"kind"`
@@ -1070,12 +988,7 @@ func answersSharedToken(response *httptest.ResponseRecorder) bool {
 		caller.Kind == "agent" && caller.Owner == nil
 }
 
-// With DISPATCH_AGENT_TOKEN holding several values, the server main builds from the setting
-// accepts every one on the HTTP API and refuses a value the setting does not list. A request that
-// authenticates with a value after the first is logged once per address and User-Agent, with the
-// load balancer's address and never a token.
 func sharedAgentTokenListReachesTheAPI(t *testing.T) {
-	// The server's request goroutines write the log while the test reads it.
 	var logged cmdtest.LockedBuffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	previousTokenLines := func() []map[string]any {
@@ -1102,7 +1015,6 @@ func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 		t.Errorf("GET /api/v1/whoami with a value the setting does not list answered %d %s, want 401", response.Code, response.Body.String())
 	}
 
-	// Again within the window from the same caller: nothing more is logged.
 	whoamiAs(handler, "old-token", "203.0.113.7")
 	lines := previousTokenLines()
 	if len(lines) != 1 {

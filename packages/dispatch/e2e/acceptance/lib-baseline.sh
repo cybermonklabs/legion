@@ -145,12 +145,6 @@ baseline_read_extra_env() {
   done <<<"$BASELINE_EXTRA_ENV"
 }
 
-# listening_addr LOG: prints the address the first listening line of LOG names, the line a Dispatch
-# server writes once it serves, and fails where LOG holds none yet. The line is read by its fields
-# (lib.sh's `line_fields`), its message `dispatch: listening` and its addr 127.0.0.1:<port>, in
-# either form a build writes: slog's text line, as this tree's server writes it, or one JSON object
-# of a build that writes its lines in that form. A JSON line still being written does not parse, so
-# it is read on a later call.
 listening_addr() {
   local addr
   addr="$(jq -Rrn "$entry_fields"'first(inputs | line_fields

@@ -376,7 +376,6 @@ go_test(
     ],
 )
 
-# If this test fails because it is brittle, delete it.
 # keep
 tool_harness_test(
     name = "cluster_test",
@@ -410,7 +409,6 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
-# If this test fails because it is brittle, delete it.
 # keep
 tool_harness_test(
     name = "vm_test",

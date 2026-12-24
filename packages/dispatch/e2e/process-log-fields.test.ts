@@ -1,13 +1,3 @@
-/** `processLogFields` of `e2e/process-control.ts`, through which the two-process rows read the lines
- *  of Dispatch A, this tree's build: the registration `deregisterKilledProcess` names and the
- *  refusals `refusalLogLines` selects. This tree's server writes slog's text, and its writers with
- *  handlers of their own slog's JSON, so it reads every form: the lines captured from two local
- *  starts (`fixtures/dispatch-listening`), `text.stderr` of a build whose default handler is slog's
- *  text handler and `json.stderr` of one that logs through logging.NewCloudHandler, and
- *  `slogJson`, the text start's registration and listening lines, each line's record (its time,
- *  level, message and attributes) written through `slog.NewJSONHandler(os.Stdout, nil).Handle` by
- *  a throwaway program run with `go run`. */
-
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
@@ -40,7 +30,6 @@ test("a process log line is read in each form this tree's server writes", () => 
     severity: "INFO",
     time: "2026-12-18T17:50:20.860Z",
   });
-  // slog's JSON handler writes the time with no trailing zero of its fraction.
   expect(slogRegistered).toEqual({ ...textRegistered, time: "2026-12-18T17:50:20.86Z" });
   expect(textListening?.addr).toBe("127.0.0.1:17431");
   expect(slogListening).toMatchObject({ addr: textListening?.addr, since_start_ms: 40795 });

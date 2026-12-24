@@ -24,7 +24,6 @@ type Entry struct {
 	Reads    int
 }
 
-// admitting is e with a count of reads.
 func (e Entry) admitting(reads int) Entry {
 	e.Reads = reads
 	return e
@@ -230,7 +229,6 @@ var TextReaders = map[string]map[string]Entry{
 	},
 }
 
-// The class and evidence that several entries share, each with a count of one read.
 var (
 	mainAddedInMigrateStep = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}

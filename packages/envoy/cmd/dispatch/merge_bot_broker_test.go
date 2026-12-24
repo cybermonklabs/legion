@@ -31,13 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// brokerBotRepo is the repository the broker's profiles write to.
 const brokerBotRepo = "cybermonklabs/legion"
 
-// brokerGitHubHost is the GitHub API host the rig's proxy carries the bot's calls to.
 const brokerGitHubHost = "api.github.test"
 
-// brokerBoot is a boot whose merge bot runs brokerBotRepo in mode and takes its profiles from rig.
 func brokerBoot(rig *accountsessiontest.Rig, mode string) bootConfig {
 	return bootConfig{
 		GitHubAPIBase:      "https://" + brokerGitHubHost,
@@ -55,17 +52,12 @@ func brokerApp(t *testing.T) *auth.AppConfig {
 	return &auth.AppConfig{ClientID: "Iv1.merge-bot-broker", PEM: pem}
 }
 
-// brokerGitHub is GitHub behind the rig's proxy as the bot's writes reach it: each call carries
-// the token the proxy swapped in for the grant's placeholder, which names the profile it was
-// issued for (Rig.TokenProfile).
 type brokerGitHub struct {
 	rig   *accountsessiontest.Rig
 	mu    sync.Mutex
 	calls []brokerCall
 }
 
-// brokerCall is one call brokerGitHub took: its method and path, and the profile of the token it
-// carried.
 type brokerCall struct{ what, profile string }
 
 func newBrokerGitHub(rig *accountsessiontest.Rig) *brokerGitHub {
@@ -100,7 +92,6 @@ func (g *brokerGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, answer)
 }
 
-// last is the newest call brokerGitHub took.
 func (g *brokerGitHub) last() brokerCall {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -198,9 +189,6 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	}
 }
 
-// ownAppGitHub is GitHub as Dispatch's own App reaches it: it answers each repository's
-// installation and each read, mints the installation's tokens and takes the merge bot's writes,
-// keeping each mint and each write.
 type ownAppGitHub struct {
 	mu            sync.Mutex
 	mints, writes []string
@@ -236,7 +224,6 @@ func (g *ownAppGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// counts is how many mints and writes g took.
 func (g *ownAppGitHub) counts() (int, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -423,11 +410,6 @@ func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 	}
 }
 
-// echoingProxy is an airlock proxy that repeats the credentials each write carries, the grant's
-// placeholder and the proxy's password and Basic credential, in its answer as mode says: in the
-// body and the status line of a refusal or of a server error, or in a status line the client
-// cannot read. It answers a startup probe's repository read. seen is every credential it
-// repeated.
 type echoingProxy struct {
 	mu   sync.Mutex
 	mode string
@@ -521,7 +503,6 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 			proxy.mu.Lock()
 			seen := maps.Clone(proxy.seen)
 			proxy.mu.Unlock()
-			// The rig releases a grant whose proxy password is its placeholder, so two differ.
 			if len(seen) != 2 || seen[""] {
 				t.Fatalf("the proxy repeated %d credentials, an empty one %t; want the placeholder, which is the rig's proxy password, and the Basic credential", len(seen), seen[""])
 			}

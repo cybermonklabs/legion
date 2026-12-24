@@ -37,8 +37,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// natsDownCommit is the commit the process started while NATS is down is stamped with, which its
-// server.started announcement names.
 const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
 // A process started while NATS is unreachable serves: /healthz answers 200 with `ok` true and
@@ -122,7 +120,6 @@ func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
 	})
 
 	thaw := srv.Freeze(t)
-	// Cleanups run last-in first-out, so this thaw precedes the server's shutdown.
 	t.Cleanup(thaw)
 	cut := time.Now()
 	for {
@@ -146,7 +143,6 @@ func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
 	})
 }
 
-// healthBody is the part of /healthz these tests read.
 type healthBody struct {
 	OK             bool      `json:"ok"`
 	DB             bool      `json:"db"`
@@ -156,7 +152,6 @@ type healthBody struct {
 	ServiceTokens  *bool     `json:"service_tokens"`
 }
 
-// health reads /healthz once, bounded so a probe that hangs fails the test.
 func (p *dispatchProcess) health(t *testing.T) (int, healthBody) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -164,7 +159,6 @@ func (p *dispatchProcess) health(t *testing.T) (int, healthBody) {
 	return p.healthUnder(t, ctx)
 }
 
-// healthUnder reads /healthz once under the caller's context.
 func (p *dispatchProcess) healthUnder(t *testing.T, ctx context.Context) (int, healthBody) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
@@ -183,7 +177,6 @@ func (p *dispatchProcess) healthUnder(t *testing.T, ctx context.Context) (int, h
 	return response.StatusCode, health
 }
 
-// waitForHealth waits up to within for /healthz to answer 200 with a body ready accepts.
 func (p *dispatchProcess) waitForHealth(t *testing.T, within time.Duration, what string, ready func(healthBody) bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -199,7 +192,6 @@ func (p *dispatchProcess) waitForHealth(t *testing.T, within time.Duration, what
 	}
 }
 
-// waitUntil polls done until it holds, failing the test once within has passed.
 func waitUntil(t *testing.T, within time.Duration, what string, done func() bool) {
 	t.Helper()
 	if !testwait.Holds(within, 200*time.Millisecond, done) {
@@ -207,8 +199,6 @@ func waitUntil(t *testing.T, within time.Duration, what string, done func() bool
 	}
 }
 
-// agentViewFrame is a frame the live socket sends an agent view: an agent frame (Event, Data), the
-// view's end (Reason) or its refusal (Code).
 type agentViewFrame struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`
@@ -218,8 +208,6 @@ type agentViewFrame struct {
 	Code   string          `json:"code"`
 }
 
-// startAgentView opens GET /ws/live as the test's login and subscribes it to streamedSessionID's
-// agent view, as an agent's page does. The socket closes when the test ends.
 func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	t.Helper()
 	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
@@ -239,9 +227,6 @@ func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	return conn
 }
 
-// nextAgentViewFrame reads conn up to the next frame of its agent view, passing over heartbeats, and
-// fails the test when none arrives within ten seconds, so a view held open with nothing in it fails
-// rather than hangs.
 func (p *dispatchProcess) nextAgentViewFrame(t *testing.T, conn *gws.Conn) agentViewFrame {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -257,7 +242,6 @@ func (p *dispatchProcess) nextAgentViewFrame(t *testing.T, conn *gws.Conn) agent
 	}
 }
 
-// openAgentView subscribes a new live socket to the agent view and returns the view's first frame.
 func (p *dispatchProcess) openAgentView(t *testing.T) agentViewFrame {
 	t.Helper()
 	conn := p.startAgentView(t)
@@ -266,9 +250,6 @@ func (p *dispatchProcess) openAgentView(t *testing.T) agentViewFrame {
 	return frame
 }
 
-// requireAgentViewRelays subscribes agent views, as the page does after each `dropped`, until the
-// relay's own connection has connected and a view opens with the session's responder verdict, then
-// requires a frame the session publishes on conn to reach that view.
 func (p *dispatchProcess) requireAgentViewRelays(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	var view *gws.Conn
@@ -300,10 +281,6 @@ func (p *dispatchProcess) requireAgentViewRelays(t *testing.T, conn *natsgo.Conn
 	}
 }
 
-// ───── shared with multiprocess_test.go and the two-build tests (processes_test.go) ──
-
-// lineWant names the log lines a reader of a process's log looks for (logLine): what names them
-// in a failure, and holds, whether a line is one of them.
 type lineWant struct {
 	what  string
 	holds func(logtest.Line) bool
@@ -313,24 +290,18 @@ func (w lineWant) in(output string) bool {
 	return slices.ContainsFunc(logtest.ServerLines(output), w.holds)
 }
 
-// logLine names the lines whose message is message and that carry each attribute of attrs, given
-// as a name and then its value, the value as logtest.Line.Field reads it.
 func logLine(message string, attrs ...string) lineWant {
 	return lineWant{what: strconv.Quote(message), holds: func(line logtest.Line) bool {
 		return line.Message == message
 	}}.with(attrs...)
 }
 
-// logLineStarting is logLine for the lines whose message begins with prefix: a message that ends
-// in a detail of its own, or any message of one writer.
 func logLineStarting(prefix string, attrs ...string) lineWant {
 	return lineWant{what: "a message beginning " + strconv.Quote(prefix), holds: func(line logtest.Line) bool {
 		return strings.HasPrefix(line.Message, prefix)
 	}}.with(attrs...)
 }
 
-// with narrows want to the lines that carry each attribute of attrs, given as a name and then its
-// value.
 func (w lineWant) with(attrs ...string) lineWant {
 	if len(attrs)%2 != 0 {
 		panic(fmt.Sprintf("the attributes %q are no pairs of a name and a value", attrs))
@@ -345,7 +316,6 @@ func (w lineWant) with(attrs ...string) lineWant {
 	return w
 }
 
-// holding narrows want to the lines whose attribute name holds part, such as a word of an error.
 func (w lineWant) holding(name, part string) lineWant {
 	return w.where(name+" holding "+strconv.Quote(part), func(line logtest.Line) bool {
 		got, _ := line.Field(name)
@@ -353,13 +323,10 @@ func (w lineWant) holding(name, part string) lineWant {
 	})
 }
 
-// at narrows want to the lines whose level, in Cloud Logging's words whatever the line's form
-// (logtest.Line's Level), is severity: a warning is WARNING.
 func (w lineWant) at(severity string) lineWant {
 	return w.where("severity "+severity, func(line logtest.Line) bool { return line.Level == severity })
 }
 
-// where narrows want to the lines for which holds is true too, which what names in a failure.
 func (w lineWant) where(what string, holds func(logtest.Line) bool) lineWant {
 	return lineWant{what: w.what + ", " + what, holds: func(line logtest.Line) bool {
 		return w.holds(line) && holds(line)
@@ -368,15 +335,10 @@ func (w lineWant) where(what string, holds func(logtest.Line) bool) lineWant {
 
 func (w lineWant) String() string { return w.what }
 
-// serverLines is each log line the process has written so far, in order (linesOf).
 func (p *dispatchProcess) serverLines() []logtest.Line {
 	return p.linesOf(p.Output.String())
 }
 
-// linesOf is each log line of output, a part of the process's output, in order. A process of this
-// tree is read through logtest.ServerLines, the reader of this tree's own lines, and one of an
-// earlier build (earlierBuild) through logtest.ServerLinesEitherForm; each takes every form a line
-// is written in.
 func (p *dispatchProcess) linesOf(output string) []logtest.Line {
 	if p.earlierBuild {
 		return logtest.ServerLinesEitherForm(output)
@@ -384,7 +346,6 @@ func (p *dispatchProcess) linesOf(output string) []logtest.Line {
 	return logtest.ServerLines(output)
 }
 
-// logLines is each line of the process's log that want names, in order.
 func (p *dispatchProcess) logLines(want lineWant) []logtest.Line {
 	var matched []logtest.Line
 	for _, line := range p.serverLines() {
@@ -395,7 +356,6 @@ func (p *dispatchProcess) logLines(want lineWant) []logtest.Line {
 	return matched
 }
 
-// rawLines is lines as the process wrote them, one a line, for a failure to quote.
 func rawLines(lines []logtest.Line) string {
 	raw := make([]string, len(lines))
 	for i, line := range lines {
@@ -404,21 +364,14 @@ func rawLines(lines []logtest.Line) string {
 	return strings.Join(raw, "\n")
 }
 
-// logged reports whether the process has logged a line want names.
 func (p *dispatchProcess) logged(want lineWant) bool {
 	return slices.ContainsFunc(p.serverLines(), want.holds)
 }
 
-// logIndex is the place of the first line want names among the process's log lines, and -1 where
-// it logged none: a test that requires one line before another compares the two.
 func (p *dispatchProcess) logIndex(want lineWant) int {
 	return slices.IndexFunc(p.serverLines(), want.holds)
 }
 
-// loggedAt is the moment the process logged its first line want names, by the process's own
-// clock (lineTime). A test that measures how long the process waited reads its two moments here
-// rather than timing its own reads of the output, which a loaded runner stretches in either
-// direction.
 func (p *dispatchProcess) loggedAt(t *testing.T, want lineWant) time.Time {
 	t.Helper()
 	lines := p.logLines(want)
@@ -428,7 +381,6 @@ func (p *dispatchProcess) loggedAt(t *testing.T, want lineWant) time.Time {
 	return lineTime(t, lines[0])
 }
 
-// lineTime is the moment line was logged, its time, and fails t where line carries none.
 func lineTime(t *testing.T, line logtest.Line) time.Time {
 	t.Helper()
 	stamp, _ := line.Field("time")
@@ -439,16 +391,12 @@ func lineTime(t *testing.T, line logtest.Line) time.Time {
 	return at
 }
 
-// waitForLog waits up to within for a line want names, polling rather than sleeping a fixed time,
-// and fails the test with the process's whole output when none arrives, at once when the process
-// exits without it: a process that has exited writes no more lines.
 func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, want lineWant) {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for !p.logged(want) {
 		select {
 		case <-p.Exited:
-			// Exited closes only once the output is whole, so this read is final.
 			if p.logged(want) {
 				return
 			}
@@ -462,7 +410,6 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, want li
 	}
 }
 
-// awaitLog is waitForLog with no bound of its own.
 func (p *dispatchProcess) awaitLog(t *testing.T, want lineWant) {
 	t.Helper()
 	testwait.Until(t, "Dispatch to log a line of "+want.String(), func() (*cmdtest.LockedBuffer, bool) {
@@ -471,7 +418,6 @@ func (p *dispatchProcess) awaitLog(t *testing.T, want lineWant) {
 		}
 		select {
 		case <-p.Exited:
-			// Exited closes only once the output is whole, so this read is final.
 			if p.logged(want) {
 				return nil, true
 			}
@@ -482,8 +428,6 @@ func (p *dispatchProcess) awaitLog(t *testing.T, want lineWant) {
 	})
 }
 
-// readStreamFrom is every envelope the stream retains past head, in sequence order
-// (readStreamMessagesFrom).
 func readStreamFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []contracts.Envelope {
 	t.Helper()
 	messages := readStreamMessagesFrom(t, js, head)
@@ -494,19 +438,12 @@ func readStreamFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []con
 	return items
 }
 
-// streamMessage is one envelope the stream retains, the subject it is stored on and its sequence
-// there.
 type streamMessage struct {
 	seq     uint64
 	subject string
 	item    contracts.Envelope
 }
 
-// readStreamMessagesFrom is every envelope the stream retains past head, in sequence order, read
-// by sequence rather than through a consumer so the read creates nothing on the server and cannot
-// miss a message a consumer's filter would skip. A sequence the stream no longer holds is passed
-// over, and so is a message that is no envelope: the stream also carries the listener's per-role
-// drain cursor, which is raw bytes of the writer's own (bus.PublishCursorAt).
 func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []streamMessage {
 	t.Helper()
 	info, err := js.StreamInfo(bus.Stream)
@@ -531,14 +468,8 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 	return messages
 }
 
-// deliveryDurables are the two push durables the delivery intakes bind, one subscriber each.
 var deliveryDurables = []string{"delivery-events", "delivery-jobs"}
 
-// seedDeliverySettings writes the one delivery_settings row, the same write
-// PUT /api/v1/settings/delivery makes (delivery.PutSettings). The intakes read it on their first
-// poll and bind nothing until it is there, so a row about the durables seeds it before the
-// processes start rather than driving the route, which would first have the GitHub App prove it
-// can read the repository.
 func seedDeliverySettings(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := delivery.PutSettings(context.Background(), database.Pool, delivery.DeliverySettings{
@@ -551,10 +482,6 @@ func seedDeliverySettings(t *testing.T, database *store.Store) {
 	}
 }
 
-// githubAppEnv is a GitHub App a Dispatch process boots with: a throwaway RSA key generated for
-// this test, and apiBase as the only origin its App JWT is ever sent to. Without an App the
-// delivery intakes never connect and the webhook redelivery sweep never runs, so a row about
-// either needs these rows.
 func githubAppEnv(t *testing.T, apiBase string) map[string]string {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

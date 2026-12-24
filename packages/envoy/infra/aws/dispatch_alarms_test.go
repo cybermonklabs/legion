@@ -24,7 +24,7 @@ import (
 func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 	children, err := runDefaultDispatch(t, minimalDispatchArgs())
 	require.NoError(t, err)
-	patterns := map[string][]string{} // each metric's filters' patterns
+	patterns := map[string][]string{}
 	for _, c := range children {
 		if c.Type == metricFilterType {
 			metric := c.Inputs["metricTransformation"].ObjectValue()["name"].StringValue()
@@ -45,14 +45,11 @@ func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 		args    []any
 	}{
 		{
-			// internal/bus/stream.go, streamReconciliation.log, with the subjects of
-			// TestEnsureStreamWithConfigNamesEverySubjectThatReplacedAnOverlappingOne.
 			metric: "StreamSubjectsDropped", level: slog.LevelWarn,
 			message: "envoy nats stream subject replaced by an overlapping one",
 			args:    []any{slog.String("dropped", "notifications.legion.>"), slog.Any("kept", []string{"notifications.legion.*", "notifications.legion.*.*"})},
 		},
 		{
-			// internal/dispatch/store/pool.go, logRefusal, and poolguard's logReadRefusal.
 			metric: "NestedPoolAcquire", level: slog.LevelError,
 			message: "dispatch: second pooled connection requested while one is held",
 			args:    []any{"error", poolguard.ErrNestedAcquire, "stack", string(debug.Stack())},
@@ -81,15 +78,13 @@ func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 	}
 }
 
-// filterMatches evaluates a CloudWatch Logs filter pattern, JSON or space-delimited, against one
-// log event.
 func filterMatches(t *testing.T, pattern, event string) bool {
 	t.Helper()
 	switch {
 	case strings.HasPrefix(pattern, "{"):
 		var fields map[string]any
 		if json.Unmarshal([]byte(event), &fields) != nil {
-			return false // a JSON filter matches only an event that is a JSON object
+			return false
 		}
 		record := map[string]string{}
 		for key, value := range fields {
@@ -105,9 +100,6 @@ func filterMatches(t *testing.T, pattern, event string) bool {
 	return false
 }
 
-// spaceDelimitedMatches evaluates a CloudWatch Logs space-delimited filter pattern made of the
-// terms Dispatch's text filters use, `name`, `name=literal` with `*` wildcards, `name=%regex%` and
-// a last `...`, against event, split into fields as CloudWatch splits one (delimitedFields).
 func spaceDelimitedMatches(t *testing.T, pattern, event string) bool {
 	t.Helper()
 	require.True(t, strings.HasPrefix(pattern, "[") && strings.HasSuffix(pattern, "]"), "space-delimited brackets: %s", pattern)
@@ -124,7 +116,7 @@ func spaceDelimitedMatches(t *testing.T, pattern, event string) bool {
 		}
 		_, value, ok := strings.Cut(term, "=")
 		switch {
-		case !ok: // a bare name takes any field
+		case !ok:
 		case len(value) > 1 && strings.HasPrefix(value, "%") && strings.HasSuffix(value, "%"):
 			if !regexp.MustCompile(value[1 : len(value)-1]).MatchString(fields[i]) {
 				return false
@@ -136,10 +128,6 @@ func spaceDelimitedMatches(t *testing.T, pattern, event string) bool {
 	return len(fields) == len(terms)
 }
 
-// delimitedFields splits event at each space, where a field that starts with `"` or `[` runs to
-// its closing `"` or `]`, which it drops, and the text after the closer starts the next field.
-// Elsewhere a quote or a bracket is a character of its field, as CloudWatch reads a text line's
-// `msg="envoy nats`: `msg="envoy`, then `nats`.
 func delimitedFields(event string) []string {
 	var fields []string
 	for rest := strings.TrimLeft(event, " "); rest != ""; rest = strings.TrimLeft(rest, " ") {

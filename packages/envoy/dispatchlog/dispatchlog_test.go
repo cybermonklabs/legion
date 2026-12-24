@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 )
 
-// The package tests and cmd/dispatch tests share these captured server streams (internal/logtest's
-// cloudline_test.go says where each comes from).
 func capture(t *testing.T, name string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "internal", "logtest", "testdata", name))
@@ -306,8 +304,6 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 		}},
 		{"WARNING", "dispatch: request authenticated with a previous shared agent token", authenticated},
 	}
-	// slog-json.stderr holds text.stderr's two access lines, each written through slog's JSON
-	// handler, so each reads with the fields of its text line.
 	slogLines := textLines[len(textLines)-2:]
 	cloudLines := []wantLine{
 		{"WARNING", "dispatch: meaning search unavailable", map[string]string{

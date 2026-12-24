@@ -29,16 +29,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// What the reconcile stand-in below serves: the repository under the name and id GitHub itself
-// answers with, which pull_request_heads stores and every record is keyed by, and the one open
-// pull request's head the pass reads the checks of.
 const (
-	ciReconcileOwner      = "Acme"
-	ciReconcileName       = "Widgets"
-	ciReconcileRepository = ciReconcileOwner + "/" + ciReconcileName
-	ciReconcileHeadSHA    = "abcdef1234567890abcdef1234567890abcdef12"
-	// ciReconcileReviewerApp is DISPATCH_REVIEWER_APP_ID for the process, the App that created
-	// the `tester` check run below; a pass that never read the variable would drop that run.
+	ciReconcileOwner       = "Acme"
+	ciReconcileName        = "Widgets"
+	ciReconcileRepository  = ciReconcileOwner + "/" + ciReconcileName
+	ciReconcileHeadSHA     = "abcdef1234567890abcdef1234567890abcdef12"
 	ciReconcileReviewerApp = "5341243"
 )
 
@@ -73,11 +68,10 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
 		Env: map[string]string{
-			"DISPATCH_APP_CLIENT_ID":   "Iv1.cireconcile",
-			"DISPATCH_APP_PEM_B64":     pemText,
-			"DISPATCH_GITHUB_API_BASE": github.URL,
-			"DISPATCH_REVIEWER_APP_ID": ciReconcileReviewerApp,
-			// Five minutes is longer than any test may wait for a pass.
+			"DISPATCH_APP_CLIENT_ID":                   "Iv1.cireconcile",
+			"DISPATCH_APP_PEM_B64":                     pemText,
+			"DISPATCH_GITHUB_API_BASE":                 github.URL,
+			"DISPATCH_REVIEWER_APP_ID":                 ciReconcileReviewerApp,
 			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
 			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
 			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
@@ -140,8 +134,6 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 			t.Fatalf("%s: CI verification = %s, want only the exact stored decimal strings", version, body)
 		}
 	}
-	// The process's own reader (ciRecordStamps) keeps a read that failed apart from an absent
-	// record: a record that does not decode answers 500, and a head with no record 404.
 	broken := strings.Repeat("b", 40)
 	if _, err := bucket.Put(cistore.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
 		t.Fatalf("seed a CI head record that does not decode: %v", err)
@@ -165,7 +157,6 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	}
 }
 
-// ciStateBucket binds the CI state bucket on the test's NATS at natsURL.
 func ciStateBucket(t *testing.T, natsURL string) natsgo.KeyValue {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
@@ -181,8 +172,6 @@ func ciStateBucket(t *testing.T, natsURL string) natsgo.KeyValue {
 	return bucket
 }
 
-// ciReconcilePasses is every "ci reconcile pass" line the process has logged, oldest first, each
-// as its attributes, each as logtest.Line.Field reads it.
 func ciReconcilePasses(process *dispatchProcess) []map[string]string {
 	var passes []map[string]string
 	for _, line := range process.logLines(logLine("ci reconcile pass")) {
@@ -195,8 +184,6 @@ func ciReconcilePasses(process *dispatchProcess) []map[string]string {
 	return passes
 }
 
-// waitForCIReconcilePasses waits for the pass lines the process has logged to satisfy enough,
-// and answers them. The passes run a second apart.
 func waitForCIReconcilePasses(t *testing.T, process *dispatchProcess, what string, enough func([]map[string]string) bool) []map[string]string {
 	t.Helper()
 	var passes []map[string]string
@@ -207,10 +194,6 @@ func waitForCIReconcilePasses(t *testing.T, process *dispatchProcess, what strin
 	return passes
 }
 
-// awaitCIReconcileHeadRecord waits until bucket's record of the stand-in's one head, key, holds
-// all it serves: the completed run 11 of build, the review App's completed `tester` run 12, and
-// the completed check suite 21, each a success. A pass whose bound cut off its write of the runs
-// writes no suite, so the suite can land a pass later than the runs.
 func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string) {
 	t.Helper()
 	testwait.Until(t, "the CI bucket's record of the one head holding build's run, the tester verdict and the check suite", func() (string, bool) {
@@ -233,9 +216,6 @@ func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string
 	})
 }
 
-// seedCIReconcileHead stores the stand-in's one open pull request's head row as the intake stores
-// it from a `pull_request` event (delivery.UpsertPullRequestHead), its event long past the grace a
-// pass leaves a head's webhooks, so the first pass takes it up.
 func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	t.Helper()
 	eventAt := time.Now().Add(-time.Hour)
@@ -249,10 +229,6 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	}
 }
 
-// makeCIStateBucket makes envoy_ci_state on the test's NATS, as `envoy-infra buckets` makes it for
-// a deployment, here through a fixture's connection (bustest.Connect), on which the listener's own
-// store creates it. The pass binds that bucket through cistore.OpenWriter and creates none, so a
-// process whose NATS has no bucket writes nothing at all.
 func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 	t.Helper()
 	conn := bustest.Connect(t, natsURL)
@@ -260,18 +236,11 @@ func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 	return listenertest.OpenCIStore(t, conn, cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 }
 
-// startCIReconcileGitHub is the loopback GitHub the process's App calls go to, so none leaves
-// this machine: the installation lookup and the token mint every installation token needs, and
-// the two reads of one head. The webhook redelivery sweep's own listing answers empty, and every
-// other path -- a repository's open pull requests among them -- answers GitHub's 404, as GitHub
-// answers a path the App cannot see.
 func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	return startCIReconcileGitHubWithTester(t, ciReconcileReviewerApp)
 }
 
-// startCIReconcileGitHubWithTester is startCIReconcileGitHub whose `tester` check run, run 12,
-// is one testerApp created.
 func startCIReconcileGitHubWithTester(t *testing.T, testerApp string) *httptest.Server {
 	t.Helper()
 	installation := map[string]any{

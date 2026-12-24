@@ -11,13 +11,6 @@ import (
 	"strings"
 )
 
-// eachValue calls judge with each string value of file the rule reads, at the node that holds it,
-// with the innermost statement or value declaration that holds the node, if one does: each
-// constant string expression no larger one holds, but a named constant alone, which is judged where
-// it is declared; and each call of fmt.Sprintf or fmt.Errorf whose format is constant, with each
-// constant argument written into its verb (formatted), whose arguments its format does not write
-// in, constant or not, are read on. info is the type checker's record of file, nil for a file the
-// build leaves out.
 func eachValue(info *types.Info, file *ast.File, judge func(node, statement ast.Node, value string, formatted bool)) {
 	var visit func(node ast.Node, stack []ast.Node) bool
 	visit = func(node ast.Node, stack []ast.Node) bool {
@@ -53,8 +46,6 @@ func eachValue(info *types.Info, file *ast.File, judge func(node, statement ast.
 	ast.PreorderStack(file, nil, visit)
 }
 
-// statementOf is the innermost statement, but a block, or value declaration of stack, a node's
-// enclosing nodes, or nil.
 func statementOf(stack []ast.Node) ast.Node {
 	for _, node := range slices.Backward(stack) {
 		switch node.(type) {
@@ -66,11 +57,6 @@ func statementOf(stack []ast.Node) ast.Node {
 	return nil
 }
 
-// constantOf is expression's constant value, or nil: the type checker's where it records one, and
-// otherwise (a file the build leaves out, an import path, a struct tag, or an expression the
-// language does not fold) that of a literal, a + of constant strings, strconv.Quote of a constant
-// string, which a read writes as the quoted text of a constant, or fmt.Sprintf of a constant format
-// and constant arguments, which a read writes as what fmt makes of them.
 func constantOf(info *types.Info, expression ast.Expr) constant.Value {
 	if info != nil {
 		if value := info.Types[expression].Value; value != nil {
@@ -109,7 +95,6 @@ func constantOf(info *types.Info, expression ast.Expr) constant.Value {
 	return nil
 }
 
-// constantString is expression's value where it is a constant string.
 func constantString(info *types.Info, expression ast.Expr) (string, bool) {
 	value := constantOf(info, expression)
 	if value == nil || value.Kind() != constant.String {
@@ -118,8 +103,6 @@ func constantString(info *types.Info, expression ast.Expr) (string, bool) {
 	return constant.StringVal(value), true
 }
 
-// calls reports whether call is of the function name of the package at path: by the type checker's
-// record, or, where info is nil, by the package's name.
 func calls(info *types.Info, call *ast.CallExpr, path, name string) bool {
 	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok || selector.Sel.Name != name {
@@ -133,8 +116,6 @@ func calls(info *types.Info, call *ast.CallExpr, path, name string) bool {
 	return ok && pkg.Name == path
 }
 
-// formatCall is call's format and the arguments after it where call is of fmt.Sprintf or
-// fmt.Errorf.
 func formatCall(info *types.Info, call *ast.CallExpr) (format ast.Expr, args []ast.Expr, ok bool) {
 	if len(call.Args) == 0 || !calls(info, call, "fmt", "Sprintf") && !calls(info, call, "fmt", "Errorf") {
 		return nil, nil, false
@@ -142,13 +123,6 @@ func formatCall(info *types.Info, call *ast.CallExpr) (format ast.Expr, args []a
 	return call.Args[0], call.Args[1:], true
 }
 
-// formatValue is format as fmt writes it with args where each is a constant. Otherwise it is format
-// with each verb whose argument is a constant written as fmt writes that argument, %% as %, and
-// each other verb as it stands. A verb's explicit argument index ([n], just before the verb's
-// letter) chooses its argument and the next verb's, as fmt's does. A * width or precision, or an
-// index anywhere else, leaves it and the rest of format as they stand, since what each verb takes
-// is then no longer read from the verb alone. written holds, for each of args, whether value holds
-// it.
 func formatValue(info *types.Info, format string, args []ast.Expr) (value string, written []bool) {
 	written = make([]bool, len(args))
 	if values, ok := goValues(info, args); ok {
@@ -206,7 +180,6 @@ func formatValue(info *types.Info, format string, args []ast.Expr) (value string
 	return builder.String(), written
 }
 
-// goValues are args as the Go values fmt formats, where each is a constant goValue takes.
 func goValues(info *types.Info, args []ast.Expr) ([]any, bool) {
 	values := make([]any, len(args))
 	for index, arg := range args {
@@ -217,7 +190,6 @@ func goValues(info *types.Info, args []ast.Expr) ([]any, bool) {
 	return values, true
 }
 
-// goValue is value as the Go value fmt formats, or nil for no constant.
 func goValue(value constant.Value) any {
 	if value == nil {
 		return nil

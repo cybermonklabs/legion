@@ -8,9 +8,6 @@ import (
 	"strings"
 )
 
-// The names a build constraint may use that are no tag a linux tag set chooses, as
-// .github/scripts/go_build_tags.py reads them (NOT_TAGS, and its platform names): what a linux
-// build of the toolchain makes each, and the platforms' names.
 var (
 	linuxNames = map[string]bool{"linux": true, "unix": true, "cgo": true, "gc": true,
 		"gccgo": false, "race": false, "msan": false, "asan": false, "ignore": false, "boringcrypto": false, "odatrace": false}
@@ -23,13 +20,6 @@ var (
 		"s390x": true, "sparc": true, "sparc64": true, "wasm": true}
 )
 
-// builtBySomeSet reports whether a linux tag set compiles the Go file at name, whose syntax is file,
-// on goarch, the architecture the vet runs on (natively, so each run reads every file once), with a
-// toolchain whose release tags (go1.1 to its own version) are releaseTags: whether its name's GOOS
-// and GOARCH, if it has them, are linux and goarch, and its build constraint holds under some
-// choice of the tags it names. go_build_tags.py's sets compile between them every file that some
-// choice of tags compiles; a file another architecture alone compiles, or a later toolchain, is
-// read by its syntax here.
 func builtBySomeSet(name string, file *ast.File, goarch string, releaseTags []string) bool {
 	parts := strings.Split(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(name), ".go"), "_test"), "_")
 	var goos, fileArch string

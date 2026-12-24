@@ -65,8 +65,6 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	first := boot(settings)
 	first.awaitLog(t, logLine(eventStoreAppliedLine))
 	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
-	// slog's text handler writes the versions as fmt's %v does ([1 2]), and the Cloud form as a
-	// JSON array ([1,2]).
 	applied, appliedJSON := "["+strings.Join(versions, " ")+"]", "["+strings.Join(versions, ",")+"]"
 	if len(versions) == 0 || !first.logged(logLine(eventStoreAppliedLine, "applied", applied)) &&
 		!first.logged(logLine(eventStoreAppliedLine, "applied", appliedJSON)) {

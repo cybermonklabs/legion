@@ -72,15 +72,12 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 			return err
 		}
 		defer db.Pool.Close()
-		// Finish unrelated concurrent index builds before taking the old
-		// snapshot. Only the deferred indexes should wait behind it.
 		if err := db.MigrateForServing(ctx); err != nil {
 			return err
 		}
 		_, err = db.BuildSearchIndexes(ctx)
 		return err
 	})
-	// Name the startup bug immediately instead of waiting for its five-minute timeout.
 	if _, err := database.Pool.Exec(ctx, `
 		create function require_deferred_tree_index() returns event_trigger language plpgsql as $$
 		begin
@@ -122,7 +119,6 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 		}
 		return waiting, waiting
 	})
-	// A second start must not queue behind the building process's advisory key.
 	second := startDispatchProcessWith(t, url, options)
 	second.waitHealthy(t)
 	if err := tx.Commit(ctx); err != nil {
@@ -146,7 +142,6 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	})
 }
 
-// textTreePartitionOf reports whether text_trees has an attached partition named for version.
 func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool {
 	t.Helper()
 	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
@@ -161,10 +156,6 @@ func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool 
 	return false
 }
 
-// holdTextTreesParent holds SHARE UPDATE EXCLUSIVE on text_trees itself, not its partitions, as a
-// retention's detach or FINALIZE in another process does, until release is called or t ends. An
-// ensure's ATTACH waits for it. The caller calls release on the test goroutine, the only one that
-// uses the holder's connection.
 func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -204,8 +195,6 @@ func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T)
 	release := holdTextTreesParent(t, database)
 	result := startBootEnsure(database, version)
 
-	// attachWaitStart is when the boot's ATTACH began to wait for the lock on text_trees, where one
-	// waits.
 	attachWaitStart := func() (time.Time, bool) {
 		var started time.Time
 		err := database.Pool.QueryRow(ctx, `select l.waitstart from pg_stat_activity a
@@ -290,9 +279,6 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	const held = 1500 * time.Millisecond
 
 	result := startBootEnsure(database, version)
-	// While another session holds the key the boot's tries are refused at once by
-	// pg_try_advisory_lock, which leaves nothing in pg_locks or pg_stat_activity to wait for; the
-	// span is the absence the test proves, the boot neither repairing nor giving up while it is held.
 	testwait.Span(t, held, "the boot's refused tries of the partition key leave no state to wait on; the span shows it neither repairs nor gives up while another session holds the key")
 	select {
 	case early := <-result:
@@ -311,9 +297,6 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	}
 }
 
-// holdOldTransaction opens a REPEATABLE READ transaction on a connection of its own, which has
-// read, and commits a transaction id after it, so a FINALIZE started later waits for it (on its
-// virtualxid lock). The caller ends it; the connection closes when t ends.
 func holdOldTransaction(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -335,14 +318,11 @@ func holdOldTransaction(t *testing.T, database *store.Store) pgx.Tx {
 	return snapshot
 }
 
-// bootEnsure is what ensureTextTreePartitionAtBoot answered on its goroutine, and after how long.
 type bootEnsure struct {
 	err  error
 	took time.Duration
 }
 
-// startBootEnsure runs ensureTextTreePartitionAtBoot for version over the boot's window on a
-// goroutine of its own, and answers the channel its result arrives on.
 func startBootEnsure(database *store.Store, version int) <-chan bootEnsure {
 	result := make(chan bootEnsure, 1)
 	began := time.Now()
@@ -353,10 +333,6 @@ func startBootEnsure(database *store.Store, version int) <-chan bootEnsure {
 	return result
 }
 
-// awaitSecondFinalize waits until the boot starts a FINALIZE after the one that started at first -
-// its try again after that one's lock timeout - or returns, and answers its result where it
-// returned first and whether a second FINALIZE started. The caller ends what held the first back
-// once it returns.
 func awaitSecondFinalize(t *testing.T, database *store.Store, first time.Time, result <-chan bootEnsure) (*bootEnsure, bool) {
 	t.Helper()
 	var ensured *bootEnsure
@@ -449,7 +425,6 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	result := startBootEnsure(database, version)
 	began := time.Now()
 
-	// The first FINALIZE, once it has waited parentWait for the lock on text_trees.
 	first := testwait.Until(t, "the boot's FINALIZE to wait 2 s for the lock on text_trees", func() (time.Time, bool) {
 		var started time.Time
 		err := database.Pool.QueryRow(ctx, `select a.query_start from pg_stat_activity a
@@ -463,7 +438,6 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	releaseParent()
 	t.Logf("the first FINALIZE began %s after the boot's ensure and waited %s for text_trees", first.Sub(began).Round(time.Millisecond), parentWait)
 
-	// Then the boot's second FINALIZE, or its return.
 	ensured, retried := awaitSecondFinalize(t, database, first, result)
 	if err := snapshot.Rollback(ctx); err != nil {
 		t.Errorf("end the old transaction: %v", err)
@@ -500,9 +474,6 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 	}
 }
 
-// migrateWithoutThisVersionsPartition runs `envoy-dispatch migrate` over database under env and then
-// drops the partition of this build's display-tree version that migrate made, the state a step
-// whose own ensure failed leaves, and returns that version.
 func migrateWithoutThisVersionsPartition(t *testing.T, database *store.Store, env map[string]string) int {
 	t.Helper()
 	releaseResult(t, env, 0, "", "migrate")

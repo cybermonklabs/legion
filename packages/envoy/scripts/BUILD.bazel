@@ -620,7 +620,6 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# Test file selection and transaction mode against fixture repositories and a stand-in Squawk.
 harness_test(
     name = "squawk_migrations_test",
     size = "small",

@@ -21,11 +21,11 @@ type ApprovalCheck struct {
 // ApprovalCheckRun is GitHub's newest run of the approval check by the trusted App at a commit,
 // as the reconcile read it from GitHub's check run and the loader holds it.
 type ApprovalCheckRun struct {
-	Head        string    // the commit GitHub's run is at
-	AppID       int64     // the App GitHub's run names
-	ID          int64     // GitHub's check run id
-	Conclusion  string    // GitHub's conclusion word, "" while the run has not completed
-	CompletedAt time.Time // zero while the run has not completed
+	Head        string
+	AppID       int64
+	ID          int64
+	Conclusion  string
+	CompletedAt time.Time
 }
 
 // CheckMode is whether a repository whose rules require required takes its approval from c, the
@@ -64,7 +64,6 @@ func CheckApprovalCheck(name string, appID int64) error {
 	return err
 }
 
-// parseApprovalCheck is ParseApprovalCheck without its rule on the repository list.
 func parseApprovalCheck(name string, appID int64) (ApprovalCheck, error) {
 	name = strings.TrimSpace(name)
 	switch {

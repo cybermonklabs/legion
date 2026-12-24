@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// moduleRoot is packages/envoy in the declared source tree, which holds the module's Go files.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" && os.Getenv("LEGION_TEST_CHECKOUT") == "" {

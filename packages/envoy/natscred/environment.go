@@ -34,26 +34,16 @@ const (
 // credential. fmt and slog print it as the variables it was read from alone (String), never the
 // seed or a file's path.
 type Credential struct {
-	// Seed is the nkey seed the caller read, SeedVariable is the variable it came from
-	// (NkeySeedFileEnvVar or NkeySeedEnvVar), and SeedSet reports whether a seed variable was set.
 	Seed         string
 	SeedVariable string
 	SeedSet      bool
 
-	// ServiceTokenFile is the path from NATS_SERVICE_TOKEN_FILE, and ServiceTokenFileSet reports
-	// whether that variable was set.
 	ServiceTokenFile    string
 	ServiceTokenFileSet bool
 
-	// ServiceGoogleAudience is the value from NATS_SERVICE_GOOGLE_AUDIENCE, and
-	// ServiceGoogleAudienceSet reports whether that variable was set.
 	ServiceGoogleAudience    string
 	ServiceGoogleAudienceSet bool
 
-	// seedFile is the file the environment's NATS_NKEY_SEED_FILE names (EnvironmentCredential),
-	// which Option reads the seed from only once it has refused a second identity, and names in a
-	// refusal of what the file holds. Empty, Seed is the seed itself, as a caller hands it; so an
-	// empty NATS_NKEY_SEED_FILE is a seed variable set but empty.
 	seedFile string
 }
 
@@ -125,9 +115,6 @@ func (c Credential) StaticUser() bool {
 	return c.SeedSet && !c.ServiceTokenFileSet && !c.ServiceGoogleAudienceSet
 }
 
-// variables are the credential variables set where c was read: the service token's, the
-// audience's, then the seed's (seedVariable). Only the seed's is not a service's, so two or more
-// are two identities.
 func (c Credential) variables() []string {
 	var named []string
 	if c.ServiceTokenFileSet {
@@ -142,7 +129,6 @@ func (c Credential) variables() []string {
 	return named
 }
 
-// seedVariable is the variable c's seed came from, NATS_NKEY_SEED where a caller named none.
 func (c Credential) seedVariable() string {
 	if c.SeedVariable == "" {
 		return NkeySeedEnvVar
@@ -199,8 +185,6 @@ func (c Credential) nkey() (nats.Option, error) {
 	return nkeyOption(seed, fmt.Sprintf("%s (%s)", variable, c.seedFile))
 }
 
-// nkeyOption parses seed as a user nkey seed and returns its nats.Option, naming source and never
-// the seed when it is invalid or not a user's.
 func nkeyOption(seed, source string) (nats.Option, error) {
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {

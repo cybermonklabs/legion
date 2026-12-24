@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// mapWithout returns a copy of base with keys deleted.
 func mapWithout(base map[string]string, keys ...string) map[string]string {
 	out := make(map[string]string, len(base))
 	for k, v := range base {
@@ -30,8 +29,6 @@ func mapWithout(base map[string]string, keys ...string) map[string]string {
 	return out
 }
 
-// azureEmbedWithoutKey is an Azure embedder boot environment with neither credential form set,
-// plus overrides.
 func azureEmbedWithoutKey(overrides map[string]string) map[string]string {
 	return withOverrides(mapWithout(azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_KEY"), overrides)
 }
@@ -49,7 +46,7 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 	type fileSettingCase struct {
 		inMode                  func(overrides map[string]string) map[string]string
 		outOfMode               func(overrides map[string]string) map[string]string
-		outOfModeMissingRefusal string // empty means resolveBootConfig must succeed
+		outOfModeMissingRefusal string
 		validFileValue          string
 		validBareValue          string
 		checkFileWins           func(t *testing.T, boot bootConfig)
@@ -207,8 +204,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 		},
 	}
 
-	// Inventory over the settings table: every File: true or *_FILE row must have a case, and
-	// every case must be such a row.
 	var rows []setting
 	for _, row := range settings() {
 		isFileRow := row.File || strings.HasSuffix(row.Name, "_FILE")
@@ -245,7 +240,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 		}
 		t.Run(row.Name, func(t *testing.T) {
 			t.Parallel()
-			// In-mode: blank and whitespace-only fileVar refused with "<NAME> is set but empty".
 			for _, blank := range []string{"", " \t"} {
 				_, err := resolveBootConfig(envGetter(tc.inMode(map[string]string{fileVar: blank})))
 				want := fileVar + " is set but empty"
@@ -254,8 +248,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			}
 
-			// Out-of-mode: blank and whitespace-only fileVar refused even though the mode does not read it,
-			// both in resolveBootConfig and at the start of redeliver-webhooks.
 			for _, blank := range []string{"", " "} {
 				_, err := resolveBootConfig(envGetter(tc.outOfMode(map[string]string{fileVar: blank})))
 				want := fileVar + " is set but empty"
@@ -267,7 +259,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 					t.Errorf("redeliver-webhooks %s=%q: exit %d, stdout %q; want non-zero exit and %q", fileVar, blank, code, stdout.String(), want)
 				}
 			}
-			// Out-of-mode: pointer to a missing file must not open the file.
 			missing := filepath.Join(t.TempDir(), "missing-out-of-mode")
 			_, err := resolveBootConfig(envGetter(tc.outOfMode(map[string]string{fileVar: missing})))
 			if tc.outOfModeMissingRefusal == "" {
@@ -286,7 +277,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				return
 			}
 
-			// Bare variable set but blank: refused both in-mode, out-of-mode, and in redeliver-webhooks.
 			for _, blank := range []string{"", " "} {
 				want := row.Name + " is set but empty"
 				if _, err := resolveBootConfig(envGetter(tc.inMode(map[string]string{row.Name: blank}))); err == nil || !strings.Contains(err.Error(), want) {
@@ -301,8 +291,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			}
 
-			// File: true in-mode file read refusals: missing file, directory, empty file, whitespace-only file.
-			// Never print path or bare content; never fall back to bare variable.
 			dirPath := t.TempDir()
 			missingInMode := filepath.Join(t.TempDir(), "missing-secret")
 			emptyFile := writeFile(t, "empty-secret", "")
@@ -318,7 +306,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				{"whitespace-only file", whitespaceFile, fileVar + " names a file that is empty, and " + row.Name + " is not read in its place"},
 			} {
 				t.Run(bad.label, func(t *testing.T) {
-					// With bare unset and with bare valid: identical refusal, no path, no bare secret.
 					for _, overrides := range []map[string]string{
 						{fileVar: bad.path},
 						{fileVar: bad.path, row.Name: tc.validBareValue},
@@ -338,7 +325,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				})
 			}
 
-			// Pointer set to valid file + bare valid -> file wins.
 			validFile := writeFile(t, "valid-secret", "  "+tc.validFileValue+"\n")
 			boot, err := resolveBootConfig(envGetter(tc.inMode(map[string]string{
 				fileVar:  validFile,
@@ -350,7 +336,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				tc.checkFileWins(t, boot)
 			}
 
-			// Neither set -> unset.
 			boot, err = resolveBootConfig(envGetter(tc.inMode(nil)))
 			if tc.checkNeitherSet != nil {
 				tc.checkNeitherSet(t, boot, err)
@@ -409,7 +394,6 @@ func TestTheSeedFileAndTheEmbedKeyFileGetOneAnswer(t *testing.T) {
 // user without blocking on a second read.
 func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 	// Not parallel: the empty seed file case reads the subcommand's log lines through the
-	// process's default logger, which it replaces.
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
 	database := storetest.Open(t)
@@ -464,7 +448,6 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 			writeErr <- err
 		}()
 		t.Cleanup(func() {
-			// Unblock the writer goroutine if redeliver-webhooks returned before opening the FIFO.
 			if r, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
 				_ = r.Close()
 			}

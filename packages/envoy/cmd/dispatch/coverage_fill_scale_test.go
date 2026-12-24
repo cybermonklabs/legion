@@ -18,41 +18,21 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// coverageFillURLEnv names the database TestTheServerFillsTheCoverageCountsAtScale starts the
-// server on: the copy of the corpus at S that embedqueue's TestCoverageStatementScale leaves under
-// COVERAGE_SCALE_SERVE=1 (copyForServerStart there), with done_at unset, which
-// scripts/coverage-scale.sh names here and drops once the test ends. CI never sets it.
 const coverageFillURLEnv = "DISPATCH_COVERAGE_FILL_URL"
 
-// coverageFillTimeoutHook is the server's own test hook for the fill's timeout. The test hands it
-// to both starts when it is set in its own environment, so the check's negative control can run
-// the server with a timeout below four times the fill, or below the fill; a Job leaves it unset,
-// and the server runs under the coverageFillTimeout it was built with.
 const coverageFillTimeoutHook = "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT"
 
-// The lines of the counts loop (embedqueue/counts.go) the fill-length check reads beside
-// coverage_counts_test.go's: the start of a fill and of a recount, each naming the timeout it runs
-// under, and a recount that failed or reached its bound.
 var (
 	coverageFillStartedLine    = logLine("dispatch embedqueue: coverage counts fill started")
 	coverageRecountStartedLine = logLine("dispatch embedqueue: coverage counts recount started")
 	coverageRecountFailedLine  = logLine("dispatch embedqueue: coverage counts recount failed; it runs again later").at("ERROR")
 )
 
-// The test's own bounds, none of them the check's: how long after it listens the counts loop's
-// first run may take to log its start, and how long past the timeout that start line names the
-// test waits for the run's end or its failure, which a run that reaches its timeout logs at that
-// timeout. How long a start at scale takes to listen, its migrations and boot included, has no
-// bound of the test's own: the wait for it gives up only before the test binary's deadline.
 const (
 	fillLengthStartWithin = 2 * time.Minute
 	fillLengthEndMargin   = 2 * time.Minute
 )
 
-// countsStart is what one start of the server logged, read from its own lines: when it listened
-// (the listening line's time) and its since_start_ms; the timeout the counts loop's first run
-// names in its start line, coverageFillTimeout for a fill and coverageRecountTimeout for a
-// recount; that run's elapsed_ms; and when it ended (its end line's time).
 type countsStart struct {
 	listened   time.Time
 	sinceStart int64
@@ -61,8 +41,6 @@ type countsStart struct {
 	ended      time.Time
 }
 
-// endedAfterListening is how long after the server listened its run ended, negative when it ended
-// first.
 func (s countsStart) endedAfterListening() time.Duration { return s.ended.Sub(s.listened) }
 
 // TestTheServerFillsTheCoverageCountsAtScale is the fill-length check's start at scale S: the
@@ -199,7 +177,6 @@ func TestTheFillLengthReaderReadsTheLinesTheHeadWrote(t *testing.T) {
 			t.Parallel()
 			logged := &cmdtest.LockedBuffer{}
 			_, _ = logged.Write([]byte(row.output))
-			// The captured start has ended, so its output is whole.
 			exited := make(chan struct{})
 			close(exited)
 			process := &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: exited}, port: row.port}
@@ -217,8 +194,6 @@ func TestTheFillLengthReaderReadsTheLinesTheHeadWrote(t *testing.T) {
 	}
 }
 
-// awaitServing waits for p, the process of the start labelled start, to serve on its own port
-// (healthyOrGiveUp), and fails the check when it never does.
 func awaitServing(t *testing.T, p *dispatchProcess, start string) {
 	t.Helper()
 	if err := p.healthyOrGiveUp(); err != nil {
@@ -226,12 +201,6 @@ func awaitServing(t *testing.T, p *dispatchProcess, start string) {
 	}
 }
 
-// readCountsStart reads start, the label of p's start, from p's own lines, once p serves
-// (awaitServing): it reads the listening line's time and since_start_ms, waits for the counts
-// loop's first run, run, to log its start (started) and reads the timeout that line names, then
-// waits for the run's end (ended) and reads its elapsed_ms and time. A run that logs failed,
-// whether it then reached its timeout or not, fails the test, as does any line that is missing or
-// that names no value it should.
 func readCountsStart(t *testing.T, p *dispatchProcess, start, run string, started, ended, failed lineWant) countsStart {
 	t.Helper()
 	var read countsStart
@@ -252,7 +221,6 @@ func readCountsStart(t *testing.T, p *dispatchProcess, start, run string, starte
 		failFillLength(t, p, "%s: the %s's start line names the timeout %q, which is no duration: %s", start, run, timeout, runStart.Raw)
 	}
 
-	// The failure first: a run that failed is the check's failure even where a later run ended.
 	runEnd := awaitLogLine(t, p, read.timeout+fillLengthEndMargin, start, run+"'s end", failed, ended)
 	if failed.holds(runEnd) {
 		reached := ""
@@ -266,8 +234,6 @@ func readCountsStart(t *testing.T, p *dispatchProcess, start, run string, starte
 	return read
 }
 
-// requireLogLine answers the first line of p's log that want names, failing the test when there is
-// none.
 func requireLogLine(t *testing.T, p *dispatchProcess, start string, want lineWant) logtest.Line {
 	t.Helper()
 	lines := p.logLines(want)
@@ -277,9 +243,6 @@ func requireLogLine(t *testing.T, p *dispatchProcess, start string, want lineWan
 	return lines[0]
 }
 
-// awaitLogLine waits up to within for p to log a line one of wants names, and answers the first
-// line of p's log of the first of wants, in their order, that p has logged; a process that exits
-// first, or a bound that passes first, fails the test naming what, the line it waited for.
 func awaitLogLine(t *testing.T, p *dispatchProcess, within time.Duration, start, what string, wants ...lineWant) logtest.Line {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -291,7 +254,6 @@ func awaitLogLine(t *testing.T, p *dispatchProcess, within time.Duration, start,
 		}
 		select {
 		case <-p.Exited:
-			// Exited closes only once the output is whole, so one more read is final.
 			for _, want := range wants {
 				if found := p.logLines(want); len(found) > 0 {
 					return found[0]
@@ -307,7 +269,6 @@ func awaitLogLine(t *testing.T, p *dispatchProcess, within time.Duration, start,
 	}
 }
 
-// fillLineTime is line's own time.
 func fillLineTime(t *testing.T, p *dispatchProcess, start string, line logtest.Line) time.Time {
 	t.Helper()
 	value, ok := line.Field("time")
@@ -321,7 +282,6 @@ func fillLineTime(t *testing.T, p *dispatchProcess, start string, line logtest.L
 	return at
 }
 
-// lineMilliseconds is the whole number of milliseconds key names in line.
 func lineMilliseconds(t *testing.T, p *dispatchProcess, start string, line logtest.Line, key string) int64 {
 	t.Helper()
 	value, ok := line.Field(key)
@@ -335,15 +295,10 @@ func lineMilliseconds(t *testing.T, p *dispatchProcess, start string, line logte
 	return milliseconds
 }
 
-// fillLengthLine prints one result of the check on standard output, on a line that starts
-// `fill-length:`, so it begins the line in the Job's log, as the scale test's `coverage-scale:`
-// lines do.
 func fillLengthLine(format string, args ...any) {
 	fmt.Printf("fill-length: "+format+"\n", args...)
 }
 
-// failFillLength prints the reason on a `fill-length: FAIL:` line and ends the test with it and,
-// when p is not nil, p's whole output.
 func failFillLength(t *testing.T, p *dispatchProcess, format string, args ...any) {
 	t.Helper()
 	reason := fmt.Sprintf(format, args...)

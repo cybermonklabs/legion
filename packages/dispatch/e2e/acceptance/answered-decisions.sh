@@ -1081,11 +1081,6 @@ baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"
 readonly step_log="$baseline_log"
-# HEAD_BINARY is this checkout's build, so the step's report lines are read through lib.sh's
-# json_line_fields, the reader of this tree's own lines, which takes each form they are written in,
-# by their message and fields. A text line's values are strings, so a count is read through
-# tonumber, a count that is missing or no number read as null, which matches no wanted count, and a
-# flag through tostring.
 readonly counted_message="dispatch: decisions step counted what it owes"
 waited=0
 while true; do

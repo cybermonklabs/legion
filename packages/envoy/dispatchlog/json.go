@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// cloudSeverities are the severities logging.NewCloudHandler writes.
 var cloudSeverities = []string{"DEBUG", "INFO", "WARNING", "ERROR"}
 
 // CloudLine reads one Cloud JSON line without its newline. It requires one object with unique
@@ -168,7 +167,6 @@ func readJSON(raw, levelKey, messageKey string, check func(map[string]jsontext.V
 		case 'n':
 			read.Attrs[key] = nil
 		default:
-			// logtest.Line callers need nested objects as map[string]any.
 			var nested any
 			decoder := json.NewDecoder(bytes.NewReader(value))
 			decoder.UseNumber()

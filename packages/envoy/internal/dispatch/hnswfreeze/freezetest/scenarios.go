@@ -113,7 +113,6 @@ func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// field is the attribute key of line, one line that lines answered, as text: "" where it has none.
 func field(line, key string) string {
 	parsed := logtest.ServerLinesEitherForm(line + "\n")
 	if len(parsed) != 1 {
@@ -123,9 +122,6 @@ func field(line, key string) string {
 	return value
 }
 
-// lines is each complete line of raw, a process's output, whose message is message and, where
-// table is set, whose table attribute is table. It reads both forms (logtest.ServerLinesEitherForm):
-// the seed control runs a build of main (--main-binary), which can write slog's text form.
 func lines(raw, message, table string) []string {
 	result := []string{}
 	for _, line := range logtest.ServerLinesEitherForm(raw) {

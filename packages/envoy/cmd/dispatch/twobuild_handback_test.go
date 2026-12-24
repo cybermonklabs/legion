@@ -1,8 +1,5 @@
 //go:build twobuild
 
-// The reader of the two-build bus row's hand-back lines (twobuild_messages_test.go): the lines the
-// events intake logs for a pull request's message it hands back rather than acknowledging.
-
 package main
 
 import (
@@ -21,26 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// acknowledgeCall is what intakeDelivery.acknowledge (delivery/intake_delivery.go) names its call
-// to callNATS, callNATS(d.tuning, "acknowledge message", ...), which builds each line it logs when
-// that call fails from "dispatch delivery: " and that name (handBackMessages).
 const acknowledgeCall = "acknowledge message"
 
-// handBackMessages is the lines of the events intake that the row counts as a hand-back, each
-// logged with the message's subject:
-//
-//   - a handler its stop gave up: Intake.deliver's line (delivery/intake.go), before it calls
-//     intakeDelivery.handBack;
-//   - an envelope whose pull request's head row was not stored: Intake.deliver's line
-//     (delivery/intake.go), before it hands the envelope back with a delay;
-//   - an acknowledgement NATS refused, which intakeDelivery.acknowledge hands back when the refusal
-//     comes in time: callNATS's line for acknowledgeCall (delivery/intake_delivery.go), "dispatch
-//     delivery: "+what for any error but two, and that followed by ": the connection had closed"
-//     or ": the connection is reconnecting, so the message is left with the durable for its ack
-//     wait" for those two.
-//
-// The job intake's line for a message it hands back (delivery/jobs.go) names a job event's
-// subject, never a pull request's, so it is not one of them.
 var handBackMessages = []string{
 	"dispatch delivery: the intake stopped before the event's handling finished; handing it back",
 	"dispatch delivery: a pull request's head row was not stored; handing the envelope back",
@@ -49,14 +28,8 @@ var handBackMessages = []string{
 	"dispatch delivery: " + acknowledgeCall + ": the connection is reconnecting, so the message is left with the durable for its ack wait",
 }
 
-// handedBackPullRequest is the subject of a merged pull request's event the row publishes, before
-// its number (publishMergedPullRequest).
 const handedBackPullRequest = "notifications.github.acme.deploy.pr."
 
-// handedBackNumbers is every pull request lines log handing back rather than acknowledging, by
-// handBackMessages: each line's subject attribute, whose last token is the pull request number.
-// A hand-over line (handBackMessages' first) whose subject names no pull request is an error, as
-// is a pull request subject with no number.
 func handedBackNumbers(lines []logtest.Line) (map[int]bool, error) {
 	numbers := map[int]bool{}
 	for _, line := range lines {

@@ -702,7 +702,6 @@ func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 	return rhrAccessLines(r.dispatch.output.String(), since)
 }
 
-// rhrAccessLines is every request line of output, Dispatch's log, logged since at.
 func rhrAccessLines(output string, since time.Time) []rhrAccess {
 	var out []rhrAccess
 	for _, line := range dispatchlog.ServerLines(output) {

@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// withoutSearchIndexesForBoot is a store at the head whose search indexes are dropped, as a
-// database that ran every migration and that no boot's build holds them in, which the clones of
-// storetest's template, built with them, are not.
 func withoutSearchIndexesForBoot(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -31,7 +28,6 @@ func withoutSearchIndexesForBoot(t *testing.T) *store.Store {
 	return database
 }
 
-// requireBootSearchIndexesReady holds store.SearchIndexesReady to want.
 func requireBootSearchIndexesReady(t *testing.T, database *store.Store, want bool, when string) {
 	t.Helper()
 	ready, err := database.SearchIndexesReady(context.Background())
@@ -114,13 +110,8 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	}
 }
 
-// presentSearch is a search of the present, which reads the valid search indexes and answers
-// 200 marked degraded indexes_building while any are not built (api's searchIndexesMissing).
 const presentSearch = "/api/v1/search?q=orrery&keywords_only=true"
 
-// requireNoSearchIndexBuildLogged fails the test where process logged any of messages, each a
-// line of a build of the search indexes it must not have made; when says at which moment the test
-// reads its output.
 func requireNoSearchIndexBuildLogged(t *testing.T, process *dispatchProcess, when string, messages ...string) {
 	t.Helper()
 	for _, message := range messages {

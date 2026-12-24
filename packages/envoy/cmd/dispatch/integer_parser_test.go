@@ -13,7 +13,7 @@ import (
 // the reader, and panics, as a name the table does not list does.
 func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 	t.Parallel()
-	const rooms = "DISPATCH_MAX_LIVE_ROOMS" // 1 and up
+	const rooms = "DISPATCH_MAX_LIVE_ROOMS"
 	const roomsWords = "(expected a positive integer)"
 	read := []struct {
 		name, value string
@@ -53,13 +53,9 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 		{rooms, "0x5", `DISPATCH_MAX_LIVE_ROOMS="0x5" ` + roomsWords},
 		{rooms, "5_000", `DISPATCH_MAX_LIVE_ROOMS="5_000" ` + roomsWords},
 		{rooms, "5 5", `DISPATCH_MAX_LIVE_ROOMS="5 5" ` + roomsWords},
-		// ARABIC-INDIC DIGIT FIVE, a digit of another script.
 		{rooms, "٥", `DISPATCH_MAX_LIVE_ROOMS="٥" ` + roomsWords},
-		// Trimmed before it is quoted.
 		{rooms, " +5 ", `DISPATCH_MAX_LIVE_ROOMS="+5" ` + roomsWords},
-		// Below the row's bound of 1.
 		{rooms, "0", `DISPATCH_MAX_LIVE_ROOMS="0" ` + roomsWords},
-		// One past what an int64 holds.
 		{"DISPATCH_APP_ID", "9223372036854775808", `DISPATCH_APP_ID="9223372036854775808" (expected the GitHub App's numeric ID)`},
 		{"DISPATCH_PORT", "0", `DISPATCH_PORT="0" (expected a port number 1-65535)`},
 		{"DISPATCH_PORT", "65536", `DISPATCH_PORT="65536" (expected a port number 1-65535)`},
@@ -76,11 +72,9 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 			t.Errorf("integerSetting(%s=%q) = %d, %t, %v; want refused as %s", row.name, row.value, got, set, err, row.refusal)
 		}
 	}
-	// ENVOY_NATS_REPLICAS unset is one copy.
 	if boot := resolveWith(t, nil); boot.NATSReplicas != 1 {
 		t.Errorf("unset: NATSReplicas = %d; want 1", boot.NATSReplicas)
 	}
-	// A reader of a row with no integer kind, or of a name the table does not list, is a bug.
 	for _, name := range []string{"DATABASE_URL", "DISPATCH_NOT_A_SETTING"} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {

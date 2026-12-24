@@ -7,8 +7,6 @@ export interface ServerLine {
   readonly line: string;
   readonly msg: string;
   readonly fields: Readonly<Record<string, string>>;
-  /** Whether the line's time is the instant itself (the JSON form) rather than a bucket of its
-   *  last digit (the text form, whose handler floors the time to milliseconds). */
   readonly exactTime: boolean;
 }
 
@@ -173,8 +171,6 @@ function timestampInterval(time: string, exact: boolean): Interval | undefined {
   const epoch = Date.parse(`${seconds}${zone}`);
   if (!Number.isFinite(epoch)) return undefined;
   const start = BigInt(epoch) * 1_000_000n + BigInt(fraction.padEnd(9, "0"));
-  // The text handler truncates its timestamp: a millisecond label is a bucket, not an exact
-  // instant. The JSON form writes the instant to the nanosecond.
   return { end: start + (exact ? 1n : 10n ** BigInt(9 - fraction.length)), start };
 }
 

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// moduleRoot is the module's directory, as the files of the pass of the census's own package
-// place it.
 func moduleRoot(pass *analysis.Pass) (string, error) {
 	for _, file := range pass.Files {
 		directory := filepath.ToSlash(filepath.Dir(pass.Fset.PositionFor(file.Package, false).Filename))
@@ -29,9 +27,6 @@ func moduleRoot(pass *analysis.Pass) (string, error) {
 	return "", fmt.Errorf("textreaders: no file of %s is in a directory %s of the module, so the module's directory is unknown", pass.Pkg.Path(), censusPackage)
 }
 
-// reportGone reports, in the pass of the census's own package, each entry of readers whose file is
-// not under root, the module's directory: no pass reads a file that is gone, nor a directory that
-// is.
 func reportGone(pass *analysis.Pass, root string, readers map[string]map[string]Entry) error {
 	for _, file := range slices.Sorted(maps.Keys(readers)) {
 		gone, err := goneFrom(root, file)
@@ -46,8 +41,6 @@ func reportGone(pass *analysis.Pass, root string, readers map[string]map[string]
 	return nil
 }
 
-// reportGoneWriters reports, in the pass of the census's own package, each writer of messages that
-// is no file or directory under root, the module's directory, which no pass reads.
 func reportGoneWriters(pass *analysis.Pass, root string, messages []Message) error {
 	for _, message := range messages {
 		for _, writer := range message.Writers {
@@ -64,7 +57,6 @@ func reportGoneWriters(pass *analysis.Pass, root string, messages []Message) err
 	return nil
 }
 
-// goneFrom reports whether within, a path within the module whose directory is root, is gone.
 func goneFrom(root, within string) (bool, error) {
 	_, err := os.Stat(filepath.Join(root, filepath.FromSlash(within)))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -73,8 +65,6 @@ func goneFrom(root, within string) (bool, error) {
 	return false, err
 }
 
-// reportStale reports each of entries, file's census, that admits fewer raw reads of file than its
-// count, or none: counts are the places of each text over a raw read's key in file.
 func reportStale(reportf reporter, file heldFile, entries map[string]Entry, counts map[string]int) {
 	for _, text := range slices.Sorted(maps.Keys(entries)) {
 		switch count, entry := counts[text], entries[text]; {
@@ -88,9 +78,6 @@ func reportStale(reportf reporter, file heldFile, entries map[string]Entry, coun
 	}
 }
 
-// reportSilentWriters reports each writer of one of messages that the pass of the package at
-// within reads, a non-test file of it or its directory, whose string values hold no text of the
-// message. values are the string values of each file held, by path.
 func reportSilentWriters(pass *analysis.Pass, messages []Message, within string, held []heldFile, values map[string][]string) {
 	external := strings.HasSuffix(pass.Pkg.Path(), "_test")
 	for _, message := range messages {

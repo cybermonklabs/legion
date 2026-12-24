@@ -28,8 +28,6 @@ const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.
 const serverBootMs = 600_000;
 const listenerBootMs = 30_000;
 
-/** The report of a listener that prints, once it serves, a line `pattern` matches, whose one
- *  group is the port. */
 export function printedPort(pattern: RegExp): (line: string) => number | undefined {
   return (line) => {
     const port = pattern.exec(line)?.[1];
@@ -37,9 +35,6 @@ export function printedPort(pattern: RegExp): (line: string) => number | undefin
   };
 }
 
-/** The port the fields of a Dispatch server's listening line name, the line it writes once it
- *  serves: its message is `dispatch: listening` and its `addr` the address it serves on (a held
- *  socket's, or the one it bound). Undefined for the fields of any other line. */
 export function listeningPort(
   fields: Readonly<Record<string, unknown>> | undefined
 ): number | undefined {
@@ -49,10 +44,6 @@ export function listeningPort(
   return port === undefined ? undefined : Number(port);
 }
 
-/** The port of a Dispatch server's listening line in either form, read by its fields
- *  (`logFields`): the slog text line this tree's server writes, or one JSON object of
- *  packages/envoy/internal/logging's NewCloudHandler, as a build that installs it writes it, which
- *  a two-process run's B runs where DISPATCH_E2E_BINARY_B names one. */
 export function dispatchListening(line: string): number | undefined {
   return listeningPort(logFields(line));
 }

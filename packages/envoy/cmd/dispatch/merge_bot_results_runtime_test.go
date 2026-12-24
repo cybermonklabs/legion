@@ -17,26 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The fixture distinguishes the check for feature-2 from the check for unnamed branches.
 const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose lint fails.\" ci_check=\"lint\"}\n" +
 	"The lint passes at the head.\n:::\n\n" +
 	":::check{#c2 when=\"before_merge\" negative_control=\"A head whose build fails.\" ci_check=\"go-checks\" branches=\"feature-2\"}\n" +
 	"The Go checks pass at the head.\n:::\n"
 
-// runtimeResultsLine is the line the merge bot writes for each step that read issues' results,
-// whose ci_heads counts the heads those reads selected for checks CI proves.
 const runtimeResultsLine = "dispatch: merge bot: read the issues' results"
 
-// runtimeResultsSteps is how many of the bot's steps that read the issues' results the test watches,
-// from the first group the bot records on (a step's results line follows its group record line, so
-// the step that records it can be the first counted): each such step is a judgement whose gate read
-// could have listed check runs. The bot steps every second on its test intervals, so the readings
-// span about as many seconds; the wall-clock minute they replace held about 60 such steps.
 const runtimeResultsSteps = 10
 
-// runtimeResultsStepsAfterFirstGroup counts the lines output holds of the bot's steps that read the
-// issues' results (runtimeResultsLine) after its first group's record line, none where it holds no
-// group's.
 func runtimeResultsStepsAfterFirstGroup(output string) int {
 	_, after, found := strings.Cut(output, "dispatch: merge bot: recorded the group it would build")
 	if !found {
@@ -58,7 +47,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		}
 	}
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatal(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
 		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
@@ -82,9 +71,6 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
 		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
 	})
-	// The readings below are what Dispatch and the conflict worker did through those steps, so both
-	// must run through all of them: a process that exits early leaves readings that say nothing of
-	// the steps after.
 	testwait.Until(t, fmt.Sprintf("the bot's %d steps of results reads after the first group, or an exit", runtimeResultsSteps), func() (withOutput[string], bool) {
 		select {
 		case <-h.process.Exited:

@@ -34,8 +34,6 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 	accountSeed := string(accountSeedBytes)
 	tokenFile := seedFile(t, "a.b.c\n")
 
-	// panicOnCredentialEnv fails the test if the bus looks up any of the four credential env vars
-	// when WithCredential was given.
 	panicOnCredentialEnv := func(t *testing.T) func(string) (string, bool) {
 		t.Helper()
 		return func(name string) (string, bool) {
@@ -209,9 +207,6 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 
 	t.Run("handed empty credential beside env NATS_NKEY_SEED_FILE gives no credential", func(t *testing.T) {
 		t.Parallel()
-		// A server with no users refuses any client that presents an nkey seed ("nkeys not
-		// supported by the server"), so connecting to it proves the handed empty credential won
-		// over the env lookup's NATS_NKEY_SEED_FILE and that none of the credential env vars were read.
 		_, openURL := testnats.Start(t)
 		env := panicOnCredentialEnv(t)
 

@@ -36,49 +36,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// One arm of R8 (spec Design, "How R8 is measured", steps 3 to 5) against a server booted on a
-// database legionbench loaded at ten times the run volume, with the stand-in as INFRA's daemon:
-//
-//  1. It waits for the server to catch up (waitConsumers): a good whole read of the stand-in and,
-//     where the server runs the Legion facts consumer (-facts, this head), INFRA read whole under
-//     the running build, the consumer's cursors at the feeds' heads and the outbox drained. It
-//     waits for -wait-timeout (20 minutes) at the most: past it, it prints `FAIL r8 arm=<arm>
-//     catchup: <what is still owed> after <bound>` and exits 1 with no event appended, so r8.sh
-//     goes on to the next arm and to its verdict.
-//  2. It opens one `legion` view of the project with this head's delivery-live-probe.ts, which
-//     writes a line for each frame Dispatch sends, with the time it arrived, and waits for its
-//     snapshot.
-//  3. For -duration (10 minutes) it appends issue events through the API at -rate (0.26 a second,
-//     ten times 812,386 events in 365 days): an issue.updated of an issue the board shows, its
-//     title edited by a session of the Legion role the issue's phase belongs to, so the view wakes
-//     at both builds and the event is a new input of the issue's facts at this head
-//     (appendEvents). It records the moment it sent each one. With -facts it reads, every 100 ms,
-//     the updated_at of the stored row of each issue it edits and of each issue above it, and
-//     records each move: the issue_facts changes the events cause.
-//  4. Once the window and a grace for the last pushes have passed, it stops the probe and judges:
-//     for each event the first push after it, within 2 s; for each facts change the first push that
-//     carries its entry (the delta's `maps.issues`), within 2 s of the row's updated_at; and the
-//     server's `dispatch: delivery live recompute view=legion` lines the window logged, counted by
-//     cause with the median and the p90 of elapsed_ms, which fail under 50 recomputes. It reads the
-//     board's body, raw and under gzip at its default level, which fails over 300 KB with -facts.
-//  5. With -facts it takes the board's two reads of the stored facts from Postgres's statement log
-//     (captureFactsReads) and writes them to <out>/facts-read.json, the statements the facts
-//     reads' measurement (TestFarmBoardFactsRead) explains.
-//
-// It writes the arm's summary to <out>/<arm>-summary.json, which compare judges against the other
-// arm's.
-
-// firstPayloadBound is the most the board's body may take compressed: 300 KB (root R14's first
-// payload), as the board's payload test holds it.
 const firstPayloadBound = 300 * 1024
 
-// pushBound is root R14's bound on a recompute after a change reaching the open view.
 const pushBound = 2 * time.Second
 
-// minimumRecomputes is the fewest recomputes an arm's window must log for its median to judge.
 const minimumRecomputes = 50
 
-// driveOptions is the drive's flags.
 type driveOptions struct {
 	arm, url, tokenFile, database, project string
 	probeDir, bun, serverLog, pgLog, out   string
@@ -88,7 +51,6 @@ type driveOptions struct {
 	seed                                   uint64
 }
 
-// summary is one arm's record, which compare reads.
 type summary struct {
 	Arm             string           `json:"arm"`
 	Build           string           `json:"build"`
@@ -105,14 +67,12 @@ type summary struct {
 	ByCause         map[string]stats `json:"by_cause"`
 }
 
-// stats is a count with the median and the p90 of its times.
 type stats struct {
 	Count    int     `json:"count"`
 	MedianMs float64 `json:"median_ms"`
 	P90Ms    float64 `json:"p90_ms"`
 }
 
-// recompute is one `dispatch: delivery live recompute view=legion` line.
 type recompute struct {
 	Cause     string  `json:"cause"`
 	ElapsedMs float64 `json:"elapsed_ms"`
@@ -178,13 +138,11 @@ func drive(args []string) error {
 	}
 	r.result("build=%s project=%s rate=%g duration=%s facts=%t", build, o.project, o.rate, o.duration, o.facts)
 
-	// 1. The catch-up.
 	if err := waitConsumers(ctx, r, pool, o.project, build, o.facts, o.waitTimeout); err != nil {
 		r.fail("catchup: %v", err)
 		return fmt.Errorf("the server did not catch up, so no event is appended")
 	}
 
-	// 2. The view.
 	probeLog := filepath.Join(o.out, o.arm+"-probe.jsonl")
 	probe, err := startProbe(ctx, o, probeLog)
 	if err != nil {
@@ -197,7 +155,6 @@ func drive(args []string) error {
 	}
 	r.result("probe opened the view %s", legionView(o.project))
 
-	// 3. The window.
 	cards, err := readCards(ctx, o, token)
 	if err != nil {
 		return err
@@ -233,7 +190,6 @@ func drive(args []string) error {
 		})
 	}
 	events := appendEvents(ctx, r, o, token, order, total, windowStart)
-	// A context that ends during the grace ends it early; the watch stops either way.
 	_ = clock.Real().Sleep(ctx, o.grace)
 	stopWatch()
 	watcher.Wait()
@@ -245,7 +201,6 @@ func drive(args []string) error {
 	probe.stop()
 	r.result("window start=%s end=%s events=%d", windowStart.UTC().Format(time.RFC3339Nano), windowEnd.UTC().Format(time.RFC3339Nano), len(events))
 
-	// 4. The judgements.
 	frames, err := readFrames(probeLog)
 	if err != nil {
 		return err
@@ -281,7 +236,6 @@ func drive(args []string) error {
 		r.fail("the board's body is %d bytes compressed, above the %d byte first-payload bound", sum.BodyGzipBytes, firstPayloadBound)
 	}
 
-	// 5. The facts read.
 	if o.facts {
 		reads, err := captureFactsReads(ctx, pool, o.pgLog, func() error {
 			_, err := readBoard(ctx, o, token)
@@ -312,20 +266,16 @@ func drive(args []string) error {
 	return nil
 }
 
-// legionView is the probe's --view of project's Legion board.
 func legionView(project string) string {
 	return fmt.Sprintf(`{"kind":"legion","project":%q}`, project)
 }
 
-// probeProcess is the running probe.
 type probeProcess struct {
 	cmd  *exec.Cmd
 	done chan struct{}
 	once sync.Once
 }
 
-// startProbe starts this head's delivery-live-probe.ts on one legion view of the project, its
-// frame lines written to path.
 func startProbe(ctx context.Context, o driveOptions, path string) (*probeProcess, error) {
 	out, err := os.Create(path)
 	if err != nil {
@@ -360,7 +310,6 @@ func startProbe(ctx context.Context, o driveOptions, path string) (*probeProcess
 	return probe, nil
 }
 
-// stop ends the probe's watch with SIGTERM, which ends it cleanly, and waits for it to exit.
 func (p *probeProcess) stop() {
 	p.once.Do(func() {
 		_ = p.cmd.Process.Signal(syscall.SIGTERM)
@@ -373,7 +322,6 @@ func (p *probeProcess) stop() {
 	})
 }
 
-// waitForSnapshot waits until the probe has written its first snapshot line.
 func waitForSnapshot(ctx context.Context, probe *probeProcess, path string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -402,8 +350,6 @@ func waitForSnapshot(ctx context.Context, probe *probeProcess, path string, time
 	}
 }
 
-// frame is one line the probe wrote: when it arrived, its type, and for a delta the issue keys of
-// its `issues` map.
 type frame struct {
 	At      time.Time       `json:"-"`
 	RawAt   string          `json:"at"`
@@ -414,10 +360,8 @@ type frame struct {
 	issues  []string
 }
 
-// pushed is whether the frame is a push of the view's body: a snapshot or a delta.
 func (f frame) pushed() bool { return f.Type == "snapshot" || f.Type == "delta" }
 
-// readFrames reads every whole line the probe has written.
 func readFrames(path string) ([]frame, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -448,14 +392,12 @@ func readFrames(path string) ([]frame, error) {
 	return frames, nil
 }
 
-// card is one card of the board: its issue, its title and its phase.
 type card struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
 	Phase string `json:"phase"`
 }
 
-// readBoard is the board's body as GET answers it.
 func readBoard(ctx context.Context, o driveOptions, token string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, o.url+"/api/v1/projects/"+o.project+"/legion/board", nil)
 	if err != nil {
@@ -477,7 +419,6 @@ func readBoard(ctx context.Context, o driveOptions, token string) ([]byte, error
 	return body, nil
 }
 
-// readCards is every card the board shows, in its columns' order.
 func readCards(ctx context.Context, o driveOptions, token string) ([]card, error) {
 	body, err := readBoard(ctx, o, token)
 	if err != nil {
@@ -498,12 +439,6 @@ func readCards(ctx context.Context, o driveOptions, token string) ([]card, error
 	return cards, nil
 }
 
-// readWatched is the keys whose stored rows the drive watches, sorted: each issue of edited and
-// every issue above it in its tree, which are the rows one event on it changes, read in one walk
-// of all their chains. Each step climbs from an issue of project to the parent its row names, so
-// the walk climbs no further than a parent in another project, whose row the drive does not read
-// (watchFacts reads project's rows alone). It stops at refs.IssueDepthCap links, the bound of
-// every recursive issue walk, so a parent chain that loops ends.
 func readWatched(ctx context.Context, pool *store.Pool, project string, edited []string) ([]string, error) {
 	rows, err := pool.Query(ctx, `
 		with recursive chain as (
@@ -524,28 +459,16 @@ func readWatched(ctx context.Context, pool *store.Pool, project string, edited [
 	return watched, nil
 }
 
-// phaseRoles is the Legion role whose session works an issue in each phase the stand-in reports.
 var phaseRoles = map[string]string{
 	legion.PhaseAdmitted: "architect", legion.PhasePlanning: "planner", legion.PhaseImplementing: "implementer",
 	legion.PhaseTesting: "tester", legion.PhaseReviewing: "reviewer", legion.PhaseMerging: "merger",
 }
 
-// appended is one event the drive appended: its issue and the moment it sent the request.
 type appended struct {
 	Key  string    `json:"key"`
 	Sent time.Time `json:"sent"`
 }
 
-// appendEvents appends total issue events, one each 1/rate seconds from start, on the cards in
-// order, round and round, and answers each with the moment it sent it. Each is an issue.updated: a
-// PATCH of the card's title, which the board shows, so the live hub recomputes the view at main's
-// tip as at this head (an issue.updated of an issue a view names marks it, where a comment marks no
-// view) and the recompute has a change to push. Each is written by a session of its own, titled as
-// the Legion role the card's phase belongs to works the issue (`Legion <role> · <KEY>`): the facts
-// read each session's first event of an issue as a role event (metrics' readRoleEvents), so the
-// edit is a new input of the issue's facts and moves its stored row at this head; a second event
-// by a session already in the history would move nothing. A write the server refuses is a FAIL
-// line, and is no event of the judgement.
 func appendEvents(ctx context.Context, r *report, o driveOptions, token string, order []card, total int, start time.Time) []appended {
 	interval := time.Duration(float64(time.Second) / o.rate)
 	var events []appended
@@ -594,7 +517,6 @@ func appendEvents(ctx context.Context, r *report, o driveOptions, token string, 
 	return events
 }
 
-// oneLine is body on one line, cut to 300 bytes.
 func oneLine(body []byte) string {
 	text := strings.Join(strings.Fields(string(body)), " ")
 	if len(text) > 300 {
@@ -603,8 +525,6 @@ func oneLine(body []byte) string {
 	return text
 }
 
-// judgeEvents holds each event's first push to pushBound and answers the longest gap, in
-// milliseconds.
 func judgeEvents(r *report, events []appended, frames []frame) float64 {
 	var gaps []float64
 	over := 0
@@ -629,14 +549,11 @@ func judgeEvents(r *report, events []appended, frames []frame) float64 {
 	return longest
 }
 
-// factsChange is one move of a stored row the drive watched: its issue and its new updated_at.
 type factsChange struct {
 	Key     string    `json:"key"`
 	Updated time.Time `json:"updated_at"`
 }
 
-// watchFacts reads, every 100 ms until ctx ends, the updated_at of the project's stored rows of
-// keys, and answers each move after since.
 func watchFacts(ctx context.Context, pool *store.Pool, project string, keys []string, since time.Time) []factsChange {
 	last := map[string]time.Time{}
 	var changes []factsChange
@@ -664,7 +581,6 @@ func watchFacts(ctx context.Context, pool *store.Pool, project string, keys []st
 	for {
 		select {
 		case <-ctx.Done():
-			// One last read, on a context of its own, so a move just before the window closed counts.
 			final, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			ctx = final
@@ -676,8 +592,6 @@ func watchFacts(ctx context.Context, pool *store.Pool, project string, keys []st
 	}
 }
 
-// judgeFactsChanges holds the push that carries each change's entry to pushBound from the row's
-// updated_at, and answers the longest gap, in milliseconds.
 func judgeFactsChanges(r *report, changes []factsChange, frames []frame) float64 {
 	var gaps []float64
 	over := 0
@@ -707,18 +621,8 @@ func judgeFactsChanges(r *report, changes []factsChange, frames []frame) float64
 	return longest
 }
 
-// recomputeLine matches the live hub's line for one recompute of a legion view up to its
-// elapsed_ms, which is all the drive reads of it. The line goes on, after its counts, with the
-// time of each stage of the recompute (read_ms, compute_ms, encode_ms, revision_ms and diff_ms),
-// the parts of its read (read_cards_ms, read_priority_ms, read_telemetry_ms, read_wait_ms and
-// read_other_ms) and what marked
-// the view (marks), the hub's finishRecompute, which a run's server log keeps for whoever asks
-// where a slow recompute's time went and what woke it; the drive judges the whole recompute and
-// leaves them.
 var recomputeLine = regexp.MustCompile(`^dispatch: delivery live recompute view=legion cause=(\S+) elapsed_ms=(\d+)`)
 
-// readRecomputes reads the legion view's recompute lines the server logged between from and to,
-// two offsets of its log; a line cut at to is left out.
 func readRecomputes(path string, from, to int64) ([]recompute, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -756,7 +660,6 @@ func readRecomputes(path string, from, to int64) ([]recompute, error) {
 	return lines, scanner.Err()
 }
 
-// recomputeStats is lines by cause, and the median and the p90 of all of them.
 func recomputeStats(lines []recompute) (map[string]stats, float64, float64) {
 	byCause := map[string][]float64{}
 	var all []float64
@@ -771,7 +674,6 @@ func recomputeStats(lines []recompute) (map[string]stats, float64, float64) {
 	return counted, median(all), percentile(all, 0.9)
 }
 
-// gzipped is how many bytes body takes under gzip at its default level.
 func gzipped(body []byte) int {
 	var packed bytes.Buffer
 	writer := gzip.NewWriter(&packed)
@@ -780,7 +682,6 @@ func gzipped(body []byte) int {
 	return packed.Len()
 }
 
-// fileSize is how long path is now.
 func fileSize(path string) (int64, error) {
 	info, err := os.Stat(path)
 	if err != nil {

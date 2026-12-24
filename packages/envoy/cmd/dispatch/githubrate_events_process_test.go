@@ -37,8 +37,6 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	makeCIStateBucket(t, natsURL)
 	_, js := githubRateHubAt(t, natsURL, 0)
 	reset := time.Now().Add(time.Hour).Unix()
-	// GitHub holds the App's installation lookup on acme/held until releaseHeld, then answers 404,
-	// the one 4xx of the App's calls in this test.
 	heldArrived, releaseHeld := make(chan struct{}, 1), make(chan struct{})
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		counter := func(resource string) {
@@ -153,18 +151,12 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	if readings := callsOf(installation, rateReadingCaller); readings == 0 {
 		t.Errorf("the installation's message counts no call of the rate reading's: %+v", installation.payload.Callers)
 	}
-	// A request in flight when the stop begins is drained, and the GitHub call it makes then is in
-	// its scope's messages: the publisher stops once serving has stopped, not at the signal. The
-	// App's installation lookup on acme/held (GET /api/v1/github/app-installation/{owner}/{repo})
-	// waits at GitHub until the stop has begun, and for 2 s after it no App message says leaving.
 	answered := make(chan error, 1)
 	go func() {
 		_, err := process.tryCall(http.MethodGet, "/api/v1/github/app-installation/acme/held", "", http.StatusOK)
 		answered <- err
 	}()
 	testwait.Receive(t, "the App's installation lookup on acme/held to reach GitHub", heldArrived)
-	// A clean process stop joins the rate publisher before closing NATS. Its final message for
-	// every live scope says leaving, so the store can distinguish this stop from a crash.
 	process.Terminate(t)
 	process.awaitLog(t, logLine("dispatch: shutting down"))
 	testwait.Span(t, 2*time.Second, "a publisher that stops at the signal leaves the server no state this test can wait on before it publishes: a leaving message stored within this span, with a request still draining, is that early stop")

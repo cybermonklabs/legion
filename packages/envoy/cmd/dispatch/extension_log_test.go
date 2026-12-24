@@ -25,7 +25,6 @@ func TestDispatchLogsPgTextsearchAtBoot(t *testing.T) {
 	want := logLine("dispatch: pg_textsearch", "offered", offered, "installed", installed).at("INFO")
 	t.Logf("catalogs expect: %s", want)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
-	// The listening line marks the end of boot, so a missing extension line fails without waiting for it.
 	process.awaitLog(t, process.listeningLine())
 	process.waitHealthy(t)
 	var lines []logtest.Line
@@ -44,8 +43,6 @@ func TestLogExtensionVersionsWhenNotOffered(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 
-	// A database clone cannot change the server's extension files. PostgreSQL rejects extension
-	// names with a slash, so this name is absent even on a server that offers pg_textsearch.
 	var logs logtest.Buffer
 	logExtensionVersions(t.Context(), database.Pool, slog.New(slog.NewTextHandler(&logs, nil)), "dispatch-test/unavailable")
 	const want = " level=INFO msg=\"dispatch: dispatch-test/unavailable\" offered=none installed=none\n"

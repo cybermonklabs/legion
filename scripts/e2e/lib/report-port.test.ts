@@ -4,13 +4,6 @@ import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-// lib/rig.sh's dispatch_listening_port, which plan-pointer-drive.sh and the skill scenarios'
-// start_dispatch read Dispatch's port with, over the lines a local start of one tree wrote built
-// twice: once with slog's text handler, which this tree's server installs, once with
-// logging.NewCloudHandler (packages/dispatch/e2e/fixtures/dispatch-listening, the one
-// capture every reader of the listening line reads); and lib/report-port.sh's report_port, which
-// the rig sources for every other process that reports its port. A host without bash, grep or jq
-// skips the rows by name outside CI and fails them under GITHUB_ACTIONS.
 const host = hostGate({ programs: ["bash", "grep", "jq"] });
 
 const root = join(import.meta.dir, "..", "..", "..");
@@ -18,8 +11,6 @@ const captured = (form: "text" | "json") =>
   join(root, "packages/dispatch/e2e/fixtures/dispatch-listening", `${form}.stderr`);
 const logs = temporaryDirectories("report-port");
 
-/** The rig as a drive sources it, with the note and the fail every drive defines; $1 is the
- *  checkout, $2 the function and the rest its arguments. */
 const rig = `set -euo pipefail
 note() { :; }
 fail() { echo "$*" >&2; exit 1; }
@@ -31,7 +22,6 @@ timeout_hook=''
 "\${@:2}"
 `;
 
-/** The port the function printed, or undefined where it found no line. */
 function printedPort(...argv: string[]): number | undefined {
   const run = Bun.spawnSync(["bash", "-c", rig, "rig", root, ...argv], {
     stderr: "pipe",

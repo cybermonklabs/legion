@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// rowMessages are the server's messages the rows read, with the writers of the stale tree, which
-// lacks internal/dispatch/redeliver.
 var rowMessages = parseMessages("dispatch\tinternal/dispatch\n" +
 	"envoy nats\tinternal/bus/connect.go internal/bus/kv.go\n" +
 	"ci reconcile\tinternal/dispatch/cireconcile\n" +
@@ -78,7 +76,6 @@ func TestEachOccurrenceNeedsItsOwnAllowance(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), analyzer, "github.com/sjawhar/envoy/internal/allowances")
 }
 
-// staleCensus is the census of the stale tree's rows.
 var staleCensus = map[string]map[string]Entry{
 	"internal/dispatch/api/converted_test.go": {
 		`msg="dispatch: listening"`:               {OwnLogger, "converted since", 1},
@@ -102,9 +99,6 @@ var staleCensus = map[string]map[string]Entry{
 	},
 }
 
-// The passes of the stale tree, as linttest.Reported names them: api's plain pass, its test
-// variant, its external test package, the stand-ins of messages.txt's writers, and the census's
-// package's plain pass and test variant, the one pass go vet makes of it.
 const (
 	apiPass         = "internal/dispatch/api: "
 	apiTestPass     = "internal/dispatch/api [internal/dispatch/api.test]: "

@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// readFixture is one captured stderr of the server under testdata. text.stderr is a local start of
-// a build that writes as this tree does (cce63f5f): slog's text from the default logger, and one
-// line in slog's JSON form from a writer with a handler of its own, the receipt logger's.
-// json.stderr is a local start of a build every line of which logging.NewCloudHandler wrote
-// (89e20bed). slog-json.stderr is text.stderr's two access lines, each line's record (its time,
-// level, message and attributes) written through slog.NewJSONHandler(os.Stdout, nil).Handle by a
-// throwaway program run with go run.
 func readFixture(t *testing.T, name string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", name))
@@ -56,8 +49,6 @@ func TestCloudLinesStopsTheTestAtALineNotInTheForm(t *testing.T) {
 	}
 }
 
-// stoppingTB records the failures a helper reports and ends the helper's goroutine at FailNow, as
-// testing.T does, without failing the test that holds it.
 type stoppingTB struct {
 	testing.TB
 	errors  []string

@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sideQuestionKillSweepInterval is the maintenance loop's period
-// (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) in the two Dispatch processes the test starts, in
-// place of a deployment's minute; the test's own process sets no period. The side question has a
-// minute to be answered, so a successor must have passes within that wait; 100 ms gives it those
-// passes soon after it starts without changing the side question's own wait.
 const sideQuestionKillSweepInterval = 100 * time.Millisecond
 
 // A process killed after a Define commits but before its side question reaches the asking session
@@ -42,8 +37,6 @@ const sideQuestionKillSweepInterval = 100 * time.Millisecond
 func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
-	// sideQuestionWait is api.sideQuestionWait, declared in internal/dispatch/api/rewrite_define.go,
-	// independent of when the delivery sweep considers a question ready to send.
 	const sideQuestionWait = time.Minute
 	const writer = "s-define-writer"
 
@@ -69,9 +62,6 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 				case held <- struct{}{}:
 				default:
 				}
-				// With an unread body, a client's close alone does not cancel r.Context().
-				// Hijacking after release closes the connection without reading that body,
-				// including the bytes net/http would otherwise discard when the handler ends.
 				<-release
 				connection, _, err := w.(http.Hijacker).Hijack()
 				if err != nil {
@@ -205,9 +195,6 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}
 	t.Logf("the killed process's Define request ended with: %v", testwait.Receive(t, "the killed process's Define request to end", posted))
 
-	// The delivery sweep leaves a side question younger than the listener client's window
-	// (dispatchenvoy.CallWindow) to its own process's send. That process is killed, so the test
-	// ages the row past the window instead of waiting it out.
 	const agedBy = dispatchenvoy.CallWindow + time.Second
 	if err := database.Pool.QueryRow(ctx, `
 		update definitions set created_at = created_at - make_interval(secs => $2)

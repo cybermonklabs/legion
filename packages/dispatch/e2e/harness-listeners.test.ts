@@ -1,6 +1,3 @@
-/** The report e2e/harness-start.ts and e2e/served-addresses.e2e.ts read a Dispatch server's port
- *  from, over the lines a server wrote at a local start of one tree built twice: once with slog's
- *  text handler, which this tree's server installs, once with logging.NewCloudHandler. */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
@@ -11,7 +8,6 @@ const captured = (form: "text" | "json") =>
     .split("\n")
     .filter((line) => line !== "");
 
-/** The port of the first line the report reads one of, as e2e/harness-start.ts reads it. */
 function reportedPort(lines: readonly string[]): number | undefined {
   for (const line of lines) {
     const port = dispatchListening(line);

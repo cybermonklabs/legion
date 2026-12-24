@@ -31,15 +31,12 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 	seedA, pubA := testnats.User(t)
 	seedB, _ := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, pubA)
-	// The listener provisions the notification stream in a deployment; here a fixture connection
-	// as user A, from the bare seed, so no subtest's seed file or FIFO is read by it.
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
 
 	connectAllThree := func(t *testing.T, env settingValues, boot bootConfig) {
 		t.Helper()
 		urls := []string{natsURL}
 
-		// 1. Publisher (Connect via dispatchPublisherOptions).
 		pubLog := &cmdtest.LockedBuffer{}
 		publisher, err := bus.Connect(urls, append(dispatchPublisherOptions(boot, env), bus.WithLogger(slog.New(slog.NewJSONHandler(pubLog, nil))))...)
 		if err != nil {
@@ -54,7 +51,6 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			return fmt.Sprintf("StreamInfo err=%v", err), err == nil
 		})
 
-		// 2. Agent relay (Dial via dispatchRelayOptions).
 		relayLog := &cmdtest.LockedBuffer{}
 		relayOpts := append(dispatchRelayOptions(boot), bus.WithLogger(slog.New(slog.NewJSONHandler(relayLog, nil))))
 		relay, err := bus.Dial("dispatch-agent-stream", urls, env.lookup, relayOpts...)
@@ -69,7 +65,6 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			t.Fatalf("agent relay flush: %v", err)
 		}
 
-		// 3. Intake (Connect via dispatchIntakeOptions).
 		intakeLog := &cmdtest.LockedBuffer{}
 		intakeOpts := append(dispatchIntakeOptions(boot, env, "dispatch-test-intake"), bus.WithLogger(slog.New(slog.NewJSONHandler(intakeLog, nil))))
 		intake, err := bus.Connect(urls, intakeOpts...)
@@ -125,8 +120,6 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolveBootConfig: %v", err)
 		}
-		// Overwrite the seed file on disk with user B (whom the server refuses) before any bus
-		// connection opens. Every path must still connect as user A from boot.NATSCredential.
 		if err := os.WriteFile(seedFile, []byte(seedB+"\n"), 0o600); err != nil {
 			t.Fatalf("overwrite seed file with user B: %v", err)
 		}
@@ -226,7 +219,5 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 	for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
 		process.awaitLog(t, logLine("envoy nats connected", "name", name))
 	}
-	// A connection started after the others can still block the start on a second read of the
-	// FIFO, so the start must also reach its listening line.
 	process.awaitLog(t, logLine("dispatch: listening"))
 }
