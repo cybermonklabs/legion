@@ -41,7 +41,10 @@ func RaiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above i
 // Bound each project's lock wait so a held owner lock cannot prevent other projects' raises.
 // Missing state rows are skipped here because their own reads already report the fault.
 func RaiseEveryVisibilityRevision(ctx context.Context, pool *store.Pool, lockBound time.Duration) error {
-	rows, err := pool.Query(ctx, `select key from projects order by key`)
+	rows, err := pool.Query(ctx, `
+		select p.key from projects p left join project_visibility_states s on s.project_key = p.key
+		order by coalesce(s.closing, false), p.key
+	`)
 	if err != nil {
 		return fmt.Errorf("read the projects to raise the visibility revision of: %w", err)
 	}

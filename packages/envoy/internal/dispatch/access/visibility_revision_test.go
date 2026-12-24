@@ -244,6 +244,29 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 	})
 
+	t.Run("the start raise visits closing projects last", func(t *testing.T) {
+		database := seedAccess(t)
+		execState(t, database, `insert into projects (key, name, default_assignee, visibility) values ('AA', 'AA', $1, 'public'), ('ZZ', 'ZZ', $1, 'public')`, olga)
+		execState(t, database, `update project_visibility_states set closing = true where project_key = 'AA'`)
+		before := revisionsOf(t, database)
+		hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
+		done := make(chan error, 1)
+		go func() { done <- RaiseEveryVisibilityRevision(context.Background(), database.Pool, 30*time.Second) }()
+		if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the raise's wait on AA's held lock", done); answered {
+			t.Fatalf("RaiseEveryVisibilityRevision answered %v before it waited on AA's held lock", early)
+		}
+		if waiting := storetest.VisibilityStateOf(t, database, "ZZ").Revision; waiting <= before["ZZ"] {
+			t.Errorf("ZZ's revision while the raise waits on AA's lock = %d, want above %d: AA sorts first but is closing, so the raise visits it after every project that is not", waiting, before["ZZ"])
+		}
+		hold.Release()
+		if err := testwait.Receive(t, "the raise of every project to answer once AA's lock is free", done); err != nil {
+			t.Fatalf("RaiseEveryVisibilityRevision = %v, want nil once AA's lock is free", err)
+		}
+		if after := revisionsOf(t, database)["AA"]; after <= before["AA"] {
+			t.Errorf("AA's revision after the raise of every project = %d, want above %d", after, before["AA"])
+		}
+	})
+
 	t.Run("Served keeps the highest", func(t *testing.T) {
 		served := NewServedRevisions()
 		served.Served("PUB", 20)
