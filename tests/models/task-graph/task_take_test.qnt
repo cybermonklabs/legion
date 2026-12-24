@@ -2,7 +2,7 @@
 /// Scripted runs of task_take: each rule's break with the rule left out, and the same runs with every rule.
 
 module task_take_test_no_take {
-  import task_take(RULES = Set("R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run secondTakeGrantedTest =
     M::init
@@ -44,7 +44,7 @@ module task_take_test_no_take {
 }
 
 module task_take_test_no_attempt {
-  import task_take(RULES = Set("R-take", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run oldReportHistoryAfterCloseTest =
     M::init
@@ -72,7 +72,7 @@ module task_take_test_no_attempt {
 }
 
 module task_take_test_no_old {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run oldReportHistoryAfterCloseTest =
     M::init
@@ -100,7 +100,7 @@ module task_take_test_no_old {
 }
 
 module task_take_test_no_idem {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run lostAnswerStrandsTest =
     M::init
@@ -112,7 +112,7 @@ module task_take_test_no_idem {
 }
 
 module task_take_test_no_exist {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run relaunchAfterCrashTest =
     M::init
@@ -136,7 +136,7 @@ module task_take_test_no_exist {
 }
 
 module task_take_test_no_exist_key {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run inFlightRelaunchTest =
     M::init
@@ -160,7 +160,7 @@ module task_take_test_no_exist_key {
 }
 
 module task_take_test_no_exist_check {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run keyAloneHoldsTest =
     M::init
@@ -182,7 +182,7 @@ module task_take_test_no_exist_check {
 }
 
 module task_take_test_no_seen {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run nextLaunchUnseenTest =
     M::init
@@ -235,7 +235,7 @@ module task_take_test_no_seen {
 }
 
 module task_take_test_no_seen_check {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-key", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-key", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run ownerTraceBothWorkTest =
     M::init
@@ -279,7 +279,7 @@ module task_take_test_no_seen_check {
 }
 
 module task_take_test_no_asknewest_seen {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run twoLaunchesBothWorkTest =
     M::init
@@ -302,7 +302,7 @@ module task_take_test_no_asknewest_seen {
 }
 
 module task_take_test_no_asknewest {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run noSecondLaunchWithSeenTest =
     M::init
@@ -317,7 +317,7 @@ module task_take_test_no_asknewest {
 }
 
 module task_take_test_no_stop {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run openWithoutLookTest =
     M::init
@@ -345,10 +345,87 @@ module task_take_test_no_stop {
     .then(M::mv("ask", "D2"))
     .then(M::mv("work", "D2"))
     .expect(not(M::p1w) and M::p1a)
+
+  run daemonCheckOpensWithoutLookTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K1"))
+    .then(M::mvk("checkLaunch", "D2", "K1"))
+    .then(M::mvk("checkStart", "D2", "K1"))
+    .expect(not(M::p1w) and M::s.checks.get("K1").live == 2)
+}
+
+module task_take_test_no_finish {
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+
+  run crashResumeLeavesTaskClosedTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::stopAs("D1"))
+    .then(M::mv("close", "D1"))
+    .then(M::mv("deliverClose", "D1"))
+    .then(M::mv("receiveClose", "D1"))
+    .then(M::mv("endAgent", "D1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .then(M::resumeAs("D1"))
+    .expect(not(M::p2) and M::s.closedA == 1 and M::s.holder == "D1" and not(M::canMove(M::s, { kind: "close", d: "D1", k: "" })))
+
+  run crashResumeLeavesCheckClosedTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkEnd", "D1", "K1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .then(M::resumeAs("D1"))
+    .expect(not(M::p6) and M::s.kClosed == Set("K1") and not(M::canMove(M::s, { kind: "checkClose", d: "D1", k: "K1" })) and not(M::canMove(M::s, { kind: "closeRound", d: "D1", k: "" })))
 }
 
 module task_take_test_no_down {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run launchWithoutYesTest =
     M::init
@@ -364,7 +441,7 @@ module task_take_test_no_down {
 }
 
 module task_take_test_no_rev {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run takeOfRemovedTaskTest =
     M::init
@@ -376,7 +453,7 @@ module task_take_test_no_rev {
 }
 
 module task_take_test_no_revpass {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run voidedPassKeepsRevisionTest =
     M::init
@@ -388,7 +465,7 @@ module task_take_test_no_revpass {
 }
 
 module task_take_test_no_newest {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run olderLaunchReportsTest =
     M::init
@@ -413,7 +490,7 @@ module task_take_test_no_newest {
 }
 
 module task_take_test_no_dset {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run newCheckWhileDaemonDownTest =
     M::init
@@ -430,6 +507,7 @@ module task_take_test_no_dset {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::crashAs("D1"))
     .then(M::checkFailAs("K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
@@ -438,7 +516,7 @@ module task_take_test_no_dset {
 }
 
 module task_take_test_no_corder {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run takenBeforeConfirmedAfterTest =
     M::init
@@ -455,6 +533,7 @@ module task_take_test_no_corder {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::checkFailAs("K1"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
@@ -462,7 +541,7 @@ module task_take_test_no_corder {
 }
 
 module task_take_test_no_rid {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run retakeBringsBackReleaseTest =
     M::init
@@ -492,7 +571,7 @@ module task_take_test_no_rid {
 }
 
 module task_take_test_no_confirm {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run staleAnswerLaunchedWhileDownTest =
     M::init
@@ -520,7 +599,7 @@ module task_take_test_no_confirm {
 }
 
 module task_take_test_no_agentask {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run reviewerTraceWithoutAskTest =
     M::init
@@ -547,7 +626,7 @@ module task_take_test_no_agentask {
 }
 
 module task_take_test_ask_noattempt {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run sameTeamRetakeCloseSaysNoTest =
     M::init
@@ -605,7 +684,7 @@ module task_take_test_ask_noattempt {
 }
 
 module task_take_test_no_askteam {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run reviewerTraceAttemptCatchesTest =
     M::init
@@ -672,7 +751,7 @@ module task_take_test_no_askteam {
 }
 
 module task_take_test_no_askteam_attempt {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run reviewerTraceCloseSaysNoTest =
     M::init
@@ -700,7 +779,7 @@ module task_take_test_no_askteam_attempt {
 }
 
 module task_take_test_no_close {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run daemonLooksFirstTest =
     M::init
@@ -789,10 +868,35 @@ module task_take_test_no_close {
     .then(M::mv("ask", "D2"))
     .then(M::mv("work", "D2"))
     .expect(not(M::p1w))
+
+  run daemonCheckLooksFirstTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkLook", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K1"))
+    .then(M::mvk("checkLaunch", "D2", "K1"))
+    .then(M::mvk("checkStart", "D2", "K1"))
+    .expect(not(M::p1w) and M::s.checks.get("K1").live == 2)
 }
 
 module task_take_test_no_askwait {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run workUnansweredWhileDownTest =
     M::init
@@ -821,7 +925,7 @@ module task_take_test_no_askwait {
 }
 
 module task_take_test_person_nocheck {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON"), MAX_FAULTS = 3) as M from "./task_take"
 
   run personOpensWithoutLookTest =
     M::init
@@ -863,16 +967,18 @@ module task_take_test_person_nocheck {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::crashAs("D1"))
     .then(M::mvk("personCloseCheck", "D1", "K1"))
     .then(M::mvk("personOpenCheck", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K1"))
     .then(M::mvk("checkLaunch", "D2", "K1"))
+    .then(M::mvk("checkStart", "D2", "K1"))
     .expect(not(M::p1w))
 }
 
 module task_take_test_no_retake {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run releasedCheckLeavesRoundTest =
     M::init
@@ -889,8 +995,10 @@ module task_take_test_no_retake {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::crashAs("D1"))
     .then(M::checkDiesAs("K1"))
@@ -901,7 +1009,7 @@ module task_take_test_no_retake {
 }
 
 module task_take_test_no_cancelwait {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run cancelledStillWaitedTest =
     M::init
@@ -918,15 +1026,17 @@ module task_take_test_no_cancelwait {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::cancelAs("K1"))
     .expect(not(M::p6) and not(M::canMove(M::s, { kind: "closeRound", d: "D1", k: "" })))
 }
 
 module task_take_test_no_cancelnopass {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run cancelledCountsAsPassTest =
     M::init
@@ -944,13 +1054,14 @@ module task_take_test_no_cancelnopass {
     .then(M::cancelAs("K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::mvk("checkPass", "D2", "K2"))
     .then(M::mv("merge", "D1"))
     .expect(not(M::p8))
 }
 
 module task_take_test_no_indep {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run mergeWithoutIndependentTest =
     M::init
@@ -968,13 +1079,14 @@ module task_take_test_no_indep {
     .then(M::cancelAs("K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::mvk("checkPass", "D2", "K2"))
     .then(M::mv("merge", "D1"))
     .expect(not(M::p8))
 }
 
 module task_take_test_no_restart {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run deadDaemonStrandsTest =
     M::init
@@ -987,7 +1099,7 @@ module task_take_test_no_restart {
 }
 
 module task_take_test_person {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run personReleasesDeadDaemonTest =
     M::init
@@ -1028,8 +1140,10 @@ module task_take_test_person {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::crashAs("D1"))
     .then(M::checkDiesAs("K1"))
@@ -1054,8 +1168,10 @@ module task_take_test_person {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::crashAs("D1"))
     .then(M::mvk("personCloseCheck", "D1", "K1"))
@@ -1077,8 +1193,10 @@ module task_take_test_person {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::crashAs("D1"))
     .then(M::mvk("personCloseCheck", "D1", "K1"))
@@ -1090,7 +1208,7 @@ module task_take_test_person {
 }
 
 module task_take_test_person_restart {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run retakeAfterReleaseRefusedTest =
     M::init
@@ -1377,7 +1495,7 @@ module task_take_test_person_restart {
 }
 
 module task_take_test_no_findkeep {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run openDropsFindingTest =
     M::init
@@ -1394,8 +1512,10 @@ module task_take_test_no_findkeep {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::mvk("checkPass", "D1", "K1"))
     .then(M::stopAs("D1"))
@@ -1409,7 +1529,7 @@ module task_take_test_no_findkeep {
 }
 
 module task_take_test_no_findonce {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run findingOnceAtFirstTakeTest =
     M::init
@@ -1426,8 +1546,10 @@ module task_take_test_no_findonce {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::mvk("checkPass", "D1", "K1"))
     .then(M::stopAs("D1"))
@@ -1458,8 +1580,10 @@ module task_take_test_no_findonce {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::mvk("checkPass", "D1", "K1"))
     .then(M::stopAs("D1"))
@@ -1488,7 +1612,7 @@ module task_take_test_no_findonce {
 }
 
 module task_take_test_no_closetask {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "FINDKEEP", "FINDONCE", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "FINDKEEP", "FINDONCE", "FINISH", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run reopenAfterPersonCloseTest =
     M::init
@@ -1618,7 +1742,7 @@ module task_take_test_no_closetask {
 }
 
 module task_take_test_all {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT", "CLOSE", "CLOSETASK", "FINDKEEP", "FINDONCE", "FINISH"), MAX_FAULTS = 3) as M from "./task_take"
 
   run secondTakeRefusedTest =
     M::init
@@ -1742,8 +1866,10 @@ module task_take_test_all {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::mvk("checkPass", "D1", "K1"))
     .then(M::stopAs("D1"))
@@ -1768,8 +1894,10 @@ module task_take_test_all {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::mvk("checkPass", "D1", "K1"))
     .then(M::stopAs("D1"))
@@ -1796,8 +1924,10 @@ module task_take_test_all {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::mvk("checkPass", "D1", "K1"))
     .then(M::stopAs("D1"))
@@ -1965,6 +2095,7 @@ module task_take_test_all {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::crashAs("D1"))
     .then(M::checkFailAs("K1"))
     .expect(M::p5 and not(M::canMove(M::s, { kind: "checkTake", d: "D2", k: "K2" })))
@@ -1984,6 +2115,7 @@ module task_take_test_all {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::checkFailAs("K1"))
     .expect(M::p5 and not(M::canMove(M::s, { kind: "checkLaunch", d: "D2", k: "K2" })))
@@ -2003,8 +2135,10 @@ module task_take_test_all {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::checkFailAs("K2"))
     .then(M::cancelAs("K1"))
     .then(M::mv("closeRound", "D1"))
@@ -2026,6 +2160,7 @@ module task_take_test_all {
     .then(M::cancelAs("K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::mvk("checkPass", "D2", "K2"))
     .expect(not(M::canMove(M::s, { kind: "merge", d: "D1", k: "" })) and M::p8)
 
@@ -2044,9 +2179,11 @@ module task_take_test_all {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D1", "K1"))
     .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
     .then(M::mvk("checkPass", "D1", "K1"))
     .then(M::mvk("checkTake", "D2", "K2"))
     .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
     .then(M::mvk("checkPass", "D2", "K2"))
     .then(M::mv("merge", "D1"))
     .expect(M::p8 and M::s.merged)
@@ -2353,4 +2490,357 @@ module task_take_test_all {
     .then(M::mv("ask", "D1"))
     .then(M::mv("work", "D1"))
     .expect(M::p1w and M::p9 and M::s.attempt == 2 and M::s.holder == "D1" and not(M::s.done))
+
+  run crashResumeFinishesReleaseTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::stopAs("D1"))
+    .then(M::mv("close", "D1"))
+    .then(M::mv("deliverClose", "D1"))
+    .then(M::mv("receiveClose", "D1"))
+    .then(M::mv("endAgent", "D1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .then(M::resumeAs("D1"))
+    .then(M::mv("close", "D1"))
+    .then(M::mv("deliverClose", "D1"))
+    .then(M::mv("receiveClose", "D1"))
+    .expect(M::p2 and M::s.closedA == 1 and not(M::canMove(M::s, { kind: "open", d: "D1", k: "" })))
+
+  run crashResumeFinishesReleaseOpenTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::stopAs("D1"))
+    .then(M::mv("close", "D1"))
+    .then(M::mv("deliverClose", "D1"))
+    .then(M::mv("receiveClose", "D1"))
+    .then(M::mv("endAgent", "D1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .then(M::resumeAs("D1"))
+    .then(M::mv("close", "D1"))
+    .then(M::mv("deliverClose", "D1"))
+    .then(M::mv("receiveClose", "D1"))
+    .then(M::mv("look", "D1"))
+    .then(M::mv("open", "D1"))
+    .expect(M::p2 and M::s.holder == "" and M::s.closedA == -1)
+
+  run crashResumeFinishesCheckReleaseTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkEnd", "D1", "K1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .then(M::resumeAs("D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkLook", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .then(M::mv("closeRound", "D1"))
+    .expect(M::p6 and M::s.attempt == 2 and M::s.checks.get("K1").holder == "")
+
+  run checkPausedYesWaitsForLookTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .expect(M::p1w and M::s.checks.get("K1").live == 1 and not(M::canMove(M::s, { kind: "checkLook", d: "D1", k: "K1" })) and not(M::canMove(M::s, { kind: "checkOpen", d: "D1", k: "K1" })) and not(M::canMove(M::s, { kind: "closeRound", d: "D1", k: "" })))
+
+  run checkPausedReleasedTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkEnd", "D1", "K1"))
+    .then(M::mvk("checkLook", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .then(M::mv("closeRound", "D1"))
+    .expect(M::p1w and M::p6 and M::s.attempt == 2 and M::s.checks.get("K1").live == 0)
+
+  run checkPausedAfterCloseSaysNoTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .expect(M::p1w and M::p6 and M::s.checks.get("K1").live == 0)
+
+  run checkPausedAfterOpenSaysNoTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkLook", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .expect(M::p1w and M::s.checks.get("K1").live == 0 and M::s.checks.get("K1").holder == "")
+
+  run checkCrashBetweenCloseAndOpenTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .expect(M::p6 and M::s.kClosed == Set("K1") and not(M::canMove(M::s, { kind: "checkLook", d: "D1", k: "K1" })) and not(M::canMove(M::s, { kind: "checkOpen", d: "D1", k: "K1" })))
+
+  run checkCrashThenReleaseTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkEnd", "D1", "K1"))
+    .then(M::mvk("checkLook", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .then(M::mv("closeRound", "D1"))
+    .expect(M::p1w and M::p6 and M::s.attempt == 2)
+
+  run lateCheckReportAfterDaemonCloseTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkPass", "D1", "K1"))
+    .expect(not(M::s.checks.get("K1").done) and M::s.checks.get("K1").live == 0 and M::p6 and not(M::canMove(M::s, { kind: "closeRound", d: "D1", k: "" })))
+
+  run lateCheckReportRoundClosesAfterOpenTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::checkFailAs("K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkPass", "D1", "K1"))
+    .then(M::mvk("checkLook", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .then(M::mv("closeRound", "D1"))
+    .expect(M::p6 and M::s.attempt == 2)
+
+  run releasedCheckMergeWaitsTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::mvk("checkPass", "D2", "K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkEnd", "D1", "K1"))
+    .then(M::mvk("checkLook", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .expect(not(M::canMove(M::s, { kind: "merge", d: "D1", k: "" })) and not(M::s.checks.get("K1").passed) and M::p8 and M::s.checks.get("K1").holder == "")
+
+  run releasedCheckRetakenThenMergeTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D1", "K1"))
+    .then(M::mvk("checkLaunch", "D1", "K1"))
+    .then(M::mvk("checkStart", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K2"))
+    .then(M::mvk("checkLaunch", "D2", "K2"))
+    .then(M::mvk("checkStart", "D2", "K2"))
+    .then(M::mvk("checkPass", "D2", "K2"))
+    .then(M::stopAs("D1"))
+    .then(M::mvk("checkClose", "D1", "K1"))
+    .then(M::mvk("checkEnd", "D1", "K1"))
+    .then(M::mvk("checkLook", "D1", "K1"))
+    .then(M::mvk("checkOpen", "D1", "K1"))
+    .then(M::mvk("checkTake", "D2", "K1"))
+    .then(M::mvk("checkLaunch", "D2", "K1"))
+    .then(M::mvk("checkStart", "D2", "K1"))
+    .then(M::mvk("checkPass", "D2", "K1"))
+    .then(M::mv("merge", "D1"))
+    .expect(M::p8 and M::s.merged)
 }

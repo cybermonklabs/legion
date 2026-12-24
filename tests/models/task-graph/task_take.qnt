@@ -28,8 +28,12 @@ module task_take {
   /// A confirmation Dispatch gave daemon d for attempt a and launch number ln.
   type Conf = { d: str, a: int, ln: int }
   /// A check of X's work: who has it, whether Dispatch confirmed its start, its live agents,
-  /// whether it reported and passed, and the attempt of X it checks.
-  type Check = { holder: str, confirmed: bool, live: int, done: bool, passed: bool, on: int }
+  /// whether it reported and passed, the attempt of X it checks, and the number of its current hold.
+  type Check = { holder: str, confirmed: bool, live: int, done: bool, passed: bool, on: int, gen: int }
+  /// A daemon's memory about one of its checks (rule 8 for checks).
+  type DK = { d: str, k: str }
+  /// A confirmed launch of check k by daemon d, under hold gen, not yet started (a paused launch).
+  type KTok = { d: str, k: str, gen: int }
   /// A grant Dispatch stores under the take's request id (rule 8).
   type Grant = { d: str, a: int, released: bool }
   /// A daemon's close of X's attempt a (rule 8, release step 1).
@@ -65,6 +69,10 @@ module task_take {
     pLookA: int,                   // the attempt a person's look found without agents, or -1
     kClosed: Set[str],             // checks a person closed and has not opened
     kLooked: Set[str],             // closed checks whose look found no agent
+    kTok: Set[KTok],               // memory: confirmed check launches not yet started
+    dkClosed: Set[DK],             // memory: a daemon closed its check (rule 8)
+    dkLooked: Set[DK],             // memory: its look after the close found no agent of the check
+    nextGen: int,                  // the next check hold number
     held: Set[int],                // CLOSETASK: findings of rounds that named X while closed, for X's next attempt
     // daemons: up, view, pending, launched and tokens are memory; record, lnum, rid and stopping
     // survive a crash
@@ -107,7 +115,7 @@ module task_take {
   var s: State
 
   pure val NO_VIEW: View = { known: false, rev: 0, holder: NOBODY, attempt: 0, done: false, inPlan: false, ready: false }
-  pure val NO_CHECK: Check = { holder: NOBODY, confirmed: false, live: 0, done: false, passed: false, on: -1 }
+  pure val NO_CHECK: Check = { holder: NOBODY, confirmed: false, live: 0, done: false, passed: false, on: -1, gen: -1 }
 
   pure val INIT: State = {
     dup: true, holder: NOBODY, attempt: 0, done: false, rev: 0, inPlan: true, ready: true,
@@ -115,7 +123,7 @@ module task_take {
     grants: Map(), checks: CHECK_IDS.mapBy(k => NO_CHECK), planned: CHECK_IDS,
     waitSet: Set(), failPending: Set(), failedOn: Set(), merged: false,
     reqs: Set(), answers: Set(), reports: Set(), closes: Set(), closeAcks: Set(), closedA: -1, over: Set(),
-    pLookA: -1, kClosed: Set(), kLooked: Set(), held: Set(),
+    pLookA: -1, kClosed: Set(), kLooked: Set(), held: Set(), kTok: Set(), dkClosed: Set(), dkLooked: Set(), nextGen: 0,
     up: DAEMONS.mapBy(d => true), view: DAEMONS.mapBy(d => NO_VIEW), pending: DAEMONS.mapBy(d => false),
     record: DAEMONS.mapBy(d => -1), lnum: DAEMONS.mapBy(d => 0), tokens: Set(),
     rid: DAEMONS.mapBy(d => -1), ridRev: DAEMONS.mapBy(d => 0), nextRid: 0, launched: DAEMONS.mapBy(d => false),
@@ -136,6 +144,11 @@ module task_take {
   pure def released(g: Grant): Grant = { ...g, released: true }
   pure def releaseGrants(st: State, d: str): int -> Grant =
     st.grants.keys().mapBy(i => if (st.grants.get(i).d == d) released(st.grants.get(i)) else st.grants.get(i))
+  /// Rule 8, step 2 for a check: it can be taken again, and it leaves its round (rule 4) with no pass.
+  pure def openCheck(st: State, k: str): State =
+    { ...st, checks: st.checks.set(k, { ...st.checks.get(k), holder: NOBODY, confirmed: false }),
+      kClosed: st.kClosed.exclude(Set(k)), kLooked: st.kLooked.exclude(Set(k)), waitSet: st.waitSet.exclude(Set(k)),
+      dkClosed: st.dkClosed.filter(x => x.k != k), dkLooked: st.dkLooked.filter(x => x.k != k) }
   /// Rule 8, step 1: Dispatch closes X's attempt a held by team d. The attempt is over; X stays
   /// with d, and nobody can take it, until the open. A close sent again changes nothing.
   pure def closeX(st: State, d: str, a: int): State =
@@ -265,8 +278,8 @@ module task_take {
   pure val KINDS = Set("dispatchUp", "restart", "deliverTake", "deliverClose", "receiveClose", "deliverReport", "receive",
     "adopt", "confirm", "launch", "start", "report", "endAgent", "close", "resendClose", "look", "open", "read", "take",
     "seeEnd", "personClose", "personLook", "personOpen", "lost", "launchStale", "ask", "work", "quit", "retake",
-    "checkTake", "checkLaunch", "checkPass", "checkRelaunch", "learnFail", "closeRound", "personCloseCheck",
-    "personLookCheck", "personOpenCheck", "merge")
+    "checkTake", "checkLaunch", "checkStart", "checkPass", "checkRelaunch", "learnFail", "closeRound", "personCloseCheck",
+    "personLookCheck", "personOpenCheck", "checkEnd", "checkClose", "checkLook", "checkOpen", "merge")
 
   pure def firstReq(st: State, d: str): Set[Req] = st.reqs.filter(r => r.d == d)
   pure def firstAns(st: State, d: str): Set[Ans] = st.answers.filter(a => a.d == d)
@@ -343,7 +356,7 @@ module task_take {
     // attempt closed (after its own crash, or once its issue was resumed) also finishes the release.
     else if (mv.kind == "close")
       st.up.get(d) and not(st.closeSent.get(d)) and relTarget(st, d) >= 0 and
-      (st.stopping.get(d) or (st.dup and st.holder == d and st.closedA == st.attempt))
+      (st.stopping.get(d) or (on("FINISH") and st.dup and st.holder == d and st.closedA == st.attempt))
     // A close whose answer did not come is sent again; it changes nothing.
     else if (mv.kind == "resendClose")
       st.up.get(d) and st.closeSent.get(d) and not(st.closeAcked.get(d)) and
@@ -395,14 +408,20 @@ module task_take {
       not(on("DSET") and st.waitSet != Set() and (not(st.waitSet.contains(k)) or not(on("RETAKE"))))
     // CORDER: Dispatch confirms a check's start in the same order as failures, so a check taken but
     // not confirmed cannot start on an attempt with an accepted failure unless it is in the set.
+    // The confirmation gives the daemon a token; `checkStart` starts the agent, at once or after a pause.
     else if (mv.kind == "checkLaunch")
-      CHECK_IDS.contains(k) and st.checks.get(k).holder == d and st.up.get(d) and st.dup and
+      CHECK_IDS.contains(k) and st.checks.get(k).holder == d and st.up.get(d) and st.dup and not(st.stopping.get(d)) and
       not(st.checks.get(k).done) and not(st.checks.get(k).confirmed) and not(st.kClosed.contains(k)) and
       not(on("CORDER") and st.waitSet != Set() and st.checks.get(k).on == st.attempt and not(st.waitSet.contains(k)))
+    // A confirmed check launch goes on (also after a pause, and while its team stops). AGENTASK: the
+    // check's agent asks before it works; without an answer it does not start.
+    else if (mv.kind == "checkStart")
+      CHECK_IDS.contains(k) and st.up.get(d) and st.kTok.exists(t => t.d == d and t.k == k) and (not(on("AGENTASK")) or st.dup)
     else if (mv.kind == "checkPass") CHECK_IDS.contains(k) and st.dup and st.checks.get(k).live > 0
     // R2 for checks: a confirmed check of the plan whose agent ended without a report starts again.
     else if (mv.kind == "checkRelaunch")
       CHECK_IDS.contains(k) and st.planned.contains(k) and st.checks.get(k).holder == d and st.up.get(d) and
+      not(st.stopping.get(d)) and not(st.kTok.exists(t => t.d == d and t.k == k)) and
       st.checks.get(k).confirmed and st.checks.get(k).live == 0 and not(st.checks.get(k).done) and
       not(st.kClosed.contains(k))
     else if (mv.kind == "learnFail")
@@ -422,6 +441,23 @@ module task_take {
     else if (mv.kind == "personOpenCheck")
       on("PERSON") and CHECK_IDS.contains(k) and d == "D1" and st.kClosed.contains(k) and
       (not(on("PERSON-check")) or st.kLooked.contains(k))
+    // Rule 8 for a stopping daemon's check: close, end the agents, look, open. FINISH: a daemon that
+    // finds a check of its team closed and not opened (after a crash) finishes the release.
+    else if (mv.kind == "checkEnd")
+      CHECK_IDS.contains(k) and st.checks.get(k).holder == d and st.stopping.get(d) and st.checks.get(k).live > 0
+    else if (mv.kind == "checkClose")
+      CHECK_IDS.contains(k) and st.up.get(d) and st.dup and st.checks.get(k).holder == d and not(st.checks.get(k).done) and
+      not(st.dkClosed.contains({ d: d, k: k })) and (st.stopping.get(d) or (on("FINISH") and st.kClosed.contains(k)))
+    // CLOSE: the look only after the daemon's close; without CLOSE it may look before.
+    else if (mv.kind == "checkLook")
+      CHECK_IDS.contains(k) and st.up.get(d) and st.checks.get(k).live == 0 and not(st.dkLooked.contains({ d: d, k: k })) and
+      (if (on("CLOSE")) st.dkClosed.contains({ d: d, k: k })
+       else st.checks.get(k).holder == d and not(st.checks.get(k).done) and
+            (st.stopping.get(d) or st.dkClosed.contains({ d: d, k: k })))
+    // R-stop: the open only after a look that found no agent of the check.
+    else if (mv.kind == "checkOpen")
+      CHECK_IDS.contains(k) and st.up.get(d) and st.dup and st.dkClosed.contains({ d: d, k: k }) and st.kClosed.contains(k) and
+      (not(on("R-stop")) or st.dkLooked.contains({ d: d, k: k }))
     // Rule 10: X merges only when every check the plan names counts, and (INDEP) at least one named
     // check is independent.
     else if (mv.kind == "merge")
@@ -532,11 +568,19 @@ module task_take {
     else if (mv.kind == "personLook") { ...st, pLookA: pTarget(st) }
     else if (mv.kind == "personOpen") { ...openX(st, st.closedA), pLookA: -1 }
     else if (mv.kind == "checkTake")
-      { ...st, checks: st.checks.set(k, { ...NO_CHECK, holder: d, on: st.attempt, live: st.checks.get(k).live }) }
+      { ...st, checks: st.checks.set(k, { ...NO_CHECK, holder: d, on: st.attempt, live: st.checks.get(k).live, gen: st.nextGen }),
+        nextGen: st.nextGen + 1 }
     else if (mv.kind == "checkLaunch") {
       val c = st.checks.get(k)
-      { ...st, checks: st.checks.set(k, { ...c, confirmed: true, live: c.live + 1 }),
+      { ...st, checks: st.checks.set(k, { ...c, confirmed: true }), kTok: st.kTok.union(Set({ d: d, k: k, gen: c.gen })),
         badCheckStart: st.badCheckStart or (st.failedOn.contains(c.on) and not(st.waitSet.contains(k))) }
+    }
+    else if (mv.kind == "checkStart") {
+      val t = one(st.kTok.filter(x => x.d == d and x.k == k), { d: NOBODY, k: "", gen: -1 })
+      val c = st.checks.get(k)
+      // The ask: the team still holds the check, under the hold it confirmed, and the check is not closed.
+      val ok = not(on("AGENTASK")) or (c.holder == d and c.gen == t.gen and not(st.kClosed.contains(k)))
+      { ...st, kTok: st.kTok.exclude(Set(t)), checks: if (ok) st.checks.set(k, { ...c, live: c.live + 1 }) else st.checks }
     }
     else if (mv.kind == "checkPass") checkReport(st, k, false)
     else if (mv.kind == "checkRelaunch")
@@ -545,9 +589,12 @@ module task_take {
     else if (mv.kind == "closeRound") closeRound(st)
     else if (mv.kind == "personCloseCheck") { ...st, kClosed: st.kClosed.union(Set(k)) }
     else if (mv.kind == "personLookCheck") { ...st, kLooked: st.kLooked.union(Set(k)) }
-    else if (mv.kind == "personOpenCheck")
-      { ...st, checks: st.checks.set(k, { ...st.checks.get(k), holder: NOBODY, confirmed: false }),
-        kClosed: st.kClosed.exclude(Set(k)), kLooked: st.kLooked.exclude(Set(k)), waitSet: st.waitSet.exclude(Set(k)) }
+    else if (mv.kind == "personOpenCheck") openCheck(st, k)
+    else if (mv.kind == "checkEnd") { ...st, checks: st.checks.set(k, { ...st.checks.get(k), live: 0 }) }
+    else if (mv.kind == "checkClose")
+      { ...st, kClosed: st.kClosed.union(Set(k)), dkClosed: st.dkClosed.union(Set({ d: d, k: k })) }
+    else if (mv.kind == "checkLook") { ...st, dkLooked: st.dkLooked.union(Set({ d: d, k: k })) }
+    else if (mv.kind == "checkOpen") openCheck(st, k)
     else if (mv.kind == "merge") {
       val named = st.planned
       val ok = named.forall(c => st.checks.get(c).passed and st.checks.get(c).on == st.attempt) and
@@ -573,8 +620,13 @@ module task_take {
       .concat(["K1", "K2"].foldl([], (acc, c) => acc.concat([
         { kind: "personCloseCheck", d: "D1", k: c }, { kind: "personLookCheck", d: "D1", k: c },
         { kind: "personOpenCheck", d: "D1", k: c },
+        { kind: "checkEnd", d: "D1", k: c }, { kind: "checkEnd", d: "D2", k: c },
+        { kind: "checkClose", d: "D1", k: c }, { kind: "checkClose", d: "D2", k: c },
+        { kind: "checkLook", d: "D1", k: c }, { kind: "checkLook", d: "D2", k: c },
+        { kind: "checkOpen", d: "D1", k: c }, { kind: "checkOpen", d: "D2", k: c },
         { kind: "checkRelaunch", d: "D1", k: c }, { kind: "checkRelaunch", d: "D2", k: c },
         { kind: "checkLaunch", d: "D1", k: c }, { kind: "checkLaunch", d: "D2", k: c },
+        { kind: "checkStart", d: "D1", k: c }, { kind: "checkStart", d: "D2", k: c },
         { kind: "checkPass", d: "D1", k: c }])))
       .concat([{ kind: "closeRound", d: "D1", k: "" }, { kind: "learnFail", d: "D1", k: "" }, { kind: "learnFail", d: "D2", k: "" }])
       .concat(["K1", "K2"].foldl([], (acc, c) => acc.concat([
@@ -626,7 +678,8 @@ module task_take {
     { ...st, up: st.up.set(d, false), view: st.view.set(d, NO_VIEW), pending: st.pending.set(d, false),
       launched: st.launched.set(d, false), tokens: st.tokens.filter(c => c.d != d),
       closeSent: st.closeSent.set(d, false), closeAcked: st.closeAcked.set(d, false), relA: st.relA.set(d, -1),
-      lookA: st.lookA.set(d, -1), closeAcks: st.closeAcks.exclude(Set(d)), faults: st.faults + 1 }
+      lookA: st.lookA.set(d, -1), closeAcks: st.closeAcks.exclude(Set(d)), kTok: st.kTok.filter(t => t.d != d),
+      dkClosed: st.dkClosed.filter(x => x.d != d), dkLooked: st.dkLooked.filter(x => x.d != d), faults: st.faults + 1 }
 
   /// (b1, b2) A daemon crashes: its memory is lost; its recorded start, launch number, request id
   /// and stop are kept.
