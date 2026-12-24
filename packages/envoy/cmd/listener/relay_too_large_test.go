@@ -389,15 +389,14 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 
 type unmarkedNoticeRig struct {
 	*outcomeRig
-	standIn, fenceIn   *sessionStandIn
-	sessionID, fenceID string
-	seq                uint64
-	first              relayedFrame
+	standIn   *sessionStandIn
+	sessionID string
+	seq       uint64
+	first     relayedFrame
 }
 
 func newUnmarkedNoticeRig(t *testing.T, sessionID string) unmarkedNoticeRig {
 	t.Helper()
-	fenceID := sessionID + "_fence"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	item := listenerTestEnvelope(agent, "relay-too-large-"+id.New())
 	item.PayloadSummary = strings.Repeat("s", 4096)
@@ -417,9 +416,7 @@ func newUnmarkedNoticeRig(t *testing.T, sessionID string) unmarkedNoticeRig {
 	rig := cappedNoticeRig(t, client, url, limit)
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
-	fenceIn := startSessionStandInOn(t, standIn.conn, fenceID, nil)
 	rig.register(t, sessionID)
-	rig.register(t, fenceID)
 
 	seq, plain, marked := storeFramed(t, client, agent, streamID, data)
 	msg := bus.SessionMessage{StreamSeq: seq, Subject: agent, Data: data}
@@ -431,17 +428,20 @@ func newUnmarkedNoticeRig(t *testing.T, sessionID string) unmarkedNoticeRig {
 	}
 	first := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{first}, noticeEventOf(t, rig.relayRig, seq))
-	return unmarkedNoticeRig{outcomeRig: rig, standIn: standIn, fenceIn: fenceIn, sessionID: sessionID, fenceID: fenceID, seq: seq, first: first}
+	return unmarkedNoticeRig{outcomeRig: rig, standIn: standIn, sessionID: sessionID, seq: seq, first: first}
 }
 
 func (r unmarkedNoticeRig) requireLateDoneCounted(t *testing.T) {
 	t.Helper()
+	fenceID := r.sessionID + "_fence"
 	r.standIn.reply(r.first, bus.RelayReplyDone)
-	fenceItem, fenceSeq := r.storeEvent(t, contracts.LegacyAgentSubject(r.fenceID))
-	fence := r.fenceIn.receive(t, 1)[0]
+	fenceIn := startSessionStandInOn(t, r.standIn.conn, fenceID, nil)
+	r.register(t, fenceID)
+	fenceItem, fenceSeq := r.storeEvent(t, contracts.LegacyAgentSubject(fenceID))
+	fence := fenceIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{fence}, fenceItem)
-	r.fenceIn.reply(fence, bus.RelayReplyDone)
-	awaitAcked(t, r.consumers, r.fenceID, fenceSeq)
+	fenceIn.reply(fence, bus.RelayReplyDone)
+	awaitAcked(t, r.consumers, fenceID, fenceSeq)
 	requireCounts(t, r.met, outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1, doneOutcome: 1})
 	if view, _ := r.relayOf(r.sessionID); slices.Contains(view.identities, r.seq) {
 		t.Fatalf("after the done to the earlier notice the relay's record holds the message at %d among %v, want it settled", r.seq, view.identities)
@@ -464,7 +464,8 @@ func (r unmarkedNoticeRig) requireLateDoneCounted(t *testing.T) {
 // and a registration of a new delivery epoch hands the run over, which forgets the notice's two
 // tokens; the next run meets the message under the mark, so its notice does not fit, nor do those
 // of its three retries. A second session's frame, answered done on the same connection after the
-// late done, shows the relay read that done.
+// late done, shows the relay read that done; that session registers only then, so no deadline of
+// its registration is among the controlled clock's timers the row waits for.
 func TestAnEarlierNoticesLateDoneCountsAfterFourNoticesThatCannotBeSent(t *testing.T) {
 	t.Parallel()
 	r := newUnmarkedNoticeRig(t, "ses_too_large_failed_notices")
@@ -495,8 +496,9 @@ func TestAnEarlierNoticesLateDoneCountsAfterFourNoticesThatCannotBeSent(t *testi
 // leaves it unanswered, so the relay pauses on it. The relay then owes the session a repository gap
 // mark, and the probe at the end of the pause backoff resends the message under the mark
 // (probeNATS): neither its frame nor its notice fits, so the probe rewinds (relayRewindSendFailed).
-// The pass after the rewind fails the same way and waits out its retry. Control: a failed notice
-// that drops its frame's notice token whether or not it registered it.
+// The pass after the rewind fails the same way and waits out its retry. The second session of the
+// row above registers after the late done here too. Control: a failed notice that drops its frame's
+// notice token whether or not it registered it.
 func TestAProbeWhoseNoticeCannotBeSentKeepsTheTokenOfTheNoticeTheSessionHolds(t *testing.T) {
 	t.Parallel()
 	r := newUnmarkedNoticeRig(t, "ses_too_large_probe_held_notice")
