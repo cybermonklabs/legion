@@ -1143,10 +1143,6 @@
       "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
     },
     {
-      "script": "dispatch-witness-classes.sh",
-      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits, and with a harness that waits for the counted schema-admission re-check the source and build B must serve that count (GET /api/v1/artifacts/_test/schema-rechecks, from #10276 on), which an older build answers 404"
-    },
-    {
       "script": "daemon-go-job.sh",
       "needs": "an x86_64 Linux client with Bazel or Bazelisk, git holding the whole history and origin/main, jq, python3 with PyYAML, gcc, go, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; it runs in a build Job, never on a hosted runner"
     },

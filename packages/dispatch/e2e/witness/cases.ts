@@ -688,7 +688,3 @@ export interface RealStackControl {
   }[];
   readonly agent?: string;
 }
-
-export function ordersOf(witnessCase: WitnessCase, processes: 1 | 2): readonly OrderId[] {
-  return processes === 1 ? witnessCase.orders.oneProcess : witnessCase.orders.twoProcesses;
-}
