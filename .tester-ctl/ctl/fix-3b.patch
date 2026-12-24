@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/mergebot/bot_view.go b/packages/envoy/internal/dispatch/mergebot/bot_view.go
+index 57c98898e5..c1b6028639 100644
+--- a/packages/envoy/internal/dispatch/mergebot/bot_view.go
++++ b/packages/envoy/internal/dispatch/mergebot/bot_view.go
+@@ -200,7 +200,7 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
+ 	}
+ 	if v.Takes != nil {
+ 		v.Takes.forgetClosed(s)
+-		if v.Records != nil && !eventSnapshot(s) && !v.readRecordVersions(s, facts) {
++		if v.Records != nil && !v.readRecordVersions(s, facts) {
+ 			facts.Unread = recordRevisionsUnread
+ 		}
+ 	}

@@ -1,0 +1,9 @@
+{
+  "test": "TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge",
+  "run": "^TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/cistore/reader.go, Reader.settlerHead: deletes the cutoff `if pastMaxAge(entry.Created(), maxAge, now) { continue }` and `now := r.clock.Now()`, which only that cutoff read. The settler's fold then keeps a record whose put time plus MaxAge is at or before now. RecordRevisions keeps its own cutoff (forgetKey).",
+  "expect": "revisions_test.go:272: \"past the older record's MaxAge the settler's read of #42 answered held true, several keys true, build true, lint true, expiring at %s; want the younger record alone, expiring at %s\"."
+}

@@ -1,0 +1,9 @@
+{
+  "test": "TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches",
+  "run": "^TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches$/^event-snapshot$",
+  "package": "./internal/dispatch/mergebot/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/dispatch/mergebot/bot_view.go, View.Facts: removes `!eventSnapshot(s) &&` from `if v.Records != nil && !eventSnapshot(s) && !v.readRecordVersions(s, facts)`. An event-mode snapshot then goes through readRecordVersions, and its facts are unread while the watch is detached. The function eventSnapshot is then unused; the compiler accepts this.",
+  "expect": "bot_view_takes_test.go:299: \"the detached record watch held an event snapshot's pass: completed \\\"\\\", retry at %v; want it completed\". The parent's legacy-mode part (requirePending at line 265) still passes."
+}

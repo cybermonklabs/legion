@@ -1,0 +1,9 @@
+{
+  "test": "TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry",
+  "run": "^TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/cistore/cistore.go, Writer.CarriesHead: deletes the block `if carriage.Carried && !askedScanned { st, _, _, held, err := leaderRecord(ctx, kv, asked); ...; askedWaits = askedRecordWaits(...) }`. It also deletes the askedScanned flag, which only that block read. A key that the scan left out is then not read from the leader.",
+  "expect": "writer_test.go:314, first row, scan that leaves the key out: \"an asked record no webhook marked, from a scan that left the asked record out: CarriesHead = {Carried:true ... AskedWaits:false} (<nil>), want carried, AskedWaits true\". The whole-scan check of that row passes first."
+}

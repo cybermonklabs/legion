@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cireconcile/pass.go b/packages/envoy/internal/dispatch/cireconcile/pass.go
+index 122c9c6697..3fe0e3d747 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/pass.go
++++ b/packages/envoy/internal/dispatch/cireconcile/pass.go
+@@ -417,7 +417,7 @@ type passHooks struct {
+ const leaveUnreadTimeout = 2 * time.Second
+ 
+ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
+-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveUnreadTimeout)
++	write, cancel := context.WithTimeout(ctx, leaveUnreadTimeout)
+ 	defer cancel()
+ 	if _, err := r.Pool.Exec(write, `
+ 		update pull_request_heads set ci_read_sha = null, ci_read_version = null

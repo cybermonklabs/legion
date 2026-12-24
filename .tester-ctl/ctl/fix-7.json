@@ -1,0 +1,9 @@
+{
+  "test": "TestSameNamedForeignRunsKeepTheirApp",
+  "run": "^TestSameNamedForeignRunsKeepTheirApp$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/cistore/cistore.go, Store.applyCheckRun, case checkRunIDIsOlder: deletes the comment and the block `if contracts.SelfDependentCheck(key) && run.AppID != s.ownCheckApp(key) && st.keepLegacyApp(key, run.AppID, run.appRun()) { ...; kept = true }`. State.keepRun refuses merge-bot and merge-window, and nothing else archives the older run of another App. The file is then byte-identical to its state before f9f9dac8 (blob 59d8140319).",
+  "expect": "record_apps_test.go:285: \"Actions' run %d, older than App %s's run 300, did not change the record as a change does: before %+v, after %+v\". It fails in all 12 subtests (bot/window, configured or not, times 3 rows)."
+}

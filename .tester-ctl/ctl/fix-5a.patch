@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/cireconcile/pass.go b/packages/envoy/internal/dispatch/cireconcile/pass.go
+index 122c9c6697..f29ff84c5c 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/pass.go
++++ b/packages/envoy/internal/dispatch/cireconcile/pass.go
+@@ -673,9 +673,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
+ 	}
+ 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
+-	if !ok {
+-		if head.stamped {
+-			r.leaveUnread(ctx, head)
+-		}
++	if !ok {
+ 		return nil
+ 	}
+ 	if head.wholeAsked {
