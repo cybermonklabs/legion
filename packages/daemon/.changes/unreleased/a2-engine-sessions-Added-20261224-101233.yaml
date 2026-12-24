@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The daemon runs an A2 issue's sessions from Dispatch's work record. It keeps each issue's run
+  epoch, mode and mode epoch from Dispatch's issue events and reads, starts one claim for each
+  `work.session_requested` of the issue's current run and mode, with the runtime handle's work as
+  its first turn, and publishes each A2 session's request, attempt (claim token and launch
+  generation) and attempt state on the role-holder set from its registration, `running` from its
+  first ready. A session with no open step, the A1 architect included, declares a wait on its claim
+  (`waitId`, `endsOn`), which `work.obligation_opened`, `pull_request.finalized` or its time ends.
+  An A2 issue gets no A1 plan, A1 core step, close read, design news or idle release. `legion state`
+  shows the mode, epochs and attempts (contract entry `a2-attempts`), and
+  `legion runtime resolve --handle` prints a runtime handle's work.
+time: 2026-12-24T10:12:33Z
+custom:
+  Issue: INFRA-3570

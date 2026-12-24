@@ -1,6 +1,10 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/claim"
+import (
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
 
 // 20261224092220 a2-attempts: each issue of the state names its mode, run epoch and mode epoch,
 // and each claim that serves an A2 session request names its request, run epoch, mode epoch,
@@ -23,7 +27,23 @@ func init() {
 		bands: []stateNarrowing{
 			{contract: a2AttemptsContract, state: withoutA2Attempts, dropped: "the issue modes and A2 attempts"},
 		},
+		enumeratedFields: []EnumeratedField{
+			{Answer: AnswerState, KeyPath: issueKeyPath + "mode", Values: a2AttemptValues(dispatch.ModeA1, dispatch.ModeA2)},
+			{Answer: AnswerState, KeyPath: issueKeyPath + "architect.attemptState", Values: attemptStates},
+			{Answer: AnswerState, KeyPath: issueKeyPath + "workers.*.claim.attemptState", Values: attemptStates},
+			{Answer: AnswerState, KeyPath: issueKeyPath + "claims.*.claim.attemptState", Values: attemptStates},
+		},
 	})
+}
+
+var attemptStates = a2AttemptValues(supervise.AttemptFailed, supervise.AttemptRunning, supervise.AttemptStarting, supervise.AttemptWanted)
+
+func a2AttemptValues(values ...string) []EnumeratedValue {
+	enumerated := make([]EnumeratedValue, len(values))
+	for i, value := range values {
+		enumerated[i] = EnumeratedValue{Value: value, Since: a2AttemptsContract}
+	}
+	return enumerated
 }
 
 func withoutA2Attempts(state State) (State, bool) {

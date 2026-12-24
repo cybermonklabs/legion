@@ -124,6 +124,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 	table := map[string]agentRoute{
 		"GET /legion/v1/state":                         {none: "a read of the daemon's state; " + noFact},
 		"GET /legion/v1/issues/{key}/record":           {none: "a read of one issue's record; " + noFact},
+		"GET /legion/v1/runtime-handles/{handle}":      {none: "a read of Dispatch's runtime handle; " + noFact},
 		"GET /healthz":                                 {none: "the liveness answer; " + noFact},
 		"GET /readyz":                                  {none: "the readiness answer; " + noFact},
 		"POST /legion/v1/claims/register":              {none: "a launch's registration of its session; " + noFact},
@@ -135,7 +136,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/owed":                  {none: "a read of what the claim owes, from the record; " + noFact},
 		"POST /legion/v1/claims/task":                  {none: "a read of the claim's task, from its machine and the record; " + noFact},
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
-		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run and ends no step"},
+		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run, or on the claim where it serves no run, and ends no step"},
 		"POST /legion/v1/claims/wait-news":             {none: ownSecret + "; its fact, intake.WaitNews, ends the claim's declared wait and no step"},
 		"POST /legion/v1/repositories/visibility":      {none: "a read of repository visibility; " + noFact},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},

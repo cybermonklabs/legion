@@ -345,6 +345,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 	lets := map[string]string{
 		"GET /legion/v1/state":                                     reads,
 		"GET /legion/v1/issues/{key}/record":                       reads,
+		"GET /legion/v1/runtime-handles/{handle}":                  reads,
 		"GET /healthz":                                             reads,
 		"GET /readyz":                                              reads,
 		"POST /legion/v1/claims/register":                          rolesOwn,

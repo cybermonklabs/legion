@@ -1,0 +1,179 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addValues": {
+        "architect.attemptState": [
+          "failed",
+          "running",
+          "starting",
+          "wanted"
+        ],
+        "claims.*.claim.attemptState": [
+          "failed",
+          "running",
+          "starting",
+          "wanted"
+        ],
+        "mode": [
+          "a1",
+          "a2"
+        ],
+        "workers.*.claim.attemptState": [
+          "failed",
+          "running",
+          "starting",
+          "wanted"
+        ]
+      }
+    },
+    {
+      "answer": "runtime-handle",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "agent_key",
+        "brief",
+        "checkout",
+        "checkout.base",
+        "checkout.commit",
+        "checkout.ref",
+        "checkout.repo",
+        "inputs",
+        "issue_key",
+        "mode_epoch",
+        "model",
+        "request_id",
+        "role",
+        "run_epoch",
+        "runtime_handle",
+        "task_id",
+        "work_label"
+      ]
+    },
+    {
+      "answer": "state",
+      "addValues": {
+        "issues.*.architect.attemptState": [
+          "failed",
+          "running",
+          "starting",
+          "wanted"
+        ],
+        "issues.*.claims.*.claim.attemptState": [
+          "failed",
+          "running",
+          "starting",
+          "wanted"
+        ],
+        "issues.*.mode": [
+          "a1",
+          "a2"
+        ],
+        "issues.*.workers.*.claim.attemptState": [
+          "failed",
+          "running",
+          "starting",
+          "wanted"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/wait",
+      "addFieldPaths": [
+        "endsOn",
+        "endsOn.*",
+        "waitId"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "runtime-handle",
+      "routes": [
+        "GET /legion/v1/runtime-handles/{handle}"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.mode",
+      "values": [
+        "a1",
+        "a2"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architect.attemptState",
+      "values": [
+        "failed",
+        "running",
+        "starting",
+        "wanted"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.attemptState",
+      "values": [
+        "failed",
+        "running",
+        "starting",
+        "wanted"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.claims.*.claim.attemptState",
+      "values": [
+        "failed",
+        "running",
+        "starting",
+        "wanted"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "mode",
+      "values": [
+        "a1",
+        "a2"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architect.attemptState",
+      "values": [
+        "failed",
+        "running",
+        "starting",
+        "wanted"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.attemptState",
+      "values": [
+        "failed",
+        "running",
+        "starting",
+        "wanted"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "claims.*.claim.attemptState",
+      "values": [
+        "failed",
+        "running",
+        "starting",
+        "wanted"
+      ]
+    }
+  ]
+}

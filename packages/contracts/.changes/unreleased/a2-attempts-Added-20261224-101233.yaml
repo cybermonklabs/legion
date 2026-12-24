@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Daemon API contract entry `a2-attempts`: `LegionIssueView` gains `mode`, `runEpoch` and
+  `modeEpoch`; the claim view gains `requestId`, `runEpoch`, `modeEpoch`, `attempt` and
+  `attemptState`; `LegionWaitRequest` and the wait view gain `waitId` and `endsOn`; and
+  `LegionRuntimeHandleResponse` is the answer of `GET /legion/v1/runtime-handles/{handle}`.
+time: 2026-12-24T10:12:33Z
+custom:
+  Issue: INFRA-3570
