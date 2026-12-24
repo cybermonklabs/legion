@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -98,7 +99,7 @@ func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
 	records := record.NewStore()
 	now := time.Now()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := records.WaitForJoin(ctx, tx, key, 1, "c", now); err != nil {
+		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "c", now); err != nil {
 			return err
 		}
 		if err := records.SetStepWait(ctx, tx, key, 1, "c", record.StepWaitNone, nil); err != nil {
@@ -107,7 +108,7 @@ func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
 		if err := records.SetPassedHead(ctx, tx, key, 1, "a", "source-a2"); err != nil {
 			return err
 		}
-		attempt, err := records.WaitForJoin(ctx, tx, key, 1, "c", now)
+		attempt, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "c", now)
 		if err == nil && attempt != 2 {
 			t.Fatalf("setup: the rejoin's attempt = %d, want 2", attempt)
 		}
@@ -141,7 +142,7 @@ func lateReviewOfReturnedInput(t *testing.T, h *harness, key string, passedAgain
 			Attempt: 1, SourceHead: "source-a", ReadHead: "joined-head", Verdict: "fail"}); err != nil {
 			return err
 		}
-		if _, err := records.WaitForJoin(ctx, tx, key, 1, "c", now); err != nil {
+		if _, err := records.AdvanceJoinAttempt(ctx, tx, key, 1, "c"); err != nil {
 			return err
 		}
 		if err := records.SetStepWait(ctx, tx, key, 1, "c", record.StepWaitAttestation, &now); err != nil {
