@@ -1,7 +1,8 @@
 // Package githubrateevents publishes a program's GitHub API use on Envoy's notification stream:
 // every minute, one github_rate message for each scope in the program's set (an installation, an
-// App's own key, and the program's none scope), quiet minutes included, carrying the scope's live
-// rate windows, the calls since its last message by caller kind, rate resource and status class,
+// App's own key, and the program's none scope), or parts of at most MaxStoredBytes each where one
+// would take more (Envelopes), quiet minutes included, carrying the scope's live rate windows, the
+// calls since its last message by caller kind, rate resource and status class,
 // and the holds the program set since then. It makes no call to GitHub: the windows and the calls
 // are the program's githubrate.Counter's, from GitHub's own answers.
 //
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -404,16 +406,16 @@ func (p *Pass) RunEvery(ctx context.Context, period time.Duration) {
 	}
 }
 
-// Once makes, read at at, one message for each scope of the set, quiet or not, and one last
-// message, leaving true, for each scope it made one for before that the set no longer holds. A
-// scope that left gets no message until it is in the set again, and then goes on from its seq. Then
-// it lets go of what the accumulator holds of every scope outside the set, which no message would
-// ever take, and names each such scope once at WARN with what it let go. An installation with no
-// account has no subject: it is skipped, and named once at WARN. Each message stays buffered until
-// the stream acknowledges it: while Ready answers nil, or is not set, the pass sends the buffer
-// (flush) before it makes the minute's messages and again as it makes each, so the buffer's bound
-// drops a message only once the stream has refused one. A message the stream does not take stays
-// buffered with every message after it, to be sent again at the next pass. The pass
+// Once makes, read at at, the minute's messages (Envelopes) for each scope of the set, quiet or
+// not, and the last ones, leaving true, for each scope it made one for before that the set no
+// longer holds. A scope that left gets no message until it is in the set again, and then goes on
+// from its seq. Then it lets go of what the accumulator holds of every scope outside the set, which
+// no message would ever take, and names each such scope once at WARN with what it let go. An
+// installation with no account has no subject: it is skipped, and named once at WARN. Each message
+// stays buffered until the stream acknowledges it: while Ready answers nil, or is not set, the pass
+// sends the buffer (flush) before it makes the minute's messages and again as it makes each, so the
+// buffer's bound drops a message only once the stream has refused one. A message the stream does
+// not take stays buffered with every message after it, to be sent again at the next pass. The pass
 // writes one WARN when its messages start failing and one INFO when they are taken again. While
 // Ready answers an error, it sends nothing. Overflow drops the oldest messages and logs once,
 // leaving their sequence numbers as gaps.
@@ -511,10 +513,10 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 	}
 }
 
-// queue makes the next message for state and buffers it until the stream acknowledges it (flush).
+// queue makes the minute's next messages for state (Envelopes) and buffers each until the stream
+// acknowledges it (flush).
 // A message that cannot be made, or that a full buffer drops, leaves its seq as a gap.
 func (p *Pass) queue(state *scopeState, at time.Time, leaving bool) error {
-	state.seq++
 	callers, holds := p.cfg.Accumulator.Take(state.scope.key())
 	windows := []githubrate.Window{}
 	if state.scope.Kind == githubrate.ScopeInstallation && p.cfg.Counter != nil {
@@ -525,15 +527,19 @@ func (p *Pass) queue(state *scopeState, at time.Time, leaving bool) error {
 		previous = new(state.last)
 	}
 	state.last = at
-	envelope, err := Envelope(p.cfg.Identity, state.scope, state.seq, at, previous, leaving, windows, callers, holds)
+	envelopes, err := Envelopes(p.cfg.Identity, state.scope, state.seq+1, at, previous, leaving, windows, callers, holds)
 	if err != nil {
+		state.seq++
 		state.lost = true
 		p.cfg.Log.Debug("github rate message not made; its seq is a gap",
 			"scope_kind", state.scope.Kind, "scope_id", state.scope.ID, "seq", state.seq, "error", err)
 		return err
 	}
-	state.lost = false
-	p.hold(state, envelope)
+	for _, envelope := range envelopes {
+		state.seq++
+		state.lost = false
+		p.hold(state, envelope)
+	}
 	return nil
 }
 
@@ -679,6 +685,267 @@ func utcHolds(holds []githubrate.Hold) []githubrate.Hold {
 	for i, hold := range holds {
 		hold.StartedAt, hold.Until = hold.StartedAt.UTC(), hold.Until.UTC()
 		out[i] = hold
+	}
+	return out
+}
+
+const MaxStoredBytes = 64 << 10
+
+const storedHeaderBytes = len("NATS/1.0\r\n") + len(jetstream.MsgIDHeader+": \r\n") +
+	len(jetstream.ExpectedStreamHeader+": "+Stream+"\r\n") + len("\r\n")
+
+func StoredBytes(envelope listenerwire.Envelope) (int, error) {
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		return 0, err
+	}
+	return 22 + len(envelope.Topic) + 4 + storedHeaderBytes + len(envelope.SourceEventID) + len(data) + 8, nil
+}
+
+func Envelopes(identity Identity, scope Scope, seq int64, at time.Time, previous *time.Time, leaving bool,
+	windows []githubrate.Window, callers []githubrate.CallerCalls, holds []githubrate.Hold) ([]listenerwire.Envelope, error) {
+	callers, holds = clipCallers(callers), clipHolds(holds)
+	whole, err := Envelope(identity, scope, seq, at, previous, leaving, windows, callers, holds)
+	if err != nil {
+		return nil, err
+	}
+	size, err := StoredBytes(whole)
+	if err != nil {
+		return nil, err
+	}
+	if size <= MaxStoredBytes {
+		return []listenerwire.Envelope{whole}, nil
+	}
+	m := &minute{identity: identity, scope: scope, seq: seq, at: at, previous: previous, leaving: leaving}
+	if err := m.open(windows); err != nil {
+		return nil, err
+	}
+	for _, caller := range callers {
+		if err := m.addCaller(caller); err != nil {
+			return nil, err
+		}
+	}
+	for _, hold := range holds {
+		if err := m.addHold(hold); err != nil {
+			return nil, err
+		}
+	}
+	return m.envelopes()
+}
+
+type minute struct {
+	identity Identity
+	scope    Scope
+	seq      int64
+	at       time.Time
+	previous *time.Time
+	leaving  bool
+	parts    []part
+}
+
+type part struct {
+	windows []githubrate.Window
+	callers []githubrate.CallerCalls
+	holds   []githubrate.Hold
+	room    int
+}
+
+func (p *part) empty() bool {
+	return len(p.windows)+len(p.callers)+len(p.holds) == 0
+}
+
+func callersOf(p *part) int { return len(p.callers) }
+
+func holdsOf(p *part) int { return len(p.holds) }
+
+func (m *minute) previousOf(i int) *time.Time {
+	if i == 0 {
+		return m.previous
+	}
+	return &m.at
+}
+
+func (m *minute) open(windows []githubrate.Window) error {
+	i := len(m.parts)
+	seq := m.seq + int64(i)
+	empty, err := Envelope(m.identity, m.scope, seq, m.at, m.previousOf(i), m.leaving, windows, nil, nil)
+	if err != nil {
+		return err
+	}
+	size, err := StoredBytes(empty)
+	if err != nil {
+		return err
+	}
+	longest, err := json.Marshal(contracts.OneLineSummary(
+		contracts.GithubRateSummary(m.identity.Program, string(m.scope.Kind), m.scope.ID, seq, math.MinInt, math.MaxInt)))
+	if err != nil {
+		return err
+	}
+	shown, err := json.Marshal(empty.PayloadSummary)
+	if err != nil {
+		return err
+	}
+	m.parts = append(m.parts, part{windows: windows, room: MaxStoredBytes - size - len(longest) + len(shown)})
+	return nil
+}
+
+func (m *minute) place(size int, items func(*part) int) (*part, error) {
+	last := &m.parts[len(m.parts)-1]
+	if cost := size + min(items(last), 1); cost <= last.room {
+		last.room -= cost
+		return last, nil
+	}
+	if last.empty() {
+		return nil, nil
+	}
+	if err := m.open(nil); err != nil {
+		return nil, err
+	}
+	last = &m.parts[len(m.parts)-1]
+	if size > last.room {
+		return nil, nil
+	}
+	last.room -= size
+	return last, nil
+}
+
+func (m *minute) addCaller(caller githubrate.CallerCalls) error {
+	size, err := inEnvelope(caller)
+	if err != nil {
+		return err
+	}
+	into, err := m.place(size, callersOf)
+	switch {
+	case err != nil:
+		return err
+	case into != nil:
+		into.callers = append(into.callers, caller)
+		return nil
+	case len(caller.Calls) == 0:
+		return fmt.Errorf("caller %.64q takes %d bytes, more than a github_rate message of %d bytes holds", caller.Caller, size, MaxStoredBytes)
+	}
+	return m.splitCaller(caller)
+}
+
+func (m *minute) splitCaller(caller githubrate.CallerCalls) error {
+	named, err := inEnvelope(githubrate.CallerCalls{Caller: caller.Caller, Calls: []githubrate.CallCount{}})
+	if err != nil {
+		return err
+	}
+	sizes := make([]int, len(caller.Calls))
+	for i, call := range caller.Calls {
+		if sizes[i], err = inEnvelope(call); err != nil {
+			return err
+		}
+	}
+	calls := caller.Calls
+	for len(calls) > 0 {
+		last := &m.parts[len(m.parts)-1]
+		room := last.room - named - min(len(last.callers), 1)
+		taken := 0
+		for taken < len(calls) && sizes[taken]+min(taken, 1) <= room {
+			room -= sizes[taken] + min(taken, 1)
+			taken++
+		}
+		if taken > 0 {
+			last.callers = append(last.callers, githubrate.CallerCalls{Caller: caller.Caller, Calls: calls[:taken:taken]})
+			last.room = room
+			calls, sizes = calls[taken:], sizes[taken:]
+			continue
+		}
+		if last.empty() {
+			return fmt.Errorf("a call of caller %.64q takes %d bytes, more than a github_rate message of %d bytes holds", caller.Caller, named+sizes[0], MaxStoredBytes)
+		}
+		if err := m.open(nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *minute) addHold(hold githubrate.Hold) error {
+	size, err := inEnvelope(hold)
+	if err != nil {
+		return err
+	}
+	into, err := m.place(size, holdsOf)
+	if err != nil {
+		return err
+	}
+	if into == nil {
+		return fmt.Errorf("hold %.64q takes %d bytes, more than a github_rate message of %d bytes holds", hold.HoldID, size, MaxStoredBytes)
+	}
+	into.holds = append(into.holds, hold)
+	return nil
+}
+
+func (m *minute) envelopes() ([]listenerwire.Envelope, error) {
+	envelopes := make([]listenerwire.Envelope, len(m.parts))
+	for i, part := range m.parts {
+		envelope, err := Envelope(m.identity, m.scope, m.seq+int64(i), m.at, m.previousOf(i), m.leaving, part.windows, part.callers, part.holds)
+		if err != nil {
+			return nil, err
+		}
+		size, err := StoredBytes(envelope)
+		if err != nil {
+			return nil, err
+		}
+		if size > MaxStoredBytes {
+			return nil, fmt.Errorf("part %d of the github_rate minute takes %d bytes, more than %d", i+1, size, MaxStoredBytes)
+		}
+		envelopes[i] = envelope
+	}
+	return envelopes, nil
+}
+
+func inEnvelope(value any) (int, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return 0, err
+	}
+	quoted, err := json.Marshal(string(encoded))
+	if err != nil {
+		return 0, err
+	}
+	return len(quoted) - 2, nil
+}
+
+func clip(value string) string {
+	if len(value) > githubrate.ErrorLimit {
+		return githubrate.Clip(value)
+	}
+	return value
+}
+
+func clipCallers(callers []githubrate.CallerCalls) []githubrate.CallerCalls {
+	if !slices.ContainsFunc(callers, overLimit) {
+		return callers
+	}
+	out := make([]githubrate.CallerCalls, len(callers))
+	for i, caller := range callers {
+		calls := make([]githubrate.CallCount, len(caller.Calls))
+		for j, call := range caller.Calls {
+			call.Resource, call.StatusClass = clip(call.Resource), clip(call.StatusClass)
+			calls[j] = call
+		}
+		out[i] = githubrate.CallerCalls{Caller: clip(caller.Caller), Calls: calls}
+	}
+	return out
+}
+
+func overLimit(caller githubrate.CallerCalls) bool {
+	return len(caller.Caller) > githubrate.ErrorLimit || slices.ContainsFunc(caller.Calls, func(call githubrate.CallCount) bool {
+		return len(call.Resource) > githubrate.ErrorLimit || len(call.StatusClass) > githubrate.ErrorLimit
+	})
+}
+
+func clipHolds(holds []githubrate.Hold) []githubrate.Hold {
+	out := utcHolds(holds)
+	for i := range out {
+		hold := &out[i]
+		hold.HoldID, hold.ScopeID, hold.StopsName, hold.Detail = clip(hold.HoldID), clip(hold.ScopeID), clip(hold.StopsName), clip(hold.Detail)
+		hold.ScopeKind = githubrate.ScopeKind(clip(string(hold.ScopeKind)))
+		hold.Stops, hold.Cause = githubrate.Stops(clip(string(hold.Stops))), githubrate.Cause(clip(string(hold.Cause)))
 	}
 	return out
 }

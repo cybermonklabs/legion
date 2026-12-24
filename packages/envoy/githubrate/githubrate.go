@@ -895,7 +895,7 @@ func Write(log *slog.Logger, r Reading) {
 	}
 	attrs = append(attrs, slog.Bool("before_reset", r.BeforeReset))
 	if r.Error != "" {
-		attrs = append(attrs, slog.String("error", errorText(r.Error)))
+		attrs = append(attrs, slog.String("error", Clip(r.Error)))
 	} else {
 		attrs = append(attrs, bucketAttrs(Core, r.Core)...)
 		attrs = append(attrs, bucketAttrs(GraphQL, r.GraphQL)...)
@@ -917,7 +917,7 @@ func Write(log *slog.Logger, r Reading) {
 // megabyte, and a log store cuts a line that long short or drops it (Cloud Logging at 256 KiB).
 const ErrorLimit = 1024
 
-func errorText(value string) string {
+func Clip(value string) string {
 	value = strings.ToValidUTF8(value, "\uFFFD")
 	if len(value) <= ErrorLimit {
 		return value

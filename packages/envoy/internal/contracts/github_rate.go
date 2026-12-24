@@ -8,7 +8,8 @@ import (
 )
 
 // GithubRateKind is the kind of a program's GitHub API use message: one a minute for each scope
-// the program counts its calls under.
+// the program counts its calls under, or parts of it where one would take more than 65,536 bytes
+// in the stream (githubrateevents.MaxStoredBytes).
 const GithubRateKind = "github_rate"
 
 // GithubRateTopicPrefix begins the subject of every github_rate message (GithubRateSubject), on

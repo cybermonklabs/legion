@@ -350,5 +350,5 @@ func secondaryDetail(body []byte, retryAfter string) string {
 		}
 		detail += "Retry-After " + retryAfter
 	}
-	return errorText(detail)
+	return Clip(detail)
 }
