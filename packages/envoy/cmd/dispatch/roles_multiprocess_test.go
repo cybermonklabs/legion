@@ -3495,6 +3495,8 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 3)
+	began := time.Now()
+	phase := func(name string) { t.Logf("PHASE %s at %v", name, time.Since(began).Round(time.Millisecond)) }
 	pair := newPair(t)
 	listener := startFakeListener(t, resumeSession)
 	held := listener.hold(listenerSend)
@@ -3538,6 +3540,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey}
 	a := startTaggedRole(t, pair.database, "resume-a", "api,rooms", options)
 	a.waitHealthy(t)
+	phase("A healthy")
 	roleProcessID(t, a)
 	a.createProject(t, "RESUME", "Delivery resume")
 	issue, spec := a.createIssueIn(t, "RESUME", "The owed deliveries", "An issue for the stalled sends.")
@@ -3611,6 +3614,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	if err := plant.Commit(ctx); err != nil {
 		t.Fatalf("commit the backlog: %v", err)
 	}
+	phase("planted")
 	settledBacklog := func() int {
 		t.Helper()
 		var settled int
@@ -3643,6 +3647,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		roleProcessID(t, p)
 	}
 	pair.a, pair.b = c, d
+	phase("workers healthy")
 
 	isQuestion := func(key string) bool { return strings.HasPrefix(key, "definition:") }
 	var heldMu sync.Mutex
@@ -3704,6 +3709,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	arrivalsMu.Unlock()
 
+	phase("first pass checked")
 	var frozen *dispatchProcess
 	testwait.WithinPolling(t, 4*interval, 20*time.Millisecond, "a worker to hold delivery-resume without suggestion-outcomes, the backlog not yet settled", func() bool {
 		resumer, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
@@ -3750,6 +3756,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	} {
 		waitRoleSweepProbe(t, ctx, pair.database, other, otherTag, probe.key, probe.planted, probe.deadline)
 	}
+	phase(fmt.Sprintf("probes deleted (%d settled)", settledBacklog()))
 	frozen.signal(t, syscall.SIGCONT)
 	held.Release()
 
@@ -3762,6 +3769,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 		return sent == attempts
 	})
+	phase("300 sent")
 	repeats := 0
 	for _, id := range ids {
 		delivery := messageDelivery("owed message "+id, id+":steer")
@@ -3788,6 +3796,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	t.Logf("the listener answered %d repeats among the sends of the %d owed attempts", repeats, attempts)
 	waitUntil(t, time.Minute, "C and D to settle the whole backlog", func() bool { return settledBacklog() == backlog })
+	phase(fmt.Sprintf("backlog settled (%d)", settledBacklog()))
 	var doubled int
 	if err := pair.database.Pool.QueryRow(ctx, `
 		select count(*) from comments c
