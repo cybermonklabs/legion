@@ -7,12 +7,23 @@ TestARegistrationWhoseKeyEndedAppliesOnceAtItsOwnPosition:
 
 --- a/packages/envoy/internal/fanout/protocol/heads.go
 +++ b/packages/envoy/internal/fanout/protocol/heads.go
-@@ -51,8 +51,6 @@
- 		}
- 		st.Status = StatusLost
+@@ -57,19 +57,6 @@
  		return st, true
+ 	case known && before.Status == StatusLost && (head.Change.ID == before.Change || head.Change.Kind != listenerwire.CatchupChangeRegistration):
+ 		return st, false
 -	case known && head.Change.ID == before.Change:
+-		if before.Status != listenerwire.FanoutContextStatusRegistered {
+-			return st, false
+-		}
+-		if rec.unresolved() {
+-			st.Status = StatusLost
+-			return st, true
+-		}
+-		if pair, ok := rec.resolvedPair(); ok && pair.Seq != before.Cut {
+-			st.Cut = pair.Seq
+-			return st, true
+-		}
 -		return st, false
  	}
- 	return headState(before, rec, seq), true
- }
+ 	st = headState(before, rec, seq)
+ 	if st.Status == listenerwire.FanoutContextStatusRegistered && rec.unresolved() {
