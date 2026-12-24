@@ -4,10 +4,11 @@ import "cmp"
 
 // Pair is a role lease's holder epoch: the holder generation, then the count of holder changes
 // within it. Pairs order by generation first, then by count. A legacy claim epoch compares as
-// generation 0, so the first Active pair of any generation is above every legacy epoch.
+// generation 0, so the first Active pair of any generation is above every legacy epoch. Its wire
+// names are those of the claims, frames and reads that carry it.
 type Pair struct {
-	Generation uint64
-	Count      uint64
+	Generation uint64 `json:"holder_generation"`
+	Count      uint64 `json:"holder_epoch"`
 }
 
 // LegacyPair is the pair of a legacy claim epoch, which carries no generation.

@@ -1,0 +1,670 @@
+package rolelease
+
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const recordTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+// RecordTime is a time as a role-lease record holds it: RFC 3339 in UTC with exactly nine
+// fraction digits, so every time encodes to the same length. It holds times from 1970 to 9999.
+type RecordTime time.Time
+
+func (t RecordTime) valid() bool {
+	year := time.Time(t).UTC().Year()
+	return year >= 1970 && year <= 9999
+}
+
+// MarshalText encodes the time in UTC.
+func (t RecordTime) MarshalText() ([]byte, error) {
+	if !t.valid() {
+		return nil, fmt.Errorf("%s is not a time from 1970 to 9999", time.Time(t))
+	}
+	return []byte(time.Time(t).UTC().Format(recordTimeLayout)), nil
+}
+
+// UnmarshalText decodes exactly the text that MarshalText encodes.
+func (t *RecordTime) UnmarshalText(text []byte) error {
+	parsed, err := time.Parse(recordTimeLayout, string(text))
+	if err != nil {
+		return err
+	}
+	if !RecordTime(parsed).valid() {
+		return fmt.Errorf("%s is not a time from 1970 to 9999", parsed)
+	}
+	*t = RecordTime(parsed)
+	return nil
+}
+
+// Lease is the strict value of the key lease.<generation>.<role>: exactly one of Activating and
+// Active. Activating grants no holder, epoch or position authority; only Active does. Generation
+// and Role repeat the key's tokens, and a value whose tokens differ from its key's refuses.
+type Lease struct {
+	Generation uint64      `json:"generation"`
+	Role       string      `json:"role"`
+	Activating *Activating `json:"activating,omitzero"`
+	Active     *Active     `json:"active,omitzero"`
+}
+
+// Mover names who prepared an Activating lease: the operator's cohort cut or the role service's
+// first-use move. Both commit under the same conditions.
+type Mover string
+
+// The two movers.
+const (
+	MoverOperator Mover = "operator"
+	MoverFirstUse Mover = "first_use"
+)
+
+// ActivationPhase is the phase of an Activating lease.
+type ActivationPhase string
+
+// The phases of an Activating lease. Prepared holds no quiescence fact; Quiesced holds the
+// boundary, the legacy-base reference and one kind of quiesced evidence.
+const (
+	PhasePrepared ActivationPhase = "prepared"
+	PhaseQuiesced ActivationPhase = "quiesced"
+)
+
+// Activating is a lease that a move prepared: its activation id, the absolute deadline after
+// which it cannot commit, its mover and its phase.
+type Activating struct {
+	ActivationID string          `json:"activation_id"`
+	Deadline     RecordTime      `json:"deadline"`
+	Mover        Mover           `json:"mover"`
+	Phase        ActivationPhase `json:"phase"`
+	Quiesced     *Quiesced       `json:"quiesced,omitzero"`
+}
+
+// StreamPosition is a sequence of one stream identity.
+type StreamPosition struct {
+	StreamID string `json:"stream_id"`
+	Sequence uint64 `json:"sequence"`
+}
+
+// LegacyBase is the legacy-base reference of a move: the revision of the role's envoy_roles claim
+// key that the move read or wrote, and whether the key was absent at that revision. In the
+// listener-drain arm it is the claim reset's answer; in the no-writer arm it is the final leader
+// read of the claim key.
+type LegacyBase struct {
+	Revision uint64 `json:"revision"`
+	Absent   bool   `json:"absent"`
+}
+
+// Quiesced is the quiesced state of an Activating lease: the move's source-complete boundary B,
+// the legacy-base reference, the acknowledgement of the move's fence on the role's fence subject,
+// and exactly one of the two kinds of quiesced evidence.
+type Quiesced struct {
+	Boundary      StreamPosition `json:"boundary"`
+	LegacyBase    LegacyBase     `json:"legacy_base"`
+	FenceAck      StreamPosition `json:"fence_ack"`
+	ListenerDrain *ListenerDrain `json:"listener_drain,omitzero"`
+	NoWriter      *NoWriter      `json:"no_writer,omitzero"`
+}
+
+// ListenerDrain is the listener-drain evidence: the sequence of the CONTROL head in the one
+// last-per-subject answer that showed the drain set complete.
+type ListenerDrain struct {
+	DrainAnswer uint64 `json:"drain_answer"`
+}
+
+// NoWriter is the no-writer evidence of the listener-free arm: the legacyRoleRoute setting as
+// read at the move, and whether the claim snapshot follows both new CONTROL-cutoff termination
+// rounds. The commit decision, not the codec, refuses a true route or uncertified rounds.
+type NoWriter struct {
+	LegacyRoleRoute bool `json:"legacy_role_route"`
+	RoundsCertified bool `json:"rounds_certified"`
+}
+
+// Side is the adapter side that serves a role.
+type Side string
+
+// The two adapter sides.
+const (
+	SideListener    Side = "listener"
+	SideRoleService Side = "role_service"
+)
+
+// Active is the lease state that grants holder authority. A vacant lease has no Holder and keeps
+// the count that its release set. SideSeq counts adapter cuts, and AdapterCut is the typed
+// canonical-mailbox barrier of the latest one: present exactly when SideSeq is above 0. The
+// barrier supplies no receipt and no read floor.
+type Active struct {
+	Holder             *Holder                 `json:"holder,omitzero"`
+	Pair               Pair                    `json:",embed"`
+	Side               Side                    `json:"side"`
+	SideSeq            uint64                  `json:"side_seq"`
+	AdapterCut         *AdapterCut             `json:"adapter_cut,omitzero"`
+	LegacyConservative bool                    `json:"legacy_conservative"`
+	PendingBoundary    *PendingBoundary        `json:"pending_boundary,omitzero"`
+	PendingImport      *ImportDescriptor       `json:"pending_import,omitzero"`
+	SweepWatermark     *StreamPosition         `json:"sweep_watermark,omitzero"`
+	Projects           map[string]ProjectState `json:"projects"`
+}
+
+// Holder is the holder of an Active lease: its session, its stable process identity (empty for
+// an empty-id process of the session), the live-push context of its latest claim, the time of its
+// last granted claim, and its hand-back mark.
+type Holder struct {
+	Session          string     `json:"session"`
+	ClientInstanceID string     `json:"client_instance_id"`
+	LivePushContext  string     `json:"live_push_context"`
+	ClaimedAt        RecordTime `json:"claimed_at"`
+	HandBack         *HandBack  `json:"hand_back,omitzero"`
+}
+
+// HandBack is a hand-back mark with its frozen HandBackAgeBase: the last canonical server-stored
+// presence time that the marking compare-and-set captured.
+type HandBack struct {
+	AgeBase RecordTime `json:"age_base"`
+}
+
+// AdapterCut is the typed barrier that an adapter cut records: the canonical mailbox's position
+// at the cut.
+type AdapterCut struct {
+	Barrier StreamPosition `json:"barrier"`
+}
+
+// BoundaryPhase is the phase of a pending legacy exposure boundary.
+type BoundaryPhase string
+
+// The phases of a pending boundary: the old exposure gate closed, the registered issuers drained,
+// and the leader upper sequence L captured with its stream identity.
+const (
+	BoundaryGateClosed BoundaryPhase = "gate_closed"
+	BoundaryDrained    BoundaryPhase = "drained"
+	BoundaryCaptured   BoundaryPhase = "captured"
+)
+
+// PendingBoundary is the pending legacy exposure boundary: its id, its phase and, once captured,
+// L with its stream identity. It stands only while legacy conservatism holds.
+type PendingBoundary struct {
+	ID       string          `json:"id"`
+	Phase    BoundaryPhase   `json:"phase"`
+	Captured *StreamPosition `json:"captured,omitzero"`
+}
+
+// ImportDescriptor is the pending import descriptor of a committed move: its activation id,
+// boundary B, legacy-base reference and the id of the role's scan.
+type ImportDescriptor struct {
+	ActivationID string         `json:"activation_id"`
+	Boundary     StreamPosition `json:"boundary"`
+	LegacyBase   LegacyBase     `json:"legacy_base"`
+	ScanID       string         `json:"scan_id"`
+}
+
+// ProjectState is one project's evidence on an Active lease: its handled position, its expiry
+// floor, the stream identity of its exposure coordinates, E (exposed through), K (uncertain
+// through), the latest input owner O, at most one pending slot and at most one retention
+// descriptor.
+type ProjectState struct {
+	Handled          uint64               `json:"handled"`
+	Floor            uint64               `json:"floor"`
+	StreamID         string               `json:"stream_id"`
+	ExposedThrough   uint64               `json:"exposed_through"`
+	UncertainThrough uint64               `json:"uncertain_through"`
+	Owner            *InputOwner          `json:"owner,omitzero"`
+	Pending          *PendingSlot         `json:"pending,omitzero"`
+	Retention        *RetentionDescriptor `json:"retention,omitzero"`
+}
+
+// InputOwner is O, the latest input claim's owner with its immutable binding: owner session,
+// process, holder pair, attempt id, publication id, role, project and the mailbox position of the
+// claimed copy.
+type InputOwner struct {
+	Session          string `json:"session"`
+	ClientInstanceID string `json:"client_instance_id"`
+	Pair             Pair   `json:",embed"`
+	AttemptID        string `json:"attempt_id"`
+	PublicationID    string `json:"publication_id"`
+	Role             string `json:"role"`
+	Project          string `json:"project"`
+	StreamID         string `json:"stream_id"`
+	Sequence         uint64 `json:"sequence"`
+}
+
+// PendingSlot is a project's one pending decision: exactly one of an expiry or loss notice and a
+// recipient refusal.
+type PendingSlot struct {
+	Notice  *PendingNotice  `json:"notice,omitzero"`
+	Refusal *PendingRefusal `json:"refusal,omitzero"`
+}
+
+// NoticeReason is the committed sender reason of a pending notice.
+type NoticeReason string
+
+// The reasons of a pending notice.
+const (
+	NoticeExpired NoticeReason = "expired"
+	NoticeLost    NoticeReason = "lost"
+)
+
+// ReadState is the frozen read-state classification of a pending notice.
+type ReadState string
+
+// The two classifications: known unread, and unknown.
+const (
+	ReadUnread  ReadState = "unread"
+	ReadUnknown ReadState = "unknown"
+)
+
+// PendingNotice is a committed expiry or loss decision waiting for its marker and notice: the
+// publication, its sequence, the committed reason, the frozen read state, the notice's 128-bit
+// nonce and the stream identity of the current history that holds its evidence.
+type PendingNotice struct {
+	PublicationID    string       `json:"publication_id"`
+	Sequence         uint64       `json:"sequence"`
+	Reason           NoticeReason `json:"reason"`
+	ReadState        ReadState    `json:"read_state"`
+	Nonce            string       `json:"nonce"`
+	EvidenceStreamID string       `json:"evidence_stream_id"`
+}
+
+// PendingRefusal is a recipient refusal installed as the project's pending decision: the refused
+// copy, the recipient's reason and the 128-bit nonce.
+type PendingRefusal struct {
+	PublicationID string `json:"publication_id"`
+	Sequence      uint64 `json:"sequence"`
+	Reason        string `json:"reason"`
+	Nonce         string `json:"nonce"`
+}
+
+// RetentionDescriptor covers the exact interval (From, Through] of one stream identity, named by
+// its range identity, the shared range GapDigest.
+type RetentionDescriptor struct {
+	From     uint64 `json:"from"`
+	Through  uint64 `json:"through"`
+	StreamID string `json:"stream_id"`
+	RangeID  string `json:"range_id"`
+}
+
+// SweepWatermarkFor returns the role-wide sweep watermark under the mailbox stream identity
+// streamID: 0 when the lease holds none, and 0 when it names another stream identity.
+func (a *Active) SweepWatermarkFor(streamID string) uint64 {
+	if a.SweepWatermark == nil || a.SweepWatermark.StreamID != streamID {
+		return 0
+	}
+	return a.SweepWatermark.Sequence
+}
+
+// Key returns the key lease.<generation>.<role> that the lease names.
+func (l Lease) Key() (string, error) {
+	return LeaseKey(l.Generation, l.Role)
+}
+
+// DecodeLease strictly decodes the value of a lease key. Every malformed, incomplete or mixed
+// value, and every value whose generation or role differs from its key's, refuses with a
+// *DecodeError of KindLease.
+func DecodeLease(key string, value []byte) (Lease, error) {
+	info, err := ParseKey(key)
+	if err != nil {
+		return Lease{}, err
+	}
+	if info.Kind != KindLease {
+		return Lease{}, malformed(KindLease, key, "the key is a %s key, not a lease key", info.Kind)
+	}
+	var lease Lease
+	if err := decodeRecord(KindLease, key, value, &lease); err != nil {
+		return Lease{}, err
+	}
+	if lease.Generation != info.Generation || lease.Role != info.Role {
+		return Lease{}, malformed(KindLease, key, "the value names generation %d and role %q", lease.Generation, lease.Role)
+	}
+	if err := lease.check(key); err != nil {
+		return Lease{}, err
+	}
+	return lease, nil
+}
+
+// EncodeLease encodes a lease after the checks that DecodeLease makes, so no writer stores a
+// value that a reader refuses.
+func EncodeLease(lease Lease) ([]byte, error) {
+	key, err := lease.Key()
+	if err != nil {
+		return nil, malformed(KindLease, "", "the lease names no lease key: %w", err)
+	}
+	if err := lease.check(key); err != nil {
+		return nil, err
+	}
+	value, err := encodeCanonical(lease)
+	if err != nil {
+		return nil, malformed(KindLease, key, "%w", err)
+	}
+	return value, nil
+}
+
+type leaseCheck struct {
+	key   string
+	lease *Lease
+}
+
+func (c leaseCheck) refuse(format string, args ...any) error {
+	return malformed(KindLease, c.key, format, args...)
+}
+
+func (c leaseCheck) counter(member string, value uint64) error {
+	return checkCounter(KindLease, c.key, member, value)
+}
+
+func (c leaseCheck) time(member string, t RecordTime) error {
+	if !t.valid() {
+		return c.refuse("member %q is %s, not a time from 1970 to 9999", member, time.Time(t))
+	}
+	return nil
+}
+
+func (c leaseCheck) position(member string, p StreamPosition) error {
+	if !isStreamID(p.StreamID) {
+		return c.refuse("member %q names stream identity %q, not 32 lowercase hex characters", member, p.StreamID)
+	}
+	return c.counter(member+"/sequence", p.Sequence)
+}
+
+func (l *Lease) check(key string) error {
+	c := leaseCheck{key: key, lease: l}
+	if l.Generation == 0 {
+		return c.refuse("the generation is 0")
+	}
+	if err := c.counter("generation", l.Generation); err != nil {
+		return err
+	}
+	switch {
+	case l.Activating != nil && l.Active != nil:
+		return c.refuse("the value is both Activating and Active")
+	case l.Activating != nil:
+		return c.activating(l.Activating)
+	case l.Active != nil:
+		return c.active(l.Active)
+	default:
+		return c.refuse("the value is neither Activating nor Active")
+	}
+}
+
+func (c leaseCheck) activating(a *Activating) error {
+	if !isNonce(a.ActivationID) {
+		return c.refuse("the activation id %q is not 32 lowercase hex characters", a.ActivationID)
+	}
+	if err := c.time("activating/deadline", a.Deadline); err != nil {
+		return err
+	}
+	if a.Mover != MoverOperator && a.Mover != MoverFirstUse {
+		return c.refuse("the mover %q is neither %q nor %q", a.Mover, MoverOperator, MoverFirstUse)
+	}
+	switch a.Phase {
+	case PhasePrepared:
+		if a.Quiesced != nil {
+			return c.refuse("a prepared lease holds quiescence facts")
+		}
+		return nil
+	case PhaseQuiesced:
+		if a.Quiesced == nil {
+			return c.refuse("a quiesced lease holds no quiescence facts")
+		}
+		return c.quiesced(a.Quiesced)
+	default:
+		return c.refuse("the phase %q is neither %q nor %q", a.Phase, PhasePrepared, PhaseQuiesced)
+	}
+}
+
+func (c leaseCheck) quiesced(q *Quiesced) error {
+	if err := c.position("quiesced/boundary", q.Boundary); err != nil {
+		return err
+	}
+	if err := c.counter("quiesced/legacy_base/revision", q.LegacyBase.Revision); err != nil {
+		return err
+	}
+	if err := c.position("quiesced/fence_ack", q.FenceAck); err != nil {
+		return err
+	}
+	switch {
+	case q.ListenerDrain != nil && q.NoWriter != nil:
+		return c.refuse("the quiesced evidence is of both kinds")
+	case q.ListenerDrain != nil:
+		return c.counter("quiesced/listener_drain/drain_answer", q.ListenerDrain.DrainAnswer)
+	case q.NoWriter != nil:
+		return nil
+	default:
+		return c.refuse("the quiesced state holds no quiesced evidence")
+	}
+}
+
+func (c leaseCheck) active(a *Active) error {
+	if a.Pair.Generation == 0 || a.Pair.Generation > c.lease.Generation {
+		return c.refuse("the holder generation %d is not from 1 to the key's generation %d", a.Pair.Generation, c.lease.Generation)
+	}
+	if err := c.counter("active/holder_epoch", a.Pair.Count); err != nil {
+		return err
+	}
+	if a.Holder != nil {
+		if err := c.holder(a.Holder); err != nil {
+			return err
+		}
+	}
+	if a.Side != SideListener && a.Side != SideRoleService {
+		return c.refuse("the side %q is neither %q nor %q", a.Side, SideListener, SideRoleService)
+	}
+	if err := c.counter("active/side_seq", a.SideSeq); err != nil {
+		return err
+	}
+	switch {
+	case a.SideSeq == 0 && a.AdapterCut != nil:
+		return c.refuse("an adapter cut stands at side sequence 0")
+	case a.SideSeq > 0 && a.AdapterCut == nil:
+		return c.refuse("side sequence %d stands with no adapter cut", a.SideSeq)
+	case a.AdapterCut != nil:
+		if err := c.position("active/adapter_cut/barrier", a.AdapterCut.Barrier); err != nil {
+			return err
+		}
+	}
+	if a.PendingBoundary != nil {
+		if err := c.boundary(a.PendingBoundary, a.LegacyConservative); err != nil {
+			return err
+		}
+	}
+	if d := a.PendingImport; d != nil {
+		if !isNonce(d.ActivationID) {
+			return c.refuse("the pending import's activation id %q is not 32 lowercase hex characters", d.ActivationID)
+		}
+		if !isNonce(d.ScanID) {
+			return c.refuse("the pending import's scan id %q is not 32 lowercase hex characters", d.ScanID)
+		}
+		if err := c.position("active/pending_import/boundary", d.Boundary); err != nil {
+			return err
+		}
+		if err := c.counter("active/pending_import/legacy_base/revision", d.LegacyBase.Revision); err != nil {
+			return err
+		}
+	}
+	if a.SweepWatermark != nil {
+		if err := c.position("active/sweep_watermark", *a.SweepWatermark); err != nil {
+			return err
+		}
+	}
+	for project, state := range a.Projects {
+		if err := c.project(a, project, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c leaseCheck) holder(h *Holder) error {
+	if !native.ValidNativeSessionID(h.Session) {
+		return c.refuse("the holder session %q is not a session id", h.Session)
+	}
+	if !isClientInstanceID(h.ClientInstanceID) {
+		return c.refuse("the holder's client_instance_id %q is not a process identity", h.ClientInstanceID)
+	}
+	if !native.ValidContextID(h.LivePushContext) {
+		return c.refuse("the live-push context %q is not a context id", h.LivePushContext)
+	}
+	if err := c.time("active/holder/claimed_at", h.ClaimedAt); err != nil {
+		return err
+	}
+	if h.HandBack != nil {
+		return c.time("active/holder/hand_back/age_base", h.HandBack.AgeBase)
+	}
+	return nil
+}
+
+func (c leaseCheck) boundary(b *PendingBoundary, conservative bool) error {
+	if !conservative {
+		return c.refuse("a pending boundary stands without legacy conservatism")
+	}
+	if !isNonce(b.ID) {
+		return c.refuse("the pending boundary id %q is not 32 lowercase hex characters", b.ID)
+	}
+	switch b.Phase {
+	case BoundaryGateClosed, BoundaryDrained:
+		if b.Captured != nil {
+			return c.refuse("a pending boundary in phase %q holds a captured L", b.Phase)
+		}
+		return nil
+	case BoundaryCaptured:
+		if b.Captured == nil {
+			return c.refuse("a captured pending boundary holds no L")
+		}
+		return c.position("active/pending_boundary/captured", *b.Captured)
+	default:
+		return c.refuse("the pending boundary phase %q is unknown", b.Phase)
+	}
+}
+
+func (c leaseCheck) project(a *Active, project string, s ProjectState) error {
+	at := "active/projects/" + project
+	if !isProjectToken(project) {
+		return c.refuse("%q is not a project key", project)
+	}
+	for _, counter := range [...]struct {
+		member string
+		value  uint64
+	}{{"handled", s.Handled}, {"floor", s.Floor}, {"exposed_through", s.ExposedThrough}, {"uncertain_through", s.UncertainThrough}} {
+		if err := c.counter(at+"/"+counter.member, counter.value); err != nil {
+			return err
+		}
+	}
+	if !isStreamID(s.StreamID) {
+		return c.refuse("project %s names stream identity %q, not 32 lowercase hex characters", project, s.StreamID)
+	}
+	if o := s.Owner; o != nil {
+		if err := c.owner(a, project, s, o); err != nil {
+			return err
+		}
+	}
+	if p := s.Pending; p != nil {
+		if err := c.pending(project, p); err != nil {
+			return err
+		}
+	}
+	if d := s.Retention; d != nil {
+		if err := c.counter(at+"/retention/through", d.Through); err != nil {
+			return err
+		}
+		if d.From >= d.Through {
+			return c.refuse("project %s's retention descriptor covers the empty interval (%d, %d]", project, d.From, d.Through)
+		}
+		if !isStreamID(d.StreamID) {
+			return c.refuse("project %s's retention descriptor names stream identity %q", project, d.StreamID)
+		}
+		if !isLowerHex(d.RangeID, 64) {
+			return c.refuse("project %s's retention descriptor names range identity %q, not 64 lowercase hex characters", project, d.RangeID)
+		}
+	}
+	return nil
+}
+
+func (c leaseCheck) owner(a *Active, project string, s ProjectState, o *InputOwner) error {
+	switch h := a.Holder; {
+	case h == nil:
+		return c.refuse("project %s holds an input owner on a vacant lease", project)
+	case o.Session != h.Session || o.ClientInstanceID != h.ClientInstanceID || o.Pair != a.Pair:
+		return c.refuse("project %s's input owner is not the holder at the lease's pair", project)
+	}
+	if !isRecordText(o.AttemptID) {
+		return c.refuse("project %s's input owner has attempt id %q", project, o.AttemptID)
+	}
+	if !isRecordText(o.PublicationID) {
+		return c.refuse("project %s's input owner has publication id %q", project, o.PublicationID)
+	}
+	if o.Role != c.lease.Role || o.Project != project {
+		return c.refuse("project %s's input owner binds role %q and project %q", project, o.Role, o.Project)
+	}
+	if o.StreamID != s.StreamID {
+		return c.refuse("project %s's input owner binds stream identity %q, not the exposure's %q", project, o.StreamID, s.StreamID)
+	}
+	if o.Sequence == 0 || o.Sequence > s.ExposedThrough {
+		return c.refuse("project %s's input owner binds sequence %d, not from 1 to E %d", project, o.Sequence, s.ExposedThrough)
+	}
+	return nil
+}
+
+func (c leaseCheck) pending(project string, p *PendingSlot) error {
+	switch {
+	case p.Notice != nil && p.Refusal != nil:
+		return c.refuse("project %s's pending slot holds both a notice and a refusal", project)
+	case p.Notice != nil:
+		n := p.Notice
+		if !isRecordText(n.PublicationID) {
+			return c.refuse("project %s's pending notice has publication id %q", project, n.PublicationID)
+		}
+		if n.Sequence == 0 {
+			return c.refuse("project %s's pending notice names sequence 0", project)
+		}
+		if err := c.counter("active/projects/"+project+"/pending/notice/sequence", n.Sequence); err != nil {
+			return err
+		}
+		if n.Reason != NoticeExpired && n.Reason != NoticeLost {
+			return c.refuse("project %s's pending notice has reason %q", project, n.Reason)
+		}
+		if n.ReadState != ReadUnread && n.ReadState != ReadUnknown {
+			return c.refuse("project %s's pending notice has read state %q", project, n.ReadState)
+		}
+		if !isNonce(n.Nonce) {
+			return c.refuse("project %s's pending notice has nonce %q, not 32 lowercase hex characters", project, n.Nonce)
+		}
+		if !isStreamID(n.EvidenceStreamID) {
+			return c.refuse("project %s's pending notice names evidence stream identity %q", project, n.EvidenceStreamID)
+		}
+		return nil
+	case p.Refusal != nil:
+		r := p.Refusal
+		if !isRecordText(r.PublicationID) {
+			return c.refuse("project %s's pending refusal has publication id %q", project, r.PublicationID)
+		}
+		if r.Sequence == 0 {
+			return c.refuse("project %s's pending refusal names sequence 0", project)
+		}
+		if err := c.counter("active/projects/"+project+"/pending/refusal/sequence", r.Sequence); err != nil {
+			return err
+		}
+		if !isRecordText(r.Reason) {
+			return c.refuse("project %s's pending refusal has reason %q", project, r.Reason)
+		}
+		if !isNonce(r.Nonce) {
+			return c.refuse("project %s's pending refusal has nonce %q, not 32 lowercase hex characters", project, r.Nonce)
+		}
+		return nil
+	default:
+		return c.refuse("project %s's pending slot is empty", project)
+	}
+}
+
+func isStreamID(s string) bool { return isLowerHex(s, 32) }
+
+func isNonce(s string) bool { return isLowerHex(s, 32) }
+
+func isClientInstanceID(id string) bool {
+	return len(id) <= native.PresenceClientInstanceIDMaxBytes && isPlainText(id)
+}
+
+func isRecordText(s string) bool { return s != "" && isPlainText(s) }
+
+func isPlainText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}
