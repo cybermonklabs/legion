@@ -1,76 +1,102 @@
 ---
 name: thermonuclear-deep-review
-description: Use when asked for a thermonuclear or deep review, or for a security and correctness audit, of a branch or PR diff.
+description: Use when asked for a thermonuclear or deep review of a branch or PR diff, or for a security and correctness audit of that diff.
 disable-model-invocation: true
 ---
 
 # Thermonuclear Deep Review
 
-Make your own scratch as `skill://thermonuclear-code-quality` says.
+Audit a diff for correctness and security across callers, contracts and consumers.
 
-## Verdict
+**Done when:** you have completed each applicable check and reported the verdict for the head you reviewed.
 
-The first line of the report is the verdict, in exactly this form, because a PR gate reads only that line. `<sha>` is the short sha of the head you reviewed, or the sha your brief names when you have no shell:
-
-- `Verdict: CHANGES at <sha>` when the report has a Medium or High finding.
-- `Verdict: APPROVE at <sha>` when it has none. Minor findings do not block.
-
-Trace each finding before rating it.
-Rate unrelated improvements Minor.
+If you wrote the diff, send it to another session for review instead of reviewing it yourself.
+Use `skill://thermonuclear-code-quality` to create and remove your private scratch directory.
 
 ## Scope
 
-Audit the supplied range, or the checked-out branch against its base when no range is supplied.
-Report defects the pull request causes in changed code, consumers it breaks, or claims in its body.
-Include such defects in earlier commits of the pull request even when the supplied range starts later.
+Audit the supplied range, or the checked-out branch against its base if none is supplied.
+Report defects still present at the reviewed head from earlier commits of this PR if you see them, even outside the required range.
 
 ## Checks
 
-1. **Breakage.** Trace each change through its callers and contracts, across packages and modules.
-2. **Consumers.** For each behavior the diff changes (log level, status code, exception type, metric or field name, payload shape, identity or uniqueness key, timing, retry, default), name its consumers and show that each still works. Tracing callers misses these, many outside the diff, the package or the repository:
-   - alert and monitor predicates (a monitor on `status:error` stops when a line goes down to WARNING)
-   - log-level contracts, structured-log field names, log-derived metric filters
-   - status codes and error-type strings in request logs, webhooks and audit records
-   - identity or uniqueness keys that a persistence layer arbitrates on
-   - dashboards, SLOs, saved queries, downstream parsers
+1. **Breakage.** Follow each change through its callers and their contracts, including across packages and modules.
 
-   If you cannot find a consumer, say so. A change that removes its own alarm is High, because it also removes the signal that would catch it.
-3. **Developer experience.** Find changes to how developers run or build the code locally, which no test catches: where or how the code reads secrets, new or renamed environment variables, remapped ports or networking, a new script that must run for a feature to keep working. A new alternative way to run or build, or a new package-manager dependency, is no break unless it needs a step the README or AGENTS.md does not list.
-4. **Feature leaks.** Trace each feature flag or internal-only check and its callers: a leak ships a feature to users a gate excludes.
-5. **Intended breakage.** A high-risk effect the PR body names and bounds (who it affects, how to undo it) is not a defect. Report one it does not bound, or one that removes a safeguard or feature gate.
-   - Order, not coverage: after a pipeline sanitizes, can any later pass create or recreate what the sanitizer neutralized?
-   - An input called safe because another program escapes it depends on that program: rate the finding as if it did not.
+2. **Consumers.** For each changed behavior, name what relies on it. Show which consumers still work and which break.
+   Check changes to payload shapes, timing, retries and defaults.
+   Look beyond callers. Consumers may live outside the diff, package or repository:
+
+   - Alert and monitor predicates.
+
+   - Log-level contracts, structured-log field names and log-derived metric filters.
+
+   - Status codes and error-type strings in request logs, webhooks and audit records.
+
+   - Identity or uniqueness keys that a persistence layer arbitrates on.
+
+   - Dashboards, SLOs, saved queries and downstream parsers.
+
+   If you cannot locate an expected consumer, say so.
+   Rate a change High if it removes the alarm signal that would catch the failure it causes.
+
+3. **Developer experience.**
+   Check where or how the code reads secrets, new or renamed environment variables, remapped ports or networking, and new scripts a feature needs to keep working.
+   A new run or build option or package-manager dependency is a setup defect only if a required step is missing from all applicable README and AGENTS.md files.
+
+4. **Feature leaks.** Trace each feature flag or internal-only check through its callers. Report any path that exposes a feature to users its gate excludes.
+
+5. **Intended breakage.** A high-risk effect is not itself a defect when the PR body names it, says who it affects and explains how to undo it.
+   Report the effect if the PR body omits any of these details. Also report an effect that removes a safeguard or feature gate.
 
 ## Security Guidelines
 
-For each row whose surface the diff touches, answer with a file:line citation.
+Answer each row the change affects, even if it leaves the affected control unchanged.
 
-| Tag | If the diff touches… | Answer, with file:line |
+| Tag | If the change affects… | Answer, with file:line |
 | --- | --- | --- |
-| `authz` | an authorization or refusal check, or a new route, command, or tool | who may call it, who may not, where the diff enforces that, and what the unauthorized caller gets |
-| `secret` | a token, grant, secret file, credential helper, or its lifetime | what widened: who can read it, for how long, in which process |
+| `authz` | an authorization or refusal check, or a new route, command, or tool | who may call it, who may not, where the code enforces that, and what the unauthorized caller gets |
+| `secret` | a token, grant, secret file, credential helper, or its lifetime | whether access widened: who can read it, for how long, in which process |
 | `untrusted-input` | a subprocess, argv, path, template, or query built from text an outside party controls (an issue body, a PR comment, a webhook payload, model output) | the boundary that neutralizes it, and whether any later pass can re-create what it neutralized (order, not coverage) |
-| `prompt` | a prompt that embeds untrusted text into an agent's instructions | what delimits the untrusted region, and what the agent may do if it obeys that text (OWASP LLM01 prompt injection, LLM06 excessive agency) |
+| `prompt` | a prompt that embeds untrusted text into an agent's instructions | what delimits the untrusted region, and what the agent can do with its tools and permissions if it obeys that text (OWASP LLM01 prompt injection, LLM06 excessive agency) |
 | `supply-chain` | a dependency, lockfile, base image, or GitHub Action | the version, the pin (a digest or a SHA checked against its tag), and the permissions the workflow runs with |
-| `sandbox` | a sandbox or pod manifest, a capability, or a network policy | which isolation property changed, and against whom |
+| `sandbox` | a sandbox or pod manifest, a capability, or a network policy | which isolation property changed and which actors it protects against |
 | `agent-def` | an agent definition, skill, role prompt, `.omp/` config, or `AGENTS.md` | whether this diff can steer its own reviewers, and, if so, what a reviewer must check by hand |
-| `transport` | TLS or certificate verification, a signature, an HMAC, a randomness source, or a read or write that untrusted input sizes with no bound | what changed, the check or bound it relies on, and the ASVS identifier it maps to |
+| `transport` | TLS or certificate verification, a signature, an HMAC, a randomness source, or a read or write that untrusted input sizes with no bound | what changed, the check or bound it relies on, and the applicable ASVS identifier, if any |
+
+- If input safety depends on another program escaping it, rate the finding as if that program did not escape it.
 
 - Cite an OWASP ASVS v5.0.0 identifier where one applies (`v5.0.0-1.2.5` style).
-- A security finding with no stated exploit path is hardening, ranked Minor. One that states an exploit path is a finding at its real priority.
-- Report at most two hardening items, ranked, and put the rest in one paragraph.
+
+- A security concern with no stated exploit path is Minor hardening, not a traced security defect.
+
+- Report at most two ranked hardening items; put the rest in one paragraph.
+
 - Start each security finding with its row's tag, `Security[<tag>]:`.
-- When the diff touches a row, end the report with one `Security:` line: each touched row's tag and its answer with file:line.
 
-## Findings
-
-- Never report a finding whose open question you can settle by reading code. When you cannot settle it, say what you searched and where.
-- Rate each finding; the lead disposes of it (act on, consider, noted or dismissed). Give each the trace, the consumer it breaks and what it depends on, and put on the must-fix list only what must be fixed before this change ships.
-- Do not review a diff you wrote: hand it to a session that did not write it.
+- If the change affects a row, end the report with one `Security:` line giving each affected row's tag and answer with `file:line`.
 
 ## PR discussion
 
-Only after your own audit, and only with a Medium or High finding on a branch that has a PR:
+Read the discussion only after your own audit and only if you have a Medium or High finding.
 
-1. Read the PR's comments and review comments, bots' included, with `gh` or `glab`.
-3. Mark each finding that came from that discussion.
+1. **Read the discussion.** Use `gh` or `glab` to read both PR comments and review comments, including bots' comments.
+
+2. **Mark the source.** Mark each finding you learned about from the discussion.
+
+## Findings
+
+- Before reporting a finding, resolve any question you can answer by reading code. For each unresolved question, say what you searched and where.
+
+- Trace and rate each finding in that order. Give the failure trace, what the failure depends on and the consumer it breaks.
+
+- If you include an unrelated improvement, rate it Minor.
+
+- Put only fixes for Medium or High findings on the must-fix list.
+
+## Verdict
+
+Start the report with exactly one verdict line below, using the reviewed commit's short SHA or the brief's SHA if you have no shell.
+
+- `Verdict: CHANGES at <sha>` when the report has a Medium or High finding.
+
+- `Verdict: APPROVE at <sha>` when it has none.

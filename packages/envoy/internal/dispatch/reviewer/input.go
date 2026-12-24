@@ -86,7 +86,7 @@ func (r Record) input(x extra) (message string, cut int) {
 			b.WriteString("- " + embedded(word) + "\n")
 		}
 		if len(shown) == 0 {
-			b.WriteString("The reader asked about no word before this text.\n")
+			b.WriteString("No reader words to list.\n")
 		}
 		b.WriteString("</reader_words>\n")
 	}

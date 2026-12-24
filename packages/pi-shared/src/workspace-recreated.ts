@@ -28,14 +28,14 @@ export function workspaceRecreatedNotice(
   return {
     id: crypto.randomUUID(),
     content:
-      `Your workspace was recreated since your last turn. The issue branch is legion/${issue}. Your task can name a different assigned branch. ` +
-      `${WORKSPACE_AFTER_RELEASE} ` +
-      "If anything else ended your pod (an eviction, a pod update, a reset, or an idle release made by a " +
-      "Legion release before this one), work you had not pushed is gone. " +
-      "What no commit held is gone in every case: the files your scratch " +
-      "directory held, files git ignores, and anything you started that was running. " +
-      "Before you continue, check the workspace against what you remember doing and re-read the " +
-      `last handoff recorded on ${issue} with \`dispatch handoff-read --issue ${issue} --phase <phase>\` ` +
-      "(plan, implement, test or review); Dispatch keeps it, whatever the workspace lost.",
+      "Compare this workspace with the work you remember before continuing. " +
+      "Legion recreated it after your last turn. " +
+      `Read the latest handoff with \`dispatch handoff-read --issue ${issue} --phase <phase>\` (plan, implement, test, or review). ` +
+      "Dispatch keeps the handoff regardless of what the workspace lost.\n\n" +
+      `The issue branch is \`legion/${issue}\`. Check your task for its assigned branch. ${WORKSPACE_AFTER_RELEASE}\n\n` +
+      "An eviction, pod update, reset, or idle release by an older Legion version can remove the disk. " +
+      "If the disk is gone, so is work stored only on it. " +
+      "Check scratch files and files Git ignores even if the disk was kept. " +
+      "Processes from the old pod do not survive a pod replacement.",
   };
 }

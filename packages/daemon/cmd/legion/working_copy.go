@@ -44,7 +44,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			}
 			switch {
 			case copyDir != dir && base != "":
-				return fmt.Errorf("--base starts the working copy of the issue's own branch for a next change, and %s is a task's branch: run this command with --branch %s alone", branch, branch)
+				return fmt.Errorf("for a next change, use the issue's own branch with --base and --merged-head; %s is a task's branch. To open it, use --branch %s without those flags", branch, branch)
 			case copyDir != dir:
 				if copyDir, err = makeTaskCopy(cmd, ws, jj, dir, branch); err != nil {
 					return err

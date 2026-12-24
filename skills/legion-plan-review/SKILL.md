@@ -1,40 +1,74 @@
 ---
 name: legion-plan-review
-description: "Use when a plan is finished, or a later version changes a task's steps or scope, and must be reviewed before it is approved, registered or handed to the roles that build it."
+description: "Use when a finished plan, or a later version that changes a task's steps or scope, needs review before approval, registration or handoff to the roles that build it."
 ---
 
 # Plan review
 
-Find each fault of a finished plan that would derail the work. Use several fresh readers at one time, each with one lens. Then decide each finding yourself.
+Find faults that would prevent or delay the work in a finished plan.
 
 **Done when:**
-- both `plan-reviewer` calls and each lens that found something read the current steps and scope
-- each finding is fixed in the plan or answered with evidence
-- both `plan-reviewer` calls answer `approved` for the current steps and scope
+- Every finding is fixed in the plan or answered with evidence. For a question in step 3, cite the architect's recorded decision.
+- Both `plan-reviewer` calls answer `approved` for the current steps and scope.
 
 ## Steps
 
-1. **Freeze the version.** Note the plan version that you review. Copy its text to a file in a directory that you make with `mktemp -d`, outside the workspace. Every lens reads that version, so make no edit while they run.
-2. **Start the lenses at one time,** each a fresh reader that did not write the plan. Verify facts in each brief against their sources. Give each reader the goal before your own view of the plan.
+1. **Freeze the version.** Record the version. Save its text in a directory made with `mktemp -d` outside the workspace.
+   Do not edit the plan while readers review it. Give `ce-doc-review` its own copy because it can edit that file.
+
+2. **Start the lenses together.** Start new calls with readers who did not write the plan.
+   Verify the facts in each brief against their sources.
+   Give each reader the goal before your view of the plan.
 
    | Lens | How | What it gets |
    | --- | --- | --- |
-   | The document | `skill://ce-doc-review` with `mode:non-interactive` and the copy's path | The copy. Its personas each take one lens of their own. |
-   | The goal and each requirement | `task(agent="plan-reviewer")` | The plan version, the agreed spec and its Verification document. The owner's task block, as the scope that it leaves out and the expected `parent` of each block. |
-   | The architecture | `task(agent="plan-reviewer")`, asked for the architecture review alone | The plan and the spec's Design. Its cited reference implementations and guides. The components' `ARCHITECTURE.md` files, and the relevant statements of the project's standing product description. |
-   | The feedback loop | `task(agent="fresh-reader")`. Copy the four questions of the plan-review lens of `skill://legion-fast-feedback` into its brief. Load no command-demanding skill in this no-shell reader. | The plan, and the measured durations of the repository's CI and each named check. |
+   | The document | `skill://ce-doc-review` with `mode:non-interactive` and its copy's path | Its own copy of the plan. |
+   | The goal and each requirement | `task(agent="plan-reviewer")` | The plan version, the agreed spec and its Verification document. Identify the owner's task block. Exclude that task from review and check that each other task block names it as `parent`. |
+   | The architecture | `task(agent="plan-reviewer")`, for architecture alone | The plan, the spec's Design and the implementations and guides it cites. Give the components' `ARCHITECTURE.md` files and the relevant parts of the project's product description. |
+   | The feedback loop | `task(agent="fresh-reader")`. Copy the four questions and finding criteria from `skill://legion-fast-feedback` (`skill://legion-fast-feedback/references/plan-review.md`) into the brief. | The plan and the measured durations of the repository's CI and each named check. |
 
-   Ask the architecture lens also whether the code follows the idioms of its language and framework. A dependency cycle is a finding, and so is new code in a package that is already too large.
-   Ask the architecture lens also to compare the files that open pull requests change with the plan's parallel work. A shared hotspot is fixed or separated first.
-   Ask it to count the merge-train trips that a split adds. The plan's parts need not be separate pull requests.
+   Ask the architecture lens to:
 
-   Ask each reader also for two agent-written rules that together make a step impossible. Check the plan and the rules it rests on. An example is a hold of 45 minutes on a job that runs 80. Ask it to propose which rule changes.
+   - Check the idioms of the language and framework.
+     Flag dependency cycles and new code in an already oversized package.
+   - Compare the changed files of open pull requests with the files the parallel tasks will edit. Flag edits that would conflict.
+   - Count the extra merge-train runs that splitting a pull request would require.
+     Plan parts can share a pull request.
 
-   `wait` for each result. A call that ends in an error gave no answer: start it again.
-3. **Decide each finding.** Read it against the plan, the spec and the code.
-   - A valid finding changes the plan.
-   - A finding that the spec, the code or a recorded decision rules out gets your answer with that evidence. Write it in a comment on your task's block.
-   - A finding that would cross a boundary of the Design goes to the architect as a question on your task. So does one that would change a goal, a requirement or a non-goal. Do not complete while it is open.
-   - `ce-doc-review` may edit the copy. Treat each edit as a finding, and carry into the plan only the ones that you accept.
-4. **Review the changed version.** Give each lens that found something, and each `plan-reviewer` lens whose material changed, a new call. Give it the change since the last version that a reader passed, or the whole plan where none passed, with its earlier blockers. After the pass, a version goes to review again only when it changes a task's steps or scope: then to both `plan-reviewer` calls and to each lens whose material it changes. When a finding repeats after your repair, or `plan-reviewer` answers `No progress`, start no identical round. Find why the repair failed and change method at the cause: settle a disputed fact from its source, or redesign the task from the code that defines the behaviour. When a reviewer keeps a blocker that you answered with evidence from its source, write the dispute, with both sides' evidence, as a comment on your task's block. The issue's architect decides it as a plan-authority question, and the next call gets that decision. Send the architect only such a dispute or a decision that step 3 gives it. No round count ends owed work.
-5. **Name the result.** The pass is both `plan-reviewer` answers `approved` for the current steps and scope, with no other finding left undecided. Name the version each verdict read in your completion.
+   Resolve those conflicts or separate the conflicting edits before the planned parallel work starts.
+
+   Ask each reader to look in the plan and the rules it rests on for two agent-written rules that together make a step impossible.
+   Ask which rule to change.
+
+   Use `wait` for each result.
+   Restart a call that returned an error.
+
+3. **Decide each finding.** Check each one against the plan, the spec and the code.
+
+   - Fix a valid finding in the plan.
+   - If the spec, code or a recorded decision disproves a finding, cite that evidence in your plan task thread.
+   - If fixing a finding would depart from the spec's Design or change a goal, requirement or non-goal, ask the architect in your plan task thread.
+     Resolve the finding with the architect's recorded decision before you complete.
+   - Treat each edit `ce-doc-review` makes to the copy as a finding.
+     Apply only the edits you accept.
+
+4. **Review the changed version.** After the plan passes, review again only if a task's steps or scope change.
+   Call each lens that raised a finding. Call both `plan-reviewer` lenses if a task's steps or scope changed.
+   Before a pass, also call each `plan-reviewer` lens whose relevant inputs changed. After a pass, also call every other lens whose relevant inputs changed.
+   Give each reader the changes since it last gave a passing verdict, or the whole plan if it gave none. Include its earlier blockers.
+
+   - **Change the method when review stalls.** If a finding recurs after a repair, find why the repair failed.
+     If `plan-reviewer` answers `No progress`, find why the blockers remain.
+     Before another round, settle a disputed fact from its source or redesign the task using the code that defines its behaviour.
+     Do not repeat a round unchanged.
+
+   - **Ask the architect to decide a remaining blocker.** If a reviewer keeps a blocker after you cite the source for the disputed claim, comment in your plan task thread.
+     Include both sides' evidence.
+     The issue's architect decides whether the blocker stands.
+     Give that decision to the reviewer in the next call.
+
+   Send the architect only a dispute above or a question from step 3.
+   The number of rounds does not end a plan review.
+
+5. **Report the result.**
+   In your completion report, give each lens's verdict and the version that lens read.

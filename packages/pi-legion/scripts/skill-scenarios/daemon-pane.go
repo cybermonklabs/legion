@@ -26,7 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]"
+const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]" +
+	" | prompt <role> <root|child> [approve|comment] | prompt controller <headless|interactive> [overlay|replace] | prompt replaced <role> [repository_role_file]"
 
 func main() {
 	args := os.Args[1:]
@@ -40,6 +41,8 @@ func main() {
 		err = printPrompt(claim.Role(args[1]), args[2] == "root", args[3], args[4], "")
 	case len(args) == 7 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child") && args[5] == "--plan-guidance" && args[6] != "":
 		err = printPrompt(claim.Role(args[1]), args[2] == "root", args[3], args[4], args[6])
+	case (len(args) == 3 || len(args) == 4) && args[0] == "prompt":
+		err = writeComposedPrompt(os.Stdout, args[1:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -174,6 +177,79 @@ func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile s
 		return err
 	}
 	_, err = io.WriteString(os.Stdout, prompt)
+	return err
+}
+
+func writeComposedPrompt(out io.Writer, args []string) error {
+	kind, variant := args[0], args[1]
+	review := prompts.ReviewApprove
+	mode := prompts.Overlay
+	var repositoryText string
+	switch kind {
+	case string(claim.RoleController):
+		if variant != "headless" && variant != "interactive" {
+			return fmt.Errorf("controller launch %q: use headless or interactive", variant)
+		}
+		if len(args) == 3 {
+			switch args[2] {
+			case "overlay":
+			case "replace":
+				mode = prompts.Replace
+			default:
+				return fmt.Errorf("controller prompt mode %q: use overlay or replace", args[2])
+			}
+		}
+	case "replaced":
+		if len(args) == 3 {
+			raw, err := os.ReadFile(args[2])
+			if err != nil {
+				return err
+			}
+			role, err := prompts.ParseRepositoryRole(string(raw))
+			if err != nil {
+				return err
+			}
+			if role.Mode != prompts.Replace {
+				return errors.New("a replaced prompt needs a repository role file with mode: replace")
+			}
+			repositoryText = role.Text
+		}
+	default:
+		if variant != "root" && variant != "child" {
+			return fmt.Errorf("issue position %q: use root or child", variant)
+		}
+		if len(args) == 3 {
+			review = prompts.Review(args[2])
+		}
+	}
+
+	stateDir, err := os.MkdirTemp("", "daemon-pane-prompt-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stateDir)
+	composer, err := prompts.NewForReview(stateDir, review)
+	if err != nil {
+		return err
+	}
+
+	var parts prompts.Parts
+	switch kind {
+	case string(claim.RoleController):
+		parts.RolePromptPaths, err = daemon.ControllerPromptPaths(composer, variant == "headless", mode)
+	case "replaced":
+		parts, err = composer.ComposeReplaced(claim.Role(variant))
+	default:
+		parts, err = composer.Compose(claim.Role(kind), variant == "root")
+	}
+	if err != nil {
+		return err
+	}
+	prompt, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths, RepositoryRole: repositoryText})
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(out, prompt)
 	return err
 }
 

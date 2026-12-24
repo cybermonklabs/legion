@@ -75,17 +75,73 @@ func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
 	task := Delivery{ID: "outbox:1", Task: "Continue. Phase: reviewing."}
 	merging := Delivery{ID: "outbox:2", Task: "Continue. Phase: merging.", Phase: phase.Merging}
 	merger := Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}
-	if reviewround.Contract(launched, true) == reviewround.Contract(launched, false) ||
-		MergingTask(merging.Task, "LEGION-208", true) == MergingTask(merging.Task, "LEGION-208", false) {
-		t.Fatal("the rules are the same under comment and approve, so no prompt below can tell the settings apart")
+	approve := reviewround.Contract(launched, false)
+	if approve == "" || reviewround.Contract(launched, true) != "" {
+		t.Fatal("the reviewer contract must be present only in approve mode")
+	}
+	if MergingTask(merging.Task, "LEGION-208", true) == MergingTask(merging.Task, "LEGION-208", false) {
+		t.Fatal("the merger rules are the same under comment and approve")
 	}
 	for _, comment := range []bool{false, true} {
 		review, _ := task.message(reviewer, comment)
-		if !strings.Contains(review, reviewround.Contract(launched, comment)) || strings.Contains(review, reviewround.Contract(launched, !comment)) {
-			t.Errorf("under comment=%t the reviewer is sent %q, want the round rules of that setting alone", comment, review)
+		if strings.Contains(review, approve) == comment {
+			t.Errorf("under comment=%t the reviewer is sent %q, want approve rules present only in approve mode", comment, review)
+		}
+		if !strings.Contains(review, reviewround.LaunchHeadLabel+": "+launched+".") {
+			t.Errorf("under comment=%t the reviewer is sent %q without its recorded head", comment, review)
 		}
 		if merge, _ := merging.message(merger, comment); merge != MergingTask(merging.Task, "LEGION-208", comment) {
 			t.Errorf("under comment=%t the merger is sent %q, want the rules before a merge of that setting", comment, merge)
 		}
+	}
+}
+
+func TestPreviouslyStoredTasksReceiveOnlyTheirCurrentStepInstructions(t *testing.T) {
+	t.Parallel()
+	const stored = "Stored task. Preserve this reason and handoff."
+	const head = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
+	for _, tc := range []struct {
+		name  string
+		at    phase.Phase
+		role  claim.Role
+		retro RetroRun
+		want  []string
+		not   []string
+	}{
+		{"implementation", phase.Implementing, claim.RoleImplementer, 0, []string{"plan task thread", "declare_wait", "Fetch the task branch", "job link and failure line"}, []string{"neutral cleanup", "sign_off"}},
+		{"custom step", phase.Step, "package-worker", 0, []string{"plan task thread", "declare_wait", "Fetch the task branch"}, []string{"neutral cleanup", "sign_off"}},
+		{"test", phase.Testing, claim.RoleTester, 0, []string{"plan task thread", "neutral cleanup", "negative control"}, []string{"submit_review", "sign_off"}},
+		{"review", phase.Reviewing, claim.RoleReviewer, 0, []string{"plan task thread", "neutral cleanup", "submit_review"}, []string{"sign_off"}},
+		{"retro beside the merge", "", claim.RoleImplementer, 3, []string{"plan task thread", "1,000"}, []string{"declare_wait", "Fetch the task branch", "sign_off"}},
+		{"operator task", "", claim.RoleImplementer, 0, nil, []string{"plan task thread", "declare_wait", "Fetch the task branch"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Delivery{Task: stored, Phase: tc.at, RetroRun: tc.retro, PhaseAssignment: tc.at != ""}
+			if tc.role == claim.RoleReviewer {
+				d.Task += reviewround.RoundSentence(head)
+				d.RoundNamed = true
+			}
+			got, _ := d.message(Claim{Role: tc.role, Issue: "LEGION-208"}, false)
+			if !strings.HasPrefix(got, stored) {
+				t.Fatalf("lost the stored task: %q", got)
+			}
+			for _, want := range tc.want {
+				if strings.Count(got, want) != 1 {
+					t.Errorf("expected one occurrence of %q: %s", want, got)
+				}
+			}
+			for _, not := range tc.not {
+				if strings.Contains(got, not) {
+					t.Errorf("instruction for another step, %q: %s", not, got)
+				}
+			}
+			if tc.role == claim.RoleReviewer && !strings.HasSuffix(got, reviewround.RoundSentence(head)) {
+				t.Errorf("review task lost its final recorded range: %s", got)
+			}
+		})
+	}
+	news := Delivery{Task: stored, Phase: phase.Implementing, Entry: 1, NewsOnly: true}
+	if got, _ := news.message(Claim{Role: claim.RoleImplementer}, false); got != stored {
+		t.Fatalf("news without a step assignment got step instructions: %q", got)
 	}
 }

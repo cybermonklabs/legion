@@ -171,7 +171,7 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
 			"A fail starts the next change of this issue, so send it to no controller.",
-			"A defect outside this issue goes as your role prompt says for a defect outside the change.",
+			`For a defect outside this issue, follow "Found work stays with the issue's team" in "In an issue's pod".`,
 			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
 			if !strings.Contains(task, want) {

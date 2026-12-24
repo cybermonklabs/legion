@@ -9,7 +9,7 @@ var tool_dispatch_next_issue = dispatchToolEntry{
 	next: &tool_dispatch_delivery_rank,
 	tool: DispatchTool{
 		Name:        "dispatch_next_issue",
-		Description: "List the project's todo issues in Dispatch's delivery-rank order, with the next issue first. Exclude issues with open asks or unfinished blocked_by links. Take the issue it prints first. json prints the complete rank answer. With no candidate, print a notice and exit 0. Dispatch refuses more than 2,000 candidates.",
+		Description: "List the project's ready todo issues in delivery-rank order. Take the first. Dispatch excludes issues with open asks or unfinished blockers. It refuses more than 2,000 candidates. With no candidate, the command exits 0 and prints a notice. With --json, it prints {\"order\":[]} to stdout and the notice to stderr.",
 		Arguments: []ToolField{
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose next issue to read, such as CORE."},
 			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the complete rank answer as JSON."},

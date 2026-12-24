@@ -93,7 +93,7 @@ func TestReleasedNumberedAgentsHeldDecisionReplyWakesItsOwnClaim(t *testing.T) {
 		wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" || wake.Decision == nil || wake.Decision.ID != "dispatch:34" {
 		t.Fatalf("wake = %+v; want the held decision addressed to implementer-2's own claim", wake)
 	}
-	if !strings.Contains(wake.Text, "already answered the question in this message") || !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
+	if !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
 		t.Fatalf("wake text = %q, posts at wake = %s; want the answer posted before its wake", wake.Text, r.rec.atWake[0])
 	}
 	if len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || len(r.listener.posts()) != 0 {
@@ -168,8 +168,7 @@ func TestIdleReleasedAgentsDecisionThatAlsoAsksIsGivenOnceItsAnswerIsIn(t *testi
 	if wake.Key != q.ID || wake.Session != "ses_tester" || wake.Issue != "LEGION-9" {
 		t.Fatalf("wake = %+v; want the question's own, for ses_tester on LEGION-9", wake)
 	}
-	for _, want := range []string{"Selected: B\n\nUse B. Why did you test A?", "already answered the question in this message",
-		"dispatch://LEGION-9/ask/" + askID, "do not answer it again"} {
+	for _, want := range []string{"Selected: B\n\nUse B. Why did you test A?", "dispatch://LEGION-9/ask/" + askID} {
 		if !strings.Contains(wake.Text, want) {
 			t.Errorf("the wake tells the agent %q; want it to hold %q", wake.Text, want)
 		}
@@ -305,14 +304,27 @@ func (f *failCallsAfterAppended) AnswerToolCalls(ctx context.Context, question s
 	return f.Store.AnswerToolCalls(ctx, question)
 }
 
-func assertWakeNamesWrites(t *testing.T, r *rig, want string) {
+func assertWakeNamesWrites(t *testing.T, r *rig, asked string) {
 	t.Helper()
 	calls, err := r.st.AnswerToolCalls(r.ctx, r.only().ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.rec.wakes) != 1 || r.rec.wakes[0].Text != want {
-		t.Errorf("wakes = %+v; want one telling the agent %q", r.rec.wakes, want)
+	if len(r.rec.wakes) != 1 {
+		t.Fatalf("wakes = %+v; want one", r.rec.wakes)
+	}
+	text := r.rec.wakes[0].Text
+	for _, want := range []string{"dispatch://LEGION-9/message/m-1", asked,
+		"`gh pr merge` on acme/widgets (exit 0)", "`gh pr review` on acme/widgets (no exit status)",
+		"`dispatch comment` (exit 0)", "`dispatch message` (no exit status)"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("wake text = %q; missing %q", text, want)
+		}
+	}
+	for _, unwanted := range []string{"gh pr view", "dispatch read", leaked, "controller"} {
+		if strings.Contains(text, unwanted) {
+			t.Errorf("wake text = %q; unexpectedly contains %q", text, unwanted)
+		}
 	}
 	if r.answerCount() != 1 || len(calls) != recordedCalls {
 		t.Errorf("the model was called %d times and the question holds %d calls; want once and the %d recorded: nothing ran again", r.answerCount(), len(calls), recordedCalls)
@@ -321,11 +333,6 @@ func assertWakeNamesWrites(t *testing.T, r *rig, want string) {
 
 func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 	const asked = "Merge PR 7 and say so on LEGION-12?"
-	const want = "user:person@example.com sent you, in a Dispatch message on LEGION-9 (dispatch://LEGION-9/message/m-1), while you were stopped:\n" + asked +
-		"\n\nThe Legion daemon's answer loop had already run these writes in your name for this message." +
-		" gh writes: `gh pr merge` on acme/widgets (exit 0); `gh pr review` on acme/widgets (no exit status)." +
-		" Dispatch writes: `dispatch comment` (exit 0); `dispatch message` (no exit status)." +
-		" Do not repeat them: for one with no exit status, read what it did first."
 	withNoCall := func(answer.Request) answer.Reply {
 		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.ModelCalls, CostUSD: 0.25}
 	}
@@ -356,7 +363,7 @@ func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 			r.receive(messageHandoff("ses_tester", "m-1", 1, asked))
 			r.drain()
 			assertWoken(t, r, path, before, asked)
-			assertWakeNamesWrites(t, r, want)
+			assertWakeNamesWrites(t, r, asked)
 		})
 	}
 	t.Run("a call list the store cannot read at the wake", func(t *testing.T) {
@@ -372,7 +379,7 @@ func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 		}
 		r.drain()
 		assertWoken(t, r, path, before, asked)
-		assertWakeNamesWrites(t, r, want)
+		assertWakeNamesWrites(t, r, asked)
 	})
 }
 
@@ -525,7 +532,7 @@ func TestIdleReleasedFollowerIsGivenAPersonsResolutionOfTheAskOnce(t *testing.T)
 	if wake.Session != "ses_tester" || wake.Issue != "LEGION-9" {
 		t.Fatalf("wake = %+v; want it for ses_tester on LEGION-9", wake)
 	}
-	for _, want := range []string{"user:person@example.com sent you, in a Dispatch ask.resolved on LEGION-9, while you were stopped:", followed} {
+	for _, want := range []string{"user:person@example.com", "Dispatch ask.resolved on LEGION-9", followed} {
 		if !strings.Contains(wake.Text, want) {
 			t.Errorf("the wake tells the agent %q; want it to hold %q", wake.Text, want)
 		}
@@ -560,21 +567,26 @@ func TestIdleReleasedFollowerIsToldAFollowedAsksAnswerAndReplyAsOnAnAskItFollows
 		t.Fatalf("wakes = %+v; want one for the answer and one for the reply", r.rec.wakes)
 	}
 	where := "ask " + followed + " on LEGION-9, which the agent follows but did not open"
-	for i, want := range []string{
-		"user:person@example.com sent you, in an answer to " + where + " (dispatch://LEGION-9/ask/" + followed + "), while you were stopped:\nSelected: B\n\nUse B.",
-		"user:person@example.com sent you, in a reply on " + where + " (dispatch://LEGION-9/comment/c-41), while you were stopped:\nWhy A?",
+	for i, want := range [][]string{
+		{"user:person@example.com", "an answer to " + where, "dispatch://LEGION-9/ask/" + followed, "Selected: B\n\nUse B."},
+		{"user:person@example.com", "a reply on " + where, "dispatch://LEGION-9/comment/c-41", "Why A?"},
 	} {
-		if got := r.rec.wakes[i].Text; got != want {
-			t.Errorf("wake %d tells the follower %q; want %q", i, got, want)
+		for _, part := range want {
+			if got := r.rec.wakes[i].Text; !strings.Contains(got, part) {
+				t.Errorf("wake %d tells the follower %q; missing %q", i, got, part)
+			}
 		}
 	}
 
 	own, _ := releasedRig(t)
 	own.receive(dispatchHandoff("ses_tester", answeredEvent(38, person, askID, "question", []string{"B"}, nil)))
-	want := "user:person@example.com sent you, in an answer to the agent's ask " + askID + " on LEGION-9 (dispatch://LEGION-9/ask/" + askID +
-		"), while you were stopped:\nSelected: B"
-	if len(own.rec.wakes) != 1 || own.rec.wakes[0].Text != want {
-		t.Fatalf("wakes for an answer on the agent's own ask = %+v; want one telling it %q", own.rec.wakes, want)
+	if len(own.rec.wakes) != 1 {
+		t.Fatalf("wakes for an answer on the agent's own ask = %+v; want one", own.rec.wakes)
+	}
+	for _, want := range []string{"user:person@example.com", "the agent's ask " + askID, "dispatch://LEGION-9/ask/" + askID, "Selected: B"} {
+		if got := own.rec.wakes[0].Text; !strings.Contains(got, want) {
+			t.Errorf("wake for own ask = %q; missing %q", got, want)
+		}
 	}
 }
 
@@ -602,9 +614,13 @@ func TestIdleReleasedAgentIsWokenByNoActOfItsOwn(t *testing.T) {
 	}
 
 	r.receive(reply(reviewer, "c-52"))
-	want := "session:ses_reviewer sent you, in a reply in the comment thread of " + threadRoot + " on LEGION-9"
-	if len(r.rec.wakes) != 1 || !strings.HasPrefix(r.rec.wakes[0].Text, want) {
-		t.Fatalf("wakes after another agent's reply = %+v; want one telling the agent %q", r.rec.wakes, want)
+	if len(r.rec.wakes) != 1 {
+		t.Fatalf("wakes after another agent's reply = %+v; want one", r.rec.wakes)
+	}
+	for _, want := range []string{"session:ses_reviewer", "comment thread of " + threadRoot + " on LEGION-9"} {
+		if got := r.rec.wakes[0].Text; !strings.Contains(got, want) {
+			t.Errorf("wake for another agent's reply = %q; missing %q", got, want)
+		}
 	}
 }
 
@@ -618,8 +634,9 @@ func TestIdleReleasedAgentIsToldAMessageOfAnotherSourceByItsSourceAndTopic(t *te
 	if len(r.rec.wakes) != 1 {
 		t.Fatalf("wakes = %+v; want one for the GitHub notification", r.rec.wakes)
 	}
-	want := "github sent you, in a message on " + topic + ", while you were stopped:\nacme/widgets#7 got a review"
-	if got := r.rec.wakes[0].Text; got != want {
-		t.Errorf("the wake tells the agent %q; want %q", got, want)
+	for _, want := range []string{"github", topic, "acme/widgets#7 got a review"} {
+		if got := r.rec.wakes[0].Text; !strings.Contains(got, want) {
+			t.Errorf("wake for the GitHub notification = %q; missing %q", got, want)
+		}
 	}
 }

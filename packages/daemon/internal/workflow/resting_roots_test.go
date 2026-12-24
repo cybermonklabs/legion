@@ -463,7 +463,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		claimReady(t, pool, engine, basisAncestor, claim.RoleArchitect, 1)
 		want := "the tree of LEGION-100 at generation 1 as the daemon records it now; start or resume it as your role says" +
 			"; resting on the approval of LEGION-100 and still in the workflow: " + restingNamed +
-			" (the daemon refuses the sign-off and the close of LEGION-100, and holds its retro where its task has no acceptance step, while any of them is; each root's own architect, or a person, moves it)"
+			" (the daemon refuses the sign-off and the close of LEGION-100, and holds its retro where its task has no acceptance step, while any of them is; each root's own architect, or a person, moves it)" + wantGatedCatchUp
 		if got := lastCatchUpReason(t, pool); got != want {
 			t.Fatalf("P's catch-up reason = %q, want %q", got, want)
 		}

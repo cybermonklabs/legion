@@ -722,7 +722,13 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     args: normalize(args),
     requests,
     outcome: run.outcome,
-    text: run.text.split("\n"),
+    text: run.text
+      .split("\n")
+      .map((line) =>
+        tool === "dispatch_message" && run.outcome === "error"
+          ? line.replace(/^(- Example: dispatch message --issue DSP-1 --body ).+$/, "$1<text>")
+          : line
+      ),
   };
   return recorded;
 }

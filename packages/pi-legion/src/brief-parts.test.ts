@@ -38,7 +38,8 @@ function whole(above: string) {
 function serve(
   layout: "core" | "whole",
   fragment: string | null,
-  fault?: "http" | "read" | "common.md" | "implementer.md"
+  fault?: "http" | "read" | "common.md" | "implementer.md" | "mechanics-http",
+  legacyFragment?: string
 ) {
   const tmp = mkdtempSync(path.join(scratch, "case-"));
   writeFileSync(
@@ -91,8 +92,14 @@ command -p cat "$@"
     );
   }
   if (fragment !== null) {
+    writeFileSync(path.join(raw, "..", "interactive.md"), fragment);
+  }
+  if (legacyFragment !== undefined) {
     mkdirSync(path.join(raw, "mechanics"));
-    writeFileSync(path.join(raw, "mechanics/interactive.md"), fragment);
+    writeFileSync(path.join(raw, "mechanics/interactive.md"), legacyFragment);
+  }
+  if (fault === "mechanics-http") {
+    writeFileSync(path.join(raw, "..", "interactive.md.http"), "503");
   }
   return run(["implement", commit], tmp);
 }
@@ -154,11 +161,32 @@ test("filters the common fragment and rejects a stray comment", () => {
   expect(refused.stderr).toContain("role prompt unavailable");
 });
 
-test.each(["core", "whole"] as const)("uses the mechanics at the %s role commit", (layout) => {
-  expect(existsSync(path.join(skill, "references/worker-mechanics.md"))).toBe(false);
-  const result = serve(layout, mechanics);
+test.each(["core", "whole"] as const)(
+  "uses the relocated mechanics at the %s role commit",
+  (layout) => {
+    expect(existsSync(path.join(skill, "references/worker-mechanics.md"))).toBe(false);
+    const result = serve(layout, mechanics);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe(`# Common\n\n# Implementer\n\n${mechanics}`);
+  }
+);
+
+test("prefers the relocated mechanics when both paths exist", () => {
+  const result = serve("whole", mechanics, undefined, "Old fragment\n");
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toBe(`# Common\n\n# Implementer\n\n${mechanics}`);
+});
+
+test("can read the old mechanics path at a pinned commit", () => {
+  const result = serve("whole", null, undefined, mechanics);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toBe(`# Common\n\n# Implementer\n\n${mechanics}`);
+});
+
+test("does not fall back when the relocated mechanics request fails", () => {
+  const result = serve("whole", null, "mechanics-http", mechanics);
+  expect([result.code, result.stdout]).toEqual([1, ""]);
+  expect(result.stderr).toContain("/prompts/interactive.md (HTTP 503)");
 });
 
 test.each([
@@ -170,6 +198,6 @@ test.each([
   const result = serve("core", fragment);
   expect(result.code).toBe(1);
   expect(result.stdout).toBe("");
-  expect(result.stderr).toContain("mechanics/interactive.md");
+  expect(result.stderr).toContain("interactive.md");
   expect(result.stderr).toContain(why);
 });

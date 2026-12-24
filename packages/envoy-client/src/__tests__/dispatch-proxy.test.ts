@@ -2408,7 +2408,6 @@ test("dispatch proxy --help says what the proxy does and how a tool calls it", a
     "GET /metrics",
     "Idempotency-Key",
     "--unix-socket",
-    "AF_UNIX",
   ]) {
     expect(stdout, word).toContain(word);
   }

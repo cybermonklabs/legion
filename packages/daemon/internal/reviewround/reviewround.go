@@ -54,25 +54,24 @@ func IsHead(commit string) bool {
 }
 
 func Contract(head string, comment bool) string {
+	if comment {
+		return ""
+	}
 	read := "the head you read"
 	if head != "" {
 		read = "`" + head + "`"
 	}
-	var rules string
-	if comment {
-		rules = "\n\nSubmit each review as a `COMMENT`, which decides nothing: the verdict of your `handoff_complete` decides your round. " +
-			"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `comment`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
-			"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
-			"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ", your verdict, `approve` or `changes`, and `commit` set to " + read + ". "
-	} else {
-		rules = "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
-			"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `approve` or `request_changes`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
-			"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
-			"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
-	}
+	rules := "\n\n**Review head.** Review each named pull request at its recorded head, not the workspace head. Use `legion review-read` to inspect the recorded head and base of your own pull request. " +
+		"Read the whole change if `Last reviewed commit` is `none` or not an ancestor of this head. " +
+		"If an assigned head moves, tell the architect. Wait for the architect to assign the new head before reviewing it.\n\n" +
+		"**Review verdict.** Only `APPROVE` and `REQUEST_CHANGES` decide a round. A `COMMENT` does not decide it. " +
+		"In a round you decide, use `submit_review` with `head` set to the full commit you read, `event` `approve` or `request_changes`, `body` and each inline finding in `comments`. " +
+		"For a linked or assigned pull request, name that pull request even if it is also your task's pull request. " +
+		"Legion posts as the review App at the recorded head for that pull request and records the review as yours. " +
+		"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
 	return rules +
-		"Where your pull request's head is no longer " + read + ", end the turn with no review and no completion. " +
-		"Where Legion starts your process again at another head, the paragraph it gives you then names that head."
+		"If your pull request's current head is not " + read + ", end the turn without a review or completion. " +
+		"If Legion relaunches you at a different head, use the head named in the new instructions."
 }
 
 const MovedHeadFix = "its architect assigns the head GitHub answers (assign_review), which retries the reviewer's claim"

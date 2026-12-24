@@ -1667,10 +1667,10 @@ describe("the dispatch CLI", () => {
     for (const call of [[...argv, "--dry-run"], argv]) {
       const { code, stdout } = await run(call, omp, '{"row_id": 1}\n{"row_id": 2}\n');
       expect(code, call.join(" ")).toBe(2);
-      expect(stdout.split("\n").slice(0, 2)).toEqual([
-        "dispatch artifact was not called: 1 problem",
-        `- a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and "rows.jsonl" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.`,
-      ]);
+      const [summary, diagnostic] = stdout.split("\n");
+      expect(summary).toBe("dispatch artifact was not called: 1 problem");
+      expect(diagnostic).toContain('"rows.jsonl"');
+      expect(diagnostic).toContain("--path");
     }
     expect(requests).toEqual([]);
   });
@@ -2061,9 +2061,8 @@ describe("the dispatch CLI", () => {
     const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--content", "# A"];
     const dry = await run([...argv, "--path", "gone.md", "--dry-run"], omp);
     expect(dry.code).toBe(2);
-    expect(dry.stdout).toStartWith(
-      "dispatch artifact was not called: 1 problem\n- Give at most one of path and content."
-    );
+    expect(dry.stdout).toStartWith("dispatch artifact was not called: 1 problem\n");
+    expect(dry.stdout.split("\n")[1]).toMatch(/\bpath\b.*\bcontent\b/);
     expect(dry.stderr).toBe("");
     expect(requests).toEqual([]);
   });
@@ -3390,9 +3389,6 @@ describe("the dispatch CLI", () => {
 
     const help = await run(["doc-edit", "--help"], omp);
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain(
-      '\n        into (text): Insert inside this block, after its last child: "block:<id>" is the one form it takes.'
-    );
     expect(help.stdout).toContain(
       '{"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}'
     );

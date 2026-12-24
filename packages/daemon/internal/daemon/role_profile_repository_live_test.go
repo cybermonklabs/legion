@@ -361,7 +361,10 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 
 func roleProfileSharedParts(role claim.Role) []string {
 	if role == claim.RoleController {
-		return []string{"common.md", "controller-headless.md"}
+		return []string{"controller-headless.md"}
+	}
+	if role == claim.RoleArchitect {
+		return []string{"architect-operations.md", "pod.md", "common.md"}
 	}
 	return []string{"pod.md", "common.md"}
 }
@@ -384,13 +387,19 @@ func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
 	if !l.replaces(w) {
 		return paths
 	}
-	kept, err := replacedText(l.expected, w.role)
-	if err != nil {
-		t.Fatalf("the %s's shared parts: %v", w.role, err)
+	var replaced []string
+	var err error
+	if w.role == claim.RoleController {
+		replaced, err = l.expected.ControllerReplacedPromptPaths(true)
+	} else {
+		var parts prompts.Parts
+		parts, err = l.expected.ComposeReplaced(w.role)
+		replaced = parts.RolePromptPaths
 	}
-	file := filepath.Join(l.dir, w.slug+"-replaced.md")
-	writeProofFile(t, file, kept)
-	return append([]string{file}, paths[1:]...)
+	if err != nil {
+		t.Fatalf("compose the %s's replacement: %v", w.role, err)
+	}
+	return append(replaced, paths[1:]...)
 }
 
 func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
@@ -494,14 +503,22 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 			continue
 		}
 		system := first.req.systemText()
-		whole := w.sent(replace.composed(replace.rolePaths(w, replace.expected)))
-		kept := w.sent(replace.composed(replace.launchPaths(w)))
+		ordinary := replace.rolePaths(w, replace.expected)
+		whole := w.sent(replace.composed(ordinary))
+		text, err := replacedText(replace.expected, w.role)
+		if err != nil {
+			r.t.Fatalf("read the %s's kept prompt parts: %v", w.role, err)
+		}
+		if len(ordinary) > 1 {
+			text += replace.composed(ordinary[1:])
+		}
+		kept := w.sent(strings.TrimRight(text, "\n"))
 		switch {
 		case strings.Contains(system, whole):
 			c.failFor(w, "%s's first request holds Legion's whole %s text, which its file's `mode: replace` takes the place of", w.token, w.role)
 			continue
-		case !strings.Contains(system, kept):
-			c.failFor(w, "%s's first request holds not the parts of Legion's %s text its role shares, which tell the role its task rules, its handoff and its `legion` operations: %s",
+		case w.contribution == nil || !strings.HasPrefix(w.contribution.text, kept+"\n\n"+w.contribution.repository):
+			c.failFor(w, "%s's first request does not have exactly the kept %s prompt parts before its repository role file: %s",
 				w.token, w.role, promptShown(kept))
 			continue
 		case !strings.Contains(system, r.repoRoleMarker(w.role)):

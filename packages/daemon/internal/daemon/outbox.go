@@ -2056,6 +2056,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 			}
 		}
+		payload.Reason = workflow.WithOwnerAcceptanceGuidance(payload.Reason)
 	}
 	if read := tree.phaseRead; read != nil && !read.holds {
 		r.log.Info("outbox notice finished without publishing: its issue left verifying",

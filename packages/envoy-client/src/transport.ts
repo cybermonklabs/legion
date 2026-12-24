@@ -34,10 +34,10 @@ const SessionStateSchema = z.enum(["live", "unresponsive", "gone"]);
 export type SessionState = z.infer<typeof SessionStateSchema>;
 
 export const UNRESPONSIVE_RULE =
-  "An unresponsive session is not dead: it keeps its role claims and its issue claims, and a " +
-  "message sent to it is stored until it answers. Start no replacement for it and take no claim " +
-  `from it until it is gone, or until ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000} minutes ` +
-  "have passed since its last_seen, the time of its last registration.";
+  "An unresponsive session is not gone. Envoy stores direct messages while the session is not responding. " +
+  "Wait for it to register again instead of starting a replacement. Leave its role claims in place. " +
+  "A gone session's issue claim can be taken. If the holder is unresponsive, wait until " +
+  `\`last_seen\` (its last registration) is more than ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000} minutes old before taking its issue claim.`;
 
 const WireStateSchema = SessionStateSchema.default("live");
 

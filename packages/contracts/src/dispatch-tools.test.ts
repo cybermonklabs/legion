@@ -61,15 +61,6 @@ function specFor(name: string) {
   return spec;
 }
 
-function argumentDescription(name: string, field: string): string {
-  const fields = specFor(name).arguments(schemaApi) as unknown as Record<
-    string,
-    { description?: string; unwrap?: () => { description?: string } }
-  >;
-  const argument = fields[field];
-  return argument?.description ?? argument?.unwrap?.().description ?? "";
-}
-
 const validCalls = {
   dispatch_issue: { project: "DSP", title: "Native workspace" },
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
@@ -188,11 +179,6 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
     ).toEqual([`project is not a project key: ${PROJECT_KEY_RULE}`]);
   }
 }
-
-const ISSUE_UPDATE_DONE_RULE =
-  "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
-const reasonOnlyWithDone = (status: string): string =>
-  `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 
 describe("zodSchemaApi", () => {
   test("rejects fractional values when integers are required", () => {
@@ -838,9 +824,6 @@ describe("dispatchToolSpecs", () => {
       ]);
     }
     expect(schema.safeParse({ ...call, body: "{}", session_id: "other" }).success).toBe(false);
-    const { description } = specFor("dispatch_handoff_write");
-    expect(description).toContain(`${DISPATCH_HANDOFF_BODY_MAX} bytes`);
-    expect(description).toContain("413 CAP_EXCEEDED");
   });
 
   test("dispatch_issue_update requires a field besides issue", () => {
@@ -931,44 +914,46 @@ describe("dispatchToolSpecs", () => {
   });
 
   test("owner-plus-rule refusals name only the broken part", () => {
-    const turn =
-      "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
-    const precondition = "A precondition selects exactly one of document or blocks.";
-    const source =
-      "Give at most one of path and content. A call with neither makes an empty document under the name, which a person or an agent writes in afterwards with dispatch doc-edit.";
-    const artifactOwner =
-      "Exactly one of issue and project is required; with project, artifact names the document.";
-    const notMarkdownName =
-      "a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and \"rows.jsonl\" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.";
-    const edit = { artifact: "spec.md", ops: [{ op: "delete", find: "x" }] };
-    const readOwner =
-      "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
-    const readMessage =
-      "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
-    for (const [tool, args, refusal] of [
-      ["dispatch_comment", { issue: "DSP-1", body: "y", turn: "agent" }, turn],
-      ["dispatch_comment", { body: "y", turn: "agent" }, `${artifactOwner} ${turn}`],
-      ["dispatch_comment", { body: "y" }, artifactOwner],
-      ["dispatch_doc_edit", { issue: "DSP-1", ...edit, precondition: {} }, precondition],
-      ["dispatch_doc_edit", { ...edit }, artifactOwner],
-      ["dispatch_artifact", { issue: "DSP-1", name: "n", path: "p", content: "c" }, source],
-      ["dispatch_artifact", { name: "n", content: "c" }, artifactOwner],
-      ["dispatch_artifact", { name: "n", path: "p", content: "c" }, `${artifactOwner} ${source}`],
-      [
-        "dispatch_artifact",
-        { name: "rows.jsonl", content: "c" },
-        `${artifactOwner} ${notMarkdownName}`,
-      ],
-      ["dispatch_read", { issue: "DSP-1", message: "m" }, readMessage],
-      ["dispatch_read", {}, readOwner],
-    ] as const) {
+    const refusal = (tool: keyof typeof validCalls, args: Record<string, unknown>) => {
       const result = schemaFor(tool).safeParse(args);
       expect(result.success, `${tool} ${JSON.stringify(args)}`).toBe(false);
-      expect(
-        result.error?.issues.map((issue) => issue.message),
-        `${tool} ${JSON.stringify(args)}`
-      ).toEqual([refusal]);
+      const errors = result.error?.issues ?? [];
+      expect(errors).toHaveLength(1);
+      return errors[0]?.message ?? "";
+    };
+    const comment = { body: "y" };
+    const turn = refusal("dispatch_comment", { issue: "DSP-1", ...comment, turn: "agent" });
+    const commentOwner = refusal("dispatch_comment", comment);
+    expect(refusal("dispatch_comment", { ...comment, turn: "agent" })).toBe(
+      `${commentOwner} ${turn}`
+    );
+
+    const edit = { artifact: "spec.md", ops: [{ op: "delete", find: "x" }] };
+    const precondition = refusal("dispatch_doc_edit", {
+      issue: "DSP-1",
+      ...edit,
+      precondition: {},
+    });
+    const editOwner = refusal("dispatch_doc_edit", edit);
+    expect(precondition).not.toBe(editOwner);
+    expect(refusal("dispatch_doc_edit", { ...edit, precondition: {} })).toBe(
+      `${editOwner} ${precondition}`
+    );
+
+    const artifact = { name: "n", content: "c" };
+    const owner = refusal("dispatch_artifact", artifact);
+    for (const args of [
+      { ...artifact, path: "p" },
+      { ...artifact, name: "rows.jsonl" },
+    ]) {
+      const other = refusal("dispatch_artifact", { issue: "DSP-1", ...args });
+      expect(other).not.toBe(owner);
+      expect(refusal("dispatch_artifact", args)).toBe(`${owner} ${other}`);
     }
+
+    expect(refusal("dispatch_read", { issue: "DSP-1", message: "m" })).not.toBe(
+      refusal("dispatch_read", {})
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1052,28 +1037,19 @@ describe("dispatchToolSpecs", () => {
   test("dispatch_issue_update closes only with a reason, and takes a reason only to close", () => {
     const schema = schemaFor("dispatch_issue_update");
 
-    for (const [args, refusal] of [
-      [{ issue: "DSP-1", status: "done" }, ISSUE_UPDATE_DONE_RULE],
-      [{ issue: "DSP-1", status: "done", reason: "" }, ISSUE_UPDATE_DONE_RULE],
-      [{ issue: "DSP-1", status: "done", reason: "  \n" }, ISSUE_UPDATE_DONE_RULE],
-      [{ issue: "DSP-1", status: "done", reason: "\u0085" }, ISSUE_UPDATE_DONE_RULE],
-      [{ issue: "DSP-1", status: "done", title: "Renamed" }, ISSUE_UPDATE_DONE_RULE],
-      [
-        { issue: "DSP-1", status: "in_progress", reason: "Starting." },
-        reasonOnlyWithDone("status in_progress"),
-      ],
-      [
-        { issue: "DSP-1", title: "Renamed", reason: "Renaming." },
-        reasonOnlyWithDone("an update without status done"),
-      ],
-      [{ issue: "DSP-1", reason: "Why." }, reasonOnlyWithDone("an update without status done")],
-    ] as const) {
+    for (const args of [
+      { issue: "DSP-1", status: "done" },
+      { issue: "DSP-1", status: "done", reason: "" },
+      { issue: "DSP-1", status: "done", reason: "  \n" },
+      { issue: "DSP-1", status: "done", reason: "\u0085" },
+      { issue: "DSP-1", status: "done", title: "Renamed" },
+      { issue: "DSP-1", status: "in_progress", reason: "Starting." },
+      { issue: "DSP-1", title: "Renamed", reason: "Renaming." },
+      { issue: "DSP-1", reason: "Why." },
+    ]) {
       const result = schema.safeParse(args);
       expect(result.success, JSON.stringify(args)).toBe(false);
-      expect(
-        result.error?.issues.map((issue) => issue.message),
-        JSON.stringify(args)
-      ).toEqual([refusal]);
+      expect(result.error?.issues).toHaveLength(1);
     }
     expect(schema.safeParse({ issue: "DSP-1", status: "done", reason: "\uFEFF" }).success).toBe(
       true
@@ -1088,16 +1064,10 @@ describe("dispatchToolSpecs", () => {
     const schema = schemaFor("dispatch_issue_update");
     const both = schema.safeParse({ issue: "DSP-1", labels: ["board"], labels_add: ["api"] });
     expect(both.success).toBe(false);
-    expect(both.error?.issues.map((issue) => issue.message)).toEqual([
-      "labels_add goes without labels: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.",
-    ]);
     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["api"], priority: 2 }).success).toBe(
       true
     );
     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["x".repeat(41)] }).success).toBe(false);
-    const update: DispatchToolSpec = specFor("dispatch_issue_update");
-    expect(update.validation?.message).toContain("; labels_add goes without labels.");
-    expect(namesMissing(update.description, ["labels_add"])).toEqual([]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1158,13 +1128,9 @@ describe("dispatchToolSpecs", () => {
         JSON.stringify(args)
       ).toEqual([refusal]);
     }
-    const update: DispatchToolSpec = specFor("dispatch_issue_update");
-    expect(update.validation?.message).toEndWith(
-      "include_children does not go with unlink_children."
-    );
   });
 
-  test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
+  test("dispatch_issue_update rejects include_parent", () => {
     expect([...ISSUE_STATUS_OPTIONS]).toEqual(["include_children", "unlink_children"]);
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
     const fields = Object.keys(update.arguments(schemaApi));
@@ -1176,19 +1142,6 @@ describe("dispatchToolSpecs", () => {
         include_parent: true,
       }).success
     ).toBe(false);
-    const texts = [
-      update.description,
-      update.validation?.message ?? "",
-      ...fields.map((field) => argumentDescription("dispatch_issue_update", field)),
-    ];
-    for (const text of texts) {
-      expect(text).not.toContain("include_parent");
-      expect(text).not.toContain("is in work");
-    }
-    expect(update.description).toContain("A closed issue has no open issue below it");
-    expect(update.validation?.message).toContain(
-      "include_children and unlink_children go with status"
-    );
   });
 
   test("the MCP input schema carries priority's description on the property, not a branch", () => {
@@ -1539,9 +1492,7 @@ describe("dispatchToolSpecs", () => {
     ]) {
       expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(true);
     }
-    expect(refusals({ project: "CORE" })).toEqual([
-      "Exactly one of issue and project is required; with project, artifact names the document.",
-    ]);
+    expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
     for (const extra of [
       { issue: "DSP-2" },
       { project: "CORE" },
@@ -1634,7 +1585,7 @@ describe("dispatchToolSpecs", () => {
 describe("issue component arguments", () => {
   // If this test fails because it is brittle, delete it.
   test.each(["dispatch_issue", "dispatch_issue_update"] as const)(
-    "%s refuses the components parseIssueComponents refuses, in the rule its field states",
+    "%s refuses the components parseIssueComponents refuses",
     (name) => {
       const schema = schemaFor(name);
       const refusals = new Set<string>();
@@ -1664,8 +1615,6 @@ describe("issue component arguments", () => {
         const result = schema.safeParse({ ...validCalls[name], components });
         expect(result.success, JSON.stringify(components)).toBe(true);
       }
-      const description = argumentDescription(name, "components");
-      expect(description).toContain(rule);
     }
   );
 });

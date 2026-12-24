@@ -1,97 +1,88 @@
 ---
 name: agent-secrets
-description: Use when a command needs a token, a key or a password, when you store a secret for agents, before you say that a service or an API is out of reach, and when an instruction names `agent-secrets`.
+description: Use when a command needs a token, key or password, when storing a secret for agents, before reporting a service or API unreachable, or when instructions name `agent-secrets`.
 ---
 
 # agent-secrets
 
-`agent-secrets` is the secrets broker's client. It asks the broker for a secret and gives it to one command, in that command's environment, so your shell and your transcript never hold the value.
+Use the secrets broker's client to pass granted secrets to one command through its environment.
+Keep the values out of your own shell and transcript.
+
+**Done when:** you have read the result and taken the action it calls for. If a request is pending, read and act on its final status later.
+For a secret write, start at [Store a secret](#store-a-secret).
+
 `agent-secrets --help` lists every form, flag, environment variable and exit code.
-Every message the client prints is explained at https://cybermonklabs.github.io/legion/broker/guides/troubleshooting/.
+The [troubleshooting guide](https://cybermonklabs.github.io/legion/broker/guides/troubleshooting/) explains each message the client prints.
 
-## The one form
+## 1. Find the secret name
 
-- Each granted secret reaches `<command>`'s environment under its own name. Nothing runs unless every name is granted.
-- `--reason` is necessary wherever a person or the model judge decides: such a request that carries none is denied whole. A request every name of which is granted at once needs none. Write one sentence the approver can decide on, and name in it the issue you work on.
-- Each key says who decides a request for it, beside the guidance a model judge decides by: `secret show` prints both. Meet that guidance in `--reason`. The judge grants a request or refuses it for good (77); one it cannot decide goes to the key's person.
-- A session that must not block passes `--wait 0s` and reads the decision later: `agent-secrets --help` names the form that reads it.
-  Rerun the same command in the same session to reuse its live grant or join its pending request for the same names, `--ttl` and `--target`. Without `--ttl`, a live grant that covers the default also serves. A live grant takes priority over pending requests. If the same session has a pending request for an overlapping name but different names, lifetime or target, the command waits for that request's decision before it asks for its own.
-- A request that waits for a person is already in that person's Dispatch Inbox, with a link to the broker's page that decides it (https://cybermonklabs.github.io/legion/broker/concepts/#approvals).
-  Open no Dispatch ask, comment or message that asks them to approve it: each one is a duplicate of that Inbox row. Continue your work, and read the decision later.
-- A GitHub App credential is a profile. `--target ACCOUNT`, or `--target ACCOUNT/REPOSITORY` for each repository of one account, narrows it in a run of that name alone.
-  A profile of value `token` puts one token in the name; any other holds the JSON object of installations, which GitHub answers `401`: `agent-secrets --help` shows how to read one account's token out of it inside the command.
-  A line `the profile NAME left out …` names permissions the token lacks (calls needing them get `403`).
+- **Use the recorded name.** Get it from your instructions, role prompt, skill or issue. Request a profile by its name, not its `source` (the secret it uses).
+- **Look in the store only with read access.** If your cloud credential can read it, `secret list` can name secrets in that store. See `agent-secrets --help`. The broker does not list available secrets for a session.
 
-## The command reads the value, your shell does not
+## 2. Request a grant
 
-Your own shell expands `"$NAME"` inside double quotes before `agent-secrets` runs, and there the name is empty, so the API answers as if you sent no credential.
-Put the command in single quotes inside `sh -c`, and give `curl` the header on standard input (`-H @-`), so the value is in no command's arguments:
+If your session must not block, pass `--wait 0s` and read the decision later.
+See `skill://agent-secrets/references/pending-requests.md` for status lookup, grant reuse and overlapping requests.
 
-```sh
-sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- https://slack.com/api/auth.test'
-```
+- **Request only what the current work needs.**
 
-In a pod, `gh` refuses `GH_TOKEN`, so call GitHub with `curl` that way, under a GitHub profile such as `GITHUB_READ`.
-Your deployment's instructions can name stores that hold GitHub Actions runs and jobs, and for each the program that reads it, what the store lacks and how many calls a read spends of the GitHub budget of an App's installation, which every session using that installation shares; a read of such a store covers only the days the store holds.
+- **Give the approver a reason.** Write one sentence in `--reason` that the approver can decide on, and name your issue in it.
+  If a person or the model judge decides and `--reason` is missing, the broker denies the whole request.
 
-Read the body, not the exit status alone: Slack and many HTTP APIs answer `200` with `"ok": false`.
-Send the body to `jq` straight from `curl` or through `printf '%s'`, never through `echo`, which can turn a `\n` inside a JSON string into a control character.
-Slack's read methods go through `curl` under this client.
-Every post to Slack is a `slack_post` call, limited to one channel or one thread of it.
-Each call permits at most 4,000 characters and one send.
+- **Use the key's approval guidance.** `secret show` prints who decides for that key and the guidance the model judge uses.
+  Follow the guidance for each key in `--reason`.
+  The judge grants the request or refuses it for good (77).
+  If the judge cannot decide, it sends the request to the key's person.
 
-## The value never reaches your transcript
+- **Use the approval already in Dispatch.** A request awaiting a person is already in their Dispatch Inbox, with a link to the [broker's approval page](https://cybermonklabs.github.io/legion/broker/concepts/#approvals).
+  Continue work that does not need the secret. Read the decision before resuming work that needs it.
+  An ask, comment or message asking for that approval would duplicate the Inbox row, so open none.
 
-Your transcript keeps everything a command prints. Each command below is the `<command>` of a run, which `agent-secrets --help` gives.
+## 3. Run the command with the grant
 
-- Never print the value, and never run `curl -v`, `curl --trace` or `set -x` around it: each of them writes the header.
-- Check a plain value's shape by its length and its prefix alone:
+- **Expand the value in the command.** If you use `sh -c`, put its script in single quotes so that shell expands the secret.
+  Double quotes let your own shell expand `"$NAME"` before the broker supplies the secret.
+
+- **Send headers on standard input.** Give `curl` the header with `-H @-` so the value is not in any command's arguments.
 
   ```sh
-  sh -c 'echo "${#NAME}"; case "$NAME" in ghp_*) echo prefix-ok;; *) echo prefix-no;; esac'
+  sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- https://slack.com/api/auth.test'
   ```
 
-- Check a JSON value by its key paths and the length of each leaf, never by printing a leaf, masked or not. `try … catch` keeps jq's own parse error, which quotes the value, out of the output:
+- **Keep output free of secrets.**
+  Never print a value or use `curl -v`, `curl --trace` or `set -x` around it.
 
-  ```sh
-  jq -n 'env.NAME | try fromjson catch error("the value is not JSON") | [paths(type != "object" and type != "array") as $p | {path: ($p | join(".")), length: (getpath($p) | tostring | length)}]'
-  ```
+- **Choose the service route.** Run Slack read methods through `curl` under this client.
+  Use `slack_post` to send every Slack message.
+  For GitHub calls from a Kubernetes pod or for GitHub Actions stores, read `skill://agent-secrets/references/github.md`. Legion sets `POD_UID` in its pods.
 
-- Take a credential out of a JSON value inside the command that uses it. `jq -e` stops the command rather than send an empty credential:
+To check a value's shape, compare values or extract a credential from JSON, read `skill://agent-secrets/references/inspect-a-secret.md`.
 
-  ```sh
-  sh -c '
-    token=$(printf %s "$NAME" | jq -er ".path.to.token" 2>/dev/null) || { echo "no token at .path.to.token" >&2; exit 1; }
-    printf "Authorization: Bearer %s" "$token" | curl -sS -H @- https://api.example.com/'
-  ```
+Read `skill://agent-secrets/references/airlock.md` when a value fails its shape check, starts with `agent-secrets-placeholder-`, or the proxy in the run's `HTTPS_PROXY` refuses a call.
+Read it also before keeping a credential for use after the run.
 
-- Compare two values only as equal or not equal.
+## 4. Read the result
 
-## A secret behind the airlock
+Read `skill://agent-secrets/references/exit-status.md` when the run exits with a status other than 0, before you ask again or report it.
 
-A deployment can hold a secret's value back from the command and give it a placeholder, which the broker's proxy replaces in each call to the secret's service: read `skill://agent-secrets/references/airlock.md` when a value fails its shape check or starts with `agent-secrets-placeholder-`, when the proxy that the run's `HTTPS_PROXY` names refuses a call, and before you keep a credential for use after the run.
+Read the response body as well as the exit status. Keep any secret values in the body out of the transcript.
+Slack and many HTTP APIs answer `200` with `"ok": false`.
+Send a JSON body to `jq` straight from `curl` or through `printf '%s'`.
+Do not send the body through `echo`, which can turn a `\n` inside a JSON string into a control character.
 
-## What the exit status means
+## 5. Before you say that a service is out of reach
 
-Read `skill://agent-secrets/references/exit-status.md` when a run exits with a status other than 0, before you ask again or report it.
+1. **Use the right credential route.** Run the call through `agent-secrets`. For a Slack message send, use `slack_post` instead.
+   For `agent-secrets`, use the secret your instructions name. If they name none for that service, report that instead of guessing.
+   Include the instructions you read and the source of this process's broker identity as the client prints it.
 
-## Where a name comes from
+2. **Read the identity error.** If the client exits 1 with `no broker identity for this process: …`, report that line.
+   On a person's own machine, the person signs in or logs the machine in with the corresponding forms in `agent-secrets --help`.
 
-The broker tells a session no names, but where your cloud credential can read the secret store, the client's `secret list` lists its secrets (`agent-secrets --help`).
-Other names, such as a GitHub profile with a `source`, come from your instructions, your role prompt, a skill or the issue you work on.
-Request a secret only to use it for the work in front of you: every request is recorded against your session with its reason, and can reach a person.
+3. **Follow the GitHub access branch.** If GitHub returns `404` with your session's default GitHub credential, follow the `404` instructions in `skill://agent-secrets/references/github.md` before reporting.
 
-## Before you say that a service is out of reach
-
-1. Run the call through `agent-secrets`, with the secret your instructions name.
-2. A GitHub `404` under your session's own token is that token's reach, not your access: GitHub answers `404` for a repository a token cannot see.
-   Ask for the GitHub profile your instructions name, with `--target` for the call's account or repositories, and call again.
-3. Report a service unreachable only with the command you ran and the output you saw.
-4. When no instruction names a secret for that service, report that, with the source of this process's broker identity as the client prints it (`agent-secrets --help` names the form and the option that print it) and the instructions you read. Request no name you guessed.
-
-When the client exits 1 with `no broker identity for this process: …`, report that line: each source in it says why it had nothing.
-On a person's own machine, the person signs in, or logs the machine in, with the forms `agent-secrets --help` names for each.
+4. **Show the evidence.** Report the service unreachable only with the command you ran and the output you saw. Omit secret values.
 
 ## Store a secret
 
-Read `skill://agent-secrets/references/store-a-secret.md` before you create a secret or replace its value.
+Read `skill://agent-secrets/references/store-a-secret.md` before creating a secret or replacing its value.

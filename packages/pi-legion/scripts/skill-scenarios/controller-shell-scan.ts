@@ -88,12 +88,6 @@ export interface ShellScript {
   nullglob?: true;
 }
 
-export interface FlatCommand {
-  words: ShellWord[];
-  inputs: ShellWord[];
-  piped: boolean;
-}
-
 interface CompoundFrame {
   close: string;
   casePhase?: "selector" | "in" | "arm" | "pattern" | "body";
@@ -162,32 +156,6 @@ function escapedCodePoint(
   return code <= 0x10ffff ? String.fromCodePoint(code) : UNKNOWN_WORD;
 }
 
-const PRINTED_ESCAPES = {
-  echo: /\\(?:0([0-7]{0,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-  printf: /\\(?:([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-  "printf-b":
-    /\\(?:0?([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-};
-
-export function printedText(
-  source: string,
-  rule: keyof typeof PRINTED_ESCAPES
-): { text: string; stopped: boolean } {
-  let text = "";
-  let end = 0;
-  for (const match of source.matchAll(PRINTED_ESCAPES[rule])) {
-    const [raw, octal, hex, shortUnicode, unicode, char = ""] = match;
-    text += source.slice(end, match.index);
-    if (char === "c" && rule !== "printf") return { text, stopped: true };
-    text +=
-      escapedCodePoint(octal, hex, shortUnicode ?? unicode) ??
-      ANSI_CHARACTERS[char] ??
-      (char === "\\" || (rule === "printf" && /['"?]/.test(char)) ? char : raw);
-    end = match.index + raw.length;
-  }
-  return { text: text + source.slice(end), stopped: false };
-}
-
 export function quotedText(raw: string): boolean {
   return /^(?:'[^']*'|"[^"$`\\]*")(?:(?:\\')?(?:'[^']*'|"[^"$`\\]*"))*$/.test(raw);
 }
@@ -200,7 +168,7 @@ export function plainWord(word: ShellWord | undefined): string | undefined {
   return word !== undefined && PLAIN_WORD.test(word.raw) ? literalWord(word) : undefined;
 }
 
-export function redirectedDescriptor({
+function redirectedDescriptor({
   descriptor,
   word,
 }: ShellCommand["targets"][number]): number | undefined {
@@ -215,13 +183,10 @@ export function redirectedDescriptor({
   return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
 }
 
-export function reopensDescriptor(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
-  return target.fd === fd && redirectedDescriptor(target) === fd;
-}
-
-export function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
+function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
   return (
-    reopensDescriptor(target, 0) &&
+    target.fd === 0 &&
+    redirectedDescriptor(target) === 0 &&
     (target.descriptor || target.operator === "<" || target.operator === "<>")
   );
 }
@@ -267,7 +232,7 @@ interface Copy {
   spellings?: Map<number, ShellExpansion>;
 }
 
-export const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
+const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
 
 const NULLGLOB = new RegExp(String.raw`nullglob|\bshopt\b[^\n;&|]*(?:${OPTION_EXPANSION.source})`);
 
@@ -319,7 +284,6 @@ class Scanner {
   #at = 0;
   #spellingSpans?: SpellingSpan[];
   #notArithmetic = new Set<number>();
-  #flatTexts?: [number, number][];
   constructor(
     private readonly source: string,
     private readonly expandedSpellings?: ReadonlyMap<number, ShellExpansion>,
@@ -544,7 +508,7 @@ class Scanner {
     depth: number
   ): { commas: number[]; close: number } | "word" | undefined {
     const { source } = this;
-    const flat = this.#flatTexts !== undefined || depth + 1 > MAX_NESTING;
+    const flat = depth + 1 > MAX_NESTING;
     const commas: number[] = [];
     let level = 0;
     let sequence = false;
@@ -612,8 +576,7 @@ class Scanner {
     const { nullglob } = this.state;
     const state: ScanState = { readings: new Map(), order: [], nullglob, vanishing };
     const scanner = new Scanner(text, undefined, state);
-    if (this.#flatTexts !== undefined) scanner.#flatTexts = [];
-    const word = scanner.commandWord(depth);
+    const word = scanner.#word(emptyScript(), depth);
     const vanishes = word.expansionsOnly === true && word.raw === text;
     vanishing.set(text, vanishes);
     return vanishes;
@@ -659,27 +622,19 @@ class Scanner {
     };
     const substitute = (close: ")" | "`", start: number, process?: Substitution["process"]) => {
       const from = this.#spellingSpans?.length ?? 0;
-      const flat = this.#flatTexts;
-      let substitution: Substitution | undefined;
-      if (flat !== undefined) {
-        const end = close === "`" ? quoteEnd(source, start) : closingParen(source, this.#at);
-        flat.push([this.#at, end]);
-        this.#at = Math.min(end + 1, source.length);
-      } else {
-        const quoting = quote !== '"' ? "plain" : globQuoted ? "either" : "quoted";
-        substitution = {
-          script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth, quoting),
-          ...(process !== undefined && { process }),
-          start,
-          end: this.#at,
-        };
-      }
+      const quoting = quote !== '"' ? "plain" : globQuoted ? "either" : "quoted";
+      const substitution: Substitution = {
+        script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth, quoting),
+        ...(process !== undefined && { process }),
+        start,
+        end: this.#at,
+      };
       part(process === undefined ? "expansion" : "filled");
       expansions ??= [];
       expansions.push({
         at: value.length,
         spelling: this.#spelling(start, this.#at, from),
-        ...(substitution !== undefined && { substitution }),
+        substitution,
       });
       dynamic = true;
       split ||= process === undefined && fieldSplit();
@@ -809,7 +764,7 @@ class Scanner {
       } else if (readExpansions && (process || (char === "$" && next === "("))) {
         const expansionStart = this.#at - 1;
         this.#at++;
-        if (char === "$" && source.charAt(this.#at) === "(" && this.#flatTexts === undefined) {
+        if (char === "$" && source.charAt(this.#at) === "(") {
           const from = this.#spellingSpans?.length ?? 0;
           const body = ++this.#at;
           const nested = this.#arithmetic(script, depth + 1);
@@ -853,7 +808,6 @@ class Scanner {
         this.#at++;
         if (depth >= MAX_NESTING) {
           script.opaque.push(source.slice(this.#at));
-          this.#flatTexts?.push([this.#at, source.length]);
           this.#at = source.length;
           split = true;
           break;
@@ -1211,57 +1165,6 @@ class Scanner {
     }
   }
 
-  flatCommands(): FlatCommand[] {
-    const texts: [number, number][] = [[this.#at, this.source.length]];
-    const commands: FlatCommand[] = [];
-    for (const [from, to] of texts) {
-      const scanner = new Scanner(this.source.slice(0, to), undefined, this.state);
-      scanner.#flatTexts = texts;
-      scanner.#at = from;
-      scanner.#flatRead(commands);
-    }
-    return commands;
-  }
-
-  #flatRead(commands: FlatCommand[]): void {
-    const { source } = this;
-    const script = emptyScript();
-    let command: FlatCommand = { words: [], inputs: [], piped: false };
-    const finish = (piped: boolean) => {
-      if (command.words.length > 0) commands.push({ ...command, piped });
-      command = { words: [], inputs: [], piped: false };
-    };
-    while (this.#at < source.length) {
-      const char = source.charAt(this.#at);
-      const next = source.charAt(this.#at + 1);
-      const opens =
-        char === "`" || ((char === "$" || char === "<" || char === ">") && next === "(");
-      const redirect = opens ? undefined : this.#operator(REDIRECT);
-      const separator = opens || redirect !== undefined ? undefined : this.#operator(OPERATOR);
-      if (char === " " || char === "\t" || char === "\r") this.#at++;
-      else if (char === "\\" && next === "\n") this.#at += 2;
-      else if (opens || separator !== undefined) {
-        finish(separator === "|" || separator === "|&");
-        this.#at += separator?.length ?? (char === "`" ? 1 : 2);
-      } else if (redirect !== undefined) {
-        this.#at += redirect.length;
-        while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
-        const target = this.#word(script, 0);
-        if (redirect.endsWith("<<<")) command.inputs.push(target);
-      } else {
-        const before = this.#at;
-        const word = this.#word(script, 0);
-        if (this.#at === before) this.#at++;
-        else command.words.push(word);
-      }
-    }
-    finish(false);
-  }
-
-  commandWord(depth = 0): ShellWord {
-    return this.#word(emptyScript(), depth);
-  }
-
   hereText(depth: number): { text: string; expansions: ShellExpansion[] } {
     const expansions: ShellExpansion[] = [];
     let text = "";
@@ -1327,19 +1230,6 @@ export function scanShell(
 
 export function scanLiteralShellWords(source: string): Iterable<ShellWord> {
   return new Scanner(source).literalWords();
-}
-
-export function canExpandToNoWord(spelling: string): boolean {
-  const word = new Scanner(spelling).commandWord();
-  return word.expansionsOnly === true && word.raw === spelling;
-}
-
-export function scanFlatCommands(
-  fragment: string,
-  text = fragment,
-  nullglob = false
-): FlatCommand[] {
-  return new Scanner(fragment, undefined, scanState(text, nullglob)).flatCommands();
 }
 
 export function scanHereExpansions(

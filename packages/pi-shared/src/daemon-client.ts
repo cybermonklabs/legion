@@ -5,6 +5,9 @@ import {
   LegionAgentActionResponse,
   LegionChildRequest,
   LegionClaimRequest,
+  type LegionClaimTask,
+  LegionClaimTaskRequest,
+  LegionClaimTaskResponse,
   LegionCompactResponse,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
@@ -103,6 +106,7 @@ export interface ExitInput {
 export type ActivityInput = z.input<typeof LegionActivityRequest>;
 
 export type OwedInput = z.input<typeof LegionOwedRequest>;
+export type TaskInput = z.input<typeof LegionClaimTaskRequest>;
 export type WaitNewsInput = z.input<typeof LegionWaitNewsRequest>;
 
 export interface StateReader {
@@ -129,7 +133,7 @@ export interface LegionDaemonClient {
   readonly daemonContract: (options?: {
     readonly signal?: AbortSignal;
   }) => Promise<number | undefined>;
-  readonly register: (input: RegisterInput) => Promise<LegionRegistration>;
+  readonly register: (input: RegisterInput, signal?: AbortSignal) => Promise<LegionRegistration>;
   readonly registerController: (input: RegisterInput) => Promise<LegionControllerRegistration>;
   readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
   readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
@@ -152,6 +156,10 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
+  readonly task: (
+    input: TaskInput,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<LegionClaimTask>;
   readonly releaseRecords: (
     input: z.input<typeof LegionReleaseRecordsRequest>
   ) => Promise<z.output<typeof LegionReleaseRecordsResponse>>;
@@ -565,6 +573,12 @@ const PLUGIN_CONTRACT_HEADER = "Legion-Plugin-Contract";
 const DAEMON_CONTRACT_HEADER = "Legion-Daemon-Contract";
 const STATE_CLAIM_HEADER = "Legion-Claim";
 
+export class LegionRegistrationNotSentError extends Error {
+  constructor(cause: Error) {
+    super(cause.message, { cause });
+  }
+}
+
 function statedContract(headers: Headers): number | undefined {
   const stated = headers.get(DAEMON_CONTRACT_HEADER);
   if (stated === null) return undefined;
@@ -597,16 +611,32 @@ export function createLegionDaemonClient(
       reader === undefined
         ? {}
         : { Authorization: `Bearer ${reader.secret}`, [STATE_CLAIM_HEADER]: reader.claimToken };
-    const response = await fetchFn(`${endpoint}${path}${query}`, {
-      method,
-      headers: {
-        [PLUGIN_CONTRACT_HEADER]: String(pluginContract),
-        ...credential,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      ...(signal === undefined ? {} : { signal }),
-    });
+    const registering = path === "/legion/v1/claims/register";
+    let response: Response;
+    try {
+      response = await fetchFn(`${endpoint}${path}${query}`, {
+        method,
+        headers: {
+          [PLUGIN_CONTRACT_HEADER]: String(pluginContract),
+          ...credential,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(signal === undefined ? {} : { signal }),
+        ...(registering ? { redirect: "manual" } : {}),
+      });
+    } catch (error) {
+      if (
+        registering &&
+        !signal?.aborted &&
+        error instanceof Error &&
+        "code" in error &&
+        (error.code === "ECONNREFUSED" || error.code === "ConnectionRefused")
+      ) {
+        throw new LegionRegistrationNotSentError(error);
+      }
+      throw error;
+    }
     const text = await response.text();
     const daemonContract = statedContract(response.headers);
     if (response.ok)
@@ -728,7 +758,8 @@ export function createLegionDaemonClient(
     health: (reading) => read("GET", "/healthz", LegionHealthResponse, undefined, reading?.signal),
     daemonContract: async (reading) =>
       (await call("GET", "/healthz", undefined, reading?.signal)).daemonContract,
-    register: (input) => read("POST", "/legion/v1/claims/register", LegionRegisterResponse, input),
+    register: (input, signal) =>
+      read("POST", "/legion/v1/claims/register", LegionRegisterResponse, input, signal),
     registerController: (input) =>
       read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input),
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
@@ -757,6 +788,14 @@ export function createLegionDaemonClient(
     },
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
+    task: async (input, options) =>
+      post(
+        "/legion/v1/claims/task",
+        LegionClaimTaskRequest,
+        LegionClaimTaskResponse,
+        input,
+        options?.signal
+      ),
     declareWait: (input) =>
       post("/legion/v1/claims/wait", LegionWaitRequest, LegionWaitResponse, input),
     waitNews: (input, options) =>

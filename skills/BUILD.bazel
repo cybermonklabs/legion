@@ -14,6 +14,19 @@ filegroup(
     ],
 )
 
+filegroup(
+    name = "plain_words_sources",
+    srcs = [
+        "plain-words/LICENSE",
+        "plain-words/SKILL.md",
+        "plain-words/references/editing.md",
+        "plain-words/references/patterns.md",
+        "plain-words/references/presentation.md",
+        "plain-words/references/terminology.md",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/writingcheck/plainwords:__pkg__"],
+)
+
 exports_files(
     ["dispatch-first/SKILL.md"],
     visibility = ["//packages/envoy-client:__pkg__"],

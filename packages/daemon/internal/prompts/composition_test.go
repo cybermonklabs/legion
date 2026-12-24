@@ -21,8 +21,8 @@ type composeRow struct {
 }
 
 var composeRows = []composeRow{
-	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "pod.md", "common.md"}},
-	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "pod.md", "common.md"}},
+	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "architect-operations.md", "pod.md", "common.md"}},
+	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "architect-operations.md", "pod.md", "common.md"}},
 	{"planner", claim.RolePlanner, false, []string{"planner.md", "pod.md", "common.md"}},
 	{"implementer", claim.RoleImplementer, false, []string{"implementer.md", "pod.md", "common.md"}},
 	{"tester", claim.RoleTester, false, []string{"tester.md", "pod.md", "common.md"}},
@@ -30,26 +30,13 @@ var composeRows = []composeRow{
 	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "common.md"}},
 }
 
-type subOwnerRow struct {
-	role  claim.Role
-	parts []string
-}
-
-var subOwnerRows = []subOwnerRow{
-	{claim.RoleArchitect, []string{"architect.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RolePlanner, []string{"planner.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleImplementer, []string{"implementer.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleTester, []string{"tester.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleReviewer, []string{"reviewer.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
-}
-
 var controllerRows = []struct {
 	name     string
 	headless bool
 	parts    []string
 }{
-	{"started by the operator", false, []string{"controller.md", "common.md", "controller-interactive.md"}},
-	{"launched by the daemon", true, []string{"controller.md", "common.md", "controller-headless.md"}},
+	{"started by the operator", false, []string{"controller.md", "controller-interactive.md"}},
+	{"launched by the daemon", true, []string{"controller.md", "controller-headless.md"}},
 }
 
 func syntheticParts(t *testing.T) map[string][]byte {
@@ -142,23 +129,7 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
-func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *testing.T) {
-	t.Parallel()
-	composer, source := syntheticComposer(t)
-	for _, role := range subOwnerRoles {
-		if !slices.ContainsFunc(subOwnerRows, func(row subOwnerRow) bool { return row.role == role }) {
-			t.Errorf("subOwnerRoles names %q, and subOwnerRows has no row for it", role)
-		}
-	}
-	for _, row := range subOwnerRows {
-		t.Run(string(row.role), func(t *testing.T) {
-			parts, err := composer.ComposeSubOwner(row.role)
-			checkJoins(t, source, parts.RolePromptPaths, err, row.parts)
-		})
-	}
-}
-
-func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testing.T) {
+func TestTheControllerJoinsOnlyItsRoleAndLaunchParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	for _, row := range controllerRows {
@@ -207,12 +178,10 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			}
 			reviewer, err := composer.Compose(claim.RoleReviewer, false)
 			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
-			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
 			replaced, replacedErr := composer.ComposeReplaced(claim.RoleReviewer)
 			for _, text := range []struct{ name, part, body string }{
 				{"the reviewer's text", "reviewer.md", read(t, reviewer.RolePromptPaths, err)},
 				{"the merger's text", "merger.md", read(t, merger.RolePromptPaths, mergerErr)},
-				{"a reviewer sub-owner's text", "reviewer.md", read(t, subOwner.RolePromptPaths, subOwnerErr)},
 				{"a replaced reviewer's text", podPart, read(t, replaced.RolePromptPaths, replacedErr)},
 				{"a deployment step's pod part", podPart, read(t, composer.ComposeStep(filepath.Join(t.TempDir(), "checker.md")).RolePromptPaths[:1], nil)},
 			} {

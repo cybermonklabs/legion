@@ -238,7 +238,9 @@ import {
 } from "./user-turn-state"
 
 const CHANNEL_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `using-dispatch` skill teaches them). Dispatch asks stay on Dispatch."
+  "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
+  "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
+  "Load the `using-dispatch` skill for the workflow."
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
@@ -280,6 +282,7 @@ export interface ChannelNotification {
   readonly dispatchMessageId?: string
   readonly take?: TakenMessage
   readonly blocks?: readonly ModContentBlock[]
+  readonly carried?: string
 }
 
 export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
@@ -2647,13 +2650,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
           firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
+          readTask: (input, signal) => daemon.task(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
               ? undefined
-              : async (text) => {
-                  await inbox.notification({ content: text })
+              : async (text, carried) => {
+                  await inbox.notification({
+                    content: text,
+                    ...(carried === undefined ? {} : { carried }),
+                  })
                 },
           publish: client.publish,
           env: process.env,

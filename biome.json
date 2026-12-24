@@ -23,6 +23,7 @@
       "!!packages/contracts/fixtures/live",
       "!!packages/contracts/fixtures/dispatch-frame-property.json",
       "!!packages/contracts/fixtures/dispatch-frame-verdicts.json",
+      "!!packages/pi-legion/scripts/skill-scenarios/worlds/role-replay/cases.json",
       "!!packages/contracts/schemas/dispatch-frame.schema.json",
       "!!packages/contracts/src/dispatch-api.generated.ts",
       "!!packages/contracts/src/dispatch-api-v2.generated.ts",
@@ -184,8 +185,7 @@
         "!packages/envoy-client/src/__tests__/dispatch-token-files.test.ts",
         "!packages/envoy-client/src/__tests__/envoy-config.test.ts",
         "!packages/envoy-client/src/__tests__/nats-credential.test.ts",
-        "!packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
-        "!packages/pi-envoy/extensions/envoy.test.ts"
+        "!packages/envoy-client/src/__tests__/session-reply-grant.test.ts"
       ],
       "plugins": ["./.github/biome/no-test-sleep.grit"]
     },

@@ -175,27 +175,15 @@ go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/mai
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
-In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
-every role. `packages/daemon/internal/prompts/roles/pod.md` keeps in the pod the tests and files a role
-added or changed, run by name, such as
-`go -C packages/daemon test ./internal/api -run '^TestName$'`,
-`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
-also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
-vet the packages it touched, such as
-`go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
-vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
-`go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
-Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
-set, to CI. It names no other whole-package
-`(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
-heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
-commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them in the merge group or train, before the change merges, and also on
-a pull request whose change reaches it, where its timeout is short or moderate and it is not
-tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a
-draft. Where the project's deployment instructions name another place for a heavy run, or send a
-compile out of the pod, which takes the typecheck and the vet out too, those instructions win.
+Roles in a Legion issue pod share a memory limit.
+Run targeted tests by name, and use the [Bazel pod bounds](docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod).
+Leave whole-module builds, vet and tests to CI.
+For heavy checks outside CI, run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+Use `"$LEGION_REMOTE_TEST" --help` for other modes. If the path is unset or not executable, ask the deployment operator for the runner.
+CI tests reached targets on the pull request when their timeout is short or moderate and they are not tagged `external`.
+The merge group or train runs the remaining required tests.
+The `pr-title` job runs the whole-tree Biome check on pull requests that are not drafts.
+Use the deployment's prescribed runner if its instructions put a check or build outside the pod.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.

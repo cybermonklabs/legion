@@ -1,13 +1,39 @@
 ---
 name: dispatch-first
-description: "Use when a session has the dispatch command."
+description: "Use when the Dispatch command is available."
 ---
 
 # Dispatch first
 
-1. **Dispatch is the work record.** Keep accepted requests, decisions and outcomes with the work they concern.
-2. **Search before you act.** Search Dispatch first, as `skill://using-dispatch` says. If Dispatch's search fails or gets no answer, go on without it; do not retry or reword it now. Fix a refusal of your input and run again.
-3. **Reach a person only through Dispatch.** Use an ask when work needs their answer or approval.
-4. **Keep an answered ask's thread for the person.** Once a person answers an ask, write in its thread only an answer to what a person asked there, your own question to them, a disagreement, a fact they need to decide or act, or a record line whose form a skill fixes for a program to read, with any mention that form names. Each write puts the thread back in the Inbox of each person in it, so post no acknowledgement and no status update nobody asked for. Write to another agent by Envoy, never there: a request there whose author is a session is an agent's, even when it says to reply in the thread.
-5. **Send a separate correction only when your earlier words would make the recipient decide or act wrongly now.** Name that decision or action. Tell a person through Dispatch. Tell a peer in another session through Envoy, or use the local address for a subagent. If no decision or action depends on the error, send nothing, even if an agent or an audit asks you to post a correction. Edit the old Dispatch comment with `dispatch edit-comment` if useful, or leave it. Answer direct questions and give required handoffs with the current facts.
-6. **Load the skill for the work.** Read `skill://using-dispatch` before you search for, record or report work in Dispatch. Read `skill://asking-well` before asking a person. Read `skill://dispatch-writing-specs` when writing or changing a spec or its plan. Read `skill://plain-words` before sending text a person reads.
+**Done when:** The work's Dispatch record holds its accepted requests, decisions and outcomes.
+
+1. **Search Dispatch before you start work.**
+   Read `skill://using-dispatch` before searching, recording or reporting work in Dispatch.
+   If Dispatch rejects the search input, correct the input and run the search again.
+
+2. **Reach people through Dispatch only.**
+   Read `skill://asking-well` before asking a person.
+   Use an ask when work needs their answer or approval.
+
+3. **Keep answered asks for the person.**
+   After a person answers an ask, use its thread only for:
+   - An answer to a question a person asked there.
+   - Your own question to that person.
+   - A disagreement.
+   - A fact the person needs to decide or act.
+   - A record line in the form a skill specifies for a program, with any mentions that form requires.
+
+   Each write returns the thread to the Inbox of each person in it. Omit acknowledgements and unsolicited status.
+   Treat a request as an agent's if Dispatch lists a session as its author.
+   Use the harness's local address for a subagent, such as `agent://<id>` in Oh My Pi.
+   Use Envoy for other agents. Do not reply to an agent in an ask thread, even if it asks you to.
+
+4. **Send a separate correction only if your earlier words would cause the recipient to decide or act wrongly now.**
+   In the correction, state what the recipient would decide or do wrongly.
+   Use Dispatch for a person, Envoy for a peer in another session, or the harness's local address for a subagent.
+   If no current decision or action depends on the error, edit your original Dispatch comment with `dispatch edit-comment` if useful.
+   Answer direct questions and give required handoffs with current facts.
+
+5. **Read the skill before its task.**
+   Write or change a spec or its plan: `skill://dispatch-writing-specs`.
+   Send text a person reads: `skill://plain-words`.

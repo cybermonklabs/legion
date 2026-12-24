@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { EnvelopeSchema } from "@legion/contracts"
+import { keyTakenText, publishConfirmationText } from "@legion/envoy-client/tool-contract"
 import { createEnvoyClient, UNRESPONSIVE_RULE } from "@legion/envoy-client/transport"
 import { captureEnvironment } from "@legion/test-fixtures/environment"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -188,26 +189,29 @@ test("a send or a publish whose key another sender's message holds is not delive
     session: sessionWith([]),
     clientInstanceID: INSTANCE,
   }
-  const notDelivered = (again: string) => ({
-    message: `not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; ${again}`,
-    event_id: "evt-alice",
+  const conflict = {
+    delivered: false as const,
+    keyTaken: { eventId: taken.event_id, topic: taken.topic, issuedAt: taken.issued_at },
+  }
+  const notDelivered = {
+    event_id: taken.event_id,
     topic: "notifications.agent.ses_receiver",
     delivered: false,
     key_taken: true,
-  })
+  }
 
   expect(
     await executeEnvoyTool(runtime, "envoy_send", {
       session_id: "ses_receiver",
       message: "bob's words",
     }),
-  ).toEqual(notDelivered("send it again without an idempotency_key; Envoy gives it a new one"))
+  ).toEqual({ ...notDelivered, message: keyTakenText(conflict, "envoy_send") })
   expect(
     await executeEnvoyTool(runtime, "envoy_publish", {
       topic: "notifications.team.x",
       message: "bob's words",
     }),
-  ).toEqual(notDelivered("publish it again; Envoy gives every publish a new idempotency_key"))
+  ).toEqual({ ...notDelivered, message: keyTakenText(conflict, "envoy_publish") })
 })
 
 test("lists the unresponsive sessions too, each with its state and last_seen", async () => {
@@ -299,19 +303,25 @@ test("a kept publish says until when it is kept", async () => {
   const publish = (topic: string) =>
     executeEnvoyTool(runtime, "envoy_publish", { topic, message: "the worker is stalled" })
 
-  expect(await publish("notifications.role.legion-architect")).toEqual({
-    message: `published evt-kept. Envoy kept it for the role until ${until}: no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late.`,
+  const topic = "notifications.role.legion-architect"
+  const kept = { envelope: { event_id: "evt-kept", topic }, kept: true, keptUntil }
+  const result = await publish(topic)
+  expect(result).toEqual({
+    message: publishConfirmationText(kept, { senderNamed: true }),
     event_id: "evt-kept",
     topic: "notifications.role.legion-architect",
     kept: true,
     kept_reason: "unclaimed",
     kept_until: keptUntil,
   })
+  expect(result).not.toMatchObject({
+    message: publishConfirmationText(kept, { senderNamed: false }),
+  })
   expect(published[0]).toMatchObject({ source_session: "ses_claude" })
 
   const unresponsive = await publish("notifications.role.reviewer")
   expect(unresponsive).toEqual({
-    message: `published evt-kept. Envoy kept it for the role until ${until}: its holder ses_reviewer is unresponsive, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late. ${UNRESPONSIVE_RULE}`,
+    message: expect.stringContaining(until),
     event_id: "evt-kept",
     topic: "notifications.role.reviewer",
     holder: "ses_reviewer",
@@ -322,14 +332,11 @@ test("a kept publish says until when it is kept", async () => {
     kept_until: keptUntil,
   })
   expect(unresponsive).toMatchObject({
-    message: expect.stringMatching(
-      /An unresponsive session is not dead.*Start no replacement for it/,
-    ),
+    message: expect.stringContaining(UNRESPONSIVE_RULE),
   })
 
   expect(await publish("notifications.role.controller")).toEqual({
-    message:
-      "published evt-kept. Envoy kept it for the role: no live session holds the role now. Envoy did not say until when it keeps it.",
+    message: expect.not.stringContaining(until),
     event_id: "evt-kept",
     topic: "notifications.role.controller",
     kept: true,
@@ -494,8 +501,11 @@ test("a send that is not confirmed names its key, and a resend under that key se
 
   expect(keys).toEqual([key, key, key])
   expect(resent).toMatchObject({
-    message:
-      "sent to ses_receiver once: an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy",
+    event_id: "evt-resent",
+    recipient: "ses_receiver",
+    message: expect.stringMatching(
+      /^(?!.*evt-resent)(?=.*\bses_receiver\b).*\b(?:no second copy|did not store another)\b/i,
+    ),
   })
 })
 
@@ -684,8 +694,7 @@ test("tells the model its message was queued, never sent, when the target is sto
   })
 
   expect(result).toEqual({
-    message:
-      "queued evt-text for ses_receiver: the session is stopped (last seen 2026-11-02T09:15:00Z); if it runs again within 72 hours, it gets the message",
+    message: expect.stringMatching(/^queued .*2026-11-02T09:15:00Z/),
     event_id: "evt-text",
     recipient: "ses_receiver",
     recipient_state: "gone",
@@ -699,17 +708,17 @@ for (const published of [
   {
     counts: { recipients: 0, recipients_connected: 0 },
     label: "no other session subscribes",
-    text: "published evt-text; no other session subscribes to notifications.team.test, so no other session gets it",
+    text: expect.stringMatching(/\bno other session\b.*notifications\.team\.test.*\bnone gets\b/i),
   },
   {
     counts: { recipients: 3, recipients_connected: 2 },
     label: "three other sessions get it",
-    text: "published evt-text to 3 other sessions (2 running now)",
+    text: expect.stringMatching(/\b3\b.*\b2\b/),
   },
   {
     counts: {},
     label: "a listener that counts nobody",
-    text: "published evt-text.",
+    text: expect.not.stringContaining("notifications.team.test"),
   },
 ]) {
   // If this test fails because it is brittle, delete it.

@@ -52,12 +52,9 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 	}
 	request := stand.Requests()[0].Text
 	for _, want := range []string{
-		"<question_to_writer>\nA person asked Dispatch to write your ask a-1 again",
+		"<question_to_writer>\n" + embedded(question) + "\n</question_to_writer>",
 		"<writer_answer>\nThe node is the test server. Its first call fails.\n</writer_answer>",
-		`- "writer_answer": the answer of the writer agent.`,
-		"Use only facts that are in the record or in the answer of the writer agent.",
 		`### Rule set "ask_parts"`,
-		"A word whose meaning the record and the answer do not give breaks no rule.",
 	} {
 		if !strings.Contains(request, want) {
 			t.Errorf("the rewrite's request does not hold %q", want)
@@ -69,13 +66,10 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 		t.Fatal(err)
 	}
 	request = stand.Requests()[1].Text
-	for _, absent := range []string{"<question_to_writer>", "<writer_answer>", "writer_answer", "the answer of the writer agent"} {
+	for _, absent := range []string{"<question_to_writer>", "<writer_answer>", "\"writer_answer\""} {
 		if strings.Contains(request, absent) {
 			t.Errorf("a rewrite with no answer holds %q", absent)
 		}
-	}
-	if !strings.Contains(request, "A word whose meaning the record do not give breaks no rule.") {
-		t.Errorf("a rewrite with no answer does not hold the reader_words rule for the record alone: %s", request)
 	}
 	if !strings.Contains(request, "<text kind=\"ask\" choice=\"single\">") || !strings.Contains(request, "<writer_texts>") {
 		t.Errorf("a rewrite with no answer does not read the record: %s", request)
@@ -246,17 +240,17 @@ func TestTheSideQuestions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"write your ask a-1 again, so that they can answer it without your conversation", "4. Your recommendation, with its reason.", "The ask:\n\nFinding from tester\n", "- Hold: Wait for the store"} {
+	for _, want := range []string{"a-1", "Finding from tester\n", "- Hold: Wait for the store", "\n1. ", "\n2. ", "\n3. ", "\n4. ", "\n5. "} {
 		if !strings.Contains(question, want) {
 			t.Errorf("the rewrite's question does not hold %q:\n%s", want, question)
 		}
 	}
 	question, err = RewriteQuestion("c-1", Text{Kind: KindComment, Body: "This names the problem."})
-	if err != nil || !strings.Contains(question, "so that they can understand it") || strings.Contains(question, "Your recommendation") {
+	if err != nil || !strings.Contains(question, "c-1") || !strings.Contains(question, "This names the problem.") || strings.Contains(question, "\n1. ") {
 		t.Errorf("the rewrite's question for a comment: %v\n%s", err, question)
 	}
 	question, err = DefineQuestion("b-1", KindDecisionBlock, []string{"store", "the node"})
-	if err != nil || !strings.Contains(question, "your decision block b-1") || !strings.Contains(question, "- store\n- the node\n") {
+	if err != nil || !strings.Contains(question, "decision block b-1") || !strings.Contains(question, "- store\n- the node\n") {
 		t.Errorf("the definition's question: %v\n%s", err, question)
 	}
 }

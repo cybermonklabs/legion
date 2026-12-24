@@ -183,20 +183,23 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.RoundSentence("")
 	}
+	guidance := d.stepGuidance()
 	switch {
 	case c.Role == claim.RoleReviewer && relaunch:
 		text += c.ReviewContract(comment)
 	case c.Role == claim.RoleReviewer:
 		body, round, _ := reviewround.Split(text)
-		text = body + c.ReviewContract(comment) + round
+		text = body + guidance + c.ReviewContract(comment) + round
 	case reviewround.IsHead(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
 		} else {
 			body, round, _ := reviewround.Split(text)
-			text = body + recorded + round
+			text = body + guidance + recorded + round
 		}
+	default:
+		text += guidance
 	}
 	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
 		text = MergingTask(text, c.Issue, comment)
@@ -240,10 +243,43 @@ func MergingTask(task, issue string, comment bool) string {
 	if comment {
 		names = "the pull request and the head"
 	}
-	return task + "\n\nBefore each merge, enqueue or submission to a deployment merge route, call `handoff_complete` with a summary that names " + names + ". Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
-		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
-		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body. " +
-		"After GitHub confirms a merge, report it as your role instructions say."
+	return task + "\n\nRead GitHub for each assigned pull request. " +
+		"Read it in the same turn after a direct merge or when asked to check a possibly missed merge. " +
+		"If GitHub confirms the merge, use the `merged_pull_request` form of `handoff_complete`.\n\n" +
+		"If Legion says the merge report's run is not current or the completion was already recorded, read the task record. " +
+		"End the turn if it records that pull request merged at the reported head or shows the run ended. Otherwise tell the architect. " +
+		"If Legion cannot verify the merge on a current run, read GitHub again. " +
+		"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n" +
+		"For an open pull request, read its head, base rules, checks and queue. " +
+		"Tell the architect if the change cannot build or run without another change.\n\n" +
+		"If the base requires `merge-window`, read its newest run from the required App, or any App if none is named. " +
+		"Wait if the read fails or the check has not passed. An advisory check adds no gate. " +
+		"Leave queued entries in place. If an entry stays `UNMERGEABLE`, tell the architect once with its pull request, head, base commit and state. " +
+		"Declare a wait on that entry. Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
+		"If the base requires `merge-bot`, let Dispatch's merge bot merge it. For a GitHub stack, read the rule on its trunk. " +
+		"Do not merge, enqueue or submit it through another route. Wait for GitHub to report the head merged, not for a `merge-bot` run. " +
+		"End that wait if another required check fails or the bot removes the head from staging for a failure of that head. " +
+		"Read the bot's issue comment or the failed check. Diagnose the failure.\n\n" +
+		"If no deployment route applies and this is a GitHub stack, merge one pull request at a time. Let each lower pull request merge through its owner first. " +
+		"If a lower pull request has no active owner, ask the architect to resume that work or take yours off the stack. " +
+		"When none below is open, use GitHub's `unstack`. Tell the architect which pull requests it removed, then read the pull request again.\n\n" +
+		"Before each merge, enqueue or submission to a deployment merge route, call `handoff_complete` with a summary that names " + names + ". " +
+		"Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
+		"If `HANDOFF_ALREADY_RECORDED` is followed by another phase reminder, tell the architect that the completion was refused.\n\n" +
+		"Use the deployment's route for this repository and base if it names one. Bind the submission to the exact head. " +
+		"Do not fall back to a native call if that route refuses. Declare a wait on the route and head until GitHub confirms the merge. " +
+		"On a base with a native merge queue, call `enqueuePullRequest` with `expectedHeadOid` set to that head. " +
+		"If `squash_merge_commit_message` is `PR_BODY`, first put `Dispatch: " + issue + "` in the pull request body. " +
+		"An enqueue is not a merge. Declare a wait on the queue entry.\n\n" +
+		"For a direct merge, use `gh pr merge --match-head-commit <head>` with the head you read. Do not enable auto-merge or bypass a rule. " +
+		"Use the pull request title and number as the subject and an empty body. " +
+		"Read the repository's allowed methods and the base's `allowed_merge_methods`. Exclude merge commits under `required_linear_history`. " +
+		"On the default branch, prefer squash, then merge commit, then rebase. " +
+		"On other bases, prefer a merge commit first to preserve ancestry. If no method is allowed, tell the architect.\n\n" +
+		"Before pushing a base merge, check the merged tree. " +
+		"If a required check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
+		"Link that pull request to no issue. Send its link to the architect to merge. Wait for the architect to confirm the merge. " +
+		"If a job fails outside the repository after the one allowed retry, send both logs to the architect."
 }
 
 func MergerRulesApply(role claim.Role, at phase.Phase) bool {
@@ -444,6 +480,10 @@ func (c Claim) openRoundHoldsTask() bool {
 }
 
 func (m *Machine) sendPending(ctx context.Context) error {
+	return m.sendPendingBy(ctx, m.startSend, false)
+}
+
+func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Context, runtime.Conn) error, asking bool) error {
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
@@ -458,6 +498,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
+		return nil
+	}
+	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
 	if m.staleRefusesClaim() {
@@ -567,7 +610,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		return m.startSend(ctx, conn)
+		return deliver(ctx, conn)
 	}
 	askAgent := m.askFirst && !m.askFirstNeverTakes(ctx, *p)
 	m.askFirst = false
@@ -592,7 +635,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return err
 		}
 	}
-	return m.startSend(ctx, conn)
+	return deliver(ctx, conn)
 }
 
 var (
@@ -1037,6 +1080,10 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
+	if p.ID == m.askConfirmed {
+		kept := *p
+		m.askRetired, m.askConfirmed = &kept, ""
+	}
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
 		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
@@ -1100,7 +1147,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	}
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
-	prompt, carried := d.message(m.claim, m.deps.CommentReviews)
+	prompt := m.composePrompt(d)
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	prompted := runtime.NewSend(d.ID)
 	var workerEvent workerevent.Event
@@ -1108,8 +1155,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
 		workerEvent = m.promptEvent(d, prompted)
 	}
-	m.carried.abandoned = m.carried.abandoned || carried.abandoned
-	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
@@ -1162,6 +1207,13 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		m.finishGoroutine()
 	}()
 	return nil
+}
+
+func (m *Machine) composePrompt(d Delivery) string {
+	prompt, carried := d.message(m.claim, m.deps.CommentReviews)
+	m.carried.abandoned = m.carried.abandoned || carried.abandoned
+	m.carried.ended = m.carried.ended || carried.ended
+	return prompt
 }
 
 var errSendAnswered = errors.New("an answer of the task reached the send before its prompt was written, so the prompt was not sent")
@@ -1273,11 +1325,14 @@ const (
 	turnByTurnTimer
 	turnByUnansweredPrompt
 	turnByQuestion
+	turnByAsk
 )
 
 func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis) {
 	p := m.claim.Pending
 	switch {
+	case p != nil && m.asked.delivery == p.ID:
+		return bytes.Clone(m.asked.news), turnByAsk
 	case m.awaitsResult():
 		return m.turnNews(), turnByPrompt
 	case m.sendUnanswered() && p != nil && m.send.id == p.ID:
@@ -1455,7 +1510,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	if p == nil || p.ConfirmedAt.IsZero() {
 		return "", nil
 	}
-	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "delivery", p.ID)
+	m.log.Warn("supervise: "+why+"; the task is taken back from that turn", "delivery", p.ID)
 	next := *p
 	next.ConfirmedAt, next.Interrupted, next.OutOfMemory = time.Time{}, true, outOfMemory
 	next.credit(nil)

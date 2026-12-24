@@ -524,6 +524,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      route: "/projects/:key/access",
+      shows: (page) => [
+        page
+          .getByRole("heading", { exact: true, name: "People on the access list" })
+          .or(heading(page, "Page not found")),
+      ],
+      url: "/projects/CORE/access",
+    },
+    {
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),

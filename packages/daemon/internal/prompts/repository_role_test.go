@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -115,7 +116,11 @@ func TestAReplacedLaunchKeepsOnlyTheSharedParts(t *testing.T) {
 	for _, role := range ComposedRoles() {
 		t.Run(string(role), func(t *testing.T) {
 			parts, err := composer.ComposeReplaced(role)
-			checkJoins(t, source, parts.RolePromptPaths, err, []string{podPart, commonPart})
+			want := []string{podPart, commonPart}
+			if role == claim.RoleArchitect {
+				want = []string{"architect-operations.md", "pod.md", "common.md"}
+			}
+			checkJoins(t, source, parts.RolePromptPaths, err, want)
 		})
 	}
 	for _, row := range controllerRows {

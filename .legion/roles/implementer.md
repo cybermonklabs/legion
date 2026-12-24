@@ -2,54 +2,43 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A change to Go (`packages/daemon`, `packages/envoy`, `tools/`) or to TypeScript (a package or `scripts/`) | `skill://test-driven-development` |
-| A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
-| A test that fails, a flaky test or a CI job that fails | `skill://systematic-debugging` |
-| A change to a launch, a pod or the daemon's run | `skill://legion-fast-feedback`, and prove it with its live proof of `scripts/e2e/` |
+| Go change (`packages/daemon`, `packages/envoy`, `tools/`) or TypeScript change (a package or `scripts/`) | `skill://test-driven-development` |
+| Role prompt change, skill change or change to a task agent in `packages/pi-legion/agents/` | `skill://writing-skills` |
+| Failed or flaky test, or failed CI job | `skill://systematic-debugging` |
+| Change to a launch, a pod or how the daemon runs | Use `skill://legion-fast-feedback`. Use `scripts/e2e/docs/` to find the live proof to run from `scripts/e2e/`. |
 
-- **The commands of your checks:**
+Test prompt, skill and task-agent behavior, not their wording.
 
-  - `go -C packages/daemon test ./internal/<package> -run '^TestName$'`, and the same in `packages/envoy`.
+- **Check commands:**
+  - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, use `packages/envoy` instead.
+  - **Daemon vet:** `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package you changed.
+  - **Package tests and types:** `(cd packages/<package> && bun test <file> -t '<test name>')`. Run `bun run typecheck` in each package you changed.
+  - **Script tests:** `bun test scripts/<file>`.
+  - **Formatting and diagnostics:** `gofmt -l packages/daemon packages/envoy` and `bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/`.
+  - **Guides and architecture:** `bun scripts/semantic-line-breaks.ts <file>` for each guide and `ARCHITECTURE.md` you changed.
+  - **Other affected test targets:** Run `bazel test` on each affected label not covered above, with the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod).
 
-  - `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package that you touched.
+- **In the pod:** Set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
+  Under gVisor, tests in Envoy's `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` fail. Cite CI's result at the head for each listed test that CI ran.
 
-  - `(cd packages/<package> && bun test <file> -t '<test name>')` and `bun run typecheck` in each package that you touched.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+  Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
-  - `bun test scripts/<file>` for a script.
+- **Daemon API change:** Add one contract entry for the pull request. Run `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
 
-  - `gofmt -l packages/daemon packages/envoy`, and `bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/`.
+- **Changelog fragment:** For each changed package listed in `.github/changelog-packages`, add a fragment under its `.changes/unreleased/`. Leave `CHANGELOG.md` unedited.
 
-  - `bun scripts/semantic-line-breaks.ts <file>` for each guide and `ARCHITECTURE.md` that you changed.
+- When replacing a pull request, put `Replaces #N` in the new body. Put `Superseded by #N` in the old closing comment.
 
-  - `bazel test` on the label of each other test target that the change reaches, with the pod's Bazel bounds.
+- A control pull request is not meant to merge. When opening it, state its purpose after `Control:` in the body.
 
-- **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
-  Under gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail: cite CI's run at the head for each one it runs, and run the others outside the pod, as the next item says.
+- **CI lanes:** Pull request CI runs only reached tests with short or moderate timeouts and no `external` tag. See `.github/ci-notes/ci-job-targets.md`, “The pull-request selection”. The merge group or merge bot's train runs every required test before merging. `.github/workflows/ci.yaml` keeps its `private-names` job off pull request runs.
+  - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
+  - For a `before_merge` `ci_check` in the issue's Verification document, name a job that runs on that pull request. Exclude test jobs and legs (for example, `test-arm64 (3)`), `private-names` and `ci-ok`.
+  - If Verification needs a test result, use the Envoy CI exception above when it applies. Otherwise run `bazel test` on the test's label at the head. If the pod cannot run it, use `"$LEGION_REMOTE_TEST"` as described above.
 
-- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
-  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+- **Architecture records:** purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.
+  - If the change alters any of these, update the package's `ARCHITECTURE.md` in the same pull request.
+  - If the component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
 
-- **A change to the daemon API** adds one contract entry: `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`.
-  It edits no contract number.
-
-- **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.
-  Never edit a `CHANGELOG.md`.
-
-- **The pull request's title** is a conventional commit subject.
-  Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
-
-- **CI lanes.**
-  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
-  A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, and not `private-names`: it names only a job, other than `ci-ok`, that runs on the pull request.
-  A check that needs a test's result runs that test at the head with `bazel test` on its label, in the pod or, where the pod cannot run it, through `legion-remote-test.sh`, and starts no whole `ci.yaml` run by hand.
-
-- **No test of a prompt's words.**
-  No test compares, counts, requires or forbids the words of a role prompt, a skill or a task agent. Prove such a change by the check its spec names.
-
-- **The architecture records.**
-  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
-  When a change alters one of those, update its package's `ARCHITECTURE.md` in the same pull request; add no line for a new file or function.
-  When its code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note there too.
-
-- **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).
+- **Base merge across a structural move:** Use `legion-carry` if the base adds a move map under `tools/moves/`.

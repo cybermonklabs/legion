@@ -4062,6 +4062,11 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.refused = err
 }
 
+// StampStop is the store's mark of a retired claim's stop, which no case here reads.
+func (s *outboxClaimStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
+	return false, nil
+}
+
 func (s *outboxClaimStore) NextRetirementMark(context.Context) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4491,7 +4496,9 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 		t.Fatalf("start the running architect for generation 2: %v", err)
 	}
 	told := catchUpReasons()
-	want := fmt.Sprintf("the tree of LEGION-208 at generation 2 as the daemon records it now; start or resume it as your role says launch=%d", launch)
+	want := fmt.Sprintf("the tree of LEGION-208 at generation 2 as the daemon records it now; start or resume it as your role says"+
+		"\n\nRegister only missing design-gate steps with `register_gate`. If you register both documents, register Verification before the spec. "+
+		"For a gated step, register the version sent for approval or already approved. launch=%d", launch)
 	if len(told) != 1 || told[0] != want || machine.Claim().State != supervise.StateReady {
 		t.Fatalf("after the generation 2 start, catch-ups %q with the architect %s; want one, %q, and the architect left running", told, machine.Claim().State, want)
 	}

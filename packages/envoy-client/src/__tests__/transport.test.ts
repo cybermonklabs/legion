@@ -48,6 +48,7 @@ import {
   parseSubscribeAnswer,
   type RoleInfo,
   roleHeldBy,
+  UNRESPONSIVE_RULE,
 } from "../transport";
 
 const REDIRECT_TOKEN = fixtureSecret("listener");
@@ -2183,10 +2184,12 @@ describe("EnvoyClient", () => {
 
     expect(stalled).toBeInstanceOf(EnvoyApiError);
     const unresponsive = stalled as EnvoyApiError;
-    expect(unresponsive.message).toBe(
-      "role reviewer holder ses_stalled lapsed; claim retained (last seen 1700000000000) (reason: holder_lapsed) Holder ses_stalled is unresponsive, last seen 2023-11-14T22:13:20.000Z. An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, " +
-        `or until ${GRACE_MINUTES} minutes have passed since its last_seen, the time of its last registration.`
-    );
+    expect(unresponsive.message).toContain("role reviewer holder ses_stalled lapsed");
+    expect(unresponsive.message).toContain("claim retained");
+    expect(unresponsive.message).toContain("holder_lapsed");
+    expect(unresponsive.message).toContain(UNRESPONSIVE_RULE);
+    expect(unresponsive.message).toContain(`${GRACE_MINUTES} minutes`);
+    expect(unresponsive.message).toContain("2023-11-14T22:13:20.000Z");
     expect(unresponsive.sessionState).toBe("unresponsive");
     expect(unresponsive.holder).toBe("ses_stalled");
     expect(unresponsive.lastSeen).toBe(1_700_000_000_000);
@@ -2218,9 +2221,9 @@ describe("EnvoyClient", () => {
       .send({ sourceSessionID: "ses_sender", targetSessionID: "ses_stalled", message: "hello" })
       .catch((error: unknown) => error)) as EnvoyApiError;
 
-    expect(refusal.message).toStartWith(
-      "no live session ses_stalled That session is unresponsive, last seen 2023-11-14T22:13:20.000Z. An unresponsive session is not dead:"
-    );
+    expect(refusal.message).toContain("no live session ses_stalled");
+    expect(refusal.message).toContain(UNRESPONSIVE_RULE);
+    expect(refusal.message).toContain("2023-11-14T22:13:20.000Z");
     expect(refusal.sessionState).toBe("unresponsive");
     expect(refusal.lastSeen).toBe(1_700_000_000_000);
   });

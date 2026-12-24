@@ -438,6 +438,19 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			reason += restingClause(key, roots)
 		}
 	}
+	for _, step := range catchUp.Gates {
+		if !step.Unregistered {
+			continue
+		}
+		if step.Gated {
+			reason += "\n\nRegister only missing design-gate steps with `register_gate`. " +
+				"If you register both documents, register Verification before the spec. " +
+				"For a gated step, register the version sent for approval or already approved."
+		} else {
+			reason += "\n\nRegister the current spec with `register_gate`. Do not request approval for this registration."
+		}
+		break
+	}
 	return catchUp, reason, nil
 }
 

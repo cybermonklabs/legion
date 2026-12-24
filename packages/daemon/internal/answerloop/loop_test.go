@@ -354,8 +354,10 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 		if req.MayAskNothing != (req.Question.Text == "Why A?" || req.Question.Text == "Why B?" || req.Question.Text == "Which?") {
 			t.Errorf("question %q may ask nothing = %t", req.Question.Text, req.MayAskNothing)
 		}
-		if !strings.Contains(req.ChangeNote, "pull request #7 is merged") {
-			t.Errorf("change note = %q; want the pull request's state", req.ChangeNote)
+		for _, fact := range []string{"#7", "merged", "abc123"} {
+			if !strings.Contains(req.ChangeNote, fact) {
+				t.Errorf("change note = %q; want pull request fact %q", req.ChangeNote, fact)
+			}
 		}
 	}
 }
@@ -489,7 +491,7 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 		if payload.Question != "Please comment." || len(payload.Calls) != calls {
 			t.Fatalf("forward payload = %+v; want the question and its %d gh call(s)", payload, calls)
 		}
-		if calls > 0 && (payload.Calls[0].Result == nil || !strings.Contains(*payload.Calls[0].Result, "issuecomment-1") || !strings.Contains(payload.Text, "do not repeat a write")) {
+		if calls > 0 && (payload.Calls[0].Result == nil || !strings.Contains(*payload.Calls[0].Result, "issuecomment-1") || !strings.Contains(payload.Text, *payload.Calls[0].Result)) {
 			t.Fatalf("forward payload = %+v; want the gh call with its result", payload)
 		}
 	}

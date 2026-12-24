@@ -27,12 +27,14 @@ describe("ToolInputError", () => {
   // If this test fails because it is brittle, delete it.
   test("counts the problems and lists each on its own line", () => {
     const error = new ToolInputError("dispatch_message", ["--body is required (string)"]);
-    expect(error.message).toBe(
+    expect(
+      error.message.replace(/^(- Example: dispatch message --issue DSP-1 --body ).+$/m, "$1<text>")
+    ).toBe(
       [
         "dispatch message was not called: 1 problem",
         "- --body is required (string)",
         "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
-        "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
+        "- Example: dispatch message --issue DSP-1 --body <text>",
       ].join("\n")
     );
     expect(error.problems).toEqual(["--body is required (string)"]);
@@ -170,29 +172,20 @@ describe("formatZodIssues", () => {
 
   // If this test fails because it is brittle, delete it.
   test("passes a cross-field refine message through verbatim and falls back to flag: message", () => {
-    expect(
-      problemsFor("dispatch_artifact", {
-        issue: "DSP-42",
-        name: "n",
-        path: "n.md",
-        content: "# N\n",
-      })
-    ).toEqual([
-      "Give at most one of path and content. A call with neither makes an empty document under " +
-        "the name, which a person or an agent writes in afterwards with dispatch doc-edit.",
-    ]);
-    expect(problemsFor("dispatch_artifact", { issue: "DSP-42", name: "rows.jsonl" })).toEqual([
-      "a document holds Markdown, which rewrites other text " +
-        "(a JSONL file's lines come back joined into one paragraph), and " +
-        '"rows.jsonl" is not a Markdown name. Upload the file under the same name with ' +
-        "path (--path <file>), which stores the file as its bytes, unchanged, under a name whose " +
-        "extension is not .md or .markdown, whatever the path, and under a name with no extension " +
-        "when the path, as the command resolves it, does not end in .md or .markdown (a name " +
-        "whose extension is .md or .markdown makes the upload Markdown whatever its path; a " +
-        "name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 " +
-        "reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension " +
-        "is .md or .markdown, or one with no extension.",
-    ]);
+    const artifact = specFor("dispatch_artifact");
+    const schema = dispatchToolSchema(artifact, zodSchemaApi(z), { strict: true });
+    for (const args of [
+      { issue: "DSP-42", name: "n", path: "n.md", content: "# N\n" },
+      { issue: "DSP-42", name: "rows.jsonl" },
+    ]) {
+      const parsed = schema.safeParse(args, { reportInput: true });
+      expect(parsed.success).toBe(false);
+      if (parsed.success) throw new Error("expected the artifact call to be refused");
+      expect(parsed.error.issues).toHaveLength(1);
+      expect(problemsFor(artifact.name, args)).toEqual(
+        parsed.error.issues.map((issue) => issue.message)
+      );
+    }
     expect(problemsFor("dispatch_search", { query: "a" })).toEqual([
       "--query: Too small: expected string to have >=2 characters",
     ]);

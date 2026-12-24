@@ -63,6 +63,7 @@ interface Harness {
   readonly drained: () => Promise<void>
   readonly daemonPaths: readonly string[]
   readonly inbox: readonly string[]
+  readonly inboxCarried: readonly (string | undefined)[]
   readonly published: readonly PublishInput[]
   readonly reports: readonly ActivityInput[]
   readonly asked: readonly unknown[]
@@ -87,6 +88,7 @@ async function harness(
     ) => Promise<Pick<PublishResult, "kept">>
     readonly reportActivityFails?: boolean
     readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
+    readonly task?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly unreportedTaskBoundMs?: number
     readonly unlistedTaskSafetyBoundMs?: number
@@ -127,6 +129,9 @@ async function harness(
         asked.push(JSON.parse(String(init?.body)))
         return await owed(init)
       }
+      if (pathname === "/legion/v1/claims/task") {
+        return (await options.task?.(init)) ?? Response.json({ task: "" })
+      }
       if (pathname === "/legion/v1/claims/activity") {
         return (await options.activity?.(init)) ?? new Response(null, { status: 204 })
       }
@@ -141,6 +146,7 @@ async function harness(
   })
   const lines: string[] = []
   const inbox: string[] = []
+  const inboxCarried: (string | undefined)[] = []
   const published: PublishInput[] = []
   const reports: ActivityInput[] = []
   let turnsStarted = 0
@@ -155,6 +161,7 @@ async function harness(
     },
     sessionStateDirectory: () => stateDirectory,
     readOwed: (question, signal) => tracked(() => daemon.owed(question, { signal })),
+    readTask: (question, signal) => tracked(() => daemon.task(question, { signal })),
     reportNews: (input, signal) => tracked(() => daemon.waitNews(input, { signal })),
     reportActivity: (input, signal) =>
       tracked(async () => {
@@ -165,9 +172,10 @@ async function harness(
     inbox:
       options.inbox === false
         ? undefined
-        : (text) =>
+        : (text, carried) =>
             tracked(async () => {
               inbox.push(text)
+              inboxCarried.push(carried)
               if (options.inboxAnswer !== undefined) await options.inboxAnswer(inbox.length)
             }),
     publish: (input) =>
@@ -219,6 +227,7 @@ async function harness(
       if (failure !== undefined) throw failure.error
     },
     inbox,
+    inboxCarried,
     daemonPaths: paths,
     published,
     reports,
@@ -378,10 +387,14 @@ test("a daemon that does not say what the claim owes blocks no Stop and sends no
   }
 })
 
-test("a timer that decides not to remind clears the wake and sends a report", async () => {
-  for (const [label, answer] of [
-    ["an answer that the claim owes nothing", owesNothing],
-    ["a refusal", () => Response.json({ error: "the daemon is restarting" }, { status: 503 })],
+test("a timer that decides nothing is owed clears the wake and sends a report, and one whose read fails reports the next timer's wake", async () => {
+  for (const [label, answer, cleared] of [
+    ["an answer that the claim owes nothing", owesNothing, true],
+    [
+      "a refusal",
+      () => Response.json({ error: "the daemon is restarting" }, { status: 503 }),
+      false,
+    ],
   ] as const) {
     const { endpoint, inbox, reports, close } = await harness({
       record: recorded("active", 1),
@@ -399,8 +412,15 @@ test("a timer that decides not to remind clears the wake and sends a report", as
         "the settle's report carries the wake its timer is due at",
       ).not.toBeNaN()
 
-      await waitFor(async () => reports.length === 2, "the timer's report")
-      expect(reports[1]?.activity.phase, label).toEqual({ nextReminderAt: null })
+      await waitFor(async () => reports.length >= 2, "the timer's report")
+      if (cleared) {
+        expect(reports[1]?.activity.phase, label).toEqual({ nextReminderAt: null })
+      } else {
+        expect(
+          Date.parse(String(reports[1]?.activity.phase.nextReminderAt)),
+          `${label}: the timer's report carries the next timer's wake`,
+        ).toBeGreaterThan(Date.parse(String(reports[0]?.activity.phase.nextReminderAt)))
+      }
       expect(reports[1]?.activity.backgroundWork, label).toEqual({ running: false, kinds: [] })
       expect(inbox, label).toEqual([])
     } finally {
@@ -576,14 +596,14 @@ test("a timer that clears the wake after a Stop repeats the background work that
 
 test("the report a timer sends after clearing the wake is not cut off at the turn-end bound", async () => {
   const signals: (AbortSignal | undefined)[] = []
-  let release: ((answer: Response) => void) | undefined
+  const releases: ((answer: Response) => void)[] = []
   const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
     const signal = init?.signal ?? undefined
     signals.push(signal)
     if (signals.length === 1) return new Response(null, { status: 204 })
     const answer = Promise.withResolvers<Response>()
     signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true })
-    release = answer.resolve
+    releases.push(answer.resolve)
     return answer.promise
   }
   jest.useFakeTimers()
@@ -600,11 +620,10 @@ test("the report a timer sends after clearing the wake is not cut off at the tur
     expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
 
     jest.advanceTimersByTime(ACTIVITY_REPORT_BOUND_MS + 300)
-    await turn()
-    expect(signals).toHaveLength(2)
+    await turnsUntil("the next timer's report to reach the daemon", () => signals.length === 3)
     expect(signals[1]?.aborted).toBe(false)
 
-    release?.(new Response(null, { status: 204 }))
+    for (const release of releases) release(new Response(null, { status: 204 }))
     await turn()
     expect(
       lines.filter((line) => line.includes("activity report did not reach the daemon")),
@@ -1176,6 +1195,7 @@ test(
       claim: implementer,
       owed: owed.route,
       activity: activity.route,
+      env: { LEGION_STALL_REMINDER_MS: "600000" },
     })
     try {
       const started = performance.now()
@@ -1541,7 +1561,7 @@ test("an update message sent to a role whose phase is closed produces no reminde
     ).toEqual({})
     jest.advanceTimersByTime(200)
     await drained()
-    expect(asked).toHaveLength(3)
+    expect(asked).toHaveLength(4)
     expect(inbox).toEqual([])
   } finally {
     await close()
@@ -1795,7 +1815,7 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
   try {
     boot()
     await turn()
-    expect(inbox[0]).toContain("The issue branch is legion/LEGION-208.")
+    expect(inbox[0]).toContain("The issue branch is `legion/LEGION-208`.")
     expect(await record()).toEqual({
       state: "active",
       count: 0,
@@ -1998,19 +2018,167 @@ test("a session holding no claim, as the bridge's seeding /rename turn does, is 
   }
 })
 
-test("an architect's session runs no phase reminder", async () => {
-  const { endpoint, record, asked, close } = await harness({
+const recordedTask = (task: string) =>
+  `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`
+
+test("an architect's session is never asked what it owes, and its timer writes the task the daemon records for it", async () => {
+  jest.useFakeTimers()
+  const ownerTask = "Accept LEGION-208: read its record and sign off or send it back."
+  const { endpoint, record, asked, inbox, drained, close } = await harness({
     record: recorded("active", 0),
     claim: { ...implementer, role: "architect" },
+    task: () => Response.json({ task: ownerTask }),
   })
   try {
     expect(
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started the tester." }),
     ).toEqual({})
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+    await drained()
+    expect(inbox).toEqual([recordedTask(ownerTask)])
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
     expect(asked).toEqual([])
   } finally {
     await close()
+    jest.useRealTimers()
+  }
+})
+
+test("the Claude Code host writes the task the daemon records for a worker's step from its resume timer", async () => {
+  jest.useFakeTimers()
+  const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
+  const { inbox, daemonPaths, boot, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    task: () => Response.json({ task }),
+  })
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await drained()
+    expect(inbox).toEqual([recordedTask(task)])
+    expect(daemonPaths).toContain("/legion/v1/claims/task")
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("the Claude Code host names a written task's delivery when its line starts a turn, and no other prompt does", async () => {
+  jest.useFakeTimers()
+  const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
+  const bodies: unknown[] = []
+  const { inbox, inboxCarried, endpoint, boot, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    task: (init) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return Response.json({ task, deliveryId: "outbox:42" })
+    },
+  })
+  const carried = () =>
+    bodies.flatMap((body) =>
+      typeof body === "object" && body !== null && "carried" in body ? [body.carried] : [],
+    )
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await drained()
+    expect(inbox).toEqual([recordedTask(task)])
+    expect(inboxCarried).toEqual(["outbox:42"])
+    expect(
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Look at the CI run." }),
+    ).toEqual({})
+    expect(carried()).toEqual([])
+    expect(
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: recordedTask(task) }),
+    ).toEqual({})
+    await drained()
+    expect(carried()).toEqual(["outbox:42"])
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("a pending delivery read while Claude Code starts a turn of its own is named back to forget, and no line is written", async () => {
+  jest.useFakeTimers()
+  const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
+  const bodies: Record<string, unknown>[] = []
+  const reading = Promise.withResolvers<void>()
+  const answer = Promise.withResolvers<Response>()
+  const { inbox, endpoint, boot, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    task: (init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      bodies.push(body)
+      if ("forget" in body) return Response.json({ task: "" })
+      reading.resolve()
+      return answer.promise
+    },
+  })
+  const named = (word: string) => bodies.flatMap((body) => (word in body ? [body[word]] : []))
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await turnsUntil("the resume timer's task read", () => bodies.length === 1)
+    await reading.promise
+    expect(
+      await endpoint.handle({
+        event: "UserPromptSubmit",
+        prompt:
+          "<task-notification><task-id>bg-1</task-id><status>completed</status></task-notification>",
+      }),
+    ).toEqual({})
+    answer.resolve(Response.json({ task, deliveryId: "outbox:42" }))
+    await turnsUntil("the answer named back to forget", () => named("forget").length === 1)
+    await drained()
+    expect(named("forget")).toEqual(["outbox:42"])
+    expect(inbox).toEqual([])
+    expect(named("carried")).toEqual([])
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("a timer whose answer is empty asks again, and writes the task once the daemon records it", async () => {
+  const ownerTask = "Accept LEGION-208: read its record and sign off or send it back."
+  const workerTask = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
+  for (const [label, claim, written] of [
+    ["an architect", { ...implementer, role: "architect" as const }, ownerTask],
+    ["a worker the daemon answers owes nothing", implementer, workerTask],
+  ] as const) {
+    jest.useFakeTimers()
+    let task = ""
+    const { endpoint, inbox, answersOwed, drained, close } = await harness({
+      record: recorded("active", 1),
+      claim,
+      owed: owesNothing,
+      task: () => Response.json({ task }),
+    })
+    try {
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started the tester." }),
+        label,
+      ).toEqual({})
+      jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+      await drained()
+      expect(inbox, label).toEqual([])
+
+      task = written
+      answersOwed(owesWork)
+      jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+      await drained()
+      expect(inbox, label).toEqual([recordedTask(written)])
+    } finally {
+      await close()
+      jest.useRealTimers()
+    }
   }
 })
 

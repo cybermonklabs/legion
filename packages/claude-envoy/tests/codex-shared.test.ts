@@ -1321,8 +1321,8 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     )
     expect(await hooks.exited).toBe(0)
     const read = (name: string): string => readFileSync(join(root, name), "utf8")
-    expect(read("fork.out")).toContain("keeps no transcript")
-    expect(read("start.out")).not.toContain("does not register")
+    expect(read("fork.out").trim()).not.toBe("")
+    expect(read("start.out")).toBe("")
     const pid = read("pid").trim()
     const recorded = JSON.parse(
       readFileSync(join(state, "codex-sessions", pid, `${A}.json`), "utf8"),

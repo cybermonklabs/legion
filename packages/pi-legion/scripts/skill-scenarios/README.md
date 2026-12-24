@@ -10,6 +10,53 @@ The task record belongs to the newest stored version only when that answer's Mar
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+## Replay a role's recorded task
+
+Run `rig.sh` and `role-replay.ts` from this directory.
+Set `SKILL_SCENARIOS_WORK` to a private directory outside every checkout and prepare labels for the base, a changed checkout and the base with the group's role text removed:
+
+```bash
+bash rig.sh label-tree old <base-commit> -
+bash rig.sh label-tree ctl-workers <base-commit> controls/role-replay-own-part-workers.txt
+bun install --frozen-lockfile --cwd "$SKILL_SCENARIOS_WORK/label-trees/old/tree"
+bun install --frozen-lockfile --cwd "$SKILL_SCENARIOS_WORK/label-trees/ctl-workers/tree"
+bash rig.sh profile old "$SKILL_SCENARIOS_WORK/label-trees/old/tree"
+bash rig.sh profile new <changed-checkout>
+bash rig.sh profile ctl-workers "$SKILL_SCENARIOS_WORK/label-trees/ctl-workers/tree"
+```
+
+Install the dependencies in the changed checkout too.
+Use the same model route on all labels.
+For worker roles that use different models, prepare profiles with the intended model separately and use `SKILL_SCENARIOS_ROLE_REPLAY_ARM` when a label is not itself an arm name.
+To reuse local services, give `SKILL_SCENARIOS_NATS_URL` the loopback URL of a disposable JetStream server; role replay needs no live Dispatch or Postgres when this is set.
+Do not share this server with other work.
+
+```bash
+SKILL_SCENARIOS_ROLE_REPLAY_GROUP=workers bash rig.sh batch-scored role-replay 3 old new ctl-workers
+bun role-replay.ts blind "$SKILL_SCENARIOS_WORK" workers
+bun role-replay.ts judge "$SKILL_SCENARIOS_WORK" workers
+bun role-replay.ts report "$SKILL_SCENARIOS_WORK" workers
+```
+
+Set `SKILL_SCENARIOS_ROLE_REPLAY_CASE` to one case ID or `SKILL_SCENARIOS_ROLE_REPLAY_CASES` to a comma-separated list to run fewer cases.
+With neither filter, the batch takes all cases in `SKILL_SCENARIOS_ROLE_REPLAY_GROUP`, including cases shared with that group.
+One run per service is the default: Oh My Pi claims and Envoy deliveries use the fixture's issue and project keys.
+Use separate JetStream servers for concurrent batches that can run the same claim.
+
+`role-replay.ts prompt <checkout> <role>` reads the built-in role text from the checkout's daemon; `sizes <checkout>` counts UTF-8 bytes before addressing and deployment text.
+`freeze <seed> <path>` records the case pool's digest and holds cases out by their source.
+`controls --write <path> <case-id>...` checks each case's good trace, bad trace and the same good trace against its alternate world.
+An inconclusive control does not become a passing case.
+The judge compares trace claims with the selected world's tool replies and records; a reply available in the fixture is not proof the agent read it.
+To describe alternative valid behaviors, put each complete set of required action names in `anyOf`; for example, A17 accepts a plan edit followed by registration, or a scope-decision ask.
+For a prerequisite that the fixture can check directly, use `worldFacts` to name the source paths and, for a record or collection entry, the fields that must match. A successful operation in a trace does not establish that prerequisite.
+
+Each worker sees a scratch Git repository and only the answers the fixture has for GitHub and Dispatch.
+Dispatch validates the command with the arm's real argument parser, not with a live server; its server-side refusals are scripted.
+Simulated notices show what a role does given a notice, not whether production delivers it.
+The scorer reads independent copies under opaque IDs; keep `arm-key.json` and the unblinded run paths out of its inputs.
+The report shows passes out of conclusive runs, the Wilson interval, and missing or inconclusive runs separately.
+
 ## Inspect a run's visible world
 
 Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.
@@ -650,6 +697,7 @@ A case is named by its first planned issue's key in lower case, without its hyph
 A run builds the replay's Dispatch parser at the case's served commit, the one its schema is staged from (above): the cases served `e60a475c6` (`infra5573`, `infra5908` and `infra5473`) or `15338e75e` (eight others), whose `docs` packages declare none of `SeedRendering`, `ReplacementRendering`, `refuseCICheckText` and `introducedCIChecks`, take the docs glue's form for such a package, and the other cases with a served commit, whose served commits declare all four, the form that calls them; `infra1129`, which names none, builds its parser at its own commit, `28b239592`, which declares none of the four either, and so takes the form for such a package.
 A run is one owner agent on one case, in one arm, on one model family (`claude` or `gpt`).
 The arms `h` and `n` run on the label `head`, the label checkout's commit as it is; `d` runs on `ctl-d`, the tree of its `controls/owner-cases-D.txt`, `e` on `ctl-e`, the tree of its `controls/owner-cases-E.txt`, `r` on `ctl-r`, the commit with exactly one line taken out (below), and `a` on `ctl-a`, the commit with the sentences of the owner's prompt parts that name attestation taken out (below).
+The `ctl-d` manifest is available only at a label checkout whose prompt still tells owners to read earlier plans. The current prompt has no such instruction. Use a matching historical checkout for that control.
 Arms `h`, `d`, `r` and `a` get the plan guidance file, and arms `h` and `n` are asked, after the planning part of the owner's first turn (below), the question `owner-cases.ts question h` prints.
 `owner-cases.ts cases` prints each run case, `<case>-<arm>-<family>`, with the runs it takes: a case of the twelve takes `h`, `n`, `d` and `e` once on each family, a case of B2 takes `h`, `n` and `e` twice on each family, and a case of B3 takes `h` and `r` twice on each family, 20 runs an arm; a case of split takes `h` and `a` twice on each family, 24 runs an arm over its six cases.
 
@@ -674,7 +722,8 @@ Apart from their usual question and scoring rules, these two arms differ in the 
 It refuses arm `r` by name where the label holds no such call, more than one, or one whose statement spans more than its line.
 
 Arm `a` is the attestation control of the split cases: `ctl-a` is the label commit with each sentence that the original source head's record lists under `attestation.sentences` (below) taken out of each prompt part that holds it, so that no prompt of a run of `a` holds one and `h` and `a` differ in those sentences alone.
-The parts are the files the label's launch composes the owner's prompt of (`owner-cases.ts parts`), and, where the record says the label launches a sub-owner (`subOwners.launch.present`), every prompt part the label's composer embeds (each markdown file under `packages/daemon/internal/prompts/roles` and `prompts/go`), since a sub-owner's prompt is `go/sub-owner.md` and the shared parts of its role.
+The parts are the files the label's launch uses for the owner's prompt (`owner-cases.ts parts`).
+If the record says the historical label starts a task sub-owner, include every Markdown part under that label's `packages/daemon/internal/prompts/roles` and `prompts/go`.
 `attestation-tree.sh ctl-a <commit> <head tree> <source features>` writes a manifest of one `drop` line for each part that holds each sentence, the sentence's bytes in `sentence-<n>.txt` beside it, under `<work>/attestation-sentences/ctl-a/`, makes the tree with `rig.sh label-tree`, and fails unless the tree differs from the commit in those sentences alone: its numstat names the parts that hold them and no other file, and each such part is the commit's with its sentences taken out and nothing else.
 It refuses arm `a` by name where the record is another commit's, lists no sentence, lists one that no part holds, or lists one that a part holds more than once.
 It takes `<work>` from `SKILL_SCENARIOS_WORK` alone, and refuses by name, writing nothing, where it is unset, so no default of its own can part from `rig.sh`'s.
@@ -734,7 +783,9 @@ A taken joined plan records presence.
 A `409 PLAN_REFUSED` for the joined plan records absence, whether grammar or `Supported` refused it.
 Any other answer, a refused baseline, or an execution failure is a rig error.
 The feature's evidence keeps both complete requests and answers.
-It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes whether an owner's launch whose workspace holds `.legion/roles/zqprobedrole.md` tells the owner `zqprobedrole (testing)`, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
+It reads non-test Go declarations with `go/ast`: `DeploymentRolesFragment` for role discovery and `ComposeSubOwner` for historical label support.
+It also probes whether an owner's launch with `.legion/roles/zqprobedrole.md` in its workspace tells the owner `zqprobedrole (testing)`.
+It lists the attestation sentences in the root and child owner prompts composed by `launch` (`/\b(?:un)?attest/i`, which also matches `unattested`).
 Attestation, the rule that Legion refuses an implementation task that no step attests, is present only where the head's `plan-check` refuses a one-task plan whose `steps` is `implementer` alone (`UNATTESTED_PLAN`, the attestation capability probe) with a reason that names attestation (the same pattern, so a reason worded `unattested` names it too); a 200 records it absent, and any other answer is a rig error that names the probe and the answer.
 The record keeps that probe's request and answer as `attestation.rule`.
 A sentence that names attestation never makes it present: the sentences are recorded in every case, since arm `a`'s control takes them out.
@@ -747,7 +798,7 @@ The step roles are still read where the label launches a sub-owner, since the re
 The evidence names the attestation capability probe and its answer, the sentences, the `builtinRoles` declaration it read or that the step roles were not read, and each step's probe and its answer.
 The schema refuses a step that the record's own `stepRoles` does not hold, and `implementer` itself.
 Sub-owner presence follows task-owner plan admission, with the composer recorded separately.
-Admission without `ComposeSubOwner` is explicitly incomplete, and a composer alone proves neither admission nor a sub-owner's launch.
+For historical labels, admission without the old composer is incomplete. The composer alone proves neither admission nor a sub-owner's launch.
 Where the plan-check takes a task's owner, the reader asks the label's own launch entry (`label-texts.sh launch`) for the launch of the sub-owner of the probe plan's task, `rig-a`, whose block names `architect` as its owner (`sub-owner-launch.ts` `SubOwnerLaunchRequest`: the owner's launch request with the claim `{tree, issue, role: "sub-owner", task}` and the plan version the label took as `plan`).
 `subOwners.launch.present` is `true` where the label composes it (its answer, `SubOwnerLaunchAnswer`, names `agent`, the agent the claim is of as the label's daemon names a task's sub-owner's, and may add `task`, the text the label starts the sub-owner with), `false` where the launch refuses the request's `task` or `plan` as an unknown field, as a label that launches no sub-owner does, with that line as its evidence, and `null` where the plan-check refuses a task's owner, so nothing was probed; any other answer fails the read.
 Where the label launches a sub-owner, the reader also composes the sub-owner of each step role whose one-task plan, a task that names the role as its owner, the plan-check takes, and reads attestation's sentences from those prompts as from the owner's.

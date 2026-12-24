@@ -1,58 +1,88 @@
 ---
 name: thermonuclear-code-quality
-description: Use when asked for a thermonuclear code-quality review or a deep maintainability audit of a branch or PR diff, or to review abstraction quality, oversized files or ad-hoc branching growth.
+description: Use when asked for a thermonuclear code-quality review, a deep maintainability audit of a branch or PR diff, or a review of abstractions, oversized files or ad-hoc branching growth.
 disable-model-invocation: true
 ---
 
 # Thermonuclear Code Quality
 
-Make your own scratch with `mktemp -d` and delete only the paths you made, each by its exact path. Never delete by a glob in a shared directory: another session's open directories may sit beside yours, as they do in a shared `$TMPDIR`.
+Audit one diff for maintainability. Recommend fixes that preserve behavior, except for the changes in the table's last two rows.
+Leave judgment of behavior changes to `skill://thermonuclear-deep-review`.
 
-This is a maintainability review of one diff: the current branch's changes, or the range you are given. Every remedy keeps behavior the same and removes code or concepts, or moves code where a reader finds it without reading the rest of the file. A behavior change is work for `skill://thermonuclear-deep-review`. The table's last two rows change ordering or failure behavior: say so in the finding.
+**Done when:** you have checked every hunk, given evidence for each finding and written the verdict for the head you reviewed.
 
-## Report
-
-The first line is the verdict, with the short sha of the head you reviewed (`git rev-parse --short=8 HEAD`, or the sha your brief names when you have no shell). Put nothing before it: a PR gate reads only the first line.
-
-- `Verdict: APPROVE at <sha>` when no blocking finding stands.
-- `Verdict: CHANGES at <sha>` when a blocking finding stands.
-
-Then one entry per finding: `path:line`, the smell, the cost it adds, and the remedy. Report few findings, each one you are sure of. Order them costliest first: step 2's structural regressions and missed code-judo moves, then rows 2-3, 7-8, 1, 9-10, then the rest. Write each as a plain request: `this adds another special-case branch to an already busy flow. Move it into its own function.`
+Review only a diff you did not write. If you wrote it, hand it to a session that did not.
+Make your own scratch directory with `mktemp -d`.
+Delete only paths you made, each by its exact path.
+Never delete by glob in a shared directory such as `$TMPDIR`.
 
 ## Steps
 
-1. Read the diff and each changed file around its hunks. Flag lines the pull request (the current branch against its base) adds or changes, and existing code it makes harder to follow, such as a function it lengthens or adds a branch or parameter to. A finding on code the pull request leaves alone blocks it for work it did not cause. A range limits what you must read, never what you flag: a smell you see in code the pull request changed before the range starts is a finding.
-2. Look for the code-judo move first: a restructure onto the existing architecture that deletes whole branches, helpers, modes, conditionals or layers. It often removes the line-level findings with it.
-3. For a refactor, count the concepts (types, functions, flags, modes) a reader must know before and after. A move that keeps the count is not a simplification: say so. When the problem is structural, do not suggest a rename.
-4. Check every hunk against the table below. For file size, compare `git show <base>:<path> | wc -l` with `wc -l <path>`; `<base>` is the range start your brief names, else `git merge-base HEAD origin/<default branch>`.
-5. Before you report a finding, quote its line at the reviewed head. For a boundary, type or duplicate-helper claim, also read the callers (`grep` the symbol) and the existing helper you name.
-6. Report only a cost you can name (the Cost column). A preference or a micro-optimization with no such cost is not a finding. When a structural finding exists, leave out naming and style nits.
-7. Ask for a new abstraction (a type, module or policy object) only when the code shows two real callers or two ways it will change. With one, the abstraction is the thin wrapper row 6 flags.
+1. **Read the diff.** Use the supplied range, or the current branch against its base. Read each changed file around its hunks.
+   Flag problems the PR causes. Include existing code it makes harder to follow by adding lines, branches or parameters.
+   A range limits what you must read, not what you report. Include problems you see in code the PR changed before the range starts.
+
+2. **Look for code judo first.** Look for fixes that use the existing architecture to remove whole branches, helpers, modes, conditionals or layers.
+
+3. **Count concepts in a refactor.** Compare the types, functions, flags and modes a reader of the changed code must know before and after.
+   If a move keeps that count, say it does not simplify the code.
+
+4. **Apply the table to every hunk.** For file size, compare `git show <base>:<path> | wc -l` with `git show <head>:<path> | wc -l`.
+   Use `wc -l <path>` for the head count only if the working file matches the reviewed commit.
+   For a rename, use the path at each commit.
+   Use the range start for `<base>`. Without a range, use `git merge-base HEAD origin/<default branch>`.
+   In that command, pass `<head>` instead of `HEAD` if the checkout is at a different commit.
+   If you propose a remedy from either of the last two rows, state how it changes ordering or failure behavior.
+
+5. **Trace each finding.** Quote its line at the reviewed head before you report it.
+   For a boundary, type or duplicate-helper claim, find and read the relevant callers (`grep` the symbol).
+   Read any existing helper you cite.
+
+6. **Report a concrete cost.** Use the Cost column. A preference or micro-optimization qualifies only when you can name such a cost.
+   If you find a structural problem, omit naming and style nits even if you do not report that problem.
+
+7. **Ask for a new abstraction only with evidence.** Show two real callers or two ways the code will change for a new type, module or policy object.
+   If neither count reaches two, treat the abstraction as the thin wrapper in row 6.
 
 ## Smells and remedies
 
 | Smell | Cost | Remedy |
 |---|---|---|
-| The PR pushes a file from under 1000 lines to over 1000 | more to scan for every change | Decompose it first into helpers, modules or local abstractions. Accept the growth only when the PR names the caller or constraint that keeps the code in that file. |
-| Ad-hoc conditionals, special cases, one-off booleans, nullable modes or flags in unrelated or busy flows. A branch for one input value in the middle of a busy function. A branch whose name or comment says it is temporary. | each later change reads every branch | Reframe the state model so the conditionals disappear, not only move to one place. Make the special case part of a simpler default flow. Else move it into its own function, or behind an abstraction step 7 allows. |
-| Repeated conditionals or condition chains | each new case edits every chain | A typed model or an explicit dispatcher. |
-| Copy-pasted logic or duplicate branches | a fix lands in one copy | Extract a helper or pure function. Collapse into one flow. |
-| Hacky, brittle or "magic" behavior, such as reading a value by its string form or position. Generic mechanisms that hide simple data-shape assumptions. | the assumption breaks with no error | Direct code that states the assumption: a typed field, a named constant, an explicit check. |
+| The PR pushes a file from under 1000 lines to over 1000 | more to scan for every change | First reduce the file's size by decomposing it into helpers, modules or local abstractions. Accept this growth only when the PR names the caller or constraint that keeps the code there. |
+| Ad-hoc conditionals, special cases, one-off booleans, nullable modes or flags that add cases to unrelated or already complex code. This includes a branch for one input value in a busy function or a branch whose name or comment says it is temporary. | each later change reads every branch | Change the state model to eliminate conditionals or make the special case part of a simpler default flow. If neither removes the branch, move it to its own function or use an abstraction step 7 allows. |
+| Repeated conditionals or condition chains | each new case edits every chain | Use a typed model or explicit dispatcher. |
+| Copy-pasted logic or duplicate branches | a fix lands in one copy | Extract a helper or pure function and collapse the copies into one flow. |
+| Brittle or hidden behavior, such as relying on a value's string form or position without stating the assumption. Generic mechanisms that hide simple data-shape assumptions. | the assumption breaks with no error | State the assumption in direct code: a typed field, named constant or explicit check. |
 | Thin wrappers, identity abstractions, pass-through helpers | one more layer to cross | Delete the layer. |
-| Unnecessary optionality, `unknown`, `any`, casts, loose ad-hoc objects. A silent fallback over an unclear invariant. | the type hides what the value is | Explicit typed models or shared contracts, so the control flow gets simpler. |
-| Feature logic in shared paths. Implementation details leaking through APIs. Logic in the wrong file, layer or package. | every caller of the shared path pays | Move it to the package whose existing code already reads or writes that data (`grep` its type). |
-| A bespoke helper where the repository already has one that does the same | two helpers drift apart | Reuse the existing helper; name it as `path:line`. |
+| Optionality, `unknown`, `any`, casts or loose ad-hoc objects that hide valid values without a reason. A fallback that silently supplies a value when the guarantee is unclear. | the type hides what the value is | Use explicit typed models or shared contracts to simplify control flow. |
+| Feature logic in shared paths. Implementation details leaking through APIs. Logic in the wrong file, layer or package. | every caller of the shared path pays | Move the logic to the package that already reads or writes the data (`grep` its type). |
+| A bespoke helper where the repository already has one that does the same | two helpers drift apart | Reuse the existing helper. Cite it as `path:line`. |
 | A module that became more coupled (a new import of another package), stateful (new module-level state) or hard to scan. Orchestration mixed with business logic. | a change to one concern touches the others | Split into focused modules. Separate orchestration from business logic. |
 | Independent work run in sequence | an order nothing needs | Run it in parallel, only when the parallel code is also simpler. |
-| Related updates that can leave state half-applied | a failure leaves state no code expects | A more atomic flow. |
+| Related updates that can leave state half-applied | a failure leaves state no code expects | Reduce the cases that can leave the updates partly applied. |
 
 ## Approval bar
 
-- Block only for a structural defect, such as a structural regression, a hacky abstraction or a boundary leak, or for a correctness or security defect that you see.
-- Report comment, wording, style and other code-quality improvements as notes, not approval conditions.
-- State a blocking finding as blocking, directly and without rudeness. A "maybe" or "consider" finding reads as optional.
+- Block only for a structural defect, or a correctness or security defect you see.
+
+- Report improvements to comments, wording, style and other nonblocking code quality as notes, not approval conditions.
 
 ## Findings
 
-- Rate each finding; the lead disposes of it (act on, consider, noted or dismissed). Give each the evidence, the cost and what it depends on, and put on the must-fix list only what must be fixed before this change ships.
-- Do not review a diff you wrote: hand it to a session that did not write it.
+- Rate each finding against the approval bar. Give the evidence, the cost and what the problem depends on.
+
+- The lead decides the disposition (act on, consider, noted or dismissed).
+
+## Report
+
+Start with the verdict and the short SHA of the commit you reviewed.
+Use `git rev-parse --short=8 HEAD` when `HEAD` is that commit.
+Pass the reviewed commit instead of `HEAD` if the checkout is at a different commit.
+Without a shell, use the SHA from the brief.
+
+- `Verdict: APPROVE at <sha>` when no blocking finding stands.
+
+- `Verdict: CHANGES at <sha>` when a blocking finding stands.
+
+Write one entry per finding: `path:line`, the smell, the cost it adds and the remedy.
+Order findings by the rubric's cost groups: step 2's structural regressions and missed code-judo moves, then rows 2-3, 7-8, 1, 9-10, then the rest.

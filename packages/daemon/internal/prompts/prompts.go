@@ -21,11 +21,11 @@ var roleParts embed.FS
 const partsDir = "roles"
 
 const (
-	commonPart     = "common.md"
-	podPart        = "pod.md"
-	architectPart  = "architect.md"
-	subOwnerPart   = "sub-owner.md"
-	controllerPart = "controller.md"
+	commonPart              = "common.md"
+	podPart                 = "pod.md"
+	architectPart           = "architect.md"
+	architectOperationsPart = "architect-operations.md"
+	controllerPart          = "controller.md"
 )
 
 type Parts struct {
@@ -128,7 +128,7 @@ func NewForReview(stateDir string, review Review) (*Composer, error) {
 
 func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
 	if !slices.Contains(reviews, review) {
-		return nil, fmt.Errorf("compose role prompts: review %q is none of %s and %s", review, ReviewApprove, ReviewComment)
+		return nil, fmt.Errorf("compose role prompts: review mode %q is invalid (use %s or %s)", review, ReviewApprove, ReviewComment)
 	}
 	resolved := make(map[string][]byte, len(source))
 	for name, body := range source {
@@ -164,15 +164,12 @@ func syncPrompt(path string, body []byte) error {
 }
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	every := [][]string{replacedParts()}
+	every := [][]string{replacedParts(), architectReplacedParts()}
 	for _, role := range ComposedRoles() {
 		every = append(every, composeParts(role, false))
 		if role == claim.RoleArchitect {
 			every = append(every, composeParts(role, true))
 		}
-	}
-	for _, role := range subOwnerRoles {
-		every = append(every, subOwnerParts(role))
 	}
 	for _, headless := range []bool{false, true} {
 		every = append(every, controllerParts(headless), controllerReplacedParts(headless))
@@ -228,11 +225,11 @@ func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error
 }
 
 func controllerParts(headless bool) []string {
-	return []string{controllerPart, commonPart, controllerLaunchPart(headless)}
+	return []string{controllerPart, controllerLaunchPart(headless)}
 }
 
 func controllerReplacedParts(headless bool) []string {
-	return []string{commonPart, controllerLaunchPart(headless)}
+	return []string{controllerLaunchPart(headless)}
 }
 
 func controllerLaunchPart(headless bool) string {
@@ -249,9 +246,9 @@ func (c *Composer) Part(name string) string {
 var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleArchitect: func(isRoot bool) []string {
 		if isRoot {
-			return []string{architectPart, "architect-root.md"}
+			return []string{architectPart, "architect-root.md", architectOperationsPart}
 		}
-		return []string{architectPart, "architect-child.md"}
+		return []string{architectPart, "architect-child.md", architectOperationsPart}
 	},
 	claim.RolePlanner:     ownPart(claim.RolePlanner),
 	claim.RoleImplementer: ownPart(claim.RoleImplementer),
@@ -288,6 +285,9 @@ func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
+	if role == claim.RoleArchitect {
+		return c.composed(architectReplacedParts()), nil
+	}
 	return c.composed(replacedParts()), nil
 }
 
@@ -299,29 +299,8 @@ func replacedParts() []string {
 	return issueParts
 }
 
-var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
-
-func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
-	if c == nil {
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
-	}
-	if _, composable := compositions[role]; !composable || !slices.Contains(subOwnerRoles, role) {
-		names := make([]string, len(subOwnerRoles))
-		for i, subOwner := range subOwnerRoles {
-			names[i] = string(subOwner)
-		}
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
-			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
-	}
-	return c.composed(subOwnerParts(role)), nil
-}
-
-func subOwnerParts(role claim.Role) []string {
-	var parts []string
-	if role != claim.RoleArchitect {
-		parts = ownPart(role)(false)
-	}
-	return slices.Concat(parts, []string{architectPart, subOwnerPart}, issueParts)
+func architectReplacedParts() []string {
+	return slices.Concat([]string{architectOperationsPart}, replacedParts())
 }
 
 func (c *Composer) ComposeStep(promptFile string) Parts {

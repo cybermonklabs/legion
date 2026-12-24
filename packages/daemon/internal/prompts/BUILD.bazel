@@ -7,6 +7,7 @@ go_library(
         "repository_role.go",
     ],
     embedsrcs = [
+        "roles/architect-operations.md",
         "roles/architect-root.md",
         "roles/architect.md",
         "roles/implementer.md",
@@ -20,7 +21,6 @@ go_library(
         "roles/controller-interactive.md",
         "roles/controller.md",
         "roles/pod.md",
-        "roles/sub-owner.md",
         "roles/common.md",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/prompts",
@@ -44,6 +44,7 @@ go_test(
         "roles_test.go",
     ],
     data = [
+        "interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
     embed = [":prompts"],

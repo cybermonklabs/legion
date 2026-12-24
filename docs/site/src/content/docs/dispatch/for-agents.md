@@ -718,10 +718,12 @@ Dispatch URL, and it does not decode the query.
 The proxy gives back Dispatch's status, end-to-end headers and body as Dispatch sent them, a binary
 body included. An answer that carries `Transfer-Encoding` as well as `Content-Length` is the one
 exception: it comes back without that `Content-Length` (RFC 9112, section 6.3), with its body
-chunked. It gives back a redirect, and does not follow it. It trades for the token once before it
-starts the command. It trades again only when the token has less than five minutes to live, or
-after Dispatch answers `401 BROKER_TOKEN_NOT_ACTIVE`. After that answer, it sends the request once
-more with the new token.
+chunked. It returns redirects without following them. The proxy loads a token before starting the
+command. For a token it trades for at the broker, renewal is due halfway from receipt to
+expiry. If renewal fails temporarily, the proxy can use the unexpired token. With
+`AGENT_SECRETS_MACHINE_IDENTITY=token-file`, it reads a local token file instead. After
+`401 BROKER_TOKEN_NOT_ACTIVE`, it gets credentials again and resends once if that succeeds.
+The file may still hold the same token on retry.
 
 The proxy sends two kinds of request, and refuses every other one:
 
@@ -733,9 +735,8 @@ write, the write goes through that command, and the proxy's refusal of the write
 command. Where no other `dispatch` command sends a write under `/api/v1`, the refusal names
 `dispatch api --method`, which sends it. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
-The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
-it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
-So the tool sends the comment again itself, with the same key.
+Retry a comment before 24 hours have passed since the first request. Use the same request, login
+and `Idempotency-Key`. At 24 hours or later, check for the comment before posting again.
 
 A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
 `curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a
@@ -795,7 +796,7 @@ answers 403 or 404 itself, so each 403 and 404 is Dispatch's answer.
 | --- | --- |
 | `400 PROXY_TARGET_REFUSED` | The request target names a host: `http://…` or `//…`. |
 | `405 PROXY_METHOD_REFUSED` | Each other method or path, and a comment POST with no `Idempotency-Key`. The error names the `dispatch` command to use, where one exists. For a write under `/api/v1` that no other `dispatch` command sends, it names `dispatch api --method`. The proxy also refuses a target that holds a `#` or a control character, and a path with a `.` or `..` segment (plain or percent-encoded), a backslash, or `%2F` or `%5C` in either case: each can reach another route than the one the target names. |
-| `502 PROXY_TRADE_REFUSED` | The token has ended and the broker refused a new one. The error is in the broker's words, and the proxy sends nothing to Dispatch. |
+| `502 PROXY_TRADE_REFUSED` | The proxy could not prepare credentials. Read the error in the response. |
 | `502 PROXY_DISPATCH_UNREACHABLE` | Dispatch did not answer. |
 
 The proxy sends SIGTERM, SIGINT and SIGHUP on to its command, and serves until the command ends.
@@ -808,7 +809,7 @@ command. It names the cause on standard error. It cannot start in these cases:
 - a `dispatch` command would resolve no session or no Dispatch server
 - the session's credential is not a DPoP-bound broker token
 - the socket path exists, or the proxy cannot listen on it
-- the broker refuses the first trade
+- the proxy cannot load the initial token
 
 The last line that the proxy writes on standard error is its exit line. It writes the line on each
 run, a run that cannot start included:
@@ -817,12 +818,9 @@ run, a run that cannot start included:
 dispatch proxy: <n> requests, <m> trades, <r> after BROKER_TOKEN_NOT_ACTIVE
 ```
 
-`n` counts the requests sent to Dispatch, the one resend after `BROKER_TOKEN_NOT_ACTIVE` included.
-`m` counts the trades that gave a token, the first trade included. `r` counts those of the `m`
-trades that followed a `BROKER_TOKEN_NOT_ACTIVE` answer. `--help`, `--dry-run` and a usage error
-write no exit line.
+`n` counts requests Dispatch answered, including a resend. `m` counts distinct tokens received.
+`r` counts resends after `BROKER_TOKEN_NOT_ACTIVE` that use a new token and receive a response.
+`--help`, `--dry-run` and argument errors omit this line.
 
-`--dry-run` checks the arguments and the environment as a run does before its first trade, the
-socket path included. It prints the Dispatch server, the session and the socket that the proxy
-would use, and starts nothing: no trade, no socket and no command. The proxy writes nothing to the
-session's records, and prints no credential.
+`--dry-run` checks the arguments and setup. It prints the Dispatch server, session and socket.
+It loads no token, opens no socket and runs no command. The proxy writes no session records.

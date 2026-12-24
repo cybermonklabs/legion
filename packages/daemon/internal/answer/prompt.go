@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
@@ -27,15 +26,14 @@ func promptText(req Request, bounds config.AnswerBounds) string {
 	b.WriteString(systemPrompt(req, bounds))
 	b.WriteString("\n\n")
 	if note := strings.TrimSpace(req.ChangeNote); note != "" {
-		fmt.Fprintf(&b, "What has changed on your issue since you stopped:\n%s\n\n", note)
+		fmt.Fprintf(&b, "Current issue status:\n%s\n\n", note)
 	}
 	if len(req.Earlier) > 0 {
-		b.WriteString("Legion asked you the message below before, and stopped before your reply reached the asker. " +
-			"Your conversation does not show that earlier answer. " + recordedCallsIntro + " Use what Legion recorded of each rather than make it again:\n")
+		b.WriteString("An earlier answer was interrupted. Your conversation does not show that answer.\n\n" + recordedCallsIntro + "\n")
 		b.WriteString(recordedCallsText(req.Earlier))
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "%s asked you, in %s:\n%s", req.Question.Asker, req.Question.Where, req.Question.Text)
+	fmt.Fprintf(&b, "Message from %s in %s:\n%s", req.Question.Asker, req.Question.Where, req.Question.Text)
 	return b.String()
 }
 
@@ -43,12 +41,10 @@ func continuationText(req Request) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
 	b.WriteString("\n")
-	b.WriteString("Legion stopped while you were answering the message above, before your reply reached the asker. " +
-		"Do not answer that message from the start again. Finish the turn you were in, then reply by calling the `reply` tool " +
-		"with kind, text and needs, as the rules above say: only your first reply in that form reaches the asker.")
+	b.WriteString("Continue the interrupted answer from the conversation above. " +
+		"Use `reply` with `kind`, `text` and `needs`.")
 	if req.paused() {
-		b.WriteString("\n\nLegion has paused your project, and until it resumes the daemon makes no write in your name: your tools run their reads, " +
-			"and refuse every write as the call's result. When the message asks for a write, say in your reply that the project is paused and the write was not made.")
+		b.WriteString("\n\n" + pausedInstructions)
 	}
 	if len(req.Earlier) > 0 {
 		b.WriteString("\n\n" + recordedCallsIntro + "\n")
@@ -57,8 +53,12 @@ func continuationText(req Request) string {
 	return b.String()
 }
 
-const recordedCallsIntro = "Here is every gh, dispatch and web_search call that Legion recorded while you answered this message, in the order you made them, with what Legion recorded of each. " +
-	"A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run: Legion records each such call before it runs it."
+const recordedCallsIntro = "Earlier `gh`, `dispatch` and `web_search` calls for this message, in call order. " +
+	"Calls to those tools for this message that do not appear here did not run. " +
+	"Use the recorded results. Before retrying an uncertain write, confirm it did not take effect."
+
+const pausedInstructions = "The project is paused. Read tools still run. GitHub and Dispatch tool writes are refused until the project resumes. " +
+	"If a requested write cannot run because of the pause, say so in your reply."
 
 const recordedOutputChars = 4000
 
@@ -69,8 +69,7 @@ func recordedCallsText(records []store.AnswerToolCall) string {
 	for _, record := range records {
 		fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", record.Seq, record.Tool, argsArray(record.Args))
 		if record.Result == nil {
-			b.WriteString("its outcome is unknown. Legion stopped while it ran and recorded no result, so it may or may not have run. " +
-				"If it writes, find out whether it took effect before you make it again.\n")
+			b.WriteString("its outcome is unknown. Legion recorded no result.\n")
 			continue
 		}
 		output := recordedOutput(*record.Result)
@@ -78,7 +77,7 @@ func recordedCallsText(records []store.AnswerToolCall) string {
 		case record.RefusedBeforeRun():
 			fmt.Fprintf(&b, "it did not run:\n%s\n", output)
 		case record.Exit == nil:
-			fmt.Fprintf(&b, "it may have run. Legion recorded this of it:\n%s\n", output)
+			fmt.Fprintf(&b, "it may have run. Recorded result:\n%s\n", output)
 		case *record.Exit != 0:
 			fmt.Fprintf(&b, "it ran and exited %d, with this output:\n%s\n", *record.Exit, output)
 		default:
@@ -125,40 +124,15 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 		names = append(names, "`"+t.name+"`")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "You are the %s of issue %s (session %s, phase %s), and the conversation above is yours.", req.Agent.Role, req.Agent.Issue, req.Agent.Session, req.Agent.Phase)
-	b.WriteString(" You are not running now. Legion resumed your conversation for one message to you. Answer it as yourself.\n\n")
-	b.WriteString("Your conversation is your first source. Answer from it what it holds. " +
-		"Reply as soon as you can answer. You can reply on any model call. " +
-		"If the message asks for a write and you make it, make it before you reply. " +
-		"Make a tool call only to do what the message asks for, or to get something that your reply needs and your conversation does not hold. " +
-		"Never make a tool call to try a tool, to wait or to pass a turn. " +
-		"Use `--help` only before a command that the message asks for.\n\n")
-	b.WriteString("The daemon posts your reply where the message reached you:\n" +
-		"- In the same comment thread.\n" +
-		"- On the same ask.\n" +
-		"- As the reply to the Dispatch message.\n" +
-		"- To the Envoy session that asked.\n\n" +
-		"Never post your answer or a copy of it with any tool, including `gh`.\n\n")
-	fmt.Fprintf(&b, "Your tools now: %s. ", strings.Join(names, ", "))
-	fmt.Fprintf(&b, "The `gh` tool is GitHub's own command line with your GitHub access. %s Give it gh's arguments without the leading gh. Its description lists the commands it takes and gives an example. ", req.Agent.GHUsage.Checkout())
-	b.WriteString("Every comment or review that you post with it carries your Legion footer, which the tool adds. Do not write a footer.\n\n")
-	if req.Dispatch != nil {
-		fmt.Fprintf(&b, "The `dispatch` tool is Dispatch's own command line, run as your own session, %s. "+
-			"Use it to read any issue. Its description lists the commands it runs, and it refuses every other command. "+
-			"Every comment or message that you post with it carries the loop's mark, which the tool adds. "+
-			"Never use `comment`, `message` or `send-to-agent` to post your answer or a copy of it. "+
-			"Use a `dispatch` write only if the message explicitly asks you to:\n"+
-			"- Post other content somewhere else, such as on another issue, in another thread, or to another agent.\n"+
-			"- Resolve a comment.\n\n", req.Agent.Session)
-	}
-	if req.WebSearch != nil {
-		b.WriteString("The `web_search` tool runs one web search for you. Use it only for facts that your conversation and your other tools do not hold. " +
-			"If you use it, name in your reply the address of each source you use.\n\n")
-	}
-	b.WriteString("The other tools that your conversation used are not available now: reading and editing files, running commands, and your Legion and Envoy tools. Do not call them. ")
+	fmt.Fprintf(&b, "Answer as the %s of %s (session %s, phase %s). Legion resumed your conversation to answer one message.\n\n", req.Agent.Role, req.Agent.Issue, req.Agent.Session, req.Agent.Phase)
+	b.WriteString("Read your conversation first. Use tools only when needed now, to do requested work or find missing facts. " +
+		"Read status once instead of waiting. Do not use `--watch` or `run watch`. " +
+		"Skip probes and calls that only fill a turn.\n\n" +
+		"Use `--help` only for a requested command. Finish any requested writes you choose to make before you reply.\n\n")
+	fmt.Fprintf(&b, "Available tools: %s. %s\n\n", strings.Join(names, ", "), req.Agent.GHUsage.Checkout())
 	limits := []string{fmt.Sprintf("at most %d gh calls", bounds.GHCalls)}
 	if req.Dispatch != nil {
-		limits = append(limits, fmt.Sprintf("at most %d dispatch calls, counted apart from its gh calls", bounds.GHCalls))
+		limits = append(limits, fmt.Sprintf("at most %d dispatch calls (separate from gh)", bounds.GHCalls))
 	}
 	if req.WebSearch != nil {
 		limits = append(limits, fmt.Sprintf("at most %d web searches", websearch.MaxSearches))
@@ -167,25 +141,21 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	if len(limits) > 1 {
 		and = ", and "
 	}
-	fmt.Fprintf(&b, "This answer may make %s%sat most %d model calls. These are limits, not targets. "+
-		"Nothing you write after your last model call reaches the asker, so reply before it ends.\n\n", strings.Join(limits, ", "), and, bounds.ModelCalls)
+	fmt.Fprintf(&b, "Limits: %s%sat most %d model calls. On the last model call, use `reply` rather than another tool.\n\n",
+		strings.Join(limits, ", "), and, bounds.ModelCalls)
 	if req.paused() {
-		writes := "a gh comment, review, merge or other write"
-		if req.Dispatch != nil {
-			writes += ", and the dispatch writes " + strings.Join(dispatchtool.WriteCommands, ", ")
-		}
-		fmt.Fprintf(&b, "Legion has paused your project, and until it resumes the daemon makes no write in your name: your tools run their reads, and refuse every write (%s) as the call's result. When the message asks for a write, say in your reply that the project is paused and the write was not made.\n\n", writes)
+		b.WriteString(pausedInstructions + "\n\n")
 	}
-	b.WriteString("Decline work your tools cannot do, such as work that needs your working copy or a run of your phase: say plainly that you cannot do it now and what it needs, and do not promise to do it later. Say plainly when you do not know.\n\n")
-	b.WriteString("Reply by calling the `reply` tool once, with all three of kind, text and needs. Only your first reply in this form reaches the asker. Text you write outside it reaches no one. " +
-		"The daemon ends this run the moment it takes your reply, so that call then shows as aborted: the reply was taken all the same. The kinds:\n")
-	b.WriteString("- \"answered\": text is your answer to the message; needs is \"\".\n")
-	b.WriteString("- \"not_answered\": you cannot answer from your conversation or what your tools read; text says so to the asker, and needs says what you would need, such as your working copy.\n")
-	b.WriteString("- \"needs_work\": the message asks for work your tools cannot do; text tells the asker you cannot do it now, and needs names the work.\n")
+	b.WriteString("Call `reply` as soon as you can answer. Include `kind`, `text` and `needs`. " +
+		"Legion takes the first valid reply even if the call shows as aborted when the run ends. " +
+		"If the tool rejects your fields and you have another model call, correct the fields and retry.\n\n" +
+		"Put your answer only in `reply`. When Legion posts a reply, it sends `text` in your name to the original thread, ask, message or Envoy session.\n\n")
+	b.WriteString("- `answered`: Give the answer in `text`. Set `needs` to \"\".\n")
+	b.WriteString("- `not_answered`: If your conversation and tools cannot answer, explain what is missing in `text`. Name what you need in `needs`.\n")
+	b.WriteString("- `needs_work`: If you cannot do the requested work, explain why and what you need in `text`. Name the work in `needs`. Do not promise it later.\n")
 	if req.MayAskNothing {
-		b.WriteString("- \"none\": the message asks nothing of you; text is \"\" and needs is \"\".\n")
+		b.WriteString("- `none`: Use this if the message asks nothing. Set `text` and `needs` to \"\". Legion posts no reply.\n")
 	}
-	b.WriteString("\nThe message follows.")
 	return b.String()
 }
 
@@ -198,13 +168,13 @@ type form struct {
 func replySchema(mayAskNothing bool) json.RawMessage {
 	var schema replyArgsSchema
 	schema.Type = "object"
-	schema.Properties.Kind.Description = `The reply's kind, one of "answered", "not_answered" and "needs_work".`
-	schema.Properties.Text.Description = "What the asker reads. Never empty."
-	schema.Properties.Needs.Description = "For not_answered, what you would need to answer, such as your working copy; for needs_work, the work the message asks for. Never empty for those two kinds; empty for answered."
+	schema.Properties.Kind.Description = `"answered", "not_answered" or "needs_work".`
+	schema.Properties.Text.Description = "Nonempty reply to the asker."
+	schema.Properties.Needs.Description = "For not_answered, name what you need. For needs_work, name the work. Both require a nonempty value. For answered, use an empty string."
 	if mayAskNothing {
-		schema.Properties.Kind.Description = `The reply's kind, one of "answered", "not_answered", "needs_work" and "none".`
-		schema.Properties.Text.Description = "What the asker reads. Never empty, but for none, where it is empty."
-		schema.Properties.Needs.Description = "For not_answered, what you would need to answer, such as your working copy; for needs_work, the work the message asks for. Never empty for those two kinds; empty for answered and for none."
+		schema.Properties.Kind.Description = `"answered", "not_answered", "needs_work" or "none".`
+		schema.Properties.Text.Description = "Nonempty reply to the asker. For none, use an empty string."
+		schema.Properties.Needs.Description = "For not_answered, name what you need. For needs_work, name the work. Both require a nonempty value. For answered or none, use an empty string."
 	}
 	encoded, _ := json.Marshal(schema)
 	return encoded

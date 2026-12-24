@@ -274,18 +274,6 @@ export function toolNames(request: Request): string[] {
   );
 }
 
-export function legionToolDescription(request: Request): string {
-  const tools = Array.isArray(request.body.tools) ? request.body.tools : [];
-  const tool = tools.find(
-    (candidate: unknown) =>
-      typeof candidate === "object" &&
-      candidate !== null &&
-      "name" in candidate &&
-      candidate.name === "legion"
-  );
-  return String(tool?.description ?? "");
-}
-
 interface PaneOptions
   extends Pick<
     LegionPaneOptions,

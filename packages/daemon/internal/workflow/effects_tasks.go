@@ -109,7 +109,7 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 	if reason != "" {
 		text += " " + reasonLabel + ": " + sentence(reason)
 	}
-	return text + at.owners
+	return text + phaseTaskGuidance(at.phase) + at.owners
 }
 
 func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
@@ -173,6 +173,46 @@ func taskOpening(issue record.Issue, at Standing) string {
 	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
 }
 
+const ownerAcceptanceGuidance = "\n\nRead the current issue record and decision threads. Read the head named in the task, if there is one. " +
+	"For a stack, wait until the prerequisite merges and the pull request targets the default branch. " +
+	"Read the `base-merged` notice if Legion tracks the prerequisite. Otherwise confirm the merge on GitHub. Read the diff from that merge. " +
+	"On a repeated notice, check the current phase and approved version. For a parent, confirm that the tested base contains each needed child merge. " +
+	"Check that a role independent of any neutral cleanup judged the carried results. Record passing checks before `sign_off`. " +
+	"If a requirement is unmet, use `request_backward_move`. Give the approved version and requirement."
+
+// WithOwnerAcceptanceGuidance adds current instructions without changing the plan text or
+// the daemon's suffix. A notice returned for redelivery may already include the instructions.
+func WithOwnerAcceptanceGuidance(task string) string {
+	before, _, _, hasPlanText := ownersPart(task)
+	if !hasPlanText {
+		before = task
+	}
+	if strings.HasSuffix(before, ownerAcceptanceGuidance) {
+		return task
+	}
+	return before + ownerAcceptanceGuidance + task[len(before):]
+}
+
+func phaseTaskGuidance(at phase.Phase) string {
+	switch at {
+	case phase.Planning:
+		return "\n\nEdit only the assigned `plan_task` blocks in the issue's `plan.md` with `dispatch doc-edit`. " +
+			"If the plan does not exist, create it first with `dispatch artifact`. Preserve the architect's other edits. " +
+			"After plan review passes, use `dispatch plan-approve` for that exact version before completing the phase."
+	case phase.Implementing:
+		return "\n\nIf this repository skips CI on drafts, open the pull request as a draft with the first push. " +
+			"When work returns to implementation, make its open pull request a draft with `gh pr ready --undo`. " +
+			"Mark it ready at the point your task names, or before completion if it names none.\n\n" +
+			"Stack only for code you need from another open issue in this repository. " +
+			"Do not stack on an ancestor issue. Your task's steps must include `acceptance:owner`. " +
+			"In the pull request body's `Chain` line, record the base branch and starting commit. " +
+			"After the prerequisite merges, retarget to the default branch if GitHub did not. Retargeting alone starts no merge."
+	case phase.Reviewing:
+		return reviewCleanupTask
+	}
+	return ""
+}
+
 const continueOpening = "Continue "
 
 func continueLine(issue record.Issue, at phase.Phase) string {
@@ -206,7 +246,7 @@ func handoffWord(role claim.Role) string {
 }
 
 func resumeText(issue record.Issue, at Standing) string {
-	return taskOpening(issue, at) + at.lines + at.pull + " Resume the existing phase work." + at.owners
+	return taskOpening(issue, at) + at.lines + at.pull + " Resume the existing phase work." + phaseTaskGuidance(at.phase) + at.owners
 }
 
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
@@ -214,49 +254,62 @@ func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string
 }
 
 func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
-	work, err := e.resumeTaskOn(ctx, tx, s, rows, taskPull{})
+	work, _, err := e.resumeTaskNamingFrom(ctx, tx, s, rows)
+	return work, err
+}
+
+func (e *Engine) resumeTaskNamingFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, string, error) {
+	work, head, err := e.resumeTaskNaming(ctx, tx, s, rows, taskPull{})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	work, err = e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	return work, head, err
 }
 
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, error) {
+	task, _, err := e.resumeTaskNaming(ctx, tx, s, rows, read)
+	return task, err
+}
+
+func (e *Engine) resumeTaskNaming(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		read, err := e.readTaskPull(ctx, tx, s, read)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		pull, links, err := e.pullRequestText(ctx, tx, s, read.row)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		at.pull = pull
 		at.links = links
-		return resumeText(s.issue, at), nil
+		return resumeText(s.issue, at), "", nil
 	}
 	place, found := s.walk.placeIn(s.workPhase())
 	hasPrevious := s.walk.Stored && found && place.Kind == record.PlaceStep && place.Position > 1
 	if hasPrevious && rows == nil {
 		var err error
 		if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	at, err := e.standingPart(ctx, tx, s, rows, read)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	var head string
 	if hasPrevious {
 		step := s.walk.Steps[place.Position-2]
 		report, _ := record.StepRowOf(rows, record.PlaceRole(record.PlaceStep, step), s.Task(), place.Position-1)
 		at.lines += startReport(s.issue, report, at.reports)
+		head = report.HandoffCommit
 	}
-	return resumeText(s.issue, at), nil
+	return resumeText(s.issue, at), head, nil
 }
 
 const baseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."

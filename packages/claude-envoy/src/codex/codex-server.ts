@@ -116,7 +116,8 @@ import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
 const CODEX_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
+  "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
+  "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
 const RECORD_POLL_MS = 250
 
@@ -196,16 +197,28 @@ export function callingThread(meta: unknown): string | undefined {
 export function dispatchToolDefinition() {
   return {
     description:
-      'Runs an allowed `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch answers without `needs_change` (a Dispatch older than the command), or when their write\'s answer is lost. It exits 2 on a usage error or a session or configuration it cannot use.',
+      "Run allowed Dispatch commands as this session, outside Codex's sandbox. Read the command output and exit code. " +
+      'Use `args: ["--help"]` to list CLI commands, including some this tool refuses. ' +
+      "Use `dispatch proxy` and `dispatch login` only in a terminal outside this tool. " +
+      "This tool refuses commands that start a process you name, change shared sign-in, write to a host path you name or print a credential. " +
+      "`dispatch api` accepts only GET here. Omit `--method` and `--method-file`. " +
+      "`dispatch result` records this session's issue check, not a project job. Omit `--project` and `--project-file`. " +
+      "Dispatch exits 0 on success, 1 on refusal or failure, and 2 for invalid usage, session or configuration. " +
+      "The wrapper also reports 2 if it rejects the call, cannot start Dispatch, or the process stops by signal. " +
+      "Read the diagnostic. If it says `stopped by`, check whether any write took effect before retrying. " +
+      "Retry a read that returns `ANSWER_NOT_KEPT`. " +
+      "If `dispatch issue blocker add` or `dispatch issue blocker remove` exits 1, check the issue before retrying. The write may have succeeded.",
     inputSchema: {
       properties: {
         args: {
-          description: "The command's words after `dispatch`.",
+          description:
+            'Pass each argument after `dispatch` as one item. For example, use `["search", "--query", "merge queue"]`.',
           items: { type: "string" },
           type: "array",
         },
         stdin: {
-          description: "What the command reads on standard input, where a flag says `-`.",
+          description:
+            "Pass text on standard input when a flag reads `-`, for example `--body-file -`.",
           type: "string",
         },
       },

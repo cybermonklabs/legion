@@ -1259,6 +1259,43 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects", {});
   }
 
+  getProjectAccess(project: string) {
+    return this.read("/api/v2/projects/{key}/access", { key: project });
+  }
+
+  putProjectAccess(
+    project: string,
+    input: Body<"/api/v2/projects/{key}/access", "put">,
+    bounds: WriteBounds
+  ) {
+    return this.put("/api/v2/projects/{key}/access", { key: project }, input, bounds);
+  }
+
+  addProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
+    return this.put(
+      "/api/v2/projects/{key}/access/persons/{email}",
+      { key: project, email },
+      undefined,
+      bounds
+    );
+  }
+
+  removeProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
+    return this.remove(
+      "/api/v2/projects/{key}/access/persons/{email}",
+      { key: project, email },
+      bounds
+    );
+  }
+
+  listMembers(query: Query<"/api/v2/members", "get"> = {}) {
+    return this.read("/api/v2/members", {}, query);
+  }
+
+  putMember(email: string, input: Body<"/api/v2/members/{email}", "put">, bounds: WriteBounds) {
+    return this.put("/api/v2/members/{email}", { email }, input, bounds);
+  }
+
   createProject(input: Body<"/api/v1/projects", "post">, bounds: WriteBounds) {
     return this.post("/api/v1/projects", {}, input, bounds);
   }
@@ -1397,8 +1434,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  getIssue(key: string) {
-    return this.read("/api/v1/issues/{key}", { key });
+  getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
+    return this.read("/api/v1/issues/{key}", { key }, query);
   }
 
   getIssueMap(key: string) {
@@ -1820,6 +1857,18 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
   }
 
+  getIssueArtifact(key: string, slug: string) {
+    return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
+  }
+
+  listArtifactVersions(id: string, offset: number) {
+    return this.read(
+      "/api/v2/artifacts/{id}/versions",
+      { id },
+      { limit: 50, offset, sort: "-number" }
+    );
+  }
+
   listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
     return this.read("/api/v1/projects/{key}/artifacts", { key }, query);
   }
@@ -2200,9 +2249,8 @@ export class DispatchApiClient {
     return user;
   }
 
-  async whoAmIScopes(): Promise<string[]> {
-    const whoami = await this.read("/api/v1/whoami", {});
-    return whoami.scopes ?? [];
+  getMe() {
+    return this.read("/api/v2/me", {});
   }
 
   logout(): Promise<{ ok: true }> {
