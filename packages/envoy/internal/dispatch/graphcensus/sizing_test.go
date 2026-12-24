@@ -740,7 +740,7 @@ const (
 	fallbackDrive      = "outbox/mentions.go#recordFallbackCopies"
 	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectBatch"
 	scopeBatchDrive    = "graphcensus/projects_backfill.go#writeScopeBatch"
-	ownerMoveDrive     = "graphcensus/comment_pass.go#restateOwnerMoveBatch"
+	ownerMoveDrive     = "refs/comment_nodes.go#RestateOwnerMoves, from the comment pass's owner moves"
 	partiesFillDrive   = "graphcensus/comment_pass.go#fillDirectPostParties"
 	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
 )
@@ -903,7 +903,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 		// mirror's trigger gives it an owner, as the trigger records it for a base write that names
 		// the session an attempt reached: a parties tuple at the time of the move, which the term
 		// owner_move counts.
-		Name: ownerMoveDrive, Sites: []string{"graphcensus/comment_pass.go#restateOwnerMoveBatch"},
+		Name: ownerMoveDrive, Sites: []string{"refs/comment_nodes.go#RestateOwnerMoves"},
 		Database: database,
 		Ready: func(t *testing.T) {
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {

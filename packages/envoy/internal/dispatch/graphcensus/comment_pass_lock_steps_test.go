@@ -15,8 +15,9 @@ import (
 
 // TestTheCommentPassTakesTheStoreLockOrder is the comment pass's half of the check c-lock-order
 // for its two store writers beside the comment batch, which TestEveryBackfillBatchTakesTheStoreLockOrder
-// proves: restateOwnerMoveBatch and fillDirectPostParties, each a store write call site the
-// register the code-rule analyzer storewriters holds lists.
+// proves: refs.RestateOwnerMoves, which the pass runs in restateOwnerMoveBatch, and
+// fillDirectPostParties, each a store write call site the register the code-rule analyzer
+// storewriters holds lists.
 //
 // Each subtest seeds what one arm writes from, then holds, each in a transaction of its own, a row
 // of every step the arm takes and a row of every step it does not take, runs the arm alone on a

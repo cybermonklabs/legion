@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -394,6 +395,28 @@ func moveCarriedOwner(ctx context.Context, tx pgx.Tx, comment model.Comment, ses
 	}
 	if _, err := tx.Exec(ctx, `select mirror_move_owner($1::uuid, $2)`, head, session); err != nil {
 		return fmt.Errorf("make the session the owner of the carried post: %w", err)
+	}
+	return restateMovedThread(ctx, tx, head)
+}
+
+// restateMovedThread restates the node of each post of head's thread whose owner moved, in the
+// transaction that moved it, since a node's parties are set when the node is written. The mirror's
+// trigger writes no node, so a move it records for a base write waits for the census's comment
+// pass.
+func restateMovedThread(ctx context.Context, tx pgx.Tx, head string) error {
+	rows, err := tx.Query(ctx, `
+		select m.comment_id::text from comment_owner_moves m join comments c on c.id = m.comment_id
+		where c.id = $1::uuid or c.reply_to = $1::uuid
+		order by m.comment_id`, head)
+	if err != nil {
+		return fmt.Errorf("read the owner moves of the carried post's thread: %w", err)
+	}
+	moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the owner moves of the carried post's thread: %w", err)
+	}
+	if _, err := refs.RestateOwnerMoves(ctx, tx, moved); err != nil {
+		return fmt.Errorf("restate the parties of the carried post's thread: %w", err)
 	}
 	return nil
 }

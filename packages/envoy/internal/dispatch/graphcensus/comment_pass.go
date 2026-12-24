@@ -2,16 +2,13 @@ package graphcensus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -86,91 +83,22 @@ func restateMovedOwners(ctx context.Context, database *store.Store, budget *int)
 	}
 }
 
-// restateOwnerMoveBatch restates, in one transaction, the node of each comment of ids that
-// comment_owner_moves names and that names its node, between the parties of its conversation now
-// (refs.CommentScopeRow), and deletes each move it read. graphstore's node write moves a node's
-// parties where they differ (Node.Restates keeps its state and its visibility), and states them as
-// the move made them: at the time the trigger recorded, signed by the node's own maker, at the
-// sentinel, since the base write that moved the owner appended no event the comment names, and
-// keeping the node's cause (Node.KeepsCause). A comment no pass has stated the node of yet is left
-// to writeCommentRows, which states its node with the parties its owner gives it now, and so is
-// one whose parties the store refuses (partiesRefused), which the census names. Either way its move
-// is deleted.
-//
-// It takes the lock every comment of the batch stands under first (refs.LockCommentOwners), as
-// every writer of a comments row does: a post on no issue and no document, which is every post
-// whose owner moves, stands under its own row. A move the trigger records again after the read, at
-// a later time, is left for the next run: the delete names the time it read.
+// restateOwnerMoveBatch restates the moves of ids in one transaction of its own
+// (refs.RestateOwnerMoves), which takes the lock each comment stands under first.
 func restateOwnerMoveBatch(ctx context.Context, database *store.Store, ids []string) (int64, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin a batch of owner moves: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := refs.LockCommentOwners(ctx, tx, ids); err != nil {
-		return 0, err
-	}
-	rows, err := tx.Query(ctx, `
-		select m.comment_id::text, m.moved_at, n.made_by, `+refs.CommentScopeColumns+`
-		from comment_owner_moves m
-		join comments c on c.id = m.comment_id`+refs.CommentStoreJoins+refs.CommentScopeJoins+`
-		left join graph_nodes n on n.kind = c.node_kind and n.id = c.node_address
-		where m.comment_id = any($1::uuid[])
-		order by m.comment_id
-	`, ids)
+	restated, err := refs.RestateOwnerMoves(ctx, tx, ids)
 	if err != nil {
-		return 0, fmt.Errorf("read a batch of owner moves: %w", err)
-	}
-	var read []string
-	var readAt []time.Time
-	var nodes []graphstore.Node
-	for rows.Next() {
-		var id string
-		var movedAt time.Time
-		var madeBy []byte
-		var scope refs.CommentScopeRow
-		if err := rows.Scan(append([]any{&id, &movedAt, &madeBy}, scope.Targets()...)...); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("read an owner move: %w", err)
-		}
-		read, readAt = append(read, id), append(readAt, movedAt)
-		project, parties, err := scope.Scope()
-		if err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("read the scope of comment %s: %w", id, err)
-		}
-		if madeBy == nil || partiesRefused(parties) {
-			continue
-		}
-		var maker model.Actor
-		if err := json.Unmarshal(madeBy, &maker); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("read the maker of the node of comment %s: %w", id, err)
-		}
-		nodes = append(nodes, graphstore.Node{
-			Kind: graphstore.KindComment, ID: id, Supertag: graphstore.KindComment,
-			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: project, Parties: parties,
-			MadeAt: movedAt, MadeBy: maker, SourceEvent: graphstore.NoEvent, Restates: true, KeepsCause: true,
-		})
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("read a batch of owner moves: %w", err)
-	}
-	if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
-		return 0, fmt.Errorf("restate the parties of the comments whose owner moved: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		delete from comment_owner_moves m
-		using unnest($1::uuid[], $2::timestamptz[]) as read (comment_id, moved_at)
-		where m.comment_id = read.comment_id and m.moved_at = read.moved_at
-	`, read, readAt); err != nil {
-		return 0, fmt.Errorf("delete the owner moves read: %w", err)
+		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("commit a batch of owner moves: %w", err)
 	}
-	return int64(len(nodes)), nil
+	return restated, nil
 }
 
 // fillDirectPostParties reads one batch of the direct posts, in the order of

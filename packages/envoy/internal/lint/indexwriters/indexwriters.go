@@ -156,7 +156,7 @@ var IndexPasses = map[string]string{
 	"graphcensus/backfill_sessions.go#writeSessionBatch":         "the sessions a row names now or an ask.follower_added event ever named (recordedSessions)",
 	"graphcensus/projects_backfill.go#writeObjectBatch":          "the issue, document and ask rows their marker does not mark",
 	"graphcensus/projects_backfill.go#writeScopeBatch":           "the comment and block nodes that name no project, and the rows their project is read from",
-	"graphcensus/comment_pass.go#restateOwnerMoveBatch":          "each comment_owner_moves row, the comments row it names with its thread head, and whether the store holds that comment's node",
+	"refs/comment_nodes.go#RestateOwnerMoves":                    "each comment_owner_moves row, the comments row it names with its thread head, and whether the store holds that comment's node",
 	"graphcensus/comment_pass.go#fillDirectPostParties":          "a batch of direct posts from comment_parties_cursor on, each comments row with its thread head, and whether its node holds a project or parties",
 	"graphcensus/orphans.go#StateOrphanedGone":                   "each document node not gone at an issue's address that no artifacts row stands behind, the store's row of that node, and the artifact.removed event naming the address as its cause",
 	"graphcensus/orphans.go#StateStaleLensesGone":                "each lens's recorded row and the artifacts row at its document's address, the rows of every node beneath each stale one, and the database's clock",
