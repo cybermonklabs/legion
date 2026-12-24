@@ -2,7 +2,7 @@
 
 - `automatic-upgrade-kind.sh`
 
-  on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, run as a GitHub-hosted proof at a branch's head alone, the whole daemon keeps and resumes a task through an ordinary upgrade of the daemon and its worker image and through two update rounds it opens itself, with no controller:
+  on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, the whole daemon keeps and resumes a task through an ordinary upgrade of the daemon and its worker image and through two update rounds it opens itself, with no controller:
   the idle release refuses the pod while the implementer's work is not on origin and releases it after the role's push, and the implementer comes back in its session in a pod of the new image whose workspace holds the work;
   a round over a slot the pod lacks keeps the pod while new work is not on origin and ends with no replacement, and after the push a second round replaces the pod in the middle of the push's turn and the implementer resumes that turn's task in its session with both works;
   a person's open question on the task stays open throughout, and each of four negative controls fails at its own step
@@ -11,7 +11,6 @@
 bash scripts/e2e/automatic-upgrade-kind.sh                       # the proof, then each control -> "automatic upgrade kind e2e (...): PASS in <n>s", exit 0
 bash scripts/e2e/automatic-upgrade-kind.sh --positive            # the proof alone
 bash scripts/e2e/automatic-upgrade-kind.sh --control discard-work  # one control alone, which passes where the driver fails at its step
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=automatic-upgrade-kind
 ```
 
 The live proof that an ordinary automatic upgrade keeps a task's work, its session and its open person request, and resumes the task, with no controller.
@@ -38,7 +37,8 @@ The stand-in reads no word of a prompt or a daemon message: which act a turn tak
 Where an act must follow the driver's read, the stand-in holds that answer open, writing a ping every fifteen seconds, until the driver lets it go.
 It holds the turn that pushes work 2 open after the push, so the second round's bound replaces the pod while that turn runs.
 
-The image the run starts from is the one `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), or `LEGION_E2E_IMAGE`; it is published for a branch's head alone, so the hosted row is `dispatch_only`.
+The image the run starts from is the one `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), or `LEGION_E2E_IMAGE`.
+If the tag is absent, dispatch `worker-image.yaml` on a ref at that commit before starting the proof.
 The image the run upgrades to is built from it with one label more (`docker build`) and loaded into the kind node (`kind load docker-image`).
 kind's load runs `ctr images import --all-platforms --digests` on the node, which names the image by its tag and by `import-<date>@<digest>` alone, so the `upgrade-image` step reads the digest the node's tag names (`ctr images ls`), tags it there as `docker.io/library/legion-e2e-upgrade@<digest>`, the reference the driver pins, and waits up to 30 s for the node's CRI to resolve that reference, so a pod's start finds it on the node with no registry pull.
 
