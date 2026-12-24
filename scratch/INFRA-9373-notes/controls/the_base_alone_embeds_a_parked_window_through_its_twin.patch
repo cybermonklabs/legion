@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091134_embeddings_mirror.up.sql	2026-12-24 04:46:34.868566368 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091134_embeddings_mirror.up.sql	2026-12-24 04:46:35.281565976 +0000
+@@ -133,7 +133,7 @@
+             r.embedding, r.model, r.embedded_hash, r.embedded_at, r.dead, r.dead_model, r.created_at)
+     on conflict (kind, id) do update set
+       text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash, covers = excluded.covers,
+-      embedding = excluded.embedding, model = excluded.model, embedded_hash = excluded.embedded_hash,
++      embedding = e.embedding, model = excluded.model, embedded_hash = e.embedded_hash,
+       embedded_at = excluded.embedded_at, dead = excluded.dead, dead_model = excluded.dead_model,
+       created_at = excluded.created_at, project_key = excluded.project_key
+     where (e.text_snapshot, e.content_hash, e.covers, e.model, e.embedded_hash, e.embedded_at, e.dead, e.dead_model,

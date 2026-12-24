@@ -1,0 +1,15 @@
+Negative control of TestEveryNodeKindAnswersAVisibilityPredicate with the project rule counted
+apart (projectRuleTests): the comment loader's statement, which embeds that rule, also tests a
+node's visibility outside the registry's predicates, and the census still reports it. Apply with
+`git apply`, run the test, revert with `git apply -R`.
+
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1722,5 +1722,6 @@
+ 		) doc on true
+ 		`+storedJoin+`
+ 		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+`
++		  and not exists (select 1 from graph_nodes stray where stray.kind = 'comment' and stray.id = c.id::text and stray.visibility = 'author')
+ 		  and `+directPostSight("c", "$6", "(select viewer from direct_post_sight)")+` and `+directPostParty("c", "$3", "$4", "$5"),
+ 		ids, VisibilityArg(who), person, session, confirmedSuccessorsOf(ctx), credential)
+ 	if err != nil {

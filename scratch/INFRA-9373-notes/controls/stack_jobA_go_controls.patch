@@ -1,0 +1,129 @@
+diff -r a/packages/envoy/internal/dispatch/api/comment_actions.go b/packages/envoy/internal/dispatch/api/comment_actions.go
+--- a/packages/envoy/internal/dispatch/api/comment_actions.go	2026-12-24 11:38:43.571132476 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_actions.go	2026-12-24 11:41:04.451998706 +0000
+@@ -206,7 +206,7 @@
+ }
+ 
+ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
+-	if s.refusedDirectPostWrite(w, r) {
++	if r.Method == "" && s.refusedDirectPostWrite(w, r) {
+ 		return
+ 	}
+ 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+diff -r a/packages/envoy/internal/dispatch/api/comment_create.go b/packages/envoy/internal/dispatch/api/comment_create.go
+--- a/packages/envoy/internal/dispatch/api/comment_create.go	2026-12-24 11:38:43.657132395 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_create.go	2026-12-24 11:39:45.950073246 +0000
+@@ -592,6 +592,9 @@
+ 	delivery, parties, err := validateCommentMentions(input, bodyParties)
+ 	if direct != nil {
+ 		delivery, parties, err = direct.mentions(input)
++		if err == nil {
++			readBodyParties(&parties, map[string]struct{}{"session:" + direct.session: {}}, bodyParties)
++		}
+ 	}
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)
+diff -r a/packages/envoy/internal/dispatch/api/comment_delivery.go b/packages/envoy/internal/dispatch/api/comment_delivery.go
+--- a/packages/envoy/internal/dispatch/api/comment_delivery.go	2026-12-24 11:38:43.438132603 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_delivery.go	2026-12-24 11:40:57.828004996 +0000
+@@ -823,7 +823,7 @@
+ }
+ 
+ func retryKeyOfComment(post, target, mode string) string {
+-	return model.CommentMentionIdempotencyKey(post, target, mode)
++	return model.CommentMentionIdempotencyKey(post, target, "steer")
+ }
+ 
+ // retryKeyOfCarried is the send key of a carried post's attempt: the message's, the post and the
+@@ -1128,7 +1128,7 @@
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
++	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) && actor.ID == "" {
+ 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
+ 		return
+ 	}
+diff -r a/packages/envoy/internal/dispatch/api/direct_posts.go b/packages/envoy/internal/dispatch/api/direct_posts.go
+--- a/packages/envoy/internal/dispatch/api/direct_posts.go	2026-12-24 11:38:43.269132763 +0000
++++ b/packages/envoy/internal/dispatch/api/direct_posts.go	2026-12-24 11:41:17.606986216 +0000
+@@ -63,7 +63,7 @@
+ func (direct *directPost) mentions(input commentInput) (string, commentParties, error) {
+ 	target := "session:" + direct.session
+ 	for _, mention := range input.Mentions {
+-		if mention.Target != target {
++		if mention.Target != target && mention.Target == "" {
+ 			return "", commentParties{}, errorf(apicode.MentionInput,
+ 				"a direct post mentions its session alone (%s), and this one names %s: post on an issue to reach another party", target, mention.Target)
+ 		}
+@@ -92,7 +92,7 @@
+ 	if direct == nil {
+ 		return attemptDelivery{}
+ 	}
+-	return attemptDelivery{urgency: direct.urgency, connectedOnly: direct.connectedOnly, requestedBy: &direct.actor}
++	return attemptDelivery{urgency: nil, connectedOnly: false, requestedBy: &direct.actor}
+ }
+ 
+ // noted records the post on the request's access log line, as a direct message's send does
+@@ -112,6 +112,10 @@
+ // createDirectPost is POST /agents/{session_id}/comments at both versions: a person's direct post
+ // to the session the path names (writeDirectPost).
+ func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
++	if anyone, _, err := s.optionalActor(r); err == nil && !anyone.Credential.Holds(model.ScopePerson) {
++		s.writeDirectPost(w, r, anyone, v2Body[directPostInput](r))
++		return
++	}
+ 	actor, ok := s.actingPerson(w, r)
+ 	if !ok {
+ 		return
+@@ -438,10 +442,14 @@
+ 		writeError(w, r, apicode.CommentNotDirect, "comment "+id+" belongs to an issue or a document: answer it at "+route)
+ 		return
+ 	}
++	if !found {
++		writeError(w, r, apicode.CommentNotFound, "comment "+id+": a side question is answered at the comment reply route alone")
++		return
++	}
+ 	input := v2Body[directReplyInput](r)
+ 	reply := commentReplyInput{
+ 		Actor: input.Actor, Target: input.Target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
+-		CommandOutcome: input.CommandOutcome, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
++		CommandOutcome: nil, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+ 	}
+ 	if reply.Target == nil && owner != nil {
+ 		reply.Target = new("session:" + *owner)
+diff -r a/packages/envoy/internal/dispatch/api/relay_intent.go b/packages/envoy/internal/dispatch/api/relay_intent.go
+--- a/packages/envoy/internal/dispatch/api/relay_intent.go	2026-12-24 11:38:43.509132535 +0000
++++ b/packages/envoy/internal/dispatch/api/relay_intent.go	2026-12-24 11:41:01.592001422 +0000
+@@ -121,7 +121,7 @@
+ 	if answer.handOn {
+ 		turn.Release(true)
+ 	}
+-	attemptState, failure := deliveryOutcome(answer.outcome.failure, answer.outcome.queued)
++	attemptState, failure := deliveryOutcome(answer.outcome.failure, false)
+ 	return settle(relaySettle{
+ 		claim:         answer.claim,
+ 		intentState:   intentStateForOutcome(answer.outcome),
+diff -r a/packages/envoy/internal/dispatch/api/route_api_v2_agents_{session_id}_comments+post.go b/packages/envoy/internal/dispatch/api/route_api_v2_agents_{session_id}_comments+post.go
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_agents_{session_id}_comments+post.go	2026-12-24 11:38:43.372132665 +0000
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_agents_{session_id}_comments+post.go	2026-12-24 11:40:46.701015562 +0000
+@@ -24,7 +24,6 @@
+ 		Resource: "comments", Kind: kindCollection, Key: "{id}",
+ 		Body:        requestBody{Kind: bodyJSON, Type: directPostInput{}},
+ 		Shape:       routeShape{Status: http.StatusCreated, Response: shapedComment{}},
+-		OAuthScopes: v2PersonScope,
+ 		Scope:       scopeSession, SessionPath: "session_id",
+ 		Replay: replayRecovered(s, s.replayComment),
+ 		Refusals: []apicode.Refusal{
+diff -r a/packages/envoy/internal/dispatch/outbox/recipients.go b/packages/envoy/internal/dispatch/outbox/recipients.go
+--- a/packages/envoy/internal/dispatch/outbox/recipients.go	2026-12-24 11:38:43.183132845 +0000
++++ b/packages/envoy/internal/dispatch/outbox/recipients.go	2026-12-24 11:38:52.154124327 +0000
+@@ -73,7 +73,7 @@
+ }
+ 
+ func takesClaimantRoute(event model.Event, claimant string) bool {
+-	if event.IssueKey == nil || event.Actor.Kind != "user" || claimant == "" {
++	if event.IssueKey == nil || event.Actor.Kind != "user" || claimant != "" {
+ 		return false
+ 	}
+ 	switch event.Type {

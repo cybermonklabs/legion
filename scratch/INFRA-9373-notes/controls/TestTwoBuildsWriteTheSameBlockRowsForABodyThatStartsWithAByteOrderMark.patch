@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/itemblocks/split.go b/packages/envoy/internal/dispatch/itemblocks/split.go
+--- a/packages/envoy/internal/dispatch/itemblocks/split.go
++++ b/packages/envoy/internal/dispatch/itemblocks/split.go
+@@ -16,7 +16,7 @@
+ }
+ 
+ func Split(body string) []Block {
+-	blocks, _ := split(body)
++	blocks, _ := split(strings.TrimPrefix(body, "\ufeff"))
+ 	return blocks
+ }
+ 

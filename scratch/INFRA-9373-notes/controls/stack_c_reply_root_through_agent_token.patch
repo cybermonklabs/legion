@@ -1,0 +1,28 @@
+--- a/packages/envoy-client/src/__tests__/release-one-stack/mentions-reviewer.live.test.ts	2026-12-24 06:06:31.960011771 +0000
++++ b/packages/envoy-client/src/__tests__/release-one-stack/mentions-reviewer.live.test.ts	2026-12-24 06:06:40.487003678 +0000
+@@ -154,10 +154,22 @@
+     "c-agent-mention: C's reply to B's direct post is refused 403 REPLY_FORBIDDEN and stores nothing",
+     async () => {
+       const b = session("B");
+-      const { id: root } = await directPost(b.sid, {
+-        body: `Can you look at the dashboard ${randomUUID()}`,
+-      });
++      const root = posted(
++        await live.runAs(
++          DESK,
++          "comment",
++          ["--session", b.sid, "--body", `Can you look at the dashboard ${randomUUID()}`],
++          await personsToken()
++        )
++      );
++      console.log(`the root's stored author: ${JSON.stringify((await postOf(root))?.author)}`);
+       await answerOfAttempt(root, `session:${b.sid}`);
++      console.log(
++        `requests naming the root: ${recordedSince(0)
++          .filter((request) => request.path.includes(root))
++          .map((request) => `${request.status} ${request.method} ${request.path}`)
++          .join(", ")}`
++      );
+       await expectTaken(root, "B");
+       const before = await repliesTo(root);
+       const mark = recordedSince(0).length;

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/cmd/dispatch/migrate.go b/packages/envoy/cmd/dispatch/migrate.go
+index 5e6dca6..955317a 100644
+--- a/packages/envoy/cmd/dispatch/migrate.go
++++ b/packages/envoy/cmd/dispatch/migrate.go
+@@ -174,9 +174,8 @@ func copyMovedPosts(ctx context.Context, database *store.Store, budget time.Dura
+ 	}
+ 	drain, cancel := context.WithTimeout(ctx, budget)
+ 	defer cancel()
+-	if drained, err := docs.DrainCopiedBlockTexts(drain, database.Pool); err != nil {
+-		slog.Error("dispatch: record the block texts the copy queued; the block-index pass records the ones left",
+-			"drained", drained, "error", err)
++	if _, err := docs.DrainCopiedBlockTexts(drain, database.Pool); err != nil {
++		return err
+ 	}
+ 	return store.MarkMovedPostsCopyDone(ctx, database.Pool)
+ }

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/broadcasts.go
++++ b/packages/envoy/internal/dispatch/api/broadcasts.go
+@@ -347,7 +347,9 @@
+ 	}
+ 	sent.Recipients = make([]broadcastRecipient, len(recipients))
+ 	for position, recipient := range recipients {
+-		copies[position].Deliveries = []model.CommentDelivery{attempts[position]}
++		answered := attempts[position]
++		answered.SessionID = &recipient.sessionID
++		copies[position].Deliveries = []model.CommentDelivery{answered}
+ 		sent.Recipients[position] = broadcastRecipient{
+ 			SessionID: recipient.sessionID, Message: newShapedMessage(messageOfComment(copies[position]), false), Replies: []shapedMessage{},
+ 		}

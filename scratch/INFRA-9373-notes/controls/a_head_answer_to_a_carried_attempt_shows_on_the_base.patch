@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql	2026-12-24 08:07:02.470153922 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql	2026-12-24 08:07:02.554153842 +0000
+@@ -433,7 +433,7 @@
+   if not c.moved then
+     return;
+   end if;
+-  v_parent := coalesce(c.answers, c.reply_to);
++  v_parent := case when c.answers is null then c.reply_to end;
+   c.replies_to_block := pg_catalog.regexp_replace(c.replies_to_block, '^comment/', 'message/');
+   perform public.mirror_carry_comment(v_parent);
+   update public.messages set

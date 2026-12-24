@@ -1,0 +1,65 @@
+Negative control of TestADirectPostCountsTowardNoReferencedByCount: the carried post owes nothing
+that drains its references. The mirroring guard's comment-side exception is reverted, so the copy
+owes a carried post of no issue and no document none of the reference queues (block_grammar_owed,
+refs_forms_owed, refs_grammar_owed); and the copy carries each comment_block_state row with no
+owed_at, since the block index of an owed item writes the item's own references too
+(refs.IndexOwedItemBlocks) and the queues alone left the carried post's references drained (the
+first form of this control passed). For the test's run only: apply with `git apply`, run the test,
+revert with `git apply -R`.
+
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+@@ -370,7 +370,7 @@
+ 		),
+ 		written as (
+ 		  insert into comment_block_state as c (comment_id, revision, next_block, body_sha256, owed_at, windows_owed_at)
+-		  select p.message_id, p.revision, p.next_block, p.body_sha256, p.owed_at, p.windows_owed_at from planned p
++		  select p.message_id, p.revision, p.next_block, p.body_sha256, null::timestamptz, p.windows_owed_at from planned p
+ 		  on conflict (comment_id) do update set
+ 		    revision = excluded.revision, next_block = excluded.next_block, body_sha256 = excluded.body_sha256,
+ 		    owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at
+
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091101_owed_records_mirroring_guard.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091101_owed_records_mirroring_guard.up.sql
+@@ -59,12 +59,7 @@
+ create or replace function block_grammar_owe() returns trigger language plpgsql as $$
+ begin
+   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+-    if tg_argv[0] <> 'comment' then
+-      return null;
+-    end if;
+-    if new.issue_key is not null or new.artifact_id is not null then
+-      return null;
+-    end if;
++    return null;
+   end if;
+   insert into public.block_grammar_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
+   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
+@@ -75,12 +70,7 @@
+ create or replace function refs_forms_owe() returns trigger language plpgsql as $$
+ begin
+   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+-    if tg_argv[0] <> 'comment' then
+-      return null;
+-    end if;
+-    if new.issue_key is not null or new.artifact_id is not null then
+-      return null;
+-    end if;
++    return null;
+   end if;
+   insert into public.refs_forms_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
+   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
+@@ -91,12 +81,7 @@
+ create or replace function refs_grammar_owe() returns trigger language plpgsql as $$
+ begin
+   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+-    if tg_argv[0] <> 'comment' then
+-      return null;
+-    end if;
+-    if new.issue_key is not null or new.artifact_id is not null then
+-      return null;
+-    end if;
++    return null;
+   end if;
+   insert into public.refs_grammar_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
+   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;

@@ -1,0 +1,24 @@
+# Handover: batched copy pass (from worker MigrationScale, 2026-12-24 ~06:15Z)
+
+Decisions: architect db1d572a (dispatch read --ref dispatch://INFRA-9373/comment/db1d572a-22bc-4d71-9d4c-7723f2490bc9), plan v276 (dispatch doc-read --issue INFRA-9373 --artifact plan-md --version 276; f-migrations/f-mirror "The copy"), planner corrections (store.CopyMovedPosts in store; thread-depth cursor; progress row FOR UPDATE per batch; TestACopyBatchHoldsNoBaseRowPastItsCommit; TestACopyBatchRetriesALockCycle forcing one 40P01/55P03 and showing exactly one retry, AfterBatch gets the attempt count; done read first; messagetables exemption scoped to store/moved_posts_copy*.go; release's deferred indexes stay deferred; drain is the pass's last step). The progress table moved_posts_copy must hold no message data (INFRA-187 keeps it through its deletion).
+
+Done in the workspace (uncommitted):
+- New migration 20261224054919_moved_posts_copy (+ .down.sql): moved_posts_copy(step, cursor text[], done) one progress row; cursor keys only, null when finished; done starts true when messages is empty at migration time. moved_posts_copy_threads(id, depth, created_at) thread order for the comments step, emptied in the batch that ends the step.
+- Deleted data-copy migrations 091200, 091201, 091204-091227 (up and down). 091203 stays.
+- store/moved_posts_copy.go: store.CopyMovedPosts(ctx, pool, store.MovedPostsCopy{BatchRows, StopAt{Step, Batches}, AfterBatch(ctx, step, batches, attempts)}); done read first; each batch own tx, lock_timeout 500ms, plan_cache_mode force_custom_plan, mirroring guard, progress row FOR UPDATE before any base row; keyset batch; writes only differing rows; records last key in same tx; 55P03/40P01 retried from last commit up to copyBatchRetries=10; 47 steps in old migration order (threads fill, comments by (depth, created_at, id), rootless messages + answers, deleted texts, park-and-twin, each pair's copy + stale comment-side delete, 7 owed queues). Exported step names MovedPostsCopyMessages, MovedPostsCopyWindows, MovedPostsCopyAttempts. Batch sizes are first guesses (250 comments, 1,000-5,000 others), not measured.
+- storetest/moved_posts_copy.go: CopyMovedPosts(t, db), CopyMovedPostsBatches(t, db, step, n, rows).
+- readiness: PassMovedPostsCopy = "moved-posts-copy", done when moved_posts_copy.done.
+- cmd/dispatch: movedPostsCopyReleasePass first in releasePasses (copy, then drainCopiedBlockTexts last with 5-min budget + log-only fallback); step-off boot pass list starts with the copy; migrateRelease no longer calls the drain.
+- Test helpers run the copy after migrating: docs migrateMovedPosts; api baseStoreThenReleaseOne + message_routes_from_comments_test; store moved_posts_carry_test, moved_posts_mirror_blocks_test, moved_posts_mirror_triggers_test.
+- gofmt clean; go build passes for store, storetest, readiness; cmd/dispatch cannot compile in the pod.
+
+Remaining:
+1. Rewrite store tests using deleted migration versions: moved_posts_copy_test.go (pauses inside copy migrations, meaning_vectors keys at each copy commit, constants for 091200/091206/091227), moved_posts_mark_test.go (migrates through versions one at a time), moved_posts_mirror_arming_test.go, moved_windows_parked_test.go (091227 constant), postmirror/replay_test.go (copyStart/copyEnd/copyWindows/copyAttempts/copyOwed -> CopyMovedPosts with StopAt; openBeforeTheCopy migrates through everything), cmd/dispatch/migrate_test.go (copy before the drain near :532; a row for the new pass in undoneReleasePass).
+2. New tests TestACopyBatchHoldsNoBaseRowPastItsCommit (+ one-transaction control) and TestACopyBatchRetriesALockCycle.
+3. References to removed files: post_mirror_model_code filegroup + tests/models/manifest.json -> moved_posts_copy.go + new migration; post_mirror.qnt, postmirror README.md, faults/copy-without-share.patch; comments in migrations 091009, 091134, 091136; docs/moved_block_texts.go:241; twobuild comment at twobuild_release_one_test.go:2153 (rows worker's file: give me a patch).
+4. messagetables analyzer exemption for store/moved_posts_copy*.go; deferred indexes stay deferred.
+5. Docs: store README "Rolling releases" and lines 590-608, docs/site .../server/processes.md, backfills.md, ARCHITECTURE.md where the invariant changes, changelog fragment.
+6. Measure at 100,000 messages on a Job: each step's batch size and longest hold, probe's longest wait, copy total, whole migrate run vs 1,800 s, watermark trigger cost. Scratch harness /legion/scratch/tmp/msscale.gb5C (its sampler's locktype filter needs fixing first: relation-extension locks show as <table>:Exclusive). Then tune batch sizes to ~1 s hold.
+7. Run tests on Jobs at the pushed integration head on their SHARD labels.
+8. Rows 19 and 23 as patch files in merge2/.
+Full earlier report: merge2/reports-r4/MigrationScale.md.

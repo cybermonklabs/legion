@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/server.go	2026-12-24 01:59:19.650089278 +0000
++++ b/packages/envoy/internal/dispatch/api/server.go	2026-12-24 01:59:27.682081655 +0000
+@@ -2284,6 +2284,9 @@
+ 	defer timed.stop()
+ 	presented, token := s.credentialOf(r)
+ 	timed.name(presented, s.deps.Identity, r)
++	if _, err := s.signInLogin(r); err != nil {
++		return model.Actor{}, false, err
++	}
+ 	switch presented {
+ 	case credentialBrokerToken:
+ 		return s.brokerTokenActor(r)

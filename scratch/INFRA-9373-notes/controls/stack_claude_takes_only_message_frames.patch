@@ -1,0 +1,12 @@
+--- a/packages/claude-envoy/src/envoy-channel-server.ts	2026-12-24 13:31:46.344700271 +0000
++++ b/packages/claude-envoy/src/envoy-channel-server.ts	2026-12-24 13:31:55.087691983 +0000
+@@ -886,6 +886,9 @@
+                 if (outcome !== undefined) return undefined
+               }
+               if (entry?.withdrawn) return undefined
++              if (isUserTurnCandidate(rendered) && rendered.delivery.resource !== "message") {
++                return undefined
++              }
+               if (!isUserTurnCandidate(rendered)) {
+                 return routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
+               }

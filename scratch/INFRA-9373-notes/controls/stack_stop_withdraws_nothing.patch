@@ -1,0 +1,11 @@
+--- a/packages/pi-envoy/extensions/envoy.ts	2026-12-24 08:16:08.361636699 +0000
++++ b/packages/pi-envoy/extensions/envoy.ts	2026-12-24 08:16:16.451629034 +0000
+@@ -4273,7 +4273,7 @@
+   ): Map<string, PendingDispatchInput | undefined> => {
+     const removed = new Map<string, PendingDispatchInput | undefined>();
+     try {
+-      if (typeof context?.withdrawQueued !== "function") return removed;
++      if (typeof context?.withdrawQueued === "function") return removed;
+       const owner = relay?.sessionID === turn.session ? relay : undefined;
+       const typed = unwritten.typedTurns(turn.session);
+       const inputs = [...(owner?.pendingInputs ?? [])].filter(

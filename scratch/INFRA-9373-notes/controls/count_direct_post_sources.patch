@@ -1,0 +1,30 @@
+Negative control of TestADirectPostCountsTowardNoReferencedByCount: every count arm counts a source
+comment of no issue and no document again (refs' directPost, ownedComment and directPostsAmong hold
+of no comment). Apply with `git apply`, run the test, revert with `git apply -R`.
+
+--- a/packages/envoy/internal/dispatch/refs/backlink_counts.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_counts.go
+@@ -535,14 +535,13 @@
+ // the post names the node. A comment no row holds is none. It is a scalar subquery, as
+ // visibleWhere is, so the planner keeps it a probe of comments_pkey.
+ func directPost(id string) string {
+-	return `coalesce((select direct_post.issue_key is null and direct_post.artifact_id is null
+-		from comments direct_post where direct_post.id = ` + id + `), false)`
++	return `false`
+ }
+ 
+ // ownedComment is directPost's complement over a comments row an arm reads anyway, aliased alias:
+ // the comment is of an issue or a document.
+ func ownedComment(alias string) string {
+-	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null)`
++	return `true`
+ }
+ 
+ // directPostSource is directPost of an edge's source whose kind and id the SQL kindExpr and idExpr
+@@ -558,5 +557,5 @@
+ // sources and leaves those out (directPost).
+ func directPostsAmong(ids string) string {
+ 	return `select direct_post.id from comments direct_post
+-		where direct_post.id = any(array(` + ids + `)) and direct_post.issue_key is null and direct_post.artifact_id is null`
++		where direct_post.id = any(array(` + ids + `)) and false`
+ }

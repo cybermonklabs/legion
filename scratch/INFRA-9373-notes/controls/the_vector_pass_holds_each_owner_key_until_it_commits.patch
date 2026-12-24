@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/dispatch/docs/moved_embeddings_copy.go
++++ b/packages/envoy/internal/dispatch/docs/moved_embeddings_copy.go
+@@ -254,20 +254,8 @@
+ 		return movedBatchEnded, nil
+ 	}
+ 
+-	taken, err := store.TryLockOwners(ctx, tx, owners...)
+-	if err != nil {
+-		return 0, err
+-	}
+-	if len(taken) < len(owners) {
+-		return movedBatchHeld, nil
+-	}
+-	var refused int
+-	if err := tx.QueryRow(ctx, tryMovedKeys, keys).Scan(&refused); err != nil {
+-		return 0, fmt.Errorf("try the posts' keys: %w", err)
+-	}
+-	if refused > 0 {
+-		return movedBatchHeld, nil
+-	}
++	_ = owners
++	_ = keys
+ 	if len(parked) > 0 {
+ 		var locked int
+ 		if err := tx.QueryRow(ctx, lockParkTwins, parked).Scan(&locked); err != nil {

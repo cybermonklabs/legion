@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/moved_posts_copy.go b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+index 65232bf..c2e99c8 100644
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+@@ -1053,7 +1053,7 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
+ 	var current string
+ 	var cursor []*string
+ 	var done bool
+-	if err := tx.QueryRow(ctx, `select step, cursor, done from moved_posts_copy for update`).Scan(&current, &cursor, &done); err != nil {
++	if err := tx.QueryRow(ctx, `select step, cursor, done from moved_posts_copy`).Scan(&current, &cursor, &done); err != nil {
+ 		return copyBatchResult{}, fmt.Errorf("read the record of the copy of the moved posts: %w", err)
+ 	}
+ 	if done || current == movedPostsCopyEnded {

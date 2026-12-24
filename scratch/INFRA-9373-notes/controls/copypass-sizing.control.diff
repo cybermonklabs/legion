@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/moved_posts_copy.go b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+index 396caaf..a3a2e62 100644
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+@@ -80,7 +80,7 @@ const movedPostsCopyHold = 500 * time.Millisecond
+ func nextMovedPostsCopyBatch(rows int, held, target time.Duration, floor, ceiling int) int {
+ 	switch {
+ 	case held > target:
+-		return max(rows/2, floor)
++		return rows / 2
+ 	case held < target/2:
+ 		return min(rows*2, ceiling)
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go
+@@ -396,7 +396,7 @@
+ 	if _, err := tx.Exec(ctx, `select mirror_move_owner($1::uuid, $2)`, head, session); err != nil {
+ 		return fmt.Errorf("make the session the owner of the carried post: %w", err)
+ 	}
+-	return restateMovedThread(ctx, tx, head)
++	return nil
+ }
+ 
+ // restateMovedThread restates the node of each post of head's thread whose owner moved, in the

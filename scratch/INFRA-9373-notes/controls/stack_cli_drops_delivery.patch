@@ -1,0 +1,10 @@
+--- a/packages/envoy-client/src/dispatch-commands/comment.ts	2026-12-24 11:25:31.131884589 +0000
++++ b/packages/envoy-client/src/dispatch-commands/comment.ts	2026-12-24 11:25:37.883878182 +0000
+@@ -124,7 +124,6 @@
+   const mentions = optionalStringArray(args, "mentions");
+   return {
+     ...(mentions === undefined ? {} : { mentions: mentions.map((target) => ({ target })) }),
+-    ...defined("delivery", optionalString(args, "delivery")),
+   };
+ }
+ 

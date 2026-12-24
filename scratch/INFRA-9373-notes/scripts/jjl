@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# jjl: jj through one lock, so two processes never snapshot the shared working copy at once
+# (concurrent snapshots make divergent operations and a stale working copy).
+exec flock /legion/scratch/tmp/impl/jj.lock jj "$@"

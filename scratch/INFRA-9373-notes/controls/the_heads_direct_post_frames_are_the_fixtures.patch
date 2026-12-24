@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-24 04:57:04.070969443 +0000
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-24 04:57:04.737968810 +0000
+@@ -274,7 +274,6 @@
+ 			"attempt":    renewed.attempt,
+ 			"mode":       target.Delivery,
+ 			"comment_id": comment.ID,
+-			"target":     target.Target,
+ 		},
+ 	})
+ 	if err != nil {

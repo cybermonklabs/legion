@@ -1,0 +1,15 @@
+# Control: release 1's moved posts' tick back inside its block-index tick, under the lease the release before serves too.
+--- a/packages/envoy/internal/dispatch/docs/block_index.go	2026-12-24 14:36:27.139024673 +0000
++++ b/packages/envoy/internal/dispatch/docs/block_index.go	2026-12-24 14:36:38.374014035 +0000
+@@ -156,10 +156,8 @@
+ 		duty.LeasedPass{Lease: BlockIndexLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
+ 			var wait time.Duration
+ 			wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
++			s.movedPostsTick(ctx, &loggedMoved)
+ 			return wait
+-		}},
+-		duty.LeasedPass{Lease: MovedPostsLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
+-			return s.movedPostsTick(ctx, &loggedMoved)
+ 		}})
+ }
+ 

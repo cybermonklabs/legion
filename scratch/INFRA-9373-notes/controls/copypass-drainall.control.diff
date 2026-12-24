@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/docs/moved_block_texts.go b/packages/envoy/internal/dispatch/docs/moved_block_texts.go
+index a7c4de7..e609c77 100644
+--- a/packages/envoy/internal/dispatch/docs/moved_block_texts.go
++++ b/packages/envoy/internal/dispatch/docs/moved_block_texts.go
+@@ -368,7 +368,7 @@ func drainCopiedBatch(ctx context.Context, pool *store.Pool, after string) (post
+ 			on conflict (comment_id, block_id, revision) do update set text = excluded.text`,
+ 			textPosts, blockIDs, texts, copiedRevision)
+ 	}
+-	writes.Queue(`delete from comment_block_texts_owed where comment_id = any($1::uuid[]) and revision = $2`, read, copiedRevision)
++	writes.Queue(`delete from comment_block_texts_owed where comment_id = any($1::uuid[]) and revision >= $2`, read, copiedRevision)
+ 	if err := tx.SendBatch(ctx, writes).Close(); err != nil {
+ 		return nil, 0, fmt.Errorf("record the posts' texts: %w", err)
+ 	}

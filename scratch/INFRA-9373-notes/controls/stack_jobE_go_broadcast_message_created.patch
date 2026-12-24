@@ -1,0 +1,33 @@
+diff -r a/packages/envoy/internal/dispatch/api/comment_create.go b/packages/envoy/internal/dispatch/api/comment_create.go
+--- a/packages/envoy/internal/dispatch/api/comment_create.go	2026-12-24 11:42:57.357891500 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_create.go	2026-12-24 11:43:14.051875648 +0000
+@@ -1094,7 +1094,11 @@
+ 		}
+ 		payload.ThreadLogins, logins = directThreadLogins(root), nil
+ 	}
+-	event, err := s.queueLoggedEvent(ledger, owner.event("comment.created", comment.Author, payload), logins, "comment", comment.ID)
++	createdType := "comment.created"
++	if comment.BroadcastID != nil {
++		createdType = "message.created"
++	}
++	event, err := s.queueLoggedEvent(ledger, owner.event(createdType, comment.Author, payload), logins, "comment", comment.ID)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff -r a/packages/envoy/internal/dispatch/api/relay_comment_intent.go b/packages/envoy/internal/dispatch/api/relay_comment_intent.go
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-24 14:13:56.691303636 +0000
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-24 14:14:28.251273742 +0000
+@@ -69,8 +69,12 @@
+ 	if comment.IssueKey == nil && comment.ArtifactID == nil {
+ 		payload = directPostPayloadOf(sides[0])
+ 	}
++	createdType := "comment.created"
++	if comment.BroadcastID != nil {
++		createdType = "message.created"
++	}
+ 	return model.Event{
+-		Type: "comment.created", IssueKey: comment.IssueKey, Project: project,
++		Type: createdType, IssueKey: comment.IssueKey, Project: project,
+ 		Actor: comment.Author, CreatedAt: comment.CreatedAt, Payload: payload,
+ 	}, nil
+ }

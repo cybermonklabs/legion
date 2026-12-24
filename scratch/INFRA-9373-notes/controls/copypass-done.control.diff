@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/moved_posts_copy.go b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+index 65232bf..ec8f44e 100644
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+@@ -1114,7 +1114,7 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
+ 		if index+1 < len(movedPostsCopySteps) {
+ 			next = string(movedPostsCopySteps[index+1].name)
+ 		}
+-		_, err = tx.Exec(ctx, `update moved_posts_copy set step = $1, cursor = null`, next)
++		_, err = tx.Exec(ctx, `update moved_posts_copy set step = $1, cursor = null, done = ($1 = 'ended')`, next)
+ 		if err == nil && step.name == MovedPostsCopyComments {
+ 			_, err = tx.Exec(ctx, `delete from moved_posts_copy_threads`)
+ 		}

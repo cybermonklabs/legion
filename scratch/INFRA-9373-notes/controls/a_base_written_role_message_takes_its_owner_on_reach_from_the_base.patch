@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql
+@@ -193,12 +193,6 @@
+ begin
+-  with moved as (
+-    update public.comments set direct_session_id = p_owner
+-    where (id = p_head or reply_to = p_head)
+-      and direct_session_id is null and carried_role is not null and issue_key is null
+-    returning id
+-  )
+-  insert into public.comment_owner_moves (comment_id, moved_at)
+-  select id, pg_catalog.now() from moved
+-  on conflict (comment_id) do update set moved_at = excluded.moved_at;
++  update public.comments set direct_session_id = p_owner
++  where (id = p_head or reply_to = p_head)
++    and direct_session_id is null and carried_role is not null and issue_key is null;
+ end;
+ $$;

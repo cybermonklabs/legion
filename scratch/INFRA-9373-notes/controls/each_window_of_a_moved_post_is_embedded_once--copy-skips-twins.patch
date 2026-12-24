@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/docs/moved_embeddings_copy.go	2026-12-24 06:44:03.658875539 +0000
++++ b/packages/envoy/internal/dispatch/docs/moved_embeddings_copy.go	2026-12-24 06:44:03.841875366 +0000
+@@ -284,7 +284,6 @@
+ 	}
+ 	writes := &pgx.Batch{}
+ 	writes.Queue(`select set_config('dispatch.mirroring', 'on', true)`)
+-	writes.Queue(insertMovedTwins, ids)
+ 	writes.Queue(fillParkTwins, parked)
+ 	writes.Queue(`select set_config('dispatch.mirroring', $1, true)`, guard)
+ 	writes.Queue(`update embeddings_copy set cursor = $1 where singleton`, ids[len(ids)-1])

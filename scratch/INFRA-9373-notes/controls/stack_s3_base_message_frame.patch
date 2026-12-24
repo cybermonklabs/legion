@@ -1,0 +1,33 @@
+--- a/packages/envoy-client/src/__tests__/release-one-stack/base-first.live.test.ts	2026-12-24 04:39:43.446956705 +0000
++++ b/packages/envoy-client/src/__tests__/release-one-stack/base-first.live.test.ts	2026-12-24 04:39:51.487949074 +0000
+@@ -44,7 +44,7 @@
+       const base = await phase("S3 base Dispatch stack", () =>
+         startDispatchStack({
+           work: baseDirectory,
+-          binary: baseBinary(),
++          binary: head,
+           ...(DISPATCH_RELEASE_ONE_WEB_DIST === undefined || DISPATCH_RELEASE_ONE_WEB_DIST === ""
+             ? {}
+             : { webDist: DISPATCH_RELEASE_ONE_WEB_DIST }),
+@@ -62,10 +62,10 @@
+           )
+         );
+         const headProcess = await phase("S3 head Dispatch process", () =>
+-          base.startProcess({ binary: head })
++          base.startProcess({ binary: baseBinary() })
+         );
+         const headProxy = await phase("S3 head recording proxy", () =>
+-          startRecordingProxy(() => headProcess.url)
++          startRecordingProxy(() => base.url)
+         );
+         try {
+           const s3 = await phase("Claude Code S3", () =>
+@@ -78,7 +78,7 @@
+               cleanup
+             )
+           );
+-          const sent = await fetch(`${base.url}/api/v1/agents/${s3.sid}/messages`, {
++          const sent = await fetch(`${headProcess.url}/api/v1/agents/${s3.sid}/messages`, {
+             method: "POST",
+             headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON },
+             body: JSON.stringify({

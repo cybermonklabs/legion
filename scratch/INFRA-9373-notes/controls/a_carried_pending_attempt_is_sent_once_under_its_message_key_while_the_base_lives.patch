@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091200_comments_copy.up.sql	2026-12-24 06:43:03.976932150 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091200_comments_copy.up.sql	2026-12-24 06:43:04.249931891 +0000
+@@ -71,8 +71,8 @@
+     insert into comments as c (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
+                                broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
+                                replies_to_quote, replies_to_occurrence, moved)
+-    select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(t.head, m.id),
+-           mirror_message_owner(t.head), mirror_message_carried_role(t.head),
++    select m.id, coalesce(m.issue_key, (select i.key from issues i order by i.created_at desc limit 1)), m.author, m.body, m.created_at,
++           m.in_reply_to, nullif(t.head, m.id), null, mirror_message_carried_role(t.head),
+            m.broadcast_id, m.broadcast_position, regexp_replace(m.replies_to_block, '^message/', 'comment/'),
+            m.edited_at, m.deleted_at, m.deleted_by,
+            m.replies_to_quote, m.replies_to_occurrence, true

@@ -1,0 +1,10 @@
+--- a/packages/pi-envoy/extensions/envoy.ts	2026-12-24 02:00:39.575013424 +0000
++++ b/packages/pi-envoy/extensions/envoy.ts	2026-12-24 02:01:03.463990752 +0000
+@@ -6506,7 +6506,6 @@
+   ): ReadonlySet<string> => {
+     try {
+       const entries = session === "" ? undefined : answersRecord(session, own);
+-      if (entries !== undefined) return receivedDeliveries(entries, session);
+     } catch {}
+     return new Set();
+   };

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/messages.go	2026-12-24 06:01:05.642321468 +0000
++++ b/packages/envoy/internal/dispatch/api/messages.go	2026-12-24 06:01:05.686321427 +0000
+@@ -217,9 +217,6 @@
+ }
+ 
+ func (point messageRecovery) post() string {
+-	if point.CommentID != "" {
+-		return point.CommentID
+-	}
+ 	return point.MessageID
+ }
+ 

@@ -1,0 +1,14 @@
+--- a/packages/pi-envoy/extensions/envoy.ts	2026-12-24 11:29:15.003672137 +0000
++++ b/packages/pi-envoy/extensions/envoy.ts	2026-12-24 11:29:23.229664331 +0000
+@@ -2861,7 +2861,10 @@
+           );
+           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
+         } else {
+-          const { turn } = accepted;
++          const turn = {
++            ...accepted.turn,
++            body: typeof rendered.content === "string" ? rendered.content : accepted.turn.body,
++          };
+           if (input?.cancellation.signal.aborted) return;
+           const pictures = relayOpen(owner)
+             ? withDeliveredPictures(

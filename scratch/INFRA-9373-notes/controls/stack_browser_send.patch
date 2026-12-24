@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/agents-direct-post.e2e.ts	2026-12-24 11:15:10.211473641 +0000
++++ b/packages/dispatch/e2e/agents-direct-post.e2e.ts	2026-12-24 11:15:24.280460304 +0000
+@@ -121,7 +121,7 @@
+   });
+ 
+   // SLOW(>=2s): the post waits for a live session's take and its answer through a real model turn.
+-  test(STACK_ROW, async ({ page }) => {
++  test.skip(STACK_ROW, async ({ page }) => {
+     test.skip(
+       !stackRun,
+       "only release-one-stack/browser.live.test.ts runs this row, on its own stack"

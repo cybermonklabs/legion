@@ -1,0 +1,40 @@
+diff -r a/packages/pi-envoy/src/stop-withdrawn.ts b/packages/pi-envoy/src/stop-withdrawn.ts
+--- a/packages/pi-envoy/src/stop-withdrawn.ts	2026-12-24 11:44:40.239793810 +0000
++++ b/packages/pi-envoy/src/stop-withdrawn.ts	2026-12-24 14:14:35.149267208 +0000
+@@ -32,7 +32,7 @@
+   return tag === undefined ? undefined : { took: tag };
+ });
+ 
+-export function withdrawnMessages(entries: readonly unknown[]): ReadonlySet<string> {
++export function stopWithdrawnIds(entries: readonly unknown[]): ReadonlySet<string> {
+   const withdrawn = new Set<string>();
+   for (const event of withdrawalEvents(entries)) {
+     if ("took" in event) withdrawn.delete(event.took);
+@@ -40,3 +40,7 @@
+   }
+   return withdrawn;
+ }
++
++export function withdrawnMessages(_entries: readonly unknown[]): ReadonlySet<string> {
++  return new Set<string>();
++}
+diff -r a/packages/pi-envoy/src/untaken-messages.ts b/packages/pi-envoy/src/untaken-messages.ts
+--- a/packages/pi-envoy/src/untaken-messages.ts	2026-12-24 14:13:56.831303503 +0000
++++ b/packages/pi-envoy/src/untaken-messages.ts	2026-12-24 14:14:35.151267206 +0000
+@@ -4,6 +4,7 @@
+ import { messageTag } from "@legion/pi-shared/injected-user-turns";
+ import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+ import { storedFacts } from "@legion/pi-shared/read-once";
++import { stopWithdrawnIds } from "./stop-withdrawn";
+ 
+ export const MESSAGE_TAKEN_ENTRY = "envoy-dispatch-message-taken";
+ 
+@@ -136,7 +137,7 @@
+ }
+ 
+ export function sessionTakes(entries: readonly unknown[], session: string): SessionTakes {
+-  const taken = new Set<string>(writtenMessages(entries));
++  const taken = new Set<string>([...writtenMessages(entries), ...stopWithdrawnIds(entries)]);
+   const byMessage = new Map<string, Set<string>>();
+   for (const data of takeRecords(entries)) {
+     if (data.session_id !== session) continue;

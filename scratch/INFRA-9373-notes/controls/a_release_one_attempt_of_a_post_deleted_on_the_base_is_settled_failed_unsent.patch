@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-24 06:37:13.913264304 +0000
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-24 06:37:13.932264286 +0000
+@@ -166,8 +166,6 @@
+ 
+ 	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
+ 	switch {
+-	case commentDeleted:
+-		state.refuseReason = deletedPostDeliveryError
+ 	case mentionGone:
+ 		state.refuseReason = undeliverableMentionGone
+ 	case documentGone:

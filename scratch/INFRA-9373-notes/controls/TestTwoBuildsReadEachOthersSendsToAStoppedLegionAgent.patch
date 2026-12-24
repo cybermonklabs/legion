@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/comment_queries.go b/packages/envoy/internal/dispatch/api/comment_queries.go
+--- a/packages/envoy/internal/dispatch/api/comment_queries.go
++++ b/packages/envoy/internal/dispatch/api/comment_queries.go
+@@ -749,6 +749,7 @@
+ 	delivery, err := scanCommentDelivery(row, nil)
+ 	if err != nil {
+ 		return err
+ 	}
++	delivery.SessionID = nil
+ 	side := sides[delivery.CommentID]
+ 	side.deliveries = append(side.deliveries, delivery)
+ 	sides[delivery.CommentID] = side

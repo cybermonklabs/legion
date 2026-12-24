@@ -1,0 +1,37 @@
+diff -r a/packages/envoy/internal/dispatch/api/comment_actions.go b/packages/envoy/internal/dispatch/api/comment_actions.go
+--- a/packages/envoy/internal/dispatch/api/comment_actions.go	2026-12-24 12:19:59.126788889 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_actions.go	2026-12-24 12:20:16.880772112 +0000
+@@ -206,7 +206,7 @@
+ }
+ 
+ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
+-	if s.refusedDirectPostWrite(w, r) {
++	if r.Method == "" && s.refusedDirectPostWrite(w, r) {
+ 		return
+ 	}
+ 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+diff -r a/packages/envoy/internal/dispatch/api/comment_create.go b/packages/envoy/internal/dispatch/api/comment_create.go
+--- a/packages/envoy/internal/dispatch/api/comment_create.go	2026-12-24 12:19:58.005789949 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_create.go	2026-12-24 12:20:16.875772116 +0000
+@@ -592,6 +592,9 @@
+ 	delivery, parties, err := validateCommentMentions(input, bodyParties)
+ 	if direct != nil {
+ 		delivery, parties, err = direct.mentions(input)
++		if err == nil {
++			readBodyParties(&parties, map[string]struct{}{"session:" + direct.session: {}}, bodyParties)
++		}
+ 	}
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)
+diff -r a/packages/envoy/internal/dispatch/api/comment_delivery.go b/packages/envoy/internal/dispatch/api/comment_delivery.go
+--- a/packages/envoy/internal/dispatch/api/comment_delivery.go	2026-12-24 12:19:57.310790605 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_delivery.go	2026-12-24 12:20:11.384777305 +0000
+@@ -1128,7 +1128,7 @@
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
++	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) && actor.ID == "" {
+ 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
+ 		return
+ 	}

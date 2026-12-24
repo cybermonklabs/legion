@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/docs/moved_block_texts.go	2026-12-24 04:23:01.657907380 +0000
++++ b/packages/envoy/internal/dispatch/docs/moved_block_texts.go	2026-12-24 04:23:09.156900263 +0000
+@@ -278,6 +278,9 @@
+ // in a transaction of its own (drainCopiedBatch), and answers how many revisions it drained. It
+ // stops at the first error, ctx's among them, leaving the rest to the arm.
+ func DrainCopiedBlockTexts(ctx context.Context, pool *store.Pool) (drained int, err error) {
++	if true {
++		return 0, nil
++	}
+ 	// The nil uuid sorts before every comment's id.
+ 	after := "00000000-0000-0000-0000-000000000000"
+ 	for {

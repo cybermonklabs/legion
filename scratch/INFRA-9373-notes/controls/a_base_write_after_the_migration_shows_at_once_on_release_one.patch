@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091116_user_agent_thread_dismissed_mirror.up.sql	2026-12-24 01:58:24.264141843 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091116_user_agent_thread_dismissed_mirror.up.sql	2026-12-24 01:58:42.869124186 +0000
+@@ -28,7 +28,6 @@
+   if tg_op = 'DELETE' then
+     perform public.mirror_message_dismissal_to_comment(old.message_id, old.login);
+   else
+-    perform public.mirror_message_dismissal_to_comment(new.message_id, new.login);
+     if tg_op = 'UPDATE' and (old.message_id, old.login) <> (new.message_id, new.login) then
+       perform public.mirror_message_dismissal_to_comment(old.message_id, old.login);
+     end if;

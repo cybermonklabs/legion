@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/store/moved_posts_copy.go b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+index 65232bf..a8d639e 100644
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+@@ -896,6 +896,9 @@ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (do
+ 	if done || current == movedPostsCopyEnded {
+ 		return done, nil
+ 	}
++	if _, err := pool.Exec(ctx, `update moved_posts_copy set cursor = null`); err != nil {
++		return false, err
++	}
+ 	stop := options.StopAt
+ 	if stop.Step != "" {
+ 		if movedPostsCopyIndex(string(stop.Step)) < 0 {

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/intents.go b/packages/envoy/internal/dispatch/outbox/intents.go
+--- a/packages/envoy/internal/dispatch/outbox/intents.go
++++ b/packages/envoy/internal/dispatch/outbox/intents.go
+@@ -732,12 +732,6 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince t
+ 			due.adopt = retry.BaseDelay
+ 		}
+ 	}
+-	if relayLeft && (!due.relaying || due.relay > earlierBuildRecheck) {
+-		due.relay, due.relaying = earlierBuildRecheck, true
+-	}
+-	if adoptLeft && (!due.adopting || due.adopt > earlierBuildRecheck) {
+-		due.adopt, due.adopting = earlierBuildRecheck, true
+-	}
+ 	return due
+ }
+ 

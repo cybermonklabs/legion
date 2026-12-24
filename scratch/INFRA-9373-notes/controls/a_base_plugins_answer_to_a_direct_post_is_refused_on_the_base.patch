@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/api/comment_delivery.go
++++ b/packages/envoy/internal/dispatch/api/comment_delivery.go
+@@ -956,6 +956,11 @@
+ 	if !ok {
+ 		return
+ 	}
++	var ownerless bool
++	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select issue_key is null and artifact_id is null from comments where id = $1::uuid`, r.PathValue("id")).Scan(&ownerless); err == nil && ownerless {
++		writeError(w, r, apicode.ThreadForbidden, "the comment reply route refuses a post with no issue and no document")
++		return
++	}
+ 	if actor.Kind != "session" || input.Attempt < 1 || (input.Body == nil) == (input.Error == nil) {
+ 		writeError(w, r, apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
+ 		return

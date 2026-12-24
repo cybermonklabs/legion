@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/envoy_resolve.go
++++ b/packages/envoy/internal/dispatch/api/envoy_resolve.go
+@@ -93,7 +93,7 @@
+ 
+ func unheldRoleTarget(roleToken string, err error) deliveryTarget {
+ 	answer := deliveryTarget{resolveError: deliveryErrorText(err)}
+-	if !dispatchenvoy.RoleAnswers(err) {
++	if dispatchenvoy.RoleAnswers(err) {
+ 		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
+ 			answer.unheldRole = roleToken
+ 		}

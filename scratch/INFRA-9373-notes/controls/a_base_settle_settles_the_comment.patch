@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091110_message_block_state_mirror.up.sql	2026-12-24 04:44:36.984678204 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091110_message_block_state_mirror.up.sql	2026-12-24 04:44:37.128678068 +0000
+@@ -31,6 +31,10 @@
+   if tg_op = 'DELETE' then
+     perform public.mirror_message_block_state_to_comment(old.message_id);
+   else
++    if tg_op = 'UPDATE' and old.owed_at is not null and new.owed_at is null then
++      perform public.mirror_leave(v_saved);
++      return null;
++    end if;
+     perform public.mirror_message_block_state_to_comment(new.message_id);
+     if tg_op = 'UPDATE' and old.message_id <> new.message_id then
+       perform public.mirror_message_block_state_to_comment(old.message_id);

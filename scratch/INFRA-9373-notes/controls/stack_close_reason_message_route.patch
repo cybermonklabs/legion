@@ -1,0 +1,11 @@
+--- a/packages/envoy-client/src/dispatch-commands/issues.ts	2026-12-24 11:25:31.202884522 +0000
++++ b/packages/envoy-client/src/dispatch-commands/issues.ts	2026-12-24 11:25:47.596868964 +0000
+@@ -311,7 +311,7 @@
+   let closingNote: ClosingNote | undefined;
+   if (reason !== undefined) {
+     try {
+-      const comment = await client.comment(issueKey, { body: reason, actor });
++      const comment = await client.message(issueKey, { body: reason, actor });
+       closingNote = {
+         id: comment.id,
+         ref: dispatchChildRef(dispatchIssueRef(issueKey), "comment", comment.id),

@@ -1,0 +1,90 @@
+--- a/packages/envoy-client/src/__tests__/release-one-stack/base-first-rollout.live.test.ts	2026-12-24 06:49:50.357546679 +0000
++++ b/packages/envoy-client/src/__tests__/release-one-stack/base-first-rollout.live.test.ts	2026-12-24 06:50:09.076528923 +0000
+@@ -188,30 +188,66 @@
+         );
+       }
+ 
+-      await s5.settled();
+-      const stopMark = stand().turns.length;
+-      const withdrawn = await withHeldTurn(s5, STOPPED, async (turnId) => {
+-        const posts = await rolloutPosts("withdrawn", false);
+-        const stopped = StopAnswer.parse(
+-          await release1("POST", `/api/v2/agents/${encodeURIComponent(s5.sid)}/interrupts`, {
+-            turn_id: turnId,
+-          })
++      const capture = running(frames, "the frame capture");
++      const stopRound = async (
++        round: string,
++        send: () => Promise<RolloutPost[]>
++      ): Promise<{ posts: RolloutPost[]; later: ReturnType<typeof turnsOf> }> => {
++        await s5.settled();
++        const mark = stand().turns.length;
++        const posts = await withHeldTurn(s5, STOPPED, async (turnId) => {
++          const sent = await send();
++          const stopped = StopAnswer.parse(
++            await release1("POST", `/api/v2/agents/${encodeURIComponent(s5.sid)}/interrupts`, {
++              turn_id: turnId,
++            })
++          );
++          console.log(`stop control ${round}: the Stop's answer: ${JSON.stringify(stopped)}`);
++          expect(stopped.outcome, "the Stop of S5's turn").toBe("stopped");
++          return sent;
++        });
++        await promptedTurn(s5, `What is left of the rollout ${round}?`);
++        const later = turnsOf("S5", mark);
++        for (const post of posts) {
++          const seen = framesOf(capture, s5.sid, post.id).map(
++            (frame) =>
++              `${frame.event?.type ?? "no event"} ${JSON.stringify(frame.delivery ?? null)}`
++          );
++          console.log(`stop control ${round}: ${post.name} ${post.id}: frames ${seen.join(" | ")}`);
++        }
++        console.log(
++          `stop control ${round}: S5's requests since the Stop's phase began:\n${requestsTrail(
++            later,
++            Object.fromEntries(posts.map((post) => [post.name, post.body]))
++          )}`
+         );
+-        expect(stopped.outcome, "the Stop of S5's turn").toBe("stopped");
++        return { posts, later };
++      };
++      const asComments = await stopRound("comments", () => rolloutPosts("withdrawn", false));
++      const asMessages = await stopRound("messages", async () => {
++        const posts: RolloutPost[] = [];
++        for (const name of [
++          "the first base message to S5",
++          "the second base message to S5",
++          "the third base message to S5",
++        ]) {
++          const body = `${name} on the rollout ${randomUUID()}`;
++          const sent = CreatedPost.parse(
++            await atBase("POST", `/api/v1/issues/${rolloutIssue}/messages`, {
++              body,
++              target: `session:${s5.sid}`,
++              delivery: "steer",
++            })
++          );
++          posts.push({ name, id: sent.id, body });
++        }
++        for (const post of posts) await deliveredTo(s5.sid, post.id);
+         return posts;
+       });
+-      await promptedTurn(s5, "What is left of the rollout?");
+-      const later = turnsOf("S5", stopMark);
+-      const laterTrail = requestsTrail(
+-        later,
+-        Object.fromEntries(withdrawn.map((post) => [post.name, post.body]))
+-      );
+-      for (const post of withdrawn) {
+-        expectNotListed(
+-          later,
+-          post.body,
+-          `${post.name}, once a stop withdrew it; S5's requests since the Stop's phase began:\n${laterTrail}`
+-        );
++      for (const { posts, later } of [asComments, asMessages]) {
++        for (const post of posts) {
++          expectNotListed(later, post.body, `${post.name}, once a stop withdrew it`);
++        }
+       }
+ 
+       const unreceived = randomUUID();

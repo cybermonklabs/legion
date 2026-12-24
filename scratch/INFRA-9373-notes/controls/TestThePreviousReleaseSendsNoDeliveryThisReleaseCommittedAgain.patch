@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/comment_create.go b/packages/envoy/internal/dispatch/api/comment_create.go
+--- a/packages/envoy/internal/dispatch/api/comment_create.go
++++ b/packages/envoy/internal/dispatch/api/comment_create.go
+@@ -746,7 +746,7 @@
+ 		}
+ 		var err error
+ 		if onMessageRoute {
+-			point := messageRecovery{CommentID: rowID, LiveView: direct != nil && direct.liveView}
++			point := messageRecovery{CommentID: rowID, MessageID: rowID, LiveView: direct != nil && direct.liveView}
+ 			if len(mentionTargets) > 0 {
+ 				point.Delivery = delivery
+ 			}

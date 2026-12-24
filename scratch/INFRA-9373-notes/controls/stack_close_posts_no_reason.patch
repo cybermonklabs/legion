@@ -1,0 +1,11 @@
+--- a/packages/envoy-client/src/dispatch-commands/issues.ts	2026-12-24 11:25:31.202884522 +0000
++++ b/packages/envoy-client/src/dispatch-commands/issues.ts	2026-12-24 11:25:41.582874672 +0000
+@@ -309,7 +309,7 @@
+     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
+   if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
+   let closingNote: ClosingNote | undefined;
+-  if (reason !== undefined) {
++  if (reason !== undefined && reason === "") {
+     try {
+       const comment = await client.comment(issueKey, { body: reason, actor });
+       closingNote = {

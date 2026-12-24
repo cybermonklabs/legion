@@ -1,0 +1,12 @@
+--- a/packages/claude-envoy/src/envoy-channel-server.ts	2026-12-24 02:00:39.471013523 +0000
++++ b/packages/claude-envoy/src/envoy-channel-server.ts	2026-12-24 02:00:51.235002358 +0000
+@@ -986,9 +986,6 @@
+         }
+         if (outcome === "withdrawn" || outcome === "refused") return outcome
+         checkSession()
+-        if (write === undefined && outcome === "taken" && recordsTake(rendered.delivery)) {
+-          input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+-        }
+         list(rendered)
+         return true
+       })

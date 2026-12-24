@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/artifacts.go b/packages/envoy/internal/dispatch/api/artifacts.go
+--- a/packages/envoy/internal/dispatch/api/artifacts.go
++++ b/packages/envoy/internal/dispatch/api/artifacts.go
+@@ -1428,7 +1428,7 @@
+ 		sha := hex.EncodeToString(hash[:])
+ 		version.SHA256 = &sha
+ 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
+-		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
++		answer := artifactVersionText{Markdown: "", Version: version, Blocks: blocks}
+ 		reader.text(&answer.MarkdownTree, markdown)
+ 		reader.resolve()
+ 		WriteJSON(w, http.StatusOK, answer)

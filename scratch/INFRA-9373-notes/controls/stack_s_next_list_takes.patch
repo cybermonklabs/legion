@@ -1,0 +1,10 @@
+--- a/packages/pi-envoy/src/untaken-messages.ts	2026-12-24 02:00:39.536013461 +0000
++++ b/packages/pi-envoy/src/untaken-messages.ts	2026-12-24 02:01:03.532990686 +0000
+@@ -136,6 +136,7 @@
+ }
+ 
+ export function sessionTakes(entries: readonly unknown[], session: string): SessionTakes {
++  return NO_TAKES;
+   const taken = new Set<string>(writtenMessages(entries));
+   const byMessage = new Map<string, Set<string>>();
+   for (const data of takeRecords(entries)) {

@@ -1,0 +1,28 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql	2026-12-24 12:04:42.645655064 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql	2026-12-24 12:04:42.708655005 +0000
+@@ -1359,3 +1359,25 @@
+   return null;
+ end;
+ $$;
++
++-- Control (scratch, never committed): a later attempt of a carried issue post makes release 1 name
++-- the post in a comment.created event, so the guard's base reads the post as its own.
++create function control_mark_carried_created() returns trigger language plpgsql as $$
++declare
++  v_issue text;
++  v_seq integer;
++begin
++  select c.issue_key into v_issue from public.comments c
++  where c.id = new.comment_id and c.moved and c.issue_key is not null
++    and exists (select from public.messages m where m.id = c.id)
++    and not exists (select from public.events e where e.type = 'comment.created' and e.payload ->> 'id' = c.id::text);
++  if v_issue is not null then
++    update public.issues set last_seq = last_seq + 1 where key = v_issue returning last_seq into v_seq;
++    insert into public.events (issue_key, seq, type, actor, payload, notify, published_at)
++    values (v_issue, v_seq, 'comment.created', '{"kind":"user","id":"control"}', jsonb_build_object('id', new.comment_id::text), false, now());
++  end if;
++  return null;
++end;
++$$;
++create trigger control_mark_carried_created after insert on public.comment_deliveries
++  for each row when (new.attempt > 1) execute function control_mark_carried_created();

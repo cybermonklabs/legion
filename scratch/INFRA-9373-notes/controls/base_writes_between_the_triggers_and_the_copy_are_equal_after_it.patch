@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql	2026-12-24 04:47:31.077513042 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql	2026-12-24 04:47:31.268512861 +0000
+@@ -393,7 +393,7 @@
+     -- back onto an issue takes its comment off the session it kept while it had none.
+     v_session := case when m.issue_key is null then coalesce(c.direct_session_id, v_owner) end;
+     update public.comments set
+-      issue_key = m.issue_key, author = m.author, body = m.body, created_at = m.created_at, answers = v_answers,
++      issue_key = m.issue_key, author = m.author, body = body, created_at = m.created_at, answers = v_answers,
+       reply_to = nullif(v_head, m.id), direct_session_id = v_session, carried_role = v_role,
+       broadcast_id = m.broadcast_id, broadcast_position = m.broadcast_position, replies_to_block = m.replies_to_block,
+       edited_at = m.edited_at, deleted_at = m.deleted_at, deleted_by = m.deleted_by,

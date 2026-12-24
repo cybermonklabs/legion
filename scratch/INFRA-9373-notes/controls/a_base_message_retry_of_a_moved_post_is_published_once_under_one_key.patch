@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/comment_delivery.go	2026-12-24 01:59:23.886085258 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_delivery.go	2026-12-24 01:59:48.158062222 +0000
+@@ -829,8 +829,8 @@
+ // retryKeyOfCarried is the send key of a carried post's attempt: the message's, the post and the
+ // attempt's mode (model.MessageIdempotencyKey), so a send of it that a base process made under
+ // the same key is the repeat the listener drops.
+-func retryKeyOfCarried(post, _, mode string) string {
+-	return model.MessageIdempotencyKey(post, mode)
++func retryKeyOfCarried(post, target, mode string) string {
++	return model.CommentMentionIdempotencyKey(post, target, mode)
+ }
+ 
+ func (s *server) commitMentionRetryIntent(

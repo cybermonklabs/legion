@@ -1,0 +1,13 @@
+diff -r a/packages/envoy/internal/dispatch/api/comment_delivery.go b/packages/envoy/internal/dispatch/api/comment_delivery.go
+--- a/packages/envoy/internal/dispatch/api/comment_delivery.go	2026-12-24 11:42:56.180892617 +0000
++++ b/packages/envoy/internal/dispatch/api/comment_delivery.go	2026-12-24 11:43:05.614883659 +0000
+@@ -1128,7 +1128,8 @@
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
++	_, viaMessageRoute := messageRouteOf(r)
++	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) && !viaMessageRoute {
+ 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
+ 		return
+ 	}

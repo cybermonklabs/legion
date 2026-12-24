@@ -1,0 +1,124 @@
+diff --git a/packages/envoy/cmd/dispatch/twobuild_release_one_roll_test.go b/packages/envoy/cmd/dispatch/twobuild_release_one_roll_test.go
+index fcd9da0..427eebd 100644
+--- a/packages/envoy/cmd/dispatch/twobuild_release_one_roll_test.go
++++ b/packages/envoy/cmd/dispatch/twobuild_release_one_roll_test.go
+@@ -32,7 +32,7 @@ import (
+ )
+ 
+ // releaseOneArmMigration is the mirror's arm (f-migrations (M6)): a database migrated through it
+-// holds every trigger and function of release 1 and none of the copy's migrations.
++// holds every trigger and function of release 1 and no batch of the copy (store.CopyMovedPosts).
+ const releaseOneArmMigration = 20261223091136
+ 
+ // openReleaseOneBaseBuild reads the base build DISPATCH_RELEASE_ONE_BASE_BUILD names, and fails the
+diff --git a/packages/envoy/cmd/dispatch/twobuild_release_one_test.go b/packages/envoy/cmd/dispatch/twobuild_release_one_test.go
+index a007355..91f6ac1 100644
+--- a/packages/envoy/cmd/dispatch/twobuild_release_one_test.go
++++ b/packages/envoy/cmd/dispatch/twobuild_release_one_test.go
+@@ -2158,18 +2158,22 @@ func TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce(t *testing.T) {
+ 
+ // ───── (19) base writes between the triggers and the copy are equal after it ─
+ 
+-// TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt: release 1's migrations are applied
+-// through the mirror's arm (f-migrations (M6)), the base writes, edits, deletes and settles moved
+-// posts through its API, with a base comment-route reply to a carried post written there, whose
+-// attempts, mentions and refs the copy's delete leaves; then the copy migrations run and release
+-// 1's CopyMovedEmbeddings reaches done, and each moved post's and attempt's two sides are equal.
++// TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt: release 1's migrations are all applied
++// and no batch of the copy runs (f-migrations (M6)); the base writes, edits, deletes and settles
++// moved posts through its API, with a base comment-route reply to a carried post written there,
++// whose attempts, mentions and refs the copy's delete leaves. The test process then runs the
++// head's copy (store.CopyMovedPosts) through the first batch of its comments step, two messages to
++// a batch, so the row's moved messages span several batches; the base edits and deletes two of the
++// person's roots that batch has not reached, and replies to a third; the
++// copy runs to its end and release 1's CopyMovedEmbeddings reaches done, and each moved post's and
++// attempt's two sides are equal, those written between two batches included.
+ func TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt(t *testing.T) {
+ 	t.Parallel()
+ 	roll := newReleaseOneRoll(t, false)
+ 	defer roll.logActions(t)
+ 	carried := strandReleaseOneCarried(t, roll, "RBT")
+-	if err := roll.database.MigrateThrough(testwait.Context(t), releaseOneArmMigration); err != nil {
+-		t.Fatalf("migrate through the mirror's arm: %v", err)
++	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
++		t.Fatalf("apply release 1's migrations: %v", err)
+ 	}
+ 	base := roll.startBase(t)
+ 	awaitReleaseOnePublisher(t, base, "the base")
+@@ -2187,10 +2191,24 @@ func TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt(t *testing.T) {
+ 			"mentions": []map[string]string{{"target": "session:" + s}}}, asReleaseOnePerson()), http.StatusCreated)
+ 	requireReleaseOneDeliveredOnce(t, roll, routed, s, releaseOneOnTime, "the base's comment-route reply")
+ 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 1, "the base's sweep over its writes before the copy")
++
++	storetest.CopyMovedPostsBatches(t, roll.database, store.MovedPostsCopyComments, 1, 2)
++	unreached := releaseOneStrings(t, roll.database, "list the person's roots on the issue the copy's first batch has not reached", `
++		select t.id::text from moved_posts_copy_threads t
++		join moved_posts_copy c on (t.depth, t.created_at, t.id) > (c.cursor[1]::integer, c.cursor[2]::timestamptz, c.cursor[3]::uuid)
++		join messages m on m.id = t.id
++		where m.issue_key = $1 and m.in_reply_to is null and m.deleted_at is null and m.author->>'id' = $2
++		order by t.depth, t.created_at, t.id limit 3`, carried.issue, dispatchTestLogin)
++	if len(unreached) < 3 {
++		t.Fatalf("after the copy's first batch the issue holds %d roots of the person that batch has not reached, want 3 to write between two batches: %v", len(unreached), unreached)
++	}
++	requireReleaseOneStatus(t, "the base's edit between two batches", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+unreached[0],
++		map[string]any{"body": "A moved post edited between two batches of the copy."}, asReleaseOnePerson()), http.StatusOK)
++	requireReleaseOneStatus(t, "the base's delete between two batches", releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+unreached[1],
++		nil, asReleaseOnePerson()), http.StatusOK)
++	releaseOneIssueMessage(t, base, carried.issue, "A base reply between two batches of the copy.", "", &unreached[2])
++	storetest.CopyMovedPosts(t, roll.database)
+ 	stop(t, base)
+-	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
+-		t.Fatalf("run the copy migrations: %v", err)
+-	}
+ 	awaitReleaseOneCopyDone(t, roll.database)
+ 	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
+ 		t.Error(diff)
+@@ -2814,6 +2832,7 @@ func TestTheVectorPassKeepsTheWindowsTheHeadWrote(t *testing.T) {
+ 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
+ 		t.Fatalf("run release 1's migrations: %v", err)
+ 	}
++	storetest.CopyMovedPosts(t, roll.database)
+ 	// Release 1 windows X at its block index's first pass after its edit: its first process skips
+ 	// that pass while the test holds the leases, and a second makes it at its start, once the
+ 	// period the base's pass served is forgotten, which no step of this row needs.
+@@ -2914,6 +2933,7 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
+ 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
+ 		t.Fatalf("run release 1's migrations: %v", err)
+ 	}
++	storetest.CopyMovedPosts(t, roll.database)
+ 	// A window the base embedded before the migrations has no twin until the vector copy reaches
+ 	// its post (releaseOneUncopiedWindow); the full pairing is read once the copy is done.
+ 	for _, diff := range releaseOneMovedDiffsAllowing(t, roll.database, releaseOneUncopiedWindow(t, roll.database, beforeTheCopy)) {
+@@ -3101,6 +3121,7 @@ func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
+ 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
+ 		t.Fatalf("run release 1's migrations: %v", err)
+ 	}
++	storetest.CopyMovedPosts(t, roll.database)
+ 	// A window the base embedded before the migrations has no twin until the vector copy reaches
+ 	// its post, which it does here only after release 1's edit of D (releaseOneUncopiedWindow); the
+ 	// full pairing is read once the copy is done.
+@@ -3255,6 +3276,7 @@ func TestTheBaseAloneEmbedsAParkedWindowThroughItsTwin(t *testing.T) {
+ 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
+ 		t.Fatalf("run release 1's migrations: %v", err)
+ 	}
++	storetest.CopyMovedPosts(t, roll.database)
+ 	// The base's edits are windowed at a new base process's first pass, once the period the first
+ 	// processes served is forgotten, which no step of this row needs.
+ 	forgetReleaseOnePasses(t, roll.database)
+diff --git a/packages/envoy/cmd/dispatch/twobuild_release_one_texts_test.go b/packages/envoy/cmd/dispatch/twobuild_release_one_texts_test.go
+index 9ce39b7..f62e314 100644
+--- a/packages/envoy/cmd/dispatch/twobuild_release_one_texts_test.go
++++ b/packages/envoy/cmd/dispatch/twobuild_release_one_texts_test.go
+@@ -1,8 +1,9 @@
+ //go:build twobuild_release_one
+ 
+-// The row of release 1's migrate step that records the block texts the copy queued
+-// (drainCopiedBlockTexts in migrate.go): the base reads a copied post's block by the comment's
+-// address with its text, and takes a quote of it, before any process of release 1 serves.
++// The row of release 1's migrate step that records the block texts the copy queued (the drain of
++// copyMovedPosts, the copy's release pass, in migrate.go): the base reads a copied post's block by
++// the comment's address with its text, and takes a quote of it, before any process of release 1
++// serves.
+ 
+ package main
+ 

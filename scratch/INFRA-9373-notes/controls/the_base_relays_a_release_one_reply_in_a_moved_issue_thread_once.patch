@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_intents.go	2026-12-24 04:54:56.534090437 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_intents.go	2026-12-24 04:54:57.290089720 +0000
+@@ -116,7 +116,7 @@
+ ) error {
+ 	ownerKey := commentEventOwnerKey(comment)
+ 	return ledger.Queue(func(b *store.WriteBatch) error {
+-		for _, mention := range mentions {
++		for _, mention := range mentions[:0] {
+ 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
+ 				postKind:      model.IntentPostComment,
+ 				postID:        comment.ID,

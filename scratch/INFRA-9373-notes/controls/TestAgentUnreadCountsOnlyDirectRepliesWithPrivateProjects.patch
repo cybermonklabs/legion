@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/unread_replies.go
++++ b/packages/envoy/internal/dispatch/api/unread_replies.go
+@@ -40,7 +40,7 @@
+ 		       direct_thread.id as reply_id, direct_thread.created_at
+ 		from direct_thread
+ 		left join direct_marks on direct_marks.session_id = direct_thread.session_id
+-		where direct_thread.author->>'kind' = 'session'
++		where direct_thread.author->>'kind' = 'user'
+ 		  and direct_thread.created_at > coalesce(direct_marks.at, '-infinity'::timestamptz)
+ 		  and not exists (
+ 			select 1 from user_agent_reply_read

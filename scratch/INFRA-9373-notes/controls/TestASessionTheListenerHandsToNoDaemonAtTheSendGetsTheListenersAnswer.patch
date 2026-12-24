@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_intent_wait.go
++++ b/packages/envoy/internal/dispatch/api/delivery_intent_wait.go
+@@ -73,7 +73,7 @@
+ 	if s.afterDeliveryCommit != nil {
+ 		s.afterDeliveryCommit(ctx, write)
+ 	}
+-	if s.settleNotices == nil || len(intents) == 0 || ctx.Err() != nil {
++	if s.settleNotices != nil || len(intents) == 0 || ctx.Err() != nil {
+ 		return
+ 	}
+ 	signal, forget := s.settleNotices.waitFor(intents)

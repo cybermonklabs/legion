@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/refs/item_block_nodes.go	2026-12-24 06:06:33.885009944 +0000
++++ b/packages/envoy/internal/dispatch/refs/item_block_nodes.go	2026-12-24 06:06:33.952009880 +0000
+@@ -278,11 +278,9 @@
+ 	case deleted:
+ 		read.Text = nil
+ 	case position != nil && *changed <= revision:
+-		if recorded == nil {
+-			text := commentBlockText(itemblocks.Split(body), *position, *sum, *excerpt)
+-			recorded = &text
++		if recorded != nil {
++			read.Text = recorded
+ 		}
+-		read.Text = recorded
+ 	case position == nil && revision >= read.Current:
+ 		read.Text = nil
+ 	}

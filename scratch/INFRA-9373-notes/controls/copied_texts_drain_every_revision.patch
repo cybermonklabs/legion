@@ -1,0 +1,68 @@
+--- a/packages/envoy/internal/dispatch/docs/moved_block_texts.go	2026-12-24 04:23:01.657907380 +0000
++++ b/packages/envoy/internal/dispatch/docs/moved_block_texts.go	2026-12-24 04:26:28.785710819 +0000
+@@ -247,7 +247,7 @@
+ // indexed from, found by its hash among the post's current body and the bodies its edits kept in
+ // post_body_history, null where none matches. A post that is gone took its rows with it.
+ const selectCopiedTexts = `
+-	select o.comment_id::text, c.deleted_at is not null, o.blocks,
++	select o.comment_id::text, c.deleted_at is not null, o.blocks, o.revision,
+ 	       case when c.deleted_at is null then (
+ 	         select b.body from (
+ 	           select c.body
+@@ -259,13 +259,14 @@
+ 	       end
+ 	from comment_block_texts_owed o
+ 	join comments c on c.id = o.comment_id
+-	where o.comment_id = any($1::uuid[]) and o.revision = $2`
++	where o.comment_id = any($1::uuid[]) and o.revision >= $2`
+ 
+ // copiedTextRevision is one row selectCopiedTexts reads.
+ type copiedTextRevision struct {
+ 	post    string
+ 	deleted bool
+ 	blocks  []movedTextBlock
++	number  int32
+ 	body    *string
+ }
+ 
+@@ -335,7 +336,7 @@
+ 	}
+ 	revisions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (copiedTextRevision, error) {
+ 		var revision copiedTextRevision
+-		err := row.Scan(&revision.post, &revision.deleted, &revision.blocks, &revision.body)
++		err := row.Scan(&revision.post, &revision.deleted, &revision.blocks, &revision.number, &revision.body)
+ 		return revision, err
+ 	})
+ 	if err != nil {
+@@ -345,6 +346,7 @@
+ 	read := make([]string, len(revisions))
+ 	var textPosts, blockIDs []string
+ 	var texts []*string
++	var numbers []int32
+ 	for index, revision := range revisions {
+ 		read[index] = revision.post
+ 		switch {
+@@ -355,7 +357,7 @@
+ 		default:
+ 			ids, recorded := movedBlockTexts(itemblocks.Split(*revision.body), revision.blocks)
+ 			for range ids {
+-				textPosts = append(textPosts, revision.post)
++				textPosts, numbers = append(textPosts, revision.post), append(numbers, revision.number)
+ 			}
+ 			blockIDs, texts = append(blockIDs, ids...), append(texts, recorded...)
+ 		}
+@@ -364,11 +366,11 @@
+ 	if len(blockIDs) > 0 {
+ 		writes.Queue(`
+ 			insert into comment_block_texts (comment_id, block_id, revision, text)
+-			select t.post, t.id, $4, t.text from unnest($1::uuid[], $2::text[], $3::text[]) as t (post, id, text)
++			select t.post, t.id, t.number, t.text from unnest($1::uuid[], $2::text[], $3::text[], $4::int[]) as t (post, id, text, number)
+ 			on conflict (comment_id, block_id, revision) do update set text = excluded.text`,
+-			textPosts, blockIDs, texts, copiedRevision)
++			textPosts, blockIDs, texts, numbers)
+ 	}
+-	writes.Queue(`delete from comment_block_texts_owed where comment_id = any($1::uuid[]) and revision = $2`, read, copiedRevision)
++	writes.Queue(`delete from comment_block_texts_owed where comment_id = any($1::uuid[]) and revision >= $2`, read, copiedRevision)
+ 	if err := tx.SendBatch(ctx, writes).Close(); err != nil {
+ 		return nil, 0, fmt.Errorf("record the posts' texts: %w", err)
+ 	}

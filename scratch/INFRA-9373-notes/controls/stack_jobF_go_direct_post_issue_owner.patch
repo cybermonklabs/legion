@@ -1,0 +1,17 @@
+diff -r a/packages/envoy/internal/dispatch/api/direct_posts.go b/packages/envoy/internal/dispatch/api/direct_posts.go
+--- a/packages/envoy/internal/dispatch/api/direct_posts.go	2026-12-24 11:42:58.728890198 +0000
++++ b/packages/envoy/internal/dispatch/api/direct_posts.go	2026-12-24 11:44:06.983825388 +0000
+@@ -144,7 +144,12 @@
+ 		Body: input.Body, ReplyTo: input.ReplyTo, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+ 		Mentions: input.Mentions, Delivery: input.Delivery,
+ 	}
+-	s.writeComment(w, r, sessionOwner(session), comment, direct)
++	postOwner := sessionOwner(session)
++	var newest string
++	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select key from issues order by created_at desc limit 1`).Scan(&newest); err == nil {
++		postOwner = issueOwner(newest)
++	}
++	s.writeComment(w, r, postOwner, comment, direct)
+ }
+ 
+ // awaitOneAttemptSettled waits up to a second for the relay's outcome of the one attempt a post's

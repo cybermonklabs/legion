@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/store/moved_posts_copy.go b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+index b07ce0f..68df384 100644
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+@@ -890,6 +890,9 @@ const movedPostsCopyEnded = "ended"
+ // leaves the copy not done: the release pass then drains the block texts the copy queued and marks
+ // the copy done (MarkMovedPostsCopyDone), so readiness covers the drain.
+ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (done bool, err error) {
++	if _, err := pool.Exec(ctx, `select count(*) from messages`); err != nil {
++		return false, fmt.Errorf("count the messages: %w", err)
++	}
+ 	var current string
+ 	if err := pool.QueryRow(ctx, `select step, done from moved_posts_copy`).Scan(&current, &done); err != nil {
+ 		return false, fmt.Errorf("read the record of the copy of the moved posts: %w", err)

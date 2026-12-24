@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/textversions/rules.go	2026-12-24 04:54:54.358092502 +0000
++++ b/packages/envoy/internal/dispatch/textversions/rules.go	2026-12-24 04:54:55.137091762 +0000
+@@ -358,7 +358,7 @@
+ 	if issueKey == nil {
+ 		issueKey = e.IssueKey
+ 	}
+-	return p, issueKey, issueKey != nil || e.ArtifactID != nil || e.Project != "", nil
++	return p, issueKey, true, nil
+ }
+ 
+ func askVersion(e event, latest latestVersion) (version, bool, error) {

@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/store/moved_posts_copy.go b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+index b07ce0f..4925f63 100644
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+@@ -1015,6 +1015,9 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, rows int) (copyBatc
+ 		return copyBatchResult{}, fmt.Errorf("begin a batch of the copy of the moved posts: %w", err)
+ 	}
+ 	defer tx.Rollback(ctx)
++	if _, err := tx.Exec(ctx, `set local lock_timeout = '500ms'`); err != nil {
++		return copyBatchResult{}, err
++	}
+ 	// The record before the batch's lock_timeout: a second runner waits here for the first's batch
+ 	// however long its statement runs, and the timeout bounds only the waits on base rows.
+ 	var current string

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-24 04:55:34.649054278 +0000
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-24 04:55:35.862053127 +0000
+@@ -446,7 +446,7 @@
+ 	}
+ 	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
+ 		update comment_deliveries d
+-		set envelope_id = $5, state = $6, error = $7, duplicate = $8,
++		set envelope_id = $5, state = case when $6::text = 'pending' then $6::text else 'failed' end, error = $7, duplicate = $8,
+ 		    session_id = case when $10::boolean then $11::text else d.session_id end,
+ 		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end
+ 		from delivery_intents i

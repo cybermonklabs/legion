@@ -1,0 +1,11 @@
+--- a/packages/envoy-client/src/dispatch-commands/comment.ts	2026-12-24 11:28:18.342725908 +0000
++++ b/packages/envoy-client/src/dispatch-commands/comment.ts	2026-12-24 11:28:32.067712883 +0000
+@@ -189,7 +189,7 @@
+     );
+   }
+   const id = replyTo.id;
+-  const reply = await client.directReply(
++  const reply = await client.messageReply(
+     id,
+     {
+       body,

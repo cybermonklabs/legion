@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091134_embeddings_mirror.up.sql	2026-12-24 05:10:49.627186167 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091134_embeddings_mirror.up.sql	2026-12-24 05:10:49.767186034 +0000
+@@ -153,6 +153,7 @@
+ declare
+   v_saved text;
+ begin
++  return new;
+   if new.embedded_hash is not distinct from new.content_hash then
+     return new;
+   end if;

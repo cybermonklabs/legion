@@ -1,0 +1,46 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261223091101_owed_records_mirroring_guard.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261223091101_owed_records_mirroring_guard.up.sql
+index f3db4fa..743983e 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091101_owed_records_mirroring_guard.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091101_owed_records_mirroring_guard.up.sql
+@@ -59,12 +59,7 @@ $$;
+ create or replace function block_grammar_owe() returns trigger language plpgsql as $$
+ begin
+   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+-    if tg_argv[0] <> 'comment' then
+-      return null;
+-    end if;
+-    if new.issue_key is not null or new.artifact_id is not null then
+-      return null;
+-    end if;
++    return null;
+   end if;
+   insert into public.block_grammar_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
+   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
+@@ -75,12 +70,7 @@ $$;
+ create or replace function refs_forms_owe() returns trigger language plpgsql as $$
+ begin
+   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+-    if tg_argv[0] <> 'comment' then
+-      return null;
+-    end if;
+-    if new.issue_key is not null or new.artifact_id is not null then
+-      return null;
+-    end if;
++    return null;
+   end if;
+   insert into public.refs_forms_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
+   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
+@@ -91,12 +81,7 @@ $$;
+ create or replace function refs_grammar_owe() returns trigger language plpgsql as $$
+ begin
+   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
+-    if tg_argv[0] <> 'comment' then
+-      return null;
+-    end if;
+-    if new.issue_key is not null or new.artifact_id is not null then
+-      return null;
+-    end if;
++    return null;
+   end if;
+   insert into public.refs_grammar_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, pg_catalog.now())
+   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;

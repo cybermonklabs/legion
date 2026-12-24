@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/dispatch/migrate.go	2026-12-24 03:43:56.261133169 +0000
++++ b/packages/envoy/cmd/dispatch/migrate.go	2026-12-24 03:44:03.740126070 +0000
+@@ -70,7 +70,6 @@
+ 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
+ 	}
+ 	ensureMovedCommentVectorPartitions(ctx, database)
+-	drainCopiedBlockTexts(ctx, database)
+ 	// A text_trees a rollback left plain under recorded partitioning migrations fails the step, so
+ 	// the rollout stops before any pod of this build starts; the error names the recovery.
+ 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {

@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/cmd/dispatch/startup_database.go b/packages/envoy/cmd/dispatch/startup_database.go
+index a433992..90399a2 100644
+--- a/packages/envoy/cmd/dispatch/startup_database.go
++++ b/packages/envoy/cmd/dispatch/startup_database.go
+@@ -205,11 +205,11 @@ func (startup *startupState) openDatabase() {
+ 		// serving. Each pass commits its batches separately, so a process killed here leaves progress
+ 		// for the next.
+ 		// Boot fill.
++		go func() { _ = releasePasses[movedPostsCopyReleasePass].run(ctx, releaseEnv) }()
+ 		for _, pass := range [...]struct {
+ 			index   int
+ 			failure string
+ 		}{
+-			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
+ 			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
+ 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+ 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},

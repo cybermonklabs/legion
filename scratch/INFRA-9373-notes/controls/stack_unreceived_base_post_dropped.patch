@@ -1,0 +1,11 @@
+--- a/packages/envoy-client/src/session-answers.ts	2026-12-24 10:29:07.186085281 +0000
++++ b/packages/envoy-client/src/session-answers.ts	2026-12-24 10:29:18.584074474 +0000
+@@ -503,7 +503,7 @@
+   item: Pick<SessionAnswer, "id" | "targeted">,
+   received: ReadonlySet<string>
+ ): boolean {
+-  return item.targeted === true || received.has(item.id);
++  return item.targeted === true || received.has(item.id) || item.targeted === undefined;
+ }
+ 
+ export function sessionAnswersPrintedTargeted(

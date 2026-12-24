@@ -1,0 +1,15 @@
+Negative control of TestADirectPostCountsTowardNoReferencedByCount: seenReferences keeps main's drop
+for a direct post as for every node of no project (directPostLinks finds none). Apply with
+`git apply`, run the test, revert with `git apply -R`.
+
+--- a/packages/envoy/internal/dispatch/api/sight.go
++++ b/packages/envoy/internal/dispatch/api/sight.go
+@@ -323,7 +323,7 @@
+ 		return nil, nil
+ 	}
+ 	rows, err := q.Query(ctx, `select c.id::text from comments c
+-		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
++		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null and false`, ids)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+ 	}

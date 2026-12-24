@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/comment_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/comment_nodes.go
+@@ -184,7 +184,7 @@
+ 	if err := rows.Err(); err != nil {
+ 		return 0, fmt.Errorf("read a batch of owner moves: %w", err)
+ 	}
+-	if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
++	if err := graphstore.Write(ctx, tx, nil, nil); err != nil {
+ 		return 0, fmt.Errorf("restate the parties of the comments whose owner moved: %w", err)
+ 	}
+ 	if _, err := tx.Exec(ctx, `

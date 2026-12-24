@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql	2026-12-24 08:06:27.545187041 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql	2026-12-24 08:06:27.586187002 +0000
+@@ -180,7 +180,7 @@
+   select case
+     when c.issue_key is null then coalesce('session:' || c.direct_session_id, c.carried_role)
+     else (select case when pg_catalog.count(*) = 1 then pg_catalog.min(n.target) end from public.comment_mentions n
+-          where n.comment_id = c.id and (n.target like 'session:%' or n.target like 'role:%'))
++          where n.comment_id = c.id and n.target like 'session:%')
+   end
+   from public.comments c where c.id = p_comment
+ $$;

@@ -1,0 +1,10 @@
+--- a/packages/envoy-client/test/release-one-stack.ts	2026-12-24 03:42:59.598186946 +0000
++++ b/packages/envoy-client/test/release-one-stack.ts	2026-12-24 03:43:04.162182615 +0000
+@@ -705,6 +705,7 @@
+     {
+       cwd: work,
+       env: {
++        ...process.env,
+         ...bunCacheOff,
+         PATH: `${stack.bin}:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
+         HOME: home,

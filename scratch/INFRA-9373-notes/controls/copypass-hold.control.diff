@@ -1,0 +1,67 @@
+diff --git a/packages/envoy/internal/dispatch/store/moved_posts_copy.go b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+index 396caaf..139d8d8 100644
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy.go
+@@ -925,7 +925,17 @@ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (do
+ 	}
+ 	lastStep := movedPostsCopySteps[len(movedPostsCopySteps)-1].name
+ 	for {
+-		result, attempts, err := copyMovedPostsBatch(ctx, pool, size)
++		controlBeforeCommit = func(next MovedPostsCopyStep) error {
++			if options.AfterBatch == nil {
++				return nil
++			}
++			batches := 1
++			if next == step.name {
++				batches = step.batches + 1
++			}
++			return options.AfterBatch(ctx, next, batches, 1)
++		}
++		result, _, err := copyMovedPostsBatch(ctx, pool, size)
+ 		if err != nil {
+ 			return false, err
+ 		}
+@@ -948,11 +958,6 @@ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (do
+ 			slog.Info("dispatch: a step of the copy of the moved posts has ended", "step", step.name, "batches", step.batches,
+ 				"smallest_batch", step.smallest, "largest_batch", step.largest, "longest_hold", step.longest)
+ 		}
+-		if options.AfterBatch != nil {
+-			if err := options.AfterBatch(ctx, result.step, step.batches, attempts); err != nil {
+-				return false, err
+-			}
+-		}
+ 		if result.ended && result.step == lastStep {
+ 			ended()
+ 			return false, nil
+@@ -963,6 +968,8 @@ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (do
+ 	}
+ }
+ 
++var controlBeforeCommit func(step MovedPostsCopyStep) error
++
+ // movedPostsCopyStepRun is what a run of the copy did in the step its last batch ran: the step,
+ // its batches, their smallest and largest size (zero for a step of one statement), the longest
+ // hold among them, and the size of the step's next batch.
+@@ -1125,6 +1132,9 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
+ 	if err != nil {
+ 		return copyBatchResult{}, fmt.Errorf("record the progress of the copy of the moved posts: %w", err)
+ 	}
++	if err := controlBeforeCommit(step.name); err != nil {
++		return copyBatchResult{}, fmt.Errorf("%v", err)
++	}
+ 	if err := tx.Commit(ctx); err != nil {
+ 		return copyBatchResult{}, fmt.Errorf("commit a batch of step %s of the copy of the moved posts: %w", step.name, err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/store/moved_posts_copy_test.go b/packages/envoy/internal/dispatch/store/moved_posts_copy_test.go
+index 137b47e..8dadc72 100644
+--- a/packages/envoy/internal/dispatch/store/moved_posts_copy_test.go
++++ b/packages/envoy/internal/dispatch/store/moved_posts_copy_test.go
+@@ -714,7 +714,7 @@ func TestACopyBatchHoldsNoBaseRowPastItsCommit(t *testing.T) {
+ 	const edit = "The oldest root, edited between two batches."
+ 	probed := false
+ 	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+-		BatchRows: 1,
++		BatchRows: 1000,
+ 		StopAt:    store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments},
+ 		AfterBatch: func(ctx context.Context, step store.MovedPostsCopyStep, batches, _ int) error {
+ 			if step != store.MovedPostsCopyComments || batches != 1 {

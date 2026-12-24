@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091135_embedding_window_states_mirror.up.sql	2026-12-24 01:04:38.257203834 +0000
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091135_embedding_window_states_mirror.up.sql	2026-12-24 01:04:51.027191711 +0000
+@@ -80,10 +80,6 @@
+     values (v_kind, v_twin, r.block_state, r.written_at)
+     on conflict (kind, owner_key) do update set block_state = excluded.block_state, written_at = excluded.written_at
+     where (w.block_state, w.written_at) is distinct from (excluded.block_state, excluded.written_at);
+-    delete from public.embeddings t
+-    where t.kind = v_kind and pg_catalog.split_part(t.id, '#', 1) = v_twin
+-      and not exists (select from public.embeddings s
+-                      where s.kind = r.kind and s.id = r.owner_key || '#' || pg_catalog.split_part(t.id, '#', 2));
+   end if;
+   perform public.mirror_leave(v_saved);
+   return null;

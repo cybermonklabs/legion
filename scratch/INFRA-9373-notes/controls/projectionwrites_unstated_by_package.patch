@@ -1,0 +1,24 @@
+--- /legion/scratch/tmp/tmp.zlpBg8JIHO/projectionwrites.go.green	2026-12-24 13:14:03.286708141 +0000
++++ packages/envoy/internal/lint/projectionwrites/projectionwrites.go	2026-12-24 13:14:11.385700460 +0000
+@@ -348,10 +348,10 @@
+ 		}
+ 	}
+ 
+-	unstated := map[Function]bool{}
++	unstated := map[string]bool{}
+ 	for _, entry := range census.UnstatedWriters {
+ 		if slices.Contains(census.CommentsRowWriters, entry.Writer) {
+-			unstated[entry.Writer] = true
++			unstated[program.PackageOf(entry.Writer.File)] = true
+ 			continue
+ 		}
+ 		if u, pkg := lookup(entry.Writer); pkg != nil {
+@@ -367,7 +367,7 @@
+ 		if w.table == "comments" {
+ 			commentWrites[writer] = append(commentWrites[writer], w)
+ 		}
+-		if !covered[w.inside] && !unstated[writer] {
++		if !covered[w.inside] && !unstated[program.PackageOf(w.inside.file)] {
+ 			program.Report(pass, w.pkg.Site(w.at), "%s inside %s, which no store write reaches: a row of a projected table is made, unmade or given a column a tuple projects only beside the store write that states it. "+
+ 				"Where a caller in a package above covers it, name it in projectionwrites.CoveredAbove, as {Writer: %s, Caller: <the covering caller>}",
+ 				w.clause, w.inside.name, writer)

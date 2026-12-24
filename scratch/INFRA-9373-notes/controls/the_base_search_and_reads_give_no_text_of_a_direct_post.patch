@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223091020_search_items_comment_owner.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223091020_search_items_comment_owner.up.sql
+@@ -31,7 +31,7 @@
+     select from public.comments c
+      where c.id = new.id::uuid and c.issue_key is null and c.artifact_id is null
+   ) then
+-    return null;
++    return new;
+   end if;
+   return new;
+ end $$;
