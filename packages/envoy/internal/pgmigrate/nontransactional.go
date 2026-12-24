@@ -95,9 +95,6 @@ func concurrentDropRefusal(drop *pg_query.DropStmt) error {
 	return nil
 }
 
-// ExecNonTransactional is the zero Locking's ExecNonTransactional, production's: the statement's
-// lock waits, and those of the drop of a build's leftover, bounded by IndexBuildLockTimeout, and
-// the runner's timers on the wall clock.
 func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	return Locking{}.ExecNonTransactional(ctx, conn, migration, signIn)
 }
@@ -167,42 +164,14 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	return l.execNonTransactional(ctx, conn, migration, signIn, nil, false)
 }
 
-// ExecNonTransactionalWaiting builds an optional index without abandoning its
-// snapshot cutoff and logs the blockers while waiting. The caller must run it
-// outside readiness. A leftover's drop still has the ordinary lock timeout.
 func (l Locking) ExecNonTransactionalWaiting(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, nil, true)
 }
 
-// ExecNonTransactionalOutlivingCancel runs migration as ExecNonTransactional does, except that a
-// build's own CREATE INDEX CONCURRENTLY outlives ctx's end.
-//
-// When a context ends during a statement, pgx breaks the statement's read, and a broken read makes
-// it send Postgres a CancelRequest for the backend (pgconn's asyncClose), which stops the build and
-// leaves its index INVALID. Here the build's statement runs on a context that ctx's end does not
-// reach (context.WithoutCancel), so it reads on until Postgres answers, and the caller, which holds
-// the connection, decides what becomes of it (store.Store's search index build leaves it to run
-// past the process's exit). A timed-out wait's diagnosis is deferred until the caller releases its
-// connection and locks (DiagnoseLockTimeout), and can run after ctx ends.
-//
-// Every step before that statement keeps ctx and its cancellation: reading and pinning the
-// session's settings, its lock_timeout and build settings, and the drop of the build's INVALID
-// leftover; so does a drop migration's statement, for which sent is never called. Where ctx has
-// ended once those steps are done, it sends no statement and returns ctx's error, so a stop before
-// the build starts nothing for a caller to leave running. sent is called just before the statement
-// is sent, so it tells the caller the moment from which ctx's end no longer ends the call: a build
-// that then succeeds gives the session's settings back past ctx's end too, within
-// diagnosisCleanupTimeout on l's Clock, since no version record waits for that restore.
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, sent, false)
 }
 
-// IndexBuild is a concurrent build of one non-unique index whose names its caller learns at run
-// time, such as the index of a table made for a new project. The runner writes the statement from
-// these parts, CREATE INDEX CONCURRENTLY IF NOT EXISTS Index ON Schema.Table Definition, so it
-// knows the index and the table without reading the text with libpg_query. The parser's first call
-// in a process compiles its WebAssembly module, and the process then holds that module, about
-// 60 MiB of heap, for the rest of its life.
 type IndexBuild struct {
 	Name                 string
 	Schema, Table, Index string
@@ -220,10 +189,6 @@ func (b IndexBuild) migration() (Migration, concurrentStatement) {
 	return Migration{Name: b.Name, SQL: sql, NonTransactional: true}, statement
 }
 
-// ExecIndexBuildOutlivingCancel runs build as ExecNonTransactionalOutlivingCancel runs a marked
-// migration that builds one index: the same session settings, the same drop of the build's own
-// INVALID leftover, the same lock watch, and a statement that outlives ctx's end once it is sent.
-// It calls no parser (IndexBuild).
 func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, build IndexBuild, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	migration, statement := build.migration()
 	if err := l.timeoutRefusal(); err != nil {
@@ -235,10 +200,6 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, false)
 }
 
-// IndexDrop is a concurrent drop of one index whose name its caller holds as data, such as an index
-// a release retires. The runner writes the statement from these parts, DROP INDEX CONCURRENTLY IF
-// EXISTS Schema.Index, so it reads no text with libpg_query, whose cost to a serving process
-// IndexBuild states.
 type IndexDrop struct {
 	Name          string
 	Schema, Index string
@@ -254,11 +215,6 @@ func (d IndexDrop) migration() (Migration, concurrentStatement) {
 	return Migration{Name: d.Name, SQL: sql, NonTransactional: true}, concurrentStatement{Drop: true}
 }
 
-// ExecIndexDrop runs drop as ExecNonTransactional runs a marked migration that drops one index: the
-// same pinned session, each lock wait bounded by l's IndexBuildTimeout, the same lock watch, a
-// timed-out wait answered as a *LockTimeoutError marked Drop, and the session's settings given
-// back. It calls no parser (IndexDrop). Its caller tries a timed-out drop again itself, so the
-// error is marked CallerRetries too, and says so rather than that the service must start again.
 func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	migration, statement := drop.migration()
 	if err := l.timeoutRefusal(); err != nil {
