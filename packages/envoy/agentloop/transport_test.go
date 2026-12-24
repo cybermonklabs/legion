@@ -791,3 +791,48 @@ func TestA401IsSentOnceMoreWithTheTokenReadAgain(t *testing.T) {
 		}
 	}
 }
+
+func TestUnchangedRequestDoesNotCopyItsBodyForARetry(t *testing.T) {
+	// A 200k-token text request (using the harness estimate) must be replayed,
+	// but the provider SDK's request already has an independent reader factory.
+	payload := []byte(`{"text":"` + strings.Repeat("a", 800_000) + `"}`)
+	base := &bodyReadingBase{want: int64(len(payload))}
+	transport := &modelTransport{base: base, kind: AnthropicMessages, token: func(context.Context) (string, error) {
+		return "test", nil
+	}}
+	measure := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", bytes.NewReader(payload))
+			if err != nil {
+				panic(err)
+			}
+			resp, err := transport.RoundTrip(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				panic(fmt.Sprintf("send and retry: %v, %v", resp, err))
+			}
+			_ = resp.Body.Close()
+		}
+	})
+	if got := measure.AllocedBytesPerOp(); got > 64<<10 {
+		t.Fatalf("passing an unchanged 800 KB request through a retry allocated %d bytes; want at most 64 KiB", got)
+	}
+}
+
+type bodyReadingBase struct {
+	want  int64
+	calls int
+}
+
+func (b *bodyReadingBase) RoundTrip(r *http.Request) (*http.Response, error) {
+	n, err := io.Copy(io.Discard, r.Body)
+	_ = r.Body.Close()
+	if err != nil || n != b.want || r.ContentLength != b.want {
+		return nil, fmt.Errorf("received %d bytes with declared length %d, want %d: %v", n, r.ContentLength, b.want, err)
+	}
+	b.calls++
+	status := http.StatusOK
+	if b.calls%2 == 1 {
+		status = http.StatusUnauthorized
+	}
+	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+}
