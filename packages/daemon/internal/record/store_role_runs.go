@@ -140,7 +140,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0),
 		coalesce(d.role, ''), d.queued_at, d.confirmed_at,
 		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
-		coalesce(d.retro_run, 0)
+		coalesce(d.retro_run, 0), d.owner_step
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
 	if err != nil {
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
@@ -153,6 +153,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		var pending bool
 		var task supervise.Delivery
 		var queued, confirmed, lookOpened *time.Time
+		var ownerStep []byte
 		var ready *time.Time
 		var handshakeQueued, handshakeConfirmed *time.Time
 		var stepped, turnStarted *time.Time
@@ -166,7 +167,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,
 			&held.WorkRevision, &held.CompletedPhase.Revision,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &task.Role, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
-			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro); err != nil {
+			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro, &ownerStep); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
 		roles, err := supervise.DecodeRoleEntries(roleEntries)
@@ -213,6 +214,9 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 				task.CheckLook.OpenedAt = *lookOpened
 			}
 			task.RetroRun = supervise.RetroRun(taskRetro)
+			if task.OwnerStep, err = supervise.OwnerStepOf(ownerStep, task.ID); err != nil {
+				return fmt.Errorf("read the claim %s of a role run: %w", token, err)
+			}
 			held.Pending = &task
 		}
 		found(claim.Token(token), &held)
