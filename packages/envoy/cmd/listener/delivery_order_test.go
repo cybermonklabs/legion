@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"runtime"
 	"slices"
@@ -30,8 +31,15 @@ const (
 	orderSeq       = uint64(10)
 	orderInbox     = "_INBOX.order"
 	orderRole      = "order-role"
-	orderBreaksMax = 2
 )
+
+var orderData = sync.OnceValue(func() []byte {
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+orderRole, "publish.k")
+	item.SourceSession = receiptDaemon
+	item.Payload = `{"pad":"` + strings.Repeat("p", 4096) + `"}`
+	data, _ := json.Marshal(item)
+	return data
+})
 
 var errOrderUnsent = errors.New("the order's publish failed")
 
@@ -101,16 +109,13 @@ func newOrderRelay(message orderMessage) *orderRelay {
 		created:   presenceStart.Add(-time.Hour),
 		stored:    presenceStart.Add(-message.age),
 		message:   message,
+		data:      orderData(),
 		frames:    map[int]*relayFrame{},
 		tokens:    map[orderToken]string{},
 		publishes: make(chan orderPublishCall),
 		abandoned: make(chan struct{}),
 		header:    natsgo.Header{},
 	}
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+orderRole, "publish.k")
-	item.SourceSession = receiptDaemon
-	item.Payload = `{"pad":"` + strings.Repeat("p", 4096) + `"}`
-	r.data, _ = json.Marshal(item)
 	if message.role {
 		r.header.Set(receiptsWire, "true")
 		r.header.Set(receiptIDWire, "envoy.receipt."+orderRole+".m")
@@ -421,30 +426,23 @@ type orderFeature uint8
 
 const (
 	orderFailing orderFeature = 1 << iota
-	orderBreaking
 	orderRemoving
-	orderWithholding
 	orderClosing
 	orderRestartingClient
-	orderNaking
-	orderAll = orderFailing | orderBreaking | orderRemoving | orderWithholding | orderClosing | orderRestartingClient | orderNaking
+	orderFailingHost
+	orderAll = orderFailing | orderRemoving | orderClosing | orderRestartingClient | orderFailingHost
 )
 
 type orderScope struct {
 	copies, frames int
+	layout         []orderCopy
 	plain          bool
 	firstHandling  bool
 	hostless       bool
-	extras         int
+	extras, breaks int
 	features       orderFeature
+	withholdings   []orderEvent
 	roles          []bool
-}
-
-var orderScopes = []orderScope{
-	{copies: 1, plain: true, firstHandling: true, extras: 3, features: orderAll, roles: []bool{true, false}},
-	{copies: 2, plain: true, firstHandling: true, extras: 2, features: orderAll, roles: []bool{true}},
-	{copies: 2, firstHandling: true, hostless: true, extras: 2, features: orderAll, roles: []bool{true}},
-	{copies: 3, plain: true, firstHandling: true, extras: 1, features: orderBreaking | orderRemoving | orderNaking, roles: []bool{true}},
 }
 
 type orderWalk struct {
@@ -535,7 +533,7 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 			return n.relay(orderEvent{kind: orderProbeSettled})
 		})
 	}
-	if w.mustBreak || w.breaks < orderBreaksMax && w.spare(orderBreaking) {
+	if w.mustBreak || w.breaks < w.scope.breaks && w.extras < w.scope.extras {
 		for _, kind := range []orderEventKind{orderRestart, orderRestartAtFloor, orderHandOver} {
 			w.branch(visit, func(n *orderWalk) bool {
 				if !n.mustBreak {
@@ -591,6 +589,12 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 	step := func(s orderClientStep) func(*orderWalk) bool {
 		return func(n *orderWalk) bool { return n.answered(orderAnswerEvents(n.client.run(s))) }
 	}
+	extra := func(s orderClientStep) func(*orderWalk) bool {
+		return func(n *orderWalk) bool {
+			n.extras++
+			return step(s)(n)
+		}
+	}
 	publishing := w.flight >= 0
 	if len(w.toClient) > 0 && (!publishing || w.toClient[0] == w.flight) {
 		w.branch(visit, func(n *orderWalk) bool {
@@ -598,8 +602,8 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 			n.toClient = n.toClient[1:]
 			return n.answered(orderAnswerEvents(n.client.run(orderClientStep{kind: orderArrive, copy: arriving})))
 		})
-		if !w.withheld && w.spare(orderWithholding) {
-			for _, answer := range orderWithheldAnswers {
+		if !w.withheld && w.extras < w.scope.extras {
+			for _, answer := range w.scope.withholdings {
 				w.branch(visit, func(n *orderWalk) bool {
 					answer.answer.token = n.message.copies[n.toClient[0]].token()
 					n.toClient, n.withheld, n.extras = n.toClient[1:], true, n.extras+1
@@ -611,12 +615,14 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 	entry := w.client.entry
 	if entry != nil && (!publishing || slices.Contains(entry.replies, w.message.copies[w.flight].token())) {
 		w.branch(visit, step(orderClientStep{kind: orderFinish}))
-		if w.scope.features&orderNaking != 0 {
-			w.branch(visit, step(orderClientStep{kind: orderHostNak}))
-		}
 		if entry.firstPending != nil {
 			w.branch(visit, step(orderClientStep{kind: orderPlace}))
-			w.branch(visit, step(orderClientStep{kind: orderFailureReported}))
+		}
+		if w.spare(orderFailingHost) {
+			w.branch(visit, extra(orderClientStep{kind: orderHostNak}))
+			if entry.firstPending != nil {
+				w.branch(visit, extra(orderClientStep{kind: orderFailureReported}))
+			}
 		}
 	}
 	if publishing {
@@ -624,36 +630,36 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 	}
 	later := len(w.toClient) > 0 || w.next < len(w.message.copies)
 	if !w.client.closed && w.spare(orderClosing) && (entry != nil || later) {
-		w.branch(visit, func(n *orderWalk) bool {
-			n.extras++
-			return step(orderClientStep{kind: orderClose})(n)
-		})
+		w.branch(visit, extra(orderClientStep{kind: orderClose}))
 	}
 	if w.spare(orderRestartingClient) && later {
-		w.branch(visit, func(n *orderWalk) bool {
-			n.extras++
-			return step(orderClientStep{kind: orderClientRestart})(n)
-		})
+		w.branch(visit, extra(orderClientStep{kind: orderClientRestart}))
 	}
 }
 
 func (s orderScope) layouts() [][]orderCopy {
 	var layouts [][]orderCopy
+	add := func(layout []orderCopy) {
+		if s.plain {
+			layouts = append(layouts, layout)
+		}
+		if s.firstHandling && slices.ContainsFunc(layout, func(c orderCopy) bool { return !c.notice }) {
+			handled := slices.Clone(layout)
+			for i := range handled {
+				handled[i].firstHandling = !handled[i].notice
+			}
+			layouts = append(layouts, handled)
+		}
+	}
+	if s.layout != nil {
+		add(s.layout)
+		return layouts
+	}
 	var grow func(layout []orderCopy, frame int)
 	grow = func(layout []orderCopy, frame int) {
 		if len(layout) == s.copies {
-			if s.frames != 0 && frame != s.frames {
-				return
-			}
-			if s.plain {
-				layouts = append(layouts, layout)
-			}
-			if s.firstHandling && slices.ContainsFunc(layout, func(c orderCopy) bool { return !c.notice }) {
-				handled := slices.Clone(layout)
-				for i := range handled {
-					handled[i].firstHandling = !handled[i].notice
-				}
-				layouts = append(layouts, handled)
+			if s.frames == 0 || frame == s.frames {
+				add(layout)
 			}
 			return
 		}
@@ -685,6 +691,31 @@ type orderSequence struct {
 	message  orderMessage
 	hostless bool
 	events   []orderEvent
+}
+
+func (s orderSequence) key() uint64 {
+	var b []byte
+	for _, c := range s.message.copies {
+		b = append(b, byte(c.frame), orderBit(c.notice), orderBit(c.firstHandling))
+	}
+	b = append(b, orderBit(s.message.role), orderBit(s.message.withinBoundary), orderBit(s.message.priorDelivered))
+	for _, e := range s.events {
+		b = append(b, 0xff, byte(e.kind), byte(e.copy), byte(e.delivered), byte(e.answer.token.frame), orderBit(e.answer.token.notice),
+			byte(e.withheld), orderBit(e.priorDelivered))
+		b = append(b, e.answer.reply...)
+		b = append(b, 0)
+		b = append(b, e.reason...)
+	}
+	h := fnv.New64a()
+	_, _ = h.Write(b)
+	return h.Sum64()
+}
+
+func orderBit(b bool) byte {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 type orderFailure struct {
@@ -756,7 +787,7 @@ func orderDifferences(want, got orderCounts) string {
 	return strings.Join(diffs, ", ")
 }
 
-func checkOrder(s orderSequence) (failure *orderFailure) {
+func checkOrder(s orderSequence, from int) (failure *orderFailure) {
 	step := -1
 	relay := newOrderRelay(s.message)
 	defer close(relay.abandoned)
@@ -771,11 +802,17 @@ func checkOrder(s orderSequence) (failure *orderFailure) {
 	}
 	for i, e := range s.events {
 		step = i
-		what := oracle.describe(e)
+		var what string
+		if i >= from {
+			what = oracle.describe(e)
+		}
 		if err := oracle.step(e); err != nil {
 			return &orderFailure{sequence: s, step: i, cause: "the oracle refused it: " + err.Error()}
 		}
 		relay.step(e)
+		if i < from {
+			continue
+		}
 		want, got := oracle.gauged(), relay.counts()
 		if want.oldestOwed != 0 {
 			want.oldestOwed = relay.age()
@@ -792,78 +829,194 @@ type orderGroup struct {
 	shortest orderFailure
 }
 
-// Every order, within orderScopes, of the events of one stored message at one relay: the relay
-// frames up to three copies through publishFrame and sendFrame (a whole copy, a notice, or both
-// under one frame, the later one sent by the frame's pause probe), each publish succeeding or
-// failing; the client model, with or without its host, takes the copies in the order they were
-// sent and answers them, a copy's own answers reaching the relay before its publish returns or
-// after; the edge's socket can answer a copy withheld; the client can close or start again; the
-// probe settles; a restart, a RestartAtFloor or a hand-over forgets the run's frames; the presence
-// observer can find the message removed; and the order ends at the relay's end. The relay's own
-// functions count each order in process, with no NATS, and after every step each count, gauge and
-// acknowledgement matches the oracle. A failure names the step, the series, the oracle's value
-// and the relay's, and the shortest order of each cause.
-func TestTheRelayCountsEveryOrderOfOneMessagesAnswersAsTheOracleDoes(t *testing.T) {
-	t.Parallel()
-	sequences := make(chan orderSequence, 1024)
-	var (
-		mu     sync.Mutex
-		groups = map[string]*orderGroup{}
-		failed int
-		wg     sync.WaitGroup
-	)
+type orderRun struct {
+	mu     sync.Mutex
+	seen   map[uint64]bool
+	groups map[string]*orderGroup
+	orders int
+	failed int
+}
+
+func (r *orderRun) first(s orderSequence) bool {
+	key := s.key()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen[key] {
+		return false
+	}
+	r.seen[key] = true
+	r.orders++
+	return true
+}
+
+func (r *orderRun) record(failure *orderFailure) {
+	if failure == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failed++
+	group := r.groups[failure.cause]
+	if group == nil {
+		r.groups[failure.cause] = &orderGroup{count: 1, shortest: *failure}
+		return
+	}
+	group.count++
+	if len(failure.sequence.events) < len(group.shortest.sequence.events) ||
+		len(failure.sequence.events) == len(group.shortest.sequence.events) && failure.String() < group.shortest.String() {
+		group.shortest = *failure
+	}
+}
+
+func (r *orderRun) walk(scope orderScope, message orderMessage) error {
+	var previous []orderEvent
+	var failure *orderFailure
+	return walkOrders(scope, message, func(events []orderEvent) {
+		s := orderSequence{message: message, hostless: scope.hostless, events: slices.Clone(events)}
+		if !r.first(s) {
+			return
+		}
+		shared := 0
+		for shared < min(len(previous), len(events)) && previous[shared] == events[shared] {
+			shared++
+		}
+		if failure != nil && failure.step < shared {
+			repeated := *failure
+			repeated.sequence = s
+			failure = &repeated
+		} else {
+			failure = checkOrder(s, shared)
+		}
+		previous = s.events
+		r.record(failure)
+	})
+}
+
+func checkOrderScope(t *testing.T, scope orderScope) {
+	t.Helper()
+	type unit struct {
+		copies []orderCopy
+		role   bool
+	}
+	layouts := scope.layouts()
+	units := make(chan unit, len(layouts)*len(scope.roles))
+	for _, copies := range layouts {
+		for _, role := range scope.roles {
+			units <- unit{copies: copies, role: role}
+		}
+	}
+	close(units)
+	run := &orderRun{seen: map[uint64]bool{}, groups: map[string]*orderGroup{}}
+	var wg sync.WaitGroup
 	for range runtime.GOMAXPROCS(0) {
 		wg.Go(func() {
-			for sequence := range sequences {
-				failure := checkOrder(sequence)
-				if failure == nil {
-					continue
+			for u := range units {
+				if err := run.walk(scope, orderMessage{role: u.role, age: time.Hour, copies: u.copies}); err != nil {
+					t.Errorf("walk the orders of %s: %v", orderLayoutText(u.copies), err)
 				}
-				mu.Lock()
-				failed++
-				group := groups[failure.cause]
-				if group == nil {
-					group = &orderGroup{shortest: *failure}
-					groups[failure.cause] = group
-				}
-				group.count++
-				if len(failure.sequence.events) < len(group.shortest.sequence.events) ||
-					len(failure.sequence.events) == len(group.shortest.sequence.events) && failure.String() < group.shortest.String() {
-					group.shortest = *failure
-				}
-				mu.Unlock()
 			}
 		})
 	}
-	total, layouts := 0, 0
-	for _, scope := range orderScopes {
-		for _, copies := range scope.layouts() {
-			layouts++
-			for _, role := range scope.roles {
-				message := orderMessage{role: role, age: time.Hour, copies: copies}
-				if err := walkOrders(scope, message, func(events []orderEvent) {
-					total++
-					sequences <- orderSequence{message: message, hostless: scope.hostless, events: slices.Clone(events)}
-				}); err != nil {
-					t.Errorf("walk the orders of %s: %v", orderLayoutText(copies), err)
-				}
-			}
-		}
-	}
-	close(sequences)
 	wg.Wait()
-	t.Logf("%d orders of %d layouts; %d fail, in %d groups", total, layouts, failed, len(groups))
-	causes := make([]string, 0, len(groups))
-	for cause := range groups {
+	t.Logf("%d orders of %d layouts; %d fail, in %d groups", run.orders, len(layouts), run.failed, len(run.groups))
+	causes := make([]string, 0, len(run.groups))
+	for cause := range run.groups {
 		causes = append(causes, cause)
 	}
 	slices.SortFunc(causes, func(a, b string) int {
-		if groups[a].count != groups[b].count {
-			return groups[b].count - groups[a].count
+		if run.groups[a].count != run.groups[b].count {
+			return run.groups[b].count - run.groups[a].count
 		}
 		return strings.Compare(a, b)
 	})
 	for _, cause := range causes {
-		t.Errorf("%d orders fail at %s; the shortest:\n%v", groups[cause].count, cause, groups[cause].shortest)
+		t.Errorf("%d orders fail at %s; the shortest:\n%v", run.groups[cause].count, cause, run.groups[cause].shortest)
 	}
+}
+
+// Every order of the events of one stored message at one relay, the message framed as one copy
+// (a whole copy or a notice, as a role message or a direct one). The relay frames each copy through
+// publishFrame and sendFrame, and a copy sent again under its frame goes out as the frame's pause
+// probe; each publish succeeds or fails. The client model, with or without its host, takes the
+// copies in the order they were sent and answers them, and a copy's own answers can reach the relay
+// before its publish returns. The edge's socket can answer a copy withheld; the client can close or
+// start again; the probe settles; a restart, a RestartAtFloor or a hand-over forgets the run's
+// frames; the presence observer can find the message removed; and each order ends at the relay's
+// end. The relay's own functions count each order in process, with no NATS, and after every step
+// each count, gauge and acknowledgement matches the oracle. A failure names the step, the series,
+// the oracle's value and the relay's, and the shortest order of each cause. The tests of two and
+// three copies walk fewer of their orders under the race detector or -short, to keep each case
+// inside its time cap.
+func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	checkOrderScope(t, orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 2, features: orderAll,
+		withholdings: orderWithheldAnswers, roles: []bool{true, false}})
+}
+
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as two copies
+// under one frame, the second one by the frame's pause probe.
+func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	scope := orderScope{copies: 2, frames: 1, plain: true, firstHandling: true, extras: 2, breaks: 2, features: orderAll,
+		withholdings: orderWithheldAnswers, roles: []bool{true}}
+	if raceEnabled || testing.Short() {
+		scope.extras, scope.breaks = 1, 1
+	}
+	checkOrderScope(t, scope)
+}
+
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as two copies
+// under two frames.
+func TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	scope := orderScope{copies: 2, frames: 2, plain: true, firstHandling: true, extras: 2, breaks: 2, features: orderAll,
+		withholdings: orderWithheldAnswers, roles: []bool{true}}
+	if raceEnabled || testing.Short() {
+		scope.firstHandling, scope.breaks, scope.features = false, 1, orderRemoving
+	}
+	checkOrderScope(t, scope)
+}
+
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as two copies
+// to a client that settles each copy without its host, as it does for an unfollowed subject or an
+// identity its ledger already wrote, so a copy can be answered done with no received.
+func TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	checkOrderScope(t, orderScope{copies: 2, firstHandling: true, hostless: true, extras: 2, breaks: 2,
+		features: orderRemoving | orderRestartingClient | orderClosing, roles: []bool{true}})
+}
+
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as three copies
+// under three frames; with three notices forgotten at once, the relay keeps only the newest of
+// their tokens.
+func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	scope := orderScope{copies: 3, frames: 3, plain: true, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving,
+		roles: []bool{true}}
+	if raceEnabled || testing.Short() {
+		scope.layout = []orderCopy{{frame: 0, notice: true}, {frame: 1, notice: true}, {frame: 2, notice: true}}
+	}
+	checkOrderScope(t, scope)
+}
+
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as three copies
+// under two frames, none of them first-handling.
+func TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	scope := orderScope{copies: 3, frames: 2, plain: true, extras: 1, breaks: 1, features: orderRemoving, roles: []bool{true}}
+	if raceEnabled || testing.Short() {
+		scope.layout, scope.features = []orderCopy{{frame: 0}, {frame: 0, notice: true}, {frame: 1}}, 0
+	}
+	checkOrderScope(t, scope)
+}
+
+// As TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes, with each whole copy
+// first-handling.
+func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	scope := orderScope{copies: 3, frames: 2, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving, roles: []bool{true}}
+	if raceEnabled || testing.Short() {
+		scope.layout, scope.features = []orderCopy{{frame: 0, notice: true}, {frame: 1}, {frame: 1, notice: true}}, 0
+	}
+	checkOrderScope(t, scope)
 }

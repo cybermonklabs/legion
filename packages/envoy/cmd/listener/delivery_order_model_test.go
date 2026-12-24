@@ -421,6 +421,9 @@ func (o *orderOracle) framed(i int, delivered uint64) error {
 		frame = &orderFrame{delivered: delivered, framed: o.sendCount}
 		o.frames[c.frame] = frame
 		send.afterNak, o.nakPending = o.nakPending, false
+		if c.notice {
+			o.tokens[orderToken{frame: c.frame}] = &orderTokenRecord{}
+		}
 	case !o.probeTarget(c.frame):
 		return errors.New("a copy goes out again under a frame only as the probe of the run's oldest unanswered published frame")
 	case !o.probing:
