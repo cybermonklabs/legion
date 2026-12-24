@@ -467,14 +467,15 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false, nil
 	}
-	var notice record.Notice
-	decoder := json.NewDecoder(strings.NewReader(exception.Payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&notice); err != nil {
+	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
+	if !found || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false, nil
 	}
-	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
-	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
+	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
+		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
+	})
+	notice, isNotice := payload.(record.Notice)
+	if err != nil || !isNotice || kind != notice.Kind {
 		return reportedNotice{}, false, nil
 	}
 	if !createdAt.IsZero() {

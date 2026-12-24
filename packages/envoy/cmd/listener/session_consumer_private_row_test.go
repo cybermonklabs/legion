@@ -44,7 +44,7 @@ func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.
 	}
 
 	unlock := rig.deps.consumers.locks.lock(sessionID)
-	rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
+	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 	unlock()
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)

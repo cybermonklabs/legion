@@ -4,6 +4,7 @@ go_library(
     name = "githubbody",
     srcs = [
         "githubbody.go",
+        "project.go",
         "pull_request.go",
         "push.go",
         "review.go",
@@ -29,4 +30,5 @@ go_test(
         ":githubbody",
         "//packages/envoy/listenerwire",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/githubbody/githubbody_test.tsv",
 )
