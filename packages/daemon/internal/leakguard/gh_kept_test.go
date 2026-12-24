@@ -331,3 +331,34 @@ func TestARefusalOfAGhSecretPrintsNoMatchedBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestTheDeploymentRulesScanAnAssetForAtMostTheirBound(t *testing.T) {
+	t.Parallel()
+	const repo = "invented-org/invented-repo"
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, []byte("a clean note\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(limit time.Duration) error {
+		base := t.TempDir()
+		guard := New(Options{
+			Visibility: answers(Public, nil), RoleState: t.TempDir(),
+			Env: withRules(t, fixtureenv.Isolated(t.TempDir())), PrivateCopyBase: base,
+		})
+		guard.ghAssetScanBound = limit
+		args := []string{"release", "create", "v1", path + "#notes", "-R", repo}
+		answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 3, Path: path, Asset: true}}, Sent: &GhSent{}, Repo: repo})
+		answer.Close()
+		if dirs := keptDirs(t, base); len(dirs) != 0 {
+			t.Errorf("the call left %q", dirs)
+		}
+		return err
+	}
+	if err := call(0); err != nil {
+		t.Fatalf("a clean asset under the default bound = %v, want it passed", err)
+	}
+	said := setupFailure(t, call(time.Nanosecond)).Error()
+	if !strings.Contains(said, path) || !strings.Contains(said, "was not scanned to its end in 1ns") {
+		t.Errorf("a clean asset whose scan ran past a bound of 1ns = %q, want a refusal naming %s and the bound", said, path)
+	}
+}

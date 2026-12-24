@@ -52,6 +52,7 @@ type Guard struct {
 	numstatBound                                                               int
 	tipInventoryPacks                                                          int
 	directTipReadBound                                                         time.Duration
+	ghAssetScanBound                                                           time.Duration
 }
 
 func New(opts Options) *Guard {
@@ -97,6 +98,7 @@ type Record struct {
 	Text      string
 	Path      string
 	FirstLine int
+	Masked    bool
 }
 
 func RefRecord(ref string) Record {

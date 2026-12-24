@@ -238,6 +238,12 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		for k := 1; k < len(parsed.positionals); k++ {
 			parsed.files = append(parsed.files, releaseAsset(parsed.positionals[k], parsed.positionalAt[k]))
 		}
+	} else if placed, ok := cmd.slotsFor(len(parsed.positionals)); ok && !cmd.isAPI() {
+		for k, slot := range placed {
+			if at := slices.IndexFunc(slot.args, func(arg ghArg) bool { return arg.kind.kind == "file" }); at >= 0 && parsed.positionals[k] != "" && parsed.positionals[k] != "-" {
+				parsed.files = append(parsed.files, leakguard.GhFileArgument{Index: parsed.positionalAt[k], Path: parsed.positionals[k], Option: "<" + slot.args[at].name + ">"})
+			}
+		}
 	}
 	for i := range parsed.files {
 		parsed.files[i].Index += len(argv) - len(rest)
@@ -548,6 +554,7 @@ var refusedCommands = map[string]string{
 	"auth switch":    "makes another account's token the one the gh directory sends, which the daemon alone decides",
 	"auth setup-git": "writes git's global configuration, which the git `legion gh` runs never reads; a pane's git authenticates through `legion git-credential`, which the runtime sets",
 	"config set":     "writes the gh directory's configuration, where api_host or http_unix_socket would send the token's requests somewhere other than github.com and any other key is written all the same; the daemon writes that directory, and no Legion role runs this command",
+	"gist create":    "posts files to a gist, and nothing of ours goes in a gist; the shared public leak check refuses it too",
 	"gist edit":      "opens an editor program and posts the text it wrote, which the leak guard never read",
 }
 

@@ -1,7 +1,6 @@
 package leakguard
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
@@ -237,7 +238,7 @@ func (g *Guard) ghChecks(ctx context.Context, check sharedRun, call *ghArgv, sen
 		if _, held := texts[file.Path]; held || file.Asset {
 			continue
 		}
-		text, err := readGhFile(GhFile{Option: file.Option, Path: file.Path}, kept.at(file.Path))
+		text, err := readGhFile(GhFile{Option: file.Option, Path: file.Path}, kept.paths[file.Path])
 		if err != nil {
 			if req.PrivateNamesGraphQL {
 				return answer, unreadablePrivateGraphQL()
@@ -276,8 +277,10 @@ func (g *Guard) ghChecks(ctx context.Context, check sharedRun, call *ghArgv, sen
 		}
 	}
 	if rules != nil {
+		masked := ghSecretCall(req.Args)
 		pass := rules.newPass(ctx)
 		for _, record := range records {
+			record.Masked = masked
 			if pass.add(record) != nil {
 				break
 			}
@@ -288,7 +291,7 @@ func (g *Guard) ghChecks(ctx context.Context, check sharedRun, call *ghArgv, sen
 				continue
 			}
 			read[file.Path] = true
-			if err := readGhAsset(GhFile{Path: file.Path}, kept.at(file.Path), pass.add); err != nil && pass.err == nil {
+			if err := g.scanGhAsset(pass, GhFile{Path: file.Path}, kept.paths[file.Path]); err != nil {
 				return answer, err
 			}
 		}
@@ -353,40 +356,40 @@ func readGhFile(named GhFile, kept string) (string, error) {
 
 const recoverOption = "--recover"
 
-func readGhAsset(named GhFile, kept string, each func(Record) error) error {
-	file, err := os.OpenFile(kept, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
-	if err != nil {
-		return ghFileFailure(named, &boundedReadError{phrase: "could not be opened", err: withoutPath(err)}, "")
+var ghAssetScanBound = 2 * time.Minute
+
+func init() {
+	programbound.Register(&ghAssetScanBound)
+}
+
+func (g *Guard) scanGhAsset(p *pass, named GhFile, kept string) error {
+	text, err := readBounded(kept, maxGhKept)
+	var failed *boundedReadError
+	if errors.As(err, &failed) {
+		return ghFileFailure(named, failed, maxGhKeptSaid)
 	}
-	defer file.Close()
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
-		return ghFileFailure(named, &boundedReadError{phrase: "could not be read as a regular file", err: err}, "")
+	bound := ownBound(g.ghAssetScanBound, &ghAssetScanBound)
+	ctx, cancel := context.WithTimeout(p.ctx, bound)
+	defer cancel()
+	err = p.rules.scan(ctx, Record{Label: named.Path, Text: string(text)}, &p.report)
+	if err != nil && p.ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return ghFileFailure(named, &boundedReadError{phrase: fmt.Sprintf("was not scanned to its end in %s, the longest the deployment's rules scan one release asset, as the shared check reads one", bound)}, "")
 	}
-	fragment := make([]byte, maxGhFile)
-	line, held := 1, 0
-	for {
-		n, err := io.ReadFull(file, fragment[held:])
-		n += held
-		ended := err == io.EOF || err == io.ErrUnexpectedEOF
-		if err != nil && !ended {
-			return ghFileFailure(named, &boundedReadError{phrase: "could not be read", err: withoutPath(err)}, "")
+	p.err = err
+	return nil
+}
+
+func ghSecretCall(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "-R" || arg == "--repo":
+			i++
+		case strings.HasPrefix(arg, "-"):
+		default:
+			return arg == "secret"
 		}
-		cut := n
-		if at := bytes.LastIndexByte(fragment[:n], '\n'); !ended && at >= 0 {
-			cut = at + 1
-		}
-		if cut > 0 {
-			text := string(fragment[:cut])
-			if err := each(Record{Label: named.Path, Text: text, FirstLine: line}); err != nil {
-				return err
-			}
-			line += strings.Count(text, "\n")
-		}
-		if ended {
-			return nil
-		}
-		held = copy(fragment, fragment[cut:n])
 	}
+	return false
 }
 
 func ghFileFailure(named GhFile, failed *boundedReadError, said string) error {
@@ -466,10 +469,8 @@ func (g *Guard) keepGhFiles(sent *GhSent, arguments []GhFileArgument) (ghKept, e
 			kept.remove()
 			return ghKept{}, err
 		case past && file.asset:
-			if err := rolefile.RemoveTree(dir); err != nil {
-				return unkept(err)
-			}
-			continue
+			kept.remove()
+			return ghKept{}, ghFileFailure(file.GhFile, &boundedReadError{phrase: fmt.Sprintf("is %d bytes, more than the %d bytes left of the %d bytes this guard keeps in the role's memory of the files one call sends, so it was not sent; send an asset of up to %d bytes in a gh release upload call of its own, and upload a larger one from outside the role, such as from a release workflow", n, left, maxGhKept, maxGhKept)}, "")
 		case past:
 			kept.remove()
 			return ghKept{}, ghFileFailure(file.GhFile, &boundedReadError{phrase: fmt.Sprintf("takes the files the call sends past %d bytes", maxGhKept), longer: true}, maxGhKeptSaid)
@@ -496,7 +497,7 @@ func keepGhFile(named GhFile, path string, bound int64) (n int64, past bool, err
 		}, "")
 	}
 	if info.Size() > bound {
-		return 0, true, nil
+		return info.Size(), true, nil
 	}
 	copied, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
@@ -546,13 +547,6 @@ func (k ghKept) callers(printed string) string {
 	return strings.NewReplacer(pairs...).Replace(printed)
 }
 
-func (k ghKept) at(caller string) string {
-	if path, kept := k.paths[caller]; kept {
-		return path
-	}
-	return caller
-}
-
 func (a GhFileArgument) in(args []string, path string) (string, bool) {
 	if a.Index >= len(args) {
 		return "", false
@@ -594,9 +588,6 @@ func (k ghKept) send(req GhRequest) (_ []string, files []*os.File, err error) {
 	fds := map[string]string{}
 	for _, operand := range req.FileArguments {
 		path, kept := k.paths[operand.Path]
-		if !kept && operand.Asset {
-			continue
-		}
 		if _, at := operand.in(args, path); !kept || !at {
 			return nil, files, &SetupFailure{What: WhatGhCall, Why: "a file the call sends has no kept copy", Err: fmt.Errorf("argument %d names %s", operand.Index, shownText(operand.Path))}
 		}

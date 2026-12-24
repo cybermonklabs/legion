@@ -10,15 +10,19 @@ body: |-
     Where a check or the deployment's rules scan a gh call, `legion gh` now copies each file the
     call names that the check reads into a 0700 directory under the role-private base before the
     check runs: a --body-file, --notes-file, --input, --from-file, --field name=@file, --env-file
-    or --recover, and each release asset of `gh release create` and `gh release upload`. The check
-    and the rules scan the copies and gh sends them, so a file changed after the scan no longer
-    reaches GitHub; an asset keeps its file name and label. A path that is not a regular file (a
-    named pipe, `<(…)`, /dev/null, a device or a directory) is now refused with exit 2, naming the
-    path, as are files other than release assets that hold more than 64 MiB together. A release
-    asset is copied only where it fits in what is left of those 64 MiB, since the base is memory;
-    a larger asset is not refused, and the check, the rules and gh read it at the caller's path.
-    The deployment's rules now also read a --env-file or --recover file (its JSON strings decoded
-    too) and each release asset, an asset 1 MiB at a time with no bound on its size.
+    or --recover, the key file of `gh repo deploy-key add`, `gh ssh-key add` and `gh gpg-key add`,
+    and each release asset of `gh release create` and `gh release upload`. The check and the rules
+    scan the copies and gh sends them, so a file changed after the scan no longer reaches GitHub;
+    an asset keeps its file name and label. A path that is not a regular file (a named pipe,
+    `<(…)`, /dev/null, a device or a directory) is now refused with exit 2, naming the path, as
+    are files that hold more than 64 MiB together, release assets included: the copies are in
+    memory. A release asset that does not fit in what is left of those 64 MiB is refused before
+    the check runs, naming its size and the bound; send it in a `gh release upload` call of its
+    own, or upload one over 64 MiB from outside the role. The deployment's rules now also read a
+    --env-file, --recover or key file (a --recover file's JSON strings decoded too) and each release
+    asset whole, an asset for at most 2 minutes. A refusal of a `gh secret` call prints each match
+    as [redacted]. `gh gist create` and `gh gist new` are refused at the route, as the shared
+    check refuses them.
 time: 2026-12-24T14:56:36Z
 custom:
     Issue: INFRA-3355
