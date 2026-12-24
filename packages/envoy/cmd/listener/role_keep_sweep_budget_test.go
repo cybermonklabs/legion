@@ -49,10 +49,11 @@ func laneReadStarts(t *testing.T, url, role string) func() []time.Time {
 }
 
 // TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd holds a pass's first read of a
-// lane by subject at a proxy for 1.2 s. The server must receive the pass's next read of the lane
-// at least twice the base spacing later, the pass must log the lane, the read's duration and the
-// new spacing, and both of the lane's copies must still end. The control row, with no read held,
-// shows the server receives the two reads closer together than that.
+// lane by subject at a proxy for 1.2 s, with the listener's own read pacer. The server must
+// receive the pass's next read of the lane at least twice the base spacing after the slow read
+// ended, the pass must log the lane, the read's duration and the new spacing, and each of the
+// lane's copies must still end. The control row, with no read held, shows the server receives
+// the two reads closer together than that.
 func TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -71,6 +72,7 @@ func TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd(t *testing.T
 			stuck := []laneCopy{
 				rig.keep(role, listenerCopy(role, sender, "the first copy no drain ended")),
 				rig.keep(role, listenerCopy(role, sender, "the second copy no drain ended")),
+				rig.keep(role, listenerCopy(role, sender, "the third copy no drain ended")),
 			}
 			rig.moveClock(roleKeepWindow + time.Minute)
 			starts := laneReadStarts(t, url, role)
@@ -79,6 +81,7 @@ func TestASlowStretchReadSpacesTheRestOfThePassAndItsCopiesStillEnd(t *testing.T
 				t.Fatal(err)
 			}
 			cfg := rig.listeners[0].cfg
+			cfg.keptReads = newKeptReadPacer(roleKeepReadSpacing)
 			if row.slow {
 				read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(subject))
 				t.Cleanup(read.Release)
