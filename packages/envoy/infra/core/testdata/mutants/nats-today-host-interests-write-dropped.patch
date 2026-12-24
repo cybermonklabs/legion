@@ -4,9 +4,9 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-host
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -273,6 +273,9 @@
+@@ -286,6 +286,9 @@
+ 		b.stream(holder(topology.CICopiesStream), ClientsAccount, "$JS.EVENT.ADVISORY.STREAM."+advisory+"."+topology.CICopiesStream)
  	}
- 	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
  	for _, bucket := range clientsKeyWrites() {
 +		if bucket == bus.InterestBucket {
 +			continue

@@ -153,7 +153,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		publishCopy := func() (copied, ok bool) {
 			input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
-			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, func(key string) func(topic string, duplicate, resent bool) {
+			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			})
 		}

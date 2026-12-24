@@ -263,6 +263,12 @@
   {
     "kind": "listener",
     "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
     "crosses": true,
     "steps": ["first-hold"]
@@ -428,6 +434,18 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "envoy.ci.copies.acme.repo.workflow_run.1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "envoy.ci.receipts.acme.repo.workflow_run.1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.agent.p1.s1",
     "crosses": true
   },
@@ -561,6 +579,12 @@
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
     "crosses": true
   },
   {
@@ -827,6 +851,78 @@
     "kind": "dispatch",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_CI_COPIES.dispatch-ci.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci-notifications.1.1.1.1.0",
     "crosses": true
   },
   {
@@ -1161,6 +1257,18 @@
     "kind": "operator",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci",
     "crosses": true
   },
   {

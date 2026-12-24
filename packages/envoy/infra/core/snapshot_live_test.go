@@ -30,7 +30,8 @@ const grantSnapshotVariable = "LAYOUTLIVE_GRANT_SNAPSHOT"
 
 // hostWithheld are the listener's reviewed requests a host's user does not run: a host's listener,
 // whose user every session on the host shares, gives no session a consumer, purges no merge state,
-// keeps no consumer-repair claims and lists no consumer of the stream.
+// keeps no consumer-repair claims, reads no CI copy for a repair and lists no consumer of the
+// stream.
 var hostWithheld = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1",
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-s1",
@@ -40,6 +41,7 @@ var hostWithheld = []string{
 	"$JS.API.STREAM.PURGE.KV_envoy_merge_state",
 	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 }
 

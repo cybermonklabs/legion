@@ -1595,16 +1595,17 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 
 // importSend is a send that account's import of local, of kind, carries at step, from sources apart
 // from the declaration, "" where none does. A stream import carries a delivery under the inbox
-// prefix it names, and a flow-control service import a reply on the stream it names, each its
-// subject's instance. Any other service import carries one of: a stored publish or key write the
-// reviewed rows have one of importKinds send from account and cross; a subject the family table's
-// writers publish from account (writerSubjects); and in CLIENTS a family the notification stream
-// carries (bus.StreamCarriedSubjects), a session's request on catch-up's session subject, and the
+// prefix it names, or the CI copy stream's create or delete advisory it names, and a flow-control
+// service import a reply on the stream it names, each its subject's instance. Any other service
+// import carries one of: a stored publish or key write the reviewed rows have one of importKinds
+// send from account and cross; a subject the family table's writers publish from account
+// (writerSubjects); and in CLIENTS a family the notification stream carries
+// (bus.StreamCarriedSubjects), a session's request on catch-up's session subject, and the
 // listener's lease and last-seen key writes, which its grant allows and no reviewed row lists.
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
-		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") {
+		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || slices.Contains(ciCopyAdvisories, local) {
 			return instance(local)
 		}
 		return ""

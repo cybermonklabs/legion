@@ -46,6 +46,8 @@ var containmentHolders = map[string]string{
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
+	"ENVOY_CI_COPIES":             "STORE",
+	"ENVOY_CI_RECEIPTS":           "STORE",
 	"KV_envoy_fanout":             "STORE",
 	"KV_envoy_fanout_liveness":    "STORE",
 	"KV_envoy_session_consumers":  "STORE",
@@ -903,16 +905,18 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 // Each store account of the containment cut exports to CLIENTS the listener's per-account reply
 // prefix of its word, _INBOX_envoy.listener.<id>.<account word>, and CLIENTS imports each from its
 // account; JETSTREAM's delivery exports narrow from the reply roots to <prefix>.notifications, and
-// each store account envoy-dispatch's watches read exports _INBOX.<account word>.> beside them.
+// each store account envoy-dispatch's watches read exports _INBOX.<account word>.> beside them. At
+// each step the account that holds ENVOY_CI_COPIES exports its create and delete advisories to
+// CLIENTS, which the webhook listener host watches.
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
-	require.ElementsMatch(t, []streamRow{
+	require.ElementsMatch(t, append([]streamRow{
 		{"JETSTREAM", "export", "_INBOX.>", "CLIENTS"},
 		{"JETSTREAM", "export", "_INBOX_envoy.>", "CLIENTS"},
 		{"CLIENTS", "import", "_INBOX.>", "JETSTREAM"},
 		{"CLIENTS", "import", "_INBOX_envoy.>", "JETSTREAM"},
-	}, streamRows(first))
+	}, ciCopyAdvisoryRows("JETSTREAM")...), streamRows(first))
 
 	want := []streamRow{
 		{"JETSTREAM", "export", "_INBOX.notifications.>", "CLIENTS"},
@@ -930,7 +934,18 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		subject := "_INBOX." + word + ".>"
 		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
 	}
+	want = append(want, ciCopyAdvisoryRows("STORE")...)
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
+}
+
+// ciCopyAdvisoryRows are the export from holder, and CLIENTS' import, of each of ENVOY_CI_COPIES's
+// create and delete advisories.
+func ciCopyAdvisoryRows(holder string) []streamRow {
+	var rows []streamRow
+	for _, subject := range []string{"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"} {
+		rows = append(rows, streamRow{holder, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, holder})
+	}
+	return rows
 }
 
 // defaultInboxWords are the store accounts other than JETSTREAM, with their words, that hold a

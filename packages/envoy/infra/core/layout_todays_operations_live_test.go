@@ -167,7 +167,12 @@ func todayServices(t *testing.T, step string) []todayClient {
 
 // todayCaptures are the subjects of the streams a stored publish of today's clients lands in.
 func todayCaptures() map[string][]string {
-	return map[string][]string{bus.Stream: bus.StreamCarriedSubjects(), topology.CIEventsStream: {topology.CIEventsSubjects}}
+	return map[string][]string{
+		bus.Stream:                bus.StreamCarriedSubjects(),
+		topology.CIEventsStream:   {topology.CIEventsSubjects},
+		topology.CICopiesStream:   {topology.CICopiesSubjects},
+		topology.CIReceiptsStream: {topology.CIReceiptsSubjects},
+	}
 }
 
 // todayCall is what a reviewed operation's subject names: a JetStream API request's operation, its
@@ -985,4 +990,42 @@ func (d *todayRig) sdkReply(t *testing.T) {
 	reply, err := requester.Request("layout.today.service", nil, testwait.UntilGiveUp(t))
 	require.NoError(t, err, "the SDK service's reply")
 	require.Equal(t, "served", string(reply.Data))
+}
+
+// ciCopyAdvisories are the CI copy stream's create and delete advisories, which the webhook
+// listener host watches (natsgrant.WebhookListenerHost) and the server publishes in the account
+// that holds the stream.
+var ciCopyAdvisories = []string{
+	"$JS.EVENT.ADVISORY.STREAM.CREATED." + topology.CICopiesStream,
+	"$JS.EVENT.ADVISORY.STREAM.DELETED." + topology.CICopiesStream,
+}
+
+// At each step the webhook listener host, under its rendered grant in CLIENTS, receives the CI copy
+// stream's create and delete advisories when the stream's holder makes the stream and deletes it.
+func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
+	t.Parallel()
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			sides, added := storeSides(t, natsLayout(t, step), topology.CICopiesStream)
+			r := startStepRig(t, step, nil, "", added...)
+			webhook := static(t, r.s.url, rigWebhook, r.hub.seeds[rigWebhook])
+			require.Equal(t, natslayout.ClientsAccount, r.s.account(t, webhook.Conn), "the webhook listener host's account")
+			var subs []*natsgo.Subscription
+			for _, advisory := range ciCopyAdvisories {
+				sub, err := webhook.SubscribeSync(advisory)
+				require.NoError(t, err)
+				subs = append(subs, sub)
+			}
+			require.NoError(t, webhook.Flush())
+			side := static(t, r.s.url, sides[topology.CICopiesStream].name, sides[topology.CICopiesStream].seed)
+			createIn(t, side.Conn, topology.CICopiesStream, topology.CICopiesSubjects)
+			require.NoError(t, rigJetStream(t, side.Conn).DeleteStream(rigContext(t), topology.CICopiesStream))
+			for i, sub := range subs {
+				msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
+				require.NoError(t, err, "%s did not reach the webhook listener host", ciCopyAdvisories[i])
+				require.Equal(t, ciCopyAdvisories[i], msg.Subject)
+			}
+		})
+	}
 }

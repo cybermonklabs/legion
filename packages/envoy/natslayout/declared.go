@@ -273,7 +273,18 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
 	}
-	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
+	for _, ci := range []struct{ stream, subjects string }{
+		{topology.CIEventsStream, topology.CIEventsSubjects},
+		{topology.CICopiesStream, topology.CICopiesSubjects},
+		{topology.CIReceiptsStream, topology.CIReceiptsSubjects},
+	} {
+		b.service(holder(ci.stream), ClientsAccount, ci.subjects, Response{})
+	}
+	// The webhook listener host watches the CI copy stream's create and delete advisories, which the
+	// server publishes in the account that holds the stream.
+	for _, advisory := range []string{"CREATED", "DELETED"} {
+		b.stream(holder(topology.CICopiesStream), ClientsAccount, "$JS.EVENT.ADVISORY.STREAM."+advisory+"."+topology.CICopiesStream)
+	}
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
 	}

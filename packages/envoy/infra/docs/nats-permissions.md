@@ -845,19 +845,18 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
   create, update, delete, snapshot and restore with its chunks, and its barrier key
   `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
-  bucket; every stream's and consumer's delete; the purge of `ENVOY_NOTIFICATIONS`, which
-  `envoy-dispatch ci-purge` sends, after its reads through the stored-message get below, once it
-  records each range `dispatch-ci` may still need as a gap
-  ([Purging the notification stream](nats-hub.md#purging-the-notification-stream)); the
-  snapshot and restore of every other protected stream; and last the publishes of the two stream
-  barriers, `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, and
-  of the agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
+  bucket; every stream's and consumer's delete; the stored-message get and the purge of
+  `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record each range
+  `dispatch-ci` may still need before purging
+  ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
+  of every other protected stream; and last the publishes of the two stream barriers,
+  `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, and of the
+  agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
   `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
-  the last message of a family it moves and `envoy-dispatch ci-purge` the messages `dispatch-ci`
-  has not acknowledged, and the put of the role-lease bucket's key
-  `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores sit in their new
-  accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets
-  backup`), and every purge of the notification stream is taken under a hold.
+  the last message of a family it moves and the storage scrub reads the stream, and the put of the
+  role-lease bucket's key `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores
+  sit in their new accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra
+  buckets backup`), and every purge of the CI copy stream is taken under a hold.
 
 Every phase's grant also takes the flow-control deny and the role-lease deny every grant
 `natsgrant` builds takes: an explicit deny of each flow-control form of the context records and of

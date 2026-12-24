@@ -1,0 +1,18 @@
+# nats-ci-copy-advisories-dropped: CLIENTS imports neither of the CI copy stream's create and delete advisories, at either step.
+# package: ./infra/core/
+# must fail: TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories/first-hold
+# must fail: TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -280,11 +280,6 @@
+ 	} {
+ 		b.service(holder(ci.stream), ClientsAccount, ci.subjects, Response{})
+ 	}
+-	// The webhook listener host watches the CI copy stream's create and delete advisories, which the
+-	// server publishes in the account that holds the stream.
+-	for _, advisory := range []string{"CREATED", "DELETED"} {
+-		b.stream(holder(topology.CICopiesStream), ClientsAccount, "$JS.EVENT.ADVISORY.STREAM."+advisory+"."+topology.CICopiesStream)
+-	}
+ 	for _, bucket := range clientsKeyWrites() {
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}

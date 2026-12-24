@@ -3,11 +3,11 @@
 # must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -233,6 +233,7 @@
+@@ -273,6 +273,7 @@
  	for _, family := range clientsFamilies() {
  		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
  	}
 +	b.service(holder(bus.Stream), ClientsAccount, "notifications.envoy.>", Response{})
- 	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
- 	for _, bucket := range clientsKeyWrites() {
- 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	for _, ci := range []struct{ stream, subjects string }{
+ 		{topology.CIEventsStream, topology.CIEventsSubjects},
+ 		{topology.CICopiesStream, topology.CICopiesSubjects},
