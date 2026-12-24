@@ -13,7 +13,7 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|engine-events --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario CASE --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
