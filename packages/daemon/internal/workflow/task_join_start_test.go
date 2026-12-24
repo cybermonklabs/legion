@@ -118,6 +118,102 @@ func TestACustomCheckWaitsForAReopenedImplementationInput(t *testing.T) {
 	}
 }
 
+func TestAReadOnlyDependentPassesOnceAfterItsInputMerges(t *testing.T) {
+	t.Parallel()
+	const key, left, follow, right = "LEGION-208", "left", "follow", "right"
+	const role claim.Role = "follow-check"
+	const deliveredHead = "31455fa45d8edd221c69fe5fae0edb8dd1b48a4d"
+	f := &attestationFixture{t: t, pool: attestationPool(t), engine: returnEngine()}
+	f.issue = stepRootIssue(t, f.pool, key, phase.Implementing, 1)
+	gen := f.issue.Generation
+	place := stepPlace(1)
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), f.engine.store
+		version := record.PlanVersion{Issue: key, Generation: gen, Version: 1, ArtifactID: "follow-plan",
+			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: gen, Task: follow, PlanVersion: 1, BlockText: "Read the delivered change.", Needs: []string{left},
+				DoesNotMerge: true, State: record.TaskWaiting},
+			{Issue: key, Generation: gen, Task: left, PlanVersion: 1, BlockText: "Deliver the first change.",
+				Merges: true, State: record.TaskDone, Place: merge},
+			{Issue: key, Generation: gen, Task: right, PlanVersion: 1, BlockText: "Implement the other change.",
+				Merges: true, State: record.TaskRunning, Place: place},
+		}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: gen, Task: follow, Position: 1, Role: string(role), Agent: "follow-check", Type: plan.TypeDesign},
+			{Issue: key, Generation: gen, Task: left, Position: 1, Role: "implementer", Agent: "implementer", Type: plan.TypeImplementation},
+			{Issue: key, Generation: gen, Task: right, Position: 1, Role: "implementer", Agent: "implementer-2", Type: plan.TypeImplementation},
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.PutPlanRoles(ctx, tx, key, gen, 1, planRolesOf(key, gen, 1, steps, nil)); err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, key, gen, key, stepClock, true); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, key, gen, left, "left-branch-head")
+	})
+	seedTaskPRs(t, f.pool, key, left, right)
+	pr := pullRequestsOf(t, f.pool, key)[44]
+	pr.State, pr.MergeSHA, pr.MergedAt, pr.MergedAsOwn = record.PullRequestMerged, deliveredHead, stepClock, true
+	pr.Base = f.issue.DefaultBranch
+	seedPR(t, f.pool, pr)
+	standAsRows(t, f.pool, key)
+	assertAttestationRun(t, f.pool, key, gen)
+
+	onStored(t, f.pool, f.engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		stored, err := f.engine.store.Plan(ctx, tx, key, gen)
+		if err != nil {
+			return err
+		}
+		return f.engine.startReady(ctx, tx, issue, stored, "", "")
+	})
+	start := deliverStart(t, f.pool, key, follow, role)
+	run := taskRoleRun(t, f.pool, f.engine, key, follow, role)
+	before := tasksOf(t, f.pool, f.engine, key)[follow]
+	if before.State != record.TaskRunning || before.Place != place || len(before.JoinedInputs) != 0 ||
+		run.Mark != record.RunOpen || run.PullRequest != nil {
+		t.Fatalf("the first start gave follow %+v and run %+v; want the open read-only step without a branch input", before, run)
+	}
+	fact := intake.HandoffComplete{Issue: key, Claim: startClaim(t, key, start), Task: follow, Role: role,
+		Generation: gen, Place: 1, Entry: run.Entry.Entry, Verdict: "pass", Summary: "Read the protected delivery.",
+		Commit: deliveredHead, Report: `{"head":"` + deliveredHead + `"}`}
+	mustTake(t, "follow's own pass on the delivered head", completeRaw(t, f.pool, f.engine, "follow-pass", fact))
+	passed := tasksOf(t, f.pool, f.engine, key)[follow]
+	if passed.State != record.TaskPassed || passed.JoinAttempt != before.JoinAttempt || len(taskStarts(t, f.pool, key, follow)) != 0 {
+		t.Fatalf("follow after the accepted pass is %s at join attempt %d (was %d), starts %+v; want its pass pending the read, not another start",
+			passed.State, passed.JoinAttempt, before.JoinAttempt, taskStarts(t, f.pool, key, follow))
+	}
+	read, asked := f.queuedRead(follow)
+	if !asked || read.AttestationEntry != run.Entry.Entry || read.AttestationPosition != 1 {
+		t.Fatalf("queued read of follow = %+v, found %t; want the answer for step 1, entry %d", read, asked, run.Entry.Entry)
+	}
+	f.answerRead(read, deliveredHead, nil, map[string]string{"head:follow": deliveredHead})
+	for range 2 {
+		settleOnce(t, f.pool, f.engine, key)
+	}
+	tasks := tasksOf(t, f.pool, f.engine, key)
+	assertTask(t, tasks, follow, record.TaskDone, place)
+	assertTask(t, tasks, left, record.TaskDone, merge)
+	assertTask(t, tasks, right, record.TaskRunning, place)
+	if done := tasks[follow]; done.JoinAttempt != before.JoinAttempt || len(taskStarts(t, f.pool, key, follow)) != 0 {
+		t.Fatalf("follow after settling has join attempt %d, starts %+v; want no repeat", done.JoinAttempt, taskStarts(t, f.pool, key, follow))
+	}
+	var ends []record.StepRecord
+	for _, row := range stepWrites(t, f.pool, key) {
+		if row.Task == follow && isEnd(row) {
+			ends = append(ends, row)
+		}
+	}
+	if len(ends) != 1 || resultOf(ends[0]) != "passed" || ends[0].ReturnedTo != nil ||
+		ends[0].EndCommit == nil || *ends[0].EndCommit != deliveredHead {
+		t.Fatalf("follow ended steps = %+v, want one pass on the protected head without a return", ends)
+	}
+}
+
 func TestATesterStartsWithTwoInputRevisionsAndStaysStarted(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

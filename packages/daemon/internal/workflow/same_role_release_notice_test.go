@@ -142,7 +142,7 @@ func TestMergeQueueReadDoneNotifiesOnlyTheOpenMergerOfItsPullRequest(t *testing.
 		{name: "own open merge beside another task's implementation", otherTaskWorks: true, wantNotice: true},
 		{name: "same pull request after its task stopped", endMerge: true},
 		{name: "same pull request after its run ended with b still at its merge", runEnds: true},
-		{name: "linked pull request on another task's branch", otherPull: true},
+		{name: "linked pull request on another task's branch", otherPull: true, wantNotice: true},
 		{name: "an earlier head of the same pull request", wrongHead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

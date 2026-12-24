@@ -1338,7 +1338,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 			at.Task = task
 			if linked != nil && linked.Issue == key && linked.Linked {
 				at.PullRequest = linked
-				assignedLink = linked.Task == "" || linked.Task == task
+				assignedLink = true
 			}
 		}
 	}

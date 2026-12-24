@@ -58,14 +58,17 @@ func TestMergeQueueRemovalReachesOnlyTheMergerOfTheNamedTask(t *testing.T) {
 		openOn(86, "legion/CAPTURE-1", "head-a"),
 		openOn(87, "legion/CAPTURE-1.b", "head-b"))
 	writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		if _, err := tx.Exec(ctx, `update plan_tasks set merges = case when task in ('a', 'b') then true end
+		if _, err := tx.Exec(ctx, `update plan_tasks set merges = task in ('a', 'b'), does_not_merge = task not in ('a', 'b')
 			where issue = $1 and generation = 1`, key); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, openOn(88, "feature/unassigned-queue", "unassigned-head")); err != nil {
 			return err
 		}
-		if err := records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: "acme/widgets", Number: 88}}); err != nil {
+		if err := records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{
+			{Repo: "acme/widgets", Number: 86},
+			{Repo: "acme/widgets", Number: 88},
+		}); err != nil {
 			return err
 		}
 		place := record.TaskPlace{Kind: record.PlaceMerge}
@@ -99,11 +102,8 @@ func TestMergeQueueRemovalReachesOnlyTheMergerOfTheNamedTask(t *testing.T) {
 	publisher := &holderPublisher{}
 	publisher.holdBy(func() string { return session })
 	out.supervisor, out.notices, out.log, out.project, out.now = sup, publisher, quietLogger(), "capture", time.Now
-	for _, payload := range []record.MergeQueueRemoval{
-		{Repo: "acme/widgets", Number: 86, Head: "head-a"},
-		{Repo: "acme/widgets", Number: 87, Head: "head-b"},
-		{Repo: "acme/widgets", Number: 88, Head: "unassigned-head"},
-	} {
+	linkedSibling := record.MergeQueueRemoval{Repo: "acme/widgets", Number: 86, Head: "head-a"}
+	deliver := func(payload record.MergeQueueRemoval) {
 		row := mustOutboxRow(t, key, payload, time.Now())
 		message := payload.Message(key, "acme/widgets")
 		row.FirstPublish = &record.FirstPublish{Message: message, Payload: strconv.Quote(message), DedupeKey: strconv.Itoa(payload.Number)}
@@ -111,6 +111,18 @@ func TestMergeQueueRemovalReachesOnlyTheMergerOfTheNamedTask(t *testing.T) {
 			t.Fatalf("delivery of #%d returned %v", payload.Number, err)
 		}
 	}
+	for _, payload := range []record.MergeQueueRemoval{
+		linkedSibling,
+		{Repo: "acme/widgets", Number: 87, Head: "head-b"},
+		{Repo: "acme/widgets", Number: 88, Head: "unassigned-head"},
+	} {
+		deliver(payload)
+	}
+	writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, _ record.Store) error {
+		_, err := tx.Exec(ctx, `update plan_tasks set merges = false, does_not_merge = true where issue = $1 and generation = 1 and task = 'a'`, key)
+		return err
+	})
+	deliver(linkedSibling)
 	ended := record.MergeQueueRemoval{Repo: "acme/widgets", Number: 87, Head: "head-b"}
 	writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		place := record.StepPlace{Task: "b", Kind: record.PlaceMerge}
@@ -127,9 +139,10 @@ func TestMergeQueueRemovalReachesOnlyTheMergerOfTheNamedTask(t *testing.T) {
 	if err := out.mergeQueueRemoval(t.Context(), mustOutboxRow(t, key, ended, time.Now()), ended); err != nil {
 		t.Fatalf("delivery of #87 after its merge run ended = %v, want no delivery and no wait", err)
 	}
-	if attempts, sent := publisher.snapshot(); attempts != 1 || len(sent) != 1 ||
-		sent[0].topic != notify.RoleTopicPrefix+string(token) || !strings.Contains(sent[0].message, "#87") {
-		t.Fatalf("queue removals published %d times: %+v; want only #87 to %s", attempts, sent, token)
+	if attempts, sent := publisher.snapshot(); attempts != 2 || len(sent) != 2 ||
+		sent[0].topic != notify.RoleTopicPrefix+string(token) || !strings.Contains(sent[0].message, "#87") ||
+		sent[1].topic != notify.RoleTopicPrefix+string(token) || !strings.Contains(sent[1].message, "#86") {
+		t.Fatalf("queue removals published %d times: %+v; want #87, then #86 only after b became the sole merging task, both to %s", attempts, sent, token)
 	}
 }
 
