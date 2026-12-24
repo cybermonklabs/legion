@@ -220,6 +220,10 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if current && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
 		return i.touch(ctx, source, commit, mapWrite)
 	}
+	key := syncKey(project, repo)
+	if known := i.knownTreeFailure(key, source, archTreeSHA); known != nil {
+		return i.failed(ctx, parent, source, known, flight, mapWrite)
+	}
 	files := map[string][]byte{}
 	if archEntry != nil {
 		listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
@@ -229,7 +233,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		}
 		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
 		if importErr != nil {
-			if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
+			if errors.Is(importErr, notes.ErrFileTooLarge) || errors.Is(importErr, notes.ErrSetTooLarge) {
+				i.failedTrees.Store(key, treeFailure{treeSHA: archTreeSHA, err: importErr})
+			} else {
 				githubreads.NoteFailure(ctx, importErr)
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
@@ -237,9 +243,13 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
+		i.failedTrees.Store(key, treeFailure{treeSHA: archTreeSHA, err: importErr})
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 	}
 	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite)
+	if importErr == nil {
+		i.failedTrees.Delete(key)
+	}
 	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
 		!errors.Is(importErr, errSuperseded) {
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
@@ -257,4 +267,32 @@ func (i *Importer) failed(ctx, parent context.Context, source loadedSource, impo
 		return model.ArchitectureSource{}, err
 	}
 	return updated, importErr
+}
+
+// treeFailure is the failure that the notes of one architecture tree gave: a
+// note or set over its size limit, or notes that do not parse. The same tree
+// always gives the same failure, so a sync that finds the tree unchanged records
+// it again without reading the notes. A failed GitHub read is not a treeFailure,
+// and neither is a failed projection, which also depends on the project's other
+// sources. The Importer keeps it in memory only: a release that changes the
+// parser starts new processes, and they read each tree again.
+type treeFailure struct {
+	treeSHA string
+	err     error
+}
+
+// knownTreeFailure returns the failure that the notes of the tree treeSHA gave
+// when this process last read them, or nil. It returns nil unless the source's
+// stored last_error is still that failure: after any other failure, recorded
+// by this process or another, the next sync reads the tree in full.
+func (i *Importer) knownTreeFailure(key string, source loadedSource, treeSHA string) error {
+	known, ok := i.failedTrees.Load(key)
+	if !ok || source.LastError == nil {
+		return nil
+	}
+	failure := known.(treeFailure)
+	if failure.treeSHA != treeSHA || *source.LastError != capFailureMessage(failure.err) {
+		return nil
+	}
+	return failure.err
 }
