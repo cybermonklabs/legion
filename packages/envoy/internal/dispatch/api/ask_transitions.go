@@ -45,6 +45,7 @@ type askTransition struct {
 	// After runs once the transition's own event is appended, still inside the
 	// transaction; the events it returns are published with it.
 	After func(context.Context, pgx.Tx, *docs.Ledger, model.Ask) ([]*model.Event, error)
+	BeforeEvent func(context.Context, pgx.Tx, model.Ask) error
 }
 
 // answerRevision is the question revision a human reviewed before choosing an answer.
@@ -333,34 +334,36 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		return applyAnswer(ctx, tx, ledger, ask, held)
 	}
-	// An approval ask's answer is a review of every document it names, each pinned to the version
-	// its question named: that document's latest settled one, which every version write moves the
-	// request to, and the one the human reviewed (revision). A request naming a spec and its
-	// issue's Verification document writes one review on each (approvalDocuments). The reviews are
-	// queued on the ledger in the order the request names the documents (queueApprovalReviews), as
-	// the document header's review is, so the write phase writes the rows and appends their events
-	// in that order and this route publishes them.
+	var artifact model.Artifact
+	var documents []model.AskApprovalDocument
+	var state string
+	var reason *string
+	transition.BeforeEvent = func(ctx context.Context, tx pgx.Tx, ask model.Ask) error {
+		if ask.Kind != "approval" {
+			return nil
+		}
+		var err error
+		state, reason, err = reviewFromAnswer(input.Selected, input.Text)
+		if err != nil {
+			return err
+		}
+		artifact, err = s.loadArtifact(ctx, tx, ask.Approval.ArtifactID)
+		if err != nil {
+			return err
+		}
+		lead := ask.Approval.Document(artifact.ID)
+		if lead == nil {
+			return fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", ask.ID, artifact.ID)
+		}
+		documents, err = s.deps.SpecForm.approvalDocuments(ctx, tx, ask.Approval, *lead, state)
+		return err
+	}
 	transition.After = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) ([]*model.Event, error) {
 		if ask.Kind != "approval" {
 			return nil, nil
 		}
-		state, reason, err := reviewFromAnswer(input.Selected, input.Text)
-		if err != nil {
-			return nil, err
-		}
-		artifact, err := s.loadArtifact(ctx, tx, ask.Approval.ArtifactID)
-		if err != nil {
-			return nil, err
-		}
-		lead := ask.Approval.Document(artifact.ID)
-		if lead == nil {
-			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", ask.ID, artifact.ID)
-		}
-		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval, *lead, state, actor, reason, new(ask.ID))
-		if err != nil {
-			return nil, err
-		}
-		return reviewEvents, nil
+		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, documents, state, actor, reason, new(ask.ID))
+		return reviewEvents, err
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, transition, readBack)
 	if err != nil {
@@ -692,6 +695,11 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	ask, scope, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
 	if err != nil {
 		return model.Ask{}, nil, err
+	}
+	if transition.BeforeEvent != nil {
+		if err := transition.BeforeEvent(ctx, tx, ask); err != nil {
+			return model.Ask{}, nil, err
+		}
 	}
 	// A person's own answer or decline takes the ask's thread out of their Inbox (own_dismiss.go),
 	// at the moment the close records; an answer or decline an agent makes for them does not.
