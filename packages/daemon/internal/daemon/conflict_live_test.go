@@ -134,7 +134,14 @@ func (r *conflictLive) architectNoticesSince() []record.Notice {
 
 func (r *conflictLive) published(issue string) {
 	r.t.Helper()
-	kinds := []string{string(record.OutboxKindNotice), string(record.OutboxKindRoleMessage), string(record.OutboxKindHookPrompt)}
+	var kinds []string
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if kind.WaitsForRole() {
+				kinds = append(kinds, string(kind))
+			}
+		}
+	}
 	testwait.Eventually(r.t, "the outbox to publish every message of "+issue+" it holds", func() bool {
 		var rows int
 		if err := r.st.Pool().QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = any($2)",
