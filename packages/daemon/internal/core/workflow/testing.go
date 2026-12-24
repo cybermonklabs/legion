@@ -37,11 +37,11 @@ func testingStep(step LineStep) bool {
 // TestedHeadOf is the head the check states of r's step are read at: the commit r named, else the
 // head of t's own pull request while it is open, "" where neither is known.
 func TestedHeadOf(t Task, r Report) string {
+	if t.PullState == PullRequestOpen && t.PullHead != "" {
+		return t.PullHead
+	}
 	if r.Commit != "" {
 		return r.Commit
-	}
-	if t.PullState == PullRequestOpen {
-		return t.PullHead
 	}
 	return ""
 }
