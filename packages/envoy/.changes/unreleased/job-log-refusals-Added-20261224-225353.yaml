@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch reads once the log of each workflow job the CI lane delivers completed with the
+  conclusion failure, or with a run of a step named `github-rate-refusal`, and writes one JSON line
+  `github_job_log_refusal` for each class of GitHub rate refusal the log holds (primary, secondary,
+  graphql or git), with the job's repository, ids and the credential the refusal names. A refusal of
+  an Actions job token, or of an App token a job mints, is written only in the job's log, so these
+  lines are how such a refusal is counted. `envoy_dispatch_job_log_reads_total{result}` counts the
+  logs read. Each read is one GitHub call under the caller kind `ci_job_log`; the release adds the
+  table `ci_job_logs_owed`.
+time: 2026-12-24T22:53:53Z
+custom:
+  Issue: INFRA-3663

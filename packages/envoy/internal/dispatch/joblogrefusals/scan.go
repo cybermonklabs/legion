@@ -101,8 +101,6 @@ func credentialOf(line []byte) string {
 	return UnknownCredential
 }
 
-// afterStamp is line past the byte-order mark and the time GitHub writes before each line of a log
-// ("2026-12-20T21:49:45.1507657Z "), where it has them.
 func afterStamp(line []byte) []byte {
 	line = bytes.TrimPrefix(line, byteOrderMark)
 	if len(line) < 21 || line[4] != '-' || line[10] != 'T' {
@@ -114,8 +112,6 @@ func afterStamp(line []byte) []byte {
 	return line
 }
 
-// scanBuffer bounds the part of one line Scan holds at once; a longer line is read in parts that
-// overlap by phraseOverlap bytes, so no phrase is cut in two.
 const (
 	scanBuffer    = 64 << 10
 	phraseOverlap = 256

@@ -24,10 +24,6 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 	return c.fromStorage(ctx, what, location, limit)
 }
 
-// storageRedirect asks GitHub for path under the token, whose answer is a redirect to the storage
-// that holds a noun's bytes, and answers the location the redirect names. An answer of 2xx, or a
-// redirect that names no location, is an error; any other answer GitHub gives is returned with an
-// empty location, as GitHub gave it, for the caller to judge.
 func (c *Client) storageRedirect(ctx context.Context, token, path, noun, what string) (string, []byte, int, http.Header, error) {
 	if c == nil {
 		return "", nil, 0, nil, ErrNoAppKey
@@ -85,10 +81,6 @@ func (c *Client) fromStorage(ctx context.Context, what, location string, limit i
 	return body.Bytes(), http.StatusOK, header, nil
 }
 
-// visitStorage asks storage for location with no credential, within timeout, and hands visit its
-// answer of 200, read to at most one byte past limit. An answer GitHub's storage gives at more than
-// limit bytes is a ResponseTooLargeError naming endpoint, before visit where the answer states its
-// length, and after it where the bytes visit read pass limit.
 func (c *Client) visitStorage(ctx context.Context, what, location, endpoint string, limit int64, timeout time.Duration,
 	visit func(*http.Response, io.Reader) error,
 ) (http.Header, error) {

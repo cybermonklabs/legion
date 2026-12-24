@@ -599,16 +599,21 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 
 // The build registers the check_run and check_suite handlers (effects ci_check_run and
 // ci_check_suite, version 2), the workflow_run handler (ci_workflow_run, version 1), the status
-// handler (ci_status, version 1) and the workflow_job handler (ci_workflow_job, version 1), each the
-// only handler of its kind in this package. Mutant: the status handler not registered (parked
-// statuses are never replayed; fails).
+// handler (ci_status, version 1), each the only handler of its kind in this package, and on
+// workflow_job the record's handler (ci_workflow_job, version 1) then the job-log handler
+// (ci_job_log_owed, version 1). Mutants: the status handler not registered (parked statuses are
+// never replayed; fails); the job-log handler not registered (no failed job owes a read; fails).
 func TestTheBuildRegistersEachCIHandler(t *testing.T) {
 	t.Parallel()
-	for _, want := range []Handler{CheckRunHandler(), CheckSuiteHandler(), WorkflowRunHandler(), StatusHandler(), WorkflowJobHandler()} {
-		handlers := Default().Handlers(want.Kind)
-		if len(handlers) != 1 || handlers[0].Effect != want.Effect || handlers[0].Version != want.Version {
-			t.Errorf("the build's registry holds %+v for %s, want the one handler of effect %s, version %d",
-				handlers, want.Kind, want.Effect, want.Version)
+	for _, want := range [][]Handler{{CheckRunHandler()}, {CheckSuiteHandler()}, {WorkflowRunHandler()}, {StatusHandler()},
+		{WorkflowJobHandler(), JobLogOwedHandler()}} {
+		handlers := Default().Handlers(want[0].Kind)
+		same := len(handlers) == len(want)
+		for i := 0; same && i < len(want); i++ {
+			same = handlers[i].Effect == want[i].Effect && handlers[i].Version == want[i].Version
+		}
+		if !same {
+			t.Errorf("the build's registry holds %+v for %s, want the handlers %+v in that order", handlers, want[0].Kind, want)
 		}
 	}
 	if h := CheckRunHandler(); h.Kind != contracts.GithubCheckRun || h.Effect != "ci_check_run" || h.Version != 2 {
