@@ -30,6 +30,7 @@ packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs i
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
 packages/daemon/internal/agentsession/e2e/smoke_live_test.go the opt-in harnesslive proof uses a real gateway; smoke_test.go exercises the same exchange with a checked stand-in in CI
 packages/envoy/agentloop/gateway_live_test.go the opt-in modellive,harnesslive proof checks real provider behavior; gateway_test.go checks both protocol exchanges and controls in CI
+packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
 '
 
 excluded_patterns=()

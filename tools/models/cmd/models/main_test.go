@@ -28,10 +28,9 @@ func command(t *testing.T, root string, args []string, wantCode int, wantOut, wa
 	}
 }
 
-// runTiming matches only the nondeterministic stage and scratch preparation reports.
-var runTiming = regexp.MustCompile(`(?m)^models: \S+: (stage .+ (started|ended) at \d\d:\d\d:\d\d\.\d{3}Z \(\+\d+\.\ds(, \d+\.\ds wall)?\)|scratch-tree preparation: \d+ attempts, \d+\.\d{3}s total wall time \(includes waits; attempts can overlap\))\n`)
+var stageStamp = regexp.MustCompile(`(?m)^models: \S+: stage .+ (started|ended) at \d\d:\d\d:\d\d\.\d{3}Z \(\+\d+\.\ds(, \d+\.\ds wall)?\)\n`)
 
-func unstamped(stderr fmt.Stringer) string { return runTiming.ReplaceAllString(stderr.String(), "") }
+func unstamped(stderr fmt.Stringer) string { return stageStamp.ReplaceAllString(stderr.String(), "") }
 
 func TestCPUsPrintsTheRunnersCount(t *testing.T) {
 	previous := runner.CPUs

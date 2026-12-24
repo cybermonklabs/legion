@@ -123,12 +123,15 @@ func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev eve
 	var seq int64
 	// Check the database clock and epoch on the version returned by the row lock, not
 	// the statement's initial snapshot. The function reads call facts after that lock.
-	err := l.pool.WriteRow(ctx, pg.Write(`with locked as materialized (
+	stmt := pg.Write(`with locked as materialized (
 		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
 	)
 	select public.agentsession_append_event($1, head_seq + 1, $3, $4, $5, $6, $7, $8, $9)
 	from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`,
-		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel), &seq)
+		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel)
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, stmt).Scan(&seq)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return 0, ErrNoSession

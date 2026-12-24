@@ -942,10 +942,14 @@ func (r *rig) memoryWithToolsHeld(p *proc, n int) int64 {
 }
 
 func (r *rig) sampleBusyMemory(p *proc) int64 {
-	var most int64
-	for range 5 {
+	r.t.Helper()
+	most := anonMemory(r.t, p.pid())
+	// Sample the live process on a fixed cadence while the tools stay held.
+	ticks := time.NewTicker(500 * time.Millisecond)
+	defer ticks.Stop()
+	for range 4 {
+		testwait.Receive(r.t, "the next busy memory sample", ticks.C)
 		most = max(most, anonMemory(r.t, p.pid()))
-		time.Sleep(500 * time.Millisecond)
 	}
 	return most
 }
