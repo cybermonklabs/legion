@@ -72,6 +72,7 @@ go_test(
         "reconnect_test.go",
         "retries_test.go",
         "run_test.go",
+        "shard_test.go",
         "sites_test.go",
         "stores_missing_test.go",
         "toplevel_test.go",
@@ -92,14 +93,14 @@ go_test(
     # Dispatch's runs take databases of the Postgres server the target's services start.
     services = ["postgres"],  # keep
     # 14 shards. A shard takes the tests whose position in the binary's list, file by file in name
-    # order and each file in source order, falls to it modulo 14: audit_test.go's 2, which start no
-    # hub, toplevel_test.go's 145, each one run but Dispatch's untagged added-settings pair, and
-    # verdicts_test.go's 1, which starts no hub. Each shard takes 340 to 390 s by estimate, not yet
-    # measured. That pair runs two hubs at once (launch_added_test.go), whose memory no Job has
-    # measured yet.
+    # order and each file in source order, falls to it modulo 14: audit_test.go's 2 and
+    # verdicts_test.go's 1, which make no run, and toplevel_test.go's 145, each one run but
+    # Dispatch's untagged added-settings pair, which makes its two one after the other. Each shard's
+    # process starts one cluster before its tests (shard_test.go), and its tests took 138 to 256 s
+    # in a run of all 14 on Jobs sharing nodes.
     shards = 14,  # keep
-    # Each shard's builds Job peaked at 8.20 to 9.32 GiB (the test container, its Bazel build and the
-    # test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
+    # Each shard's builds Job peaked at 7.58 to 10.12 GiB (the test container, its Bazel build and
+    # the test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
     # --local_resources=memory=9600), so each shard reserves the whole of it and runs alone in its leg.
     tags = ["resources:memory:9600"],  # keep
     # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.

@@ -3,12 +3,14 @@ package storeaudit_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,13 +66,17 @@ func createsStore(list storesites.List, p string, run storesites.Settings, store
 }
 
 // makeStores makes each of stores on acc by its register maker, with the switch unset: a copied
-// bucket by `envoy-infra buckets create`, a row by the table's Apply, a store of the session
-// listener's by that listener's start. It answers what each maker did, for the report.
+// bucket by `envoy-infra buckets create`, which makes each of bus.CopiedBuckets, a bucket no process
+// needs and the register lists no maker of among them; a row by the table's Apply; a store of the
+// session listener's by that listener's start. It answers what each maker did, for the report.
 func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount, stores []string, replicas int) []string {
 	t.Helper()
 	var buckets, rows, sessionListener []string
 	for _, store := range stores {
 		maker, ok := makerOf(list, store)
+		if !ok && slices.Contains(bus.CopiedBuckets(), strings.TrimPrefix(store, "KV_")) {
+			maker, ok = storesites.Maker{Kind: storesites.MakerBucketsCreate}, true
+		}
 		if !ok {
 			t.Fatalf("the register lists no maker of %s", store)
 		}
@@ -90,7 +96,7 @@ func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount
 		if len(rows) == 0 {
 			return
 		}
-		changes, err := c.apply(t, acc, rows, true)
+		changes, err := c.apply(t, acc, rows)
 		if err != nil {
 			t.Fatalf("apply the rows %v on %s: %v", rows, acc.name, err)
 		}
@@ -187,10 +193,10 @@ const applyWidth = 4
 
 // apply runs the table's Apply of the rows named (all of topology.Declared() where none is named)
 // on acc as its admin, applyWidth rows at a time: Apply reads and makes each row's stream and its
-// consumers alone, so its changes are those of the rows' Applies in the table's order. A fill whose
-// changes nothing judges sets again: a row whose request went unanswered, which may have been
-// applied, is then read and applied again.
-func (c *cluster) apply(t *testing.T, acc *runAccount, named []string, again bool) ([]reconcile.Change, error) {
+// consumers alone, so its changes are those of the rows' Applies in the table's order. A row whose
+// request went unanswered, which may have been applied, is read and applied again: a lost answer is
+// no refusal, and the first hub judges the configurations Apply leaves (fillFirst), not its changes.
+func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconcile.Change, error) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
@@ -213,7 +219,7 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string, again boo
 			for {
 				made, err := reconcile.Apply(ctx, conn, []topology.Store{store})
 				changes[i], errs[i] = append(changes[i], made...), err
-				if !again || err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+				if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
 					return
 				}
 			}
@@ -275,16 +281,12 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 		}
 	}
 	if len(wants) > 0 {
-		testwait.Until(t, fmt.Sprintf("%v made on %s", wants, acc.name), func() (string, bool) {
-			held := c.streamsOf(t, acc)
-			var missing []string
-			for _, store := range wants {
-				if _, ok := held[store]; !ok {
-					missing = append(missing, store)
-				}
-			}
-			return fmt.Sprintf("missing %v", missing), len(missing) == 0
+		conn := c.admin(t, acc, 0)
+		testwait.UntilPolling(t, namesPoll, fmt.Sprintf("%v made on %s, each with its leader", wants, acc.name), func() ([]string, bool) {
+			waiting := unled(t, conn, wants)
+			return waiting, len(waiting) == 0
 		})
+		conn.Close()
 		did = append(did, fmt.Sprintf("%v made", wants))
 	}
 	for i, l := range launches {
@@ -342,7 +344,7 @@ func (c *cluster) fillApplied(t *testing.T, list storesites.List, acc *runAccoun
 	var changes []reconcile.Change
 	created := c.bucketsCreateBeside(t, acc, copiedBuckets(list), 3, func() {
 		var err error
-		if changes, err = c.apply(t, acc, nil, true); err != nil {
+		if changes, err = c.apply(t, acc, nil); err != nil {
 			t.Fatalf("apply the table on %s: %v", acc.name, err)
 		}
 	})
@@ -364,13 +366,16 @@ func firstHubSettings(p storesites.Process) storesites.Settings {
 // production's hub held each, a bucket no process needs but one probes among them, then each store
 // the owning code makes, by the session listener and each switched process under its production
 // settings with the switch unset at one copy, then the table's Apply, which must refuse nothing
-// and change no bucket the owning code made but its replica count. The hub must then hold every
-// store a switched process needs under its production settings, and each store a switched process
-// probes under those settings held or not as production's hub held it (productionStores). Then, as
-// the account's admin, one setting of each store an owning process would write back with the switch
-// off: fewer than 3 copies on each store a row's Apply raised, an age of one hour on the merge-state
-// bucket, and another age on the sessions bucket. It answers what each maker, the Apply and the
-// admin did, a refusal of the Apply among them, and each probed store's state.
+// and change no bucket the owning code made but its replica count: each such bucket's
+// configuration once its makers have ended, which have then raised each setting they own and given
+// the merge-state bucket its age, against its configuration after the Apply. The hub must then hold
+// every store a switched process needs under its production settings, and each store a switched
+// process probes under those settings held or not as production's hub held it (productionStores).
+// Then, as the account's admin, one setting of each store an owning process would write back with
+// the switch off: fewer than 3 copies on each store a row's Apply raised, an age of one hour on the
+// merge-state bucket, and another age on the sessions bucket. It answers what each maker, the Apply
+// and the admin did, a refusal of the Apply and each change of a store the owning code made among
+// them, and each probed store's state.
 func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount) []string {
 	t.Helper()
 	did := []string{c.bucketsCreate(t, acc, bus.CopiedBuckets(), 1)}
@@ -381,7 +386,7 @@ func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount)
 	}
 	did = append(did, c.runMakers(t, list, acc, makers, nil)...)
 	before := c.streamsOf(t, acc)
-	changes, err := c.apply(t, acc, nil, false)
+	changes, err := c.apply(t, acc, nil)
 	if err != nil {
 		did = append(did, fmt.Sprintf("apply refused: %v", err))
 		t.Errorf("the table's Apply on the first hub %s refused: %v", acc.name, err)
@@ -403,9 +408,17 @@ func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount)
 			t.Errorf("the first hub %s holds %s %t, a store a switched process probes, which production's hub held %t", acc.name, store, has, production)
 		}
 	}
-	for _, change := range changes {
-		if _, made := before[change.Stream]; made && change.Field != "num_replicas" {
-			t.Errorf("the table's Apply changed %s, which the owning code made, beyond its replica count: %s", change.Stream, change)
+	for _, name := range slices.Sorted(maps.Keys(before)) {
+		after, ok := held[name]
+		if !ok {
+			t.Errorf("the table's Apply on the first hub %s took away %s, which the owning code made", acc.name, name)
+			continue
+		}
+		for _, change := range configChanges(t, before[name], after) {
+			did = append(did, fmt.Sprintf("apply changed %s: %s", name, change))
+			if !strings.HasPrefix(change, "num_replicas ") {
+				t.Errorf("the table's Apply changed %s, which the owning code made, beyond its replica count: %s", name, change)
+			}
 		}
 	}
 	conn := c.admin(t, acc, 0)
@@ -436,6 +449,40 @@ func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount)
 	return did
 }
 
+// configChanges are the fields of a stream's configuration that differ from before to after, each
+// as "<field> <before> -> <after>" by its JSON name, sorted. The server's own metadata (its "_nats."
+// keys), which it writes again at each update, is no field of either.
+func configChanges(t *testing.T, before, after nats.StreamConfig) []string {
+	t.Helper()
+	fields := func(cfg nats.StreamConfig) map[string]any {
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if meta, ok := m["metadata"].(map[string]any); ok {
+			maps.DeleteFunc(meta, func(key string, _ any) bool { return strings.HasPrefix(key, "_nats.") })
+			if len(meta) == 0 {
+				delete(m, "metadata")
+			}
+		}
+		return m
+	}
+	was, is := fields(before), fields(after)
+	keys := maps.Clone(was)
+	maps.Copy(keys, is)
+	var changes []string
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		if !reflect.DeepEqual(was[key], is[key]) {
+			changes = append(changes, fmt.Sprintf("%s %v -> %v", key, was[key], is[key]))
+		}
+	}
+	return changes
+}
+
 // productionStores are the streams production's hub holds once the topology Job applied the
 // table: those it held on 2026-12-21, and KV_envoy_private_projects, a row the table added after
 // that. The first hub keeps each probed store in that state.
@@ -452,11 +499,19 @@ func probedStores(t *testing.T, list storesites.List) []string {
 	t.Helper()
 	probed := map[string]bool{}
 	for _, name := range switched {
-		run := productionRun(processNamed(t, list, name), firstHub, untagged, true).settings
-		for _, site := range list.Sites {
-			if slices.ContainsFunc(reachesOf(site, name, run), func(r storesites.Reach) bool { return r.Use == storesites.UseProbe }) {
-				probed[site.Store] = true
-			}
+		for _, store := range probedBy(list, name, productionRun(processNamed(t, list, name), firstHub, untagged, true).settings) {
+			probed[store] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(probed))
+}
+
+// probedBy are the stores p probes under run, sorted.
+func probedBy(list storesites.List, p string, run storesites.Settings) []string {
+	probed := map[string]bool{}
+	for _, site := range list.Sites {
+		if slices.ContainsFunc(reachesOf(site, p, run), func(r storesites.Reach) bool { return r.Use == storesites.UseProbe }) {
+			probed[site.Store] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(probed))
