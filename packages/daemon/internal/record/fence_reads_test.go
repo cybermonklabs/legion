@@ -49,10 +49,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := FlowIssueFactsTx(ctx, tx, testpg.Project, time.Now())
 			return err
 		},
-		"record Postgres.AdmitCloseComment": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("A-1", "acme/widgets", 1, "closed"), time.Now())
-			return err
-		},
 		"record Postgres.AcceptBlockerMerges": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := blockerMerges.AcceptBlockerMerges(ctx, tx, "A-1", 1, "merge", []string{"A-2"})
 			return err
@@ -232,7 +228,6 @@ var silentRefusals = []string{
 	"record Postgres.ForgetOwnerStepTold",
 	"record Postgres.GiveRunTask",
 	"record Postgres.GiveUpIntakeMessage",
-	"record Postgres.HoldTask",
 	"record Postgres.KeepFinal",
 	"record Postgres.KeepLateCount",
 	"record Postgres.KeepLaunch",
@@ -272,7 +267,6 @@ var silentRefusals = []string{
 	"record Postgres.RecordLiveStartFailure",
 	"record Postgres.RecordOwnWriteAsker",
 	"record Postgres.RecordRefusedStart",
-	"record Postgres.RefuseBranch",
 	"record Postgres.ReleaseTask",
 	"record Postgres.ReportJoinedStep",
 	"record Postgres.RetractJoinedReport",
@@ -436,7 +430,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	dsn.RawQuery = strings.TrimPrefix(dsn.RawQuery+"&lock_timeout=100ms", "&")
-	st, err := store.OpenTraced(context.Background(), dsn.String(), trace)
+	st, err := store.OpenGated(context.Background(), dsn.String(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
@@ -101,7 +102,11 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		if err == nil {
 			changed, err = storeStackLending(ctx, tx, broker, repo, lending, e.clock().Now().UTC(), told)
 			if err == nil {
-				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
+				var retry *time.Time
+				if !due.IsZero() {
+					retry = &due
+				}
+				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=$3, failures=0 where repo=$1`, repo, fingerprint, retry)
 			}
 			if err == nil {
 				err = tx.Commit(ctx)
@@ -118,7 +123,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 			}
 			e.lendingTold[repo] = true
 			e.mu.Unlock()
-			return time.Time{}
+			return due
 		}
 		e.log().Error("dispatch: merge window: record the completed input", "repository", repo, "error", err)
 	}
@@ -202,6 +207,10 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	}
 	return broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: StackLendingChangedEventType,
 		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
+}
+
+func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
 }
 
 type repositoryToken struct {

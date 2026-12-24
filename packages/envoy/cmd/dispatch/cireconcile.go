@@ -81,8 +81,6 @@ func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.Re
 
 type ciRecordStamps struct{ records *cistore.ClientReader }
 
-// Stamp is the verification stamp of the head's record: the API's own type, so Dispatch's API
-// reaches the listener's record through this composition alone.
 func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
 	state, found, err := s.records.Head(ctx, owner, repo, number, sha)
 	if err != nil || !found {

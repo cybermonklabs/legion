@@ -134,28 +134,29 @@ type checkStatesRig struct {
 	settler      *checkStatesSettler
 }
 
-func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
-	t.Helper()
-	return newCheckStatesRigOf(t, verification, settlerServerOptions{}, nil)
+type checkStatesRigOptions struct {
+	deferBlockIndexBlocks int
+	currentHeadExpiry     bool
+	ciVerify              bool
+	noSummaryLoop         bool
 }
 
-type checkStatesRigOptions struct {
-	currentHeadExpiry bool
-	ciVerify          bool
-	noSummaryLoop     bool
+func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
+	t.Helper()
+	return newCheckStatesRigOf(t, verification, checkStatesRigOptions{}, settlerServerOptions{}, nil)
 }
 
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
 	listener := newListenerCIRigOf(t, options.ciVerify)
 	listener.reader = listener.settlerReader()
-	return newCheckStatesRigOf(t, verification, settlerServerOptions{ciRecords: listener.reader, currentHeadExpiry: options.currentHeadExpiry}, listener)
+	return newCheckStatesRigOf(t, verification, options, settlerServerOptions{ciRecords: listener.reader, currentHeadExpiry: options.currentHeadExpiry}, listener)
 }
 
-func newCheckStatesRigOf(t *testing.T, verification string, settler settlerServerOptions, listener *listenerCIRig) *checkStatesRig {
+func newCheckStatesRigOf(t *testing.T, verification string, options checkStatesRigOptions, settler settlerServerOptions, listener *listenerCIRig) *checkStatesRig {
 	t.Helper()
 	ci := newCIRecordRig(t)
-	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci})
+	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci, deferBlockIndexBlocks: options.deferBlockIndexBlocks})
 	served, trap := newSettlerServerWith(t, database, settler)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
