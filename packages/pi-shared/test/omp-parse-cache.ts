@@ -4,33 +4,14 @@ import { copyFile, mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import {
-  holdLock,
-  linkTree,
-  nativesCache,
-  OMP_RUN_DEADLINE_MS,
-  parseCacheOf,
-  warmCacheRoot,
-} from "./omp-natives";
+import { holdLock, linkTree, nativesCache, parseCacheOf, runOmp } from "./omp-natives";
 
 const PARSE_CACHE = path.join(".omp", "cache", "legacy-pi-extension-cache.db");
 
 const LOAD_FAILED = "Failed to load extension: ";
 
-/**
- * The parse database kept for binary, started from the warm cache root's database for the
- * binary where the target names one (`warmCacheRoot`).
- */
 export async function keptParseCache(binary: string): Promise<string> {
-  const natives = await nativesCache(binary);
-  const kept = parseCacheOf(natives);
-  const warm = warmCacheRoot();
-  if (warm !== undefined && !(await exists(kept))) {
-    const staging = `${kept}.${process.pid}.${randomUUID()}.tmp`;
-    await copyFile(parseCacheOf(path.join(warm, path.basename(natives))), staging);
-    await rename(staging, kept);
-  }
-  return kept;
+  return parseCacheOf(await nativesCache(binary));
 }
 
 export async function seedParseCache(kept: string, home: string): Promise<void> {
@@ -81,7 +62,9 @@ export async function warmParseCache(
       "disabledProviders: [ollama, llama.cpp, lm-studio]\n"
     );
     await linkTree(natives, path.join(home, ".omp", "natives"));
-    const load = Bun.spawn(
+    const run = `${binary} models with ${extensions.join(", ")}`;
+    const stderr = await runOmp(
+      run,
       [
         binary,
         "models",
@@ -103,22 +86,8 @@ export async function warmParseCache(
           HTTPS_PROXY: "http://127.0.0.1:9",
           NO_PROXY: "127.0.0.1,localhost",
         },
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "pipe",
-        timeout: OMP_RUN_DEADLINE_MS,
-        killSignal: "SIGKILL",
       }
     );
-    const [code, stderr] = await Promise.all([load.exited, new Response(load.stderr).text()]);
-    const run = `${binary} models with ${extensions.join(", ")}`;
-    if (code !== 0) {
-      const signal =
-        load.signalCode === null
-          ? ""
-          : ` on ${load.signalCode} (its deadline is ${OMP_RUN_DEADLINE_MS} ms)`;
-      throw new Error(`${run} exited ${code}${signal}: ${stderr}`);
-    }
     const failed = stderr.split("\n").filter((line) => line.includes(LOAD_FAILED));
     if (failed.length > 0) throw new Error(`${run} could not load:\n${failed.join("\n")}`);
     if ((await parses(path.join(home, PARSE_CACHE))) === 0) {

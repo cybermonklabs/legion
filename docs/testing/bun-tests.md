@@ -177,7 +177,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its own volume.
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
-  A Bazel test's HOME is fresh in each run, so there that cache root starts empty: a pi-envoy omp target fills it from `//packages/pi-envoy:omp_warm_cache`, which holds both addon variants so a test on either CPU finds its own, and any other target extracts the natives again.
+  A Bazel test's HOME is fresh in each run, so there that cache root starts empty, and a pi-envoy omp target fills it from `//packages/pi-envoy:omp_warm_cache`.
 
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):

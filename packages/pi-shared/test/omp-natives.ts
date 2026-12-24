@@ -1,5 +1,6 @@
 import {
   chmod,
+  copyFile,
   link,
   lstat,
   mkdir,
@@ -17,8 +18,37 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 
 const caches = new Map<string, Promise<string>>();
 
-/** How long one run of the pinned Oh My Pi that fills a cache may take before it is killed. */
-export const OMP_RUN_DEADLINE_MS = 60_000;
+const OMP_RUN_DEADLINE_MS = 60_000;
+
+/**
+ * Runs the pinned Oh My Pi (argv) for a cache and returns its standard error. Kills it with
+ * SIGKILL at its deadline, since a JS SIGTERM handler never runs in a stalled event loop, and
+ * throws on any other ending than exit 0, naming the deadline only when the deadline killed it.
+ */
+export async function runOmp(
+  what: string,
+  argv: readonly string[],
+  { cwd, env }: { readonly cwd: string; readonly env: Record<string, string> }
+): Promise<string> {
+  const run = Bun.spawn([...argv], { cwd, env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+  let expired = false;
+  const deadline = setTimeout(() => {
+    expired = true;
+    run.kill("SIGKILL");
+  }, OMP_RUN_DEADLINE_MS);
+  try {
+    const [stderr, code] = await Promise.all([new Response(run.stderr).text(), run.exited]);
+    if (code === 0) return stderr;
+    const ended = expired
+      ? `was killed at its ${OMP_RUN_DEADLINE_MS} ms deadline`
+      : run.signalCode === null
+        ? `exited ${code}`
+        : `ended on ${run.signalCode}`;
+    throw new Error(`${what} ${ended}:\n${stderr}`);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
 
 export async function linkOmpNatives(binary: string, home: string): Promise<void> {
   await linkTree(await nativesCache(binary), path.join(home, ".omp", "natives"));
@@ -38,8 +68,7 @@ export function parseCacheOf(natives: string): string {
   return `${natives}.parse-cache.db`;
 }
 
-/** The cache root a target's build action filled (`warm-omp-cache.ts`), where the target names one. */
-export function warmCacheRoot(): string | undefined {
+function warmCacheRoot(): string | undefined {
   const { TEST_SRCDIR: runfiles, BUN_RUNNER_RUNFILE_ONLY_OMP_WARM_CACHE: warm } = process.env;
   return runfiles && warm ? path.join(runfiles, warm) : undefined;
 }
@@ -57,32 +86,34 @@ function nativesCacheRoot(): string {
 }
 
 /**
- * The natives directory of binary under root, filled once per binary: linked from warm's
- * directory for the binary, or extracted by the binary, with every addon variant it embeds when
- * everyVariant, else the one this machine's CPU selects.
+ * The natives directory of binary under root, filled once per binary: linked, with its parse
+ * database, from warm's entries for the binary; or written from the binary's embedded addons, each
+ * variant, when everyVariant; or else extracted by the binary, the one variant its CPU selects.
  */
 export async function fillNativesCache(
   root: string,
   binary: string,
   { warm, everyVariant = false }: { readonly warm?: string; readonly everyVariant?: boolean } = {}
 ): Promise<string> {
-  const { digest, embedded } = await readBinary(binary);
+  const read = await readBinary(binary);
   await mkdir(root, { recursive: true, mode: 0o700 });
-  const cache = path.join(root, digest);
+  const cache = path.join(root, read.digest);
   const lockFile = `${cache}.lock`;
   await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
   const release = await holdLock(lockFile);
   try {
     if (await exists(cache)) return cache;
     for (const name of await readdir(root)) {
-      if (name.startsWith(`${digest}.fill-`)) await rm(path.join(root, name), { recursive: true });
+      if (name.startsWith(`${read.digest}.fill-`)) {
+        await rm(path.join(root, name), { recursive: true });
+      }
     }
-    const staging = await mkdtemp(path.join(root, `${digest}.fill-`));
+    const staging = await mkdtemp(path.join(root, `${read.digest}.fill-`));
     try {
       const natives =
         warm === undefined
-          ? await extractNatives(binary, staging, embedded, everyVariant)
-          : await linkWarmNatives(path.join(warm, digest), staging);
+          ? await extractNatives(binary, staging, read, everyVariant)
+          : await linkWarmNatives(path.join(warm, read.digest), staging, cache);
       await rename(natives, cache);
       return cache;
     } finally {
@@ -93,51 +124,32 @@ export async function fillNativesCache(
   }
 }
 
-async function linkWarmNatives(warm: string, staging: string): Promise<string> {
+async function linkWarmNatives(warm: string, staging: string, cache: string): Promise<string> {
   const natives = path.join(staging, "natives");
   await linkTree(warm, natives, symlink);
+  await copyFile(parseCacheOf(warm), parseCacheOf(cache));
   return natives;
 }
 
 async function extractNatives(
   binary: string,
   staging: string,
-  embedded: ReadonlyMap<string, number>,
+  { buffer, embedded }: BinaryRead,
   everyVariant: boolean
 ): Promise<string> {
-  const home = path.join(staging, "home");
-  const variants = everyVariant ? addonVariants(embedded) : [undefined];
-  for (const variant of variants) {
-    const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
-      cwd: staging,
-      env: {
-        ...bunCacheOff,
-        HOME: home,
-        PATH: "/usr/bin:/bin",
-        ...(variant === undefined ? {} : { PI_NATIVE_VARIANT: variant }),
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: OMP_RUN_DEADLINE_MS,
-      killSignal: "SIGKILL",
-    });
-    const [out, err, code] = await Promise.all([
-      new Response(extract.stdout).text(),
-      new Response(extract.stderr).text(),
-      extract.exited,
-    ]);
-    if (code !== 0) {
-      const forced = variant === undefined ? "" : ` with PI_NATIVE_VARIANT=${variant}`;
-      const killed =
-        extract.signalCode === null
-          ? ""
-          : ` on ${extract.signalCode} (its deadline is ${OMP_RUN_DEADLINE_MS} ms)`;
-      throw new Error(
-        `${binary} config get${forced} under the fresh HOME ${home} exited ${code}${killed}\n${out}${err}`
-      );
-    }
+  let natives: string;
+  if (everyVariant) {
+    natives = path.join(staging, "natives");
+    await writeEmbeddedAddons(binary, buffer, natives);
+  } else {
+    const home = path.join(staging, "home");
+    await runOmp(
+      `${binary} config get under the fresh HOME ${home}`,
+      [binary, "config", "get", "compaction.remoteEndpoint", "--json"],
+      { cwd: staging, env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" } }
+    );
+    natives = path.join(home, ".omp", "natives");
   }
-  const natives = path.join(home, ".omp", "natives");
   const extracted = new Map<string, number>();
   for (const relative of await readdir(natives, { recursive: true })) {
     const file = path.join(natives, relative);
@@ -176,19 +188,109 @@ async function extractNatives(
   return natives;
 }
 
-function addonVariants(embedded: ReadonlyMap<string, number>): (string | undefined)[] {
-  const variants = [...embedded.keys()].flatMap(
-    (name) => /-(baseline|modern)\.node$/.exec(name)?.[1] ?? []
+const embeddedAddonsPattern =
+  /platformTag: "[^"]*",\s*version: "([^"]+)",\s*digest: "([0-9a-f]{64})",\s*files: \[([^\]]*)\]/;
+const embeddedAddonPattern =
+  /filename: "(pi_natives\.[^"/]+)", size: ([0-9]+), sha256: "([0-9a-f]{64})"/g;
+const platformTagMarker = Buffer.from('platformTag: "');
+const zstdMagic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+
+/**
+ * Writes binary's embedded addons into the directory it extracts them to itself
+ * (`<version>-<first 12 of the addon digest>` under natives), each from the zstd frame whose
+ * content matches the size and sha256 that its addon list gives, without running it.
+ */
+async function writeEmbeddedAddons(binary: string, buffer: Buffer, natives: string): Promise<void> {
+  let listed: RegExpExecArray | null = null;
+  for (
+    let at = buffer.indexOf(platformTagMarker);
+    at !== -1 && listed === null;
+    at = buffer.indexOf(platformTagMarker, at + 1)
+  ) {
+    listed = embeddedAddonsPattern.exec(
+      buffer.toString("latin1", at, Math.min(buffer.length, at + 4096))
+    );
+  }
+  const [, version = "", addonDigest = "", files = ""] = listed ?? [];
+  const addons = [...files.matchAll(embeddedAddonPattern)].map(
+    ([, filename = "", size, sha256]) => ({
+      filename,
+      size: Number(size),
+      sha256,
+    })
   );
-  return variants.length === 0 ? [undefined] : variants;
+  if (addons.length === 0) {
+    throw new Error(
+      `${binary} lists no embedded addon (${embeddedAddonsPattern.source}), so nothing is cached`
+    );
+  }
+  const directory = path.join(natives, `${version}-${addonDigest.slice(0, 12)}`);
+  await mkdir(directory, { recursive: true });
+  for (const addon of addons) {
+    let content: Uint8Array | undefined;
+    for (
+      let at = buffer.indexOf(zstdMagic);
+      at !== -1 && content === undefined;
+      at = buffer.indexOf(zstdMagic, at + 1)
+    ) {
+      const end = zstdFrameEnd(buffer, at, addon.size);
+      if (end === undefined) continue;
+      const candidate = Bun.zstdDecompressSync(buffer.subarray(at, end));
+      const digest = new Bun.CryptoHasher("sha256").update(candidate).digest("hex");
+      if (candidate.length === addon.size && digest === addon.sha256) content = candidate;
+    }
+    if (content === undefined) {
+      throw new Error(
+        `${binary} holds no zstd frame of ${addon.filename} (${addon.size} bytes, sha256 ${addon.sha256}), so nothing is cached`
+      );
+    }
+    await writeFile(path.join(directory, addon.filename), content);
+  }
+}
+
+/** The end of the zstd frame at `at` (RFC 8878, 3.1.1) whose header declares `size` bytes, if any. */
+function zstdFrameEnd(buffer: Buffer, at: number, size: number): number | undefined {
+  let offset = at + zstdMagic.length;
+  const descriptor = buffer[offset++];
+  if (descriptor === undefined || (descriptor & 0b1000) !== 0) return undefined;
+  const singleSegment = (descriptor >> 5) & 1;
+  const sizeFlag = descriptor >> 6;
+  const dictionaryFlag = descriptor & 0b11;
+  offset += (singleSegment === 1 ? 0 : 1) + (dictionaryFlag === 3 ? 4 : dictionaryFlag);
+  const sizeBytes = sizeFlag === 0 ? singleSegment : 1 << sizeFlag;
+  if (sizeBytes === 0 || offset + sizeBytes > buffer.length) return undefined;
+  const declared =
+    sizeBytes === 1
+      ? buffer[offset]
+      : sizeBytes === 2
+        ? buffer.readUInt16LE(offset) + 256
+        : sizeBytes === 4
+          ? buffer.readUInt32LE(offset)
+          : Number(buffer.readBigUInt64LE(offset));
+  if (declared !== size) return undefined;
+  offset += sizeBytes;
+  for (let last = false; !last; ) {
+    if (offset + 3 > buffer.length) return undefined;
+    const header = buffer.readUIntLE(offset, 3);
+    const type = (header >> 1) & 0b11;
+    if (type === 3) return undefined;
+    last = (header & 1) === 1;
+    offset += 3 + (type === 1 ? 1 : header >> 3);
+  }
+  offset += ((descriptor >> 2) & 1) * 4;
+  return offset <= buffer.length ? offset : undefined;
+}
+
+interface BinaryRead {
+  readonly digest: string;
+  readonly embedded: ReadonlyMap<string, number>;
+  readonly buffer: Buffer;
 }
 
 const embeddedMarker = Buffer.from('filename: "pi_natives.');
 const embeddedNative = /^filename: "(pi_natives\.[^"/]+)", size: ([0-9]+)/;
 
-async function readBinary(
-  binary: string
-): Promise<{ digest: string; embedded: Map<string, number> }> {
+async function readBinary(binary: string): Promise<BinaryRead> {
   const file = await resolveBinary(binary);
   const named = file === binary ? binary : `${binary} (read at ${file})`;
   const buffer = Buffer.from(await Bun.file(file).arrayBuffer());
@@ -216,7 +318,7 @@ async function readBinary(
     );
   }
   const digest = new Bun.CryptoHasher("sha256").update(buffer).digest("hex").slice(0, 32);
-  return { digest, embedded };
+  return { digest, embedded, buffer };
 }
 
 const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
