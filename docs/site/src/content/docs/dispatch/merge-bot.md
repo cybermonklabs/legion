@@ -391,9 +391,8 @@ uses the failed-target artifacts and the staged members' changed files. An ordin
 reaches a member through its recorded inputs and the global and package rules in its artifact.
 A target marked as depending on `//:tree` that records named paths reaches a member only
 through a named path, a file in its Bazel package, a `BUILD` or `BUILD.bazel` file in an
-ancestor directory, or a global file. For Biome, a `biome.json`, `biome.jsonc` or `.gitignore`
-in an ancestor directory, or any file under `.github/biome/`, also reaches it. A target
-without named paths uses the ordinary reach rule.
+ancestor directory, or a global file. A target without named paths uses the ordinary reach
+rule.
 
 - `leaves` names members that alone reach a failed target.
 - `splits` applies when a failed target reaches several members without a uniquely attributable

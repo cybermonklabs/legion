@@ -536,9 +536,9 @@ The file records the leg's canonical Bazel command options, its defects and each
 defects separately. `--tree FILE` marks targets that a Bazel query shows depend on `//:tree`.
 `--outputs DIR` reads each failed target's `test.log`. `<n>.label` identifies the target,
 `<n>.log` holds its output, and `<n>.cut` marks incomplete output. The writer records one
-part per Gazelle diff hunk, Biome diagnostic or failed Go test case, and one part for the
-whole output of other targets. A missing or cut log, or a line the parser cannot place,
-yields no records. Only Gazelle or Biome records for a marked target supply named paths.
+part per Gazelle diff hunk or failed Go test case, and one part for the whole output of other
+targets. A missing or cut log, or a line the parser cannot place, yields no records. Only
+Gazelle records for a marked target supply named paths.
 
 To fit the reader's size limit, the writer drops records and named paths first, then the
 other optional version-2 fields. Only then does it start dropping targets. Without

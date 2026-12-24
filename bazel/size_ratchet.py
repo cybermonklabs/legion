@@ -176,8 +176,6 @@ def public_tests(graph):
     while stack:
         label = stack.pop()
         kind = graph.rules[label].kind
-
-
         links = []
         if not INTERNAL & tags[label]:
             links.append(("data", "ci-inner"))
@@ -273,8 +271,6 @@ def change_base():
 
 def limits(path):
     flags = []
-
-
     for line in path.read_text().replace("\\\n", "").splitlines():
         tokens = shlex.split(line, comments=True)
         if not tokens:
@@ -372,8 +368,6 @@ def base_exceptions(base, files):
         return read_exceptions(
             path.read_bytes(), f"{base}:{EXCEPTIONS}"
         ), f"change base {base}"
-
-
     ancestor = subprocess.run(
         ["git", "merge-base", "--is-ancestor", SEED_COMMIT, base],
         capture_output=True,
