@@ -1088,12 +1088,25 @@ An agent or followed-topic wake's project is the `legion_project` in the session
 entry. One message to a gone session stores one `agent_message` wake on each
 subject, whichever listeners judge it. A wake of no project the listener knows, of a role that is
 not a Legion role or of a session whose entry is missing or could not be read, goes on
-`notifications.legion.wake` alone, and the listener counts it on
+`notifications.legion.wake`, and the listener counts it on
 `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
-`no_entry` or `unread`); the five possible series read 0 from the listener's start.
+`no_entry`, `no_registry_key` or `unread`); the seven possible series read 0 from the listener's
+start.
 `unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
-not decode.
+not decode; `no_registry_key` is a session id the registry cannot key, so no entry ever names its
+project.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
+A wake of cause `no_entry` or `unread` stays owed in the registry's bucket, or in the listener's
+memory while the registry is not open: the daemon writes a session's entry after its claim, so a
+wake can come before it. A listener stores the wake's project copy once an entry for its session
+lands through the registry's routes, at its next start, or at its sweep each minute. A wake stays
+owed however long no entry names its project; one owed for a day counts on
+`envoy_listener_owed_wakes_overdue`, which the alert `envoy_owed_wakes_overdue` reads.
+`envoy_listener_owed_wakes_total` counts them by `outcome`: `kept` and `published`.
+A project named in `ENVOY_PRIVATE_WAKE_PROJECTS`, a comma-separated list of Dispatch project keys,
+has its project copy on `private.<KEY>.notifications.legion.<project>.wake` and never on its
+public wake subject. The list is empty by default; a project goes on it once its daemon reads that
+lane.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 So a daemon that reads only

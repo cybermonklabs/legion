@@ -26,3 +26,8 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_owed_wakes_overdue
+        expr: max(envoy_listener_owed_wakes_overdue) > 50
+        for: 10m
+        annotations:
+          summary: Listeners hold more Legion wakes owed for over a day than the threshold allows.

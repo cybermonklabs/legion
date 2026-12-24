@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -285,10 +286,15 @@ func (c wakeCopy) String() string {
 
 func storedWakeReports(t *testing.T, client *bus.Client) []wakeCopy {
 	t.Helper()
-	messages, err := readStored(testwait.Context(t), client, contracts.LegionNoticeTopicPrefix+">")
-	if err != nil {
-		t.Fatalf("read what the stream holds under %s>: %v", contracts.LegionNoticeTopicPrefix, err)
+	var messages []bus.StoredMessage
+	for _, filter := range []string{contracts.LegionNoticeTopicPrefix + ">", bus.PrivateLegionWakeSubjects} {
+		held, err := readStored(testwait.Context(t), client, filter)
+		if err != nil {
+			t.Fatalf("read what the stream holds on %s: %v", filter, err)
+		}
+		messages = append(messages, held...)
 	}
+	slices.SortFunc(messages, func(a, b bus.StoredMessage) int { return cmp.Compare(a.Sequence, b.Sequence) })
 	var copies []wakeCopy
 	for _, message := range messages {
 		if !bus.IsLegionWakeSubject(message.Subject) {

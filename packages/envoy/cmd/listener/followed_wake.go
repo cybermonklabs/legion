@@ -110,6 +110,14 @@ func (m *followedWakeMemo) project(interval time.Time, sessionID string, read fu
 	}
 	pending.project = read()
 	close(pending.done)
+	// The session's entry can land within the interval, so the next wake reads a miss again.
+	if pending.project.pending() {
+		m.mu.Lock()
+		if m.projects[sessionID] == pending {
+			delete(m.projects, sessionID)
+		}
+		m.mu.Unlock()
+	}
 	return pending.project
 }
 

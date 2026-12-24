@@ -7,6 +7,7 @@ go_library(
     name = "legionagents",
     srcs = [
         "entry.go",
+        "owed.go",
         "project.go",
         "store.go",
     ],
@@ -29,6 +30,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "export_test.go",
         "malformed_record_test.go",
+        "owed_test.go",
         "project_test.go",
         "store_test.go",
     ],

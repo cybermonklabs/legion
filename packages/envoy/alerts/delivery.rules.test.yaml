@@ -636,3 +636,66 @@ tests:
       - {eval_time: 3m, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
+
+  # Two listeners count the same 51 overdue owed wakes from 1m; the largest count, 51, holds for 10
+  # minutes and the alert fires at 11m.
+  - name: 'envoy_owed_wakes_overdue: overdue owed wakes above 50 for 10 minutes'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_owed_wakes_overdue{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+        values: '0 51x10'
+      - series: 'envoy_listener_owed_wakes_overdue{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+        values: '0 51x10'
+    promql_expr_test:
+      - expr: max(envoy_listener_owed_wakes_overdue)
+        eval_time: 11m
+        exp_samples:
+          - labels: '{}'
+            value: 51
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - eval_time: 11m
+        alertname: envoy_owed_wakes_overdue
+        exp_alerts:
+          - exp_annotations:
+              summary: Listeners hold more Legion wakes owed for over a day than the threshold allows.
+
+  # The same two listeners count 50 overdue owed wakes from 1m, and the alert stays empty.
+  - name: 'envoy_owed_wakes_overdue: overdue owed wakes at the threshold of 50'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_owed_wakes_overdue{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+        values: '0 50x10'
+      - series: 'envoy_listener_owed_wakes_overdue{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+        values: '0 50x10'
+    promql_expr_test:
+      - expr: max(envoy_listener_owed_wakes_overdue)
+        eval_time: 11m
+        exp_samples:
+          - labels: '{}'
+            value: 50
+    alert_rule_test:
+      - {eval_time: 5m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_owed_wakes_overdue, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_owed_wakes_overdue, exp_alerts: []}

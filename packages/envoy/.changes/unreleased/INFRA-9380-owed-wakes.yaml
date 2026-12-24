@@ -1,0 +1,18 @@
+kind: Added
+body: >-
+  The listener keeps a Legion wake owed until its project resolves. When no registry entry
+  names the session's project yet, or the read fails, it records the wake under `wake.` in the
+  `legion_agents` bucket. While the registry is not open, it holds the wake in memory and records it
+  once the registry opens. It stores the project copy when an entry for that session lands through
+  the registry routes, at its next start or at its sweep each minute. A report that finds all 64
+  reporter slots taken is recorded the same way and not dropped. A followed-topic wake reads a
+  missing entry again within its five-minute interval. Only a session id the registry cannot key is
+  dropped, under the new cause `no_registry_key`. Any other wake stays owed, and one owed for a day
+  counts on `envoy_listener_owed_wakes_overdue`, which the new alert `envoy_owed_wakes_overdue`
+  reads. `envoy_listener_owed_wakes_total{outcome}` counts the wakes kept and published.
+  `ENVOY_PRIVATE_WAKE_PROJECTS` lists Dispatch project keys, and is empty by default. Each project it
+  names has its project copy stored only on `private.<KEY>.notifications.legion.<token>.wake`.
+  `packages/contracts/fixtures/legion-wake-envelopes.json` holds the copies the listener stores.
+time: 2026-12-24T19:04:58Z
+custom:
+    Issue: INFRA-9380

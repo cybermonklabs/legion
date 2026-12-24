@@ -48,3 +48,12 @@ rules:
       seconds:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+
+  - name: envoy_owed_wakes_overdue
+    summary: Listeners hold more Legion wakes owed for over a day than the threshold allows.
+    expr: max(envoy_listener_owed_wakes_overdue) > ${wakes}
+    for: 10m
+    params:
+      wakes:
+        value: 50
+        reason: Provisional, until a 7-day reading of the gauge on the production listeners revises it. Every listener counts the same owed wakes in the one registry bucket, so the rule reads the largest count, not the sum. A wake owed for a day is of a session that is no Legion agent, which no source the listener reads confirms, or of a Legion session whose daemon has not written its entry, a wake its daemon may never read once the shared copy stops. The stopped sessions that follow topics and are no Legion agents count here too, and no reading of them exists yet.

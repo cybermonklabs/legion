@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fold",
         "//packages/envoy/listenfd",
     ],

@@ -1349,7 +1349,17 @@ func main() {
 
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		privateWakes, err := newPrivateWakeLanes(cfg.PrivateWakeProjects)
+		if err != nil {
+			logger.Error("the private wake lanes of "+config.PrivateWakeProjectsEnvVar+" refused", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		if len(privateWakes) > 0 {
+			logger.Info("listener publishes these projects' Legion wakes on their private lanes alone", slog.Any("projects", cfg.PrivateWakeProjects))
+		}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger,
+			privateWakes: privateWakes, landed: make(chan string, owedWakeHints),
+			owedWakes: newOwedWakesCounter(met), owedOverdue: newOwedWakesOverdueGauge(met)}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
@@ -1619,6 +1629,10 @@ func main() {
 
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
+
+	if handoff != nil {
+		kvLoopsDone = append(kvLoopsDone, startOwedWakes(kvLoopsCtx, handoff, owedWakeSweep))
+	}
 
 	if repositories != nil {
 		edgeDone := make(chan struct{})

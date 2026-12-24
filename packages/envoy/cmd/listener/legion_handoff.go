@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -47,12 +49,18 @@ type legionHandoffTarget struct {
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
 
 type legionHandoff struct {
-	client   *bus.Client
-	registry *store.Registry
-	sessions *session.SessionRegistry
-	agents   *legionAgentRegistry
-	logger   *logging.Logger
-	clock    clock.Clock
+	client       *bus.Client
+	registry     *store.Registry
+	sessions     *session.SessionRegistry
+	agents       *legionAgentRegistry
+	logger       *logging.Logger
+	clock        clock.Clock
+	privateWakes map[string]string
+	landed       chan string
+	owedWakes    *metrics.Counter
+	owedOverdue  *metrics.Gauge
+	owedMu       sync.Mutex
+	heldOwed     []owedWake
 }
 
 func (h *legionHandoff) clk() clock.Clock {
