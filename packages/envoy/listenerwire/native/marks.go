@@ -107,11 +107,13 @@ func (r MarkRecord) Visibility() Visibility {
 	return *r.StoredVisibility
 }
 
-// MarkTombstone is a deleted record's copy, and a create's prior.
+// MarkTombstone is a deleted record's copy, and a create's prior, with Case the end case of the
+// record it replaces, which a late mark of its binding at or below its N is answered ended by.
 type MarkTombstone struct {
 	Owner             string
 	Actor             string
 	BindingGeneration uint64
+	Case              string
 	N                 uint64
 	DeletedAt         time.Time
 	Version           uint64
@@ -528,8 +530,8 @@ func (r *recordReader) markRecord() MarkRecord {
 }
 
 func (r *recordReader) markTombstone() MarkTombstone {
-	r.keys([]string{"owner", "actor", "binding_generation", "n", "deleted_at", "version", "term"})
-	return MarkTombstone{Owner: r.owner(), Actor: r.actor(), BindingGeneration: r.integer("binding_generation", JSONSequenceMax), N: r.positive("n"), DeletedAt: r.time("deleted_at"), Version: r.positive("version"), Term: r.markTerm()}
+	r.keys([]string{"owner", "actor", "binding_generation", "case", "n", "deleted_at", "version", "term"})
+	return MarkTombstone{Owner: r.owner(), Actor: r.actor(), BindingGeneration: r.integer("binding_generation", JSONSequenceMax), Case: r.word("case", markEndCases), N: r.positive("n"), DeletedAt: r.time("deleted_at"), Version: r.positive("version"), Term: r.markTerm()}
 }
 
 func (r *recordReader) markPending() MarkPending {
@@ -649,7 +651,7 @@ func (r MarkRecord) json() []byte {
 }
 
 func (t MarkTombstone) json() []byte {
-	return newMarkObject().text("owner", t.Owner).text("actor", t.Actor).number("binding_generation", t.BindingGeneration).number("n", t.N).time("deleted_at", t.DeletedAt).number("version", t.Version).raw("term", t.Term.json()).bytes()
+	return newMarkObject().text("owner", t.Owner).text("actor", t.Actor).number("binding_generation", t.BindingGeneration).text("case", t.Case).number("n", t.N).time("deleted_at", t.DeletedAt).number("version", t.Version).raw("term", t.Term.json()).bytes()
 }
 
 func (p MarkPending) json() []byte {
