@@ -29,12 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// asOfProbeRaise is the start of the message of the error that each view of the schema
-// asof_probe raises.
 const asOfProbeRaise = "asof_probe: "
 
-// asOfProbeViews gives each view and materialized view of public, with each relation of public
-// that its definition reads.
 const asOfProbeViews = `select distinct v.relname, t.relname
 	from pg_depend d
 	join pg_rewrite r on r.oid = d.objid
@@ -44,13 +40,6 @@ const asOfProbeViews = `select distinct v.relname, t.relname
 	  and v.relnamespace = 'public'::regnamespace and t.relnamespace = 'public'::regnamespace
 	  and v.relkind in ('v', 'm') and t.oid <> v.oid`
 
-// createAsOfProbe makes the schema asof_probe in database. The schema holds a function fail,
-// which raises an error that names its argument. It also holds one view for each shadowed table,
-// and one view for each view of public that reads a shadowed table directly or through another
-// view. Each view of asof_probe has the name and the columns of its relation in public, and its
-// read calls fail. fail is immutable, so PostgreSQL calls it when it plans a statement that reads
-// the view: the read fails before it reads a row, also for an empty table and in a branch that
-// does not run. Each shadow reads public.<table>, so no shadow reads a view of asof_probe.
 func createAsOfProbe(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -66,8 +55,6 @@ func createAsOfProbe(t *testing.T, database *store.Store) {
 	if err != nil {
 		t.Fatalf("read the views of public: %v", err)
 	}
-	// reaches is each relation that the probe stops, with the shadowed tables that its read
-	// reaches.
 	reaches := map[string][]string{}
 	for _, table := range asof.ShadowedTables() {
 		reaches[table] = []string{table}
@@ -110,8 +97,6 @@ $$`,
 	}
 }
 
-// asOfProbeRead is one read of the test: its route, what the test calls its caller, and its
-// target. The context of the read carries it (probedRead).
 type asOfProbeRead struct {
 	route, caller, target string
 }
@@ -123,16 +108,10 @@ func (r asOfProbeRead) String() string {
 	return r.route + " as " + r.caller + ", " + r.target
 }
 
-// probedRead is the key of the asOfProbeRead that the context of a read of the test carries.
 type probedRead struct{}
 
-// probedStatementKey is the key of the probedStatement that TraceQueryStart gives to the context
-// of the statement, for TraceQueryEnd.
 type probedStatementKey struct{}
 
-// probedStatement is one statement that a pool of the test sent: its SQL and its arguments as pgx
-// got them, the read that sent it, whether its context carried a cut, and the error that it ended
-// with.
 type probedStatement struct {
 	sql   string
 	args  []any
@@ -141,24 +120,12 @@ type probedStatement struct {
 	err   error
 }
 
-// relationProbe traces the pools of the test and sets the search_path of their connections. It
-// records each statement that a read of the test sends (on a context that carries probedRead),
-// and each statement that starts with the shadows' WITH list on another context. Only a read at
-// a cut sends such a statement: for example, a statement of a transaction that a read opened at a
-// cut, sent on a context of its own. prepare puts asof_probe first on the search_path of each
-// connection that a read of the test acquires, and takes it off each connection that another
-// context acquires. Thus only the reads at the cut read through the probe. The writes and the
-// server's own work read public.
 type relationProbe struct {
-	// shadowsFirst matches a statement that starts with the shadows' WITH list (asof.Bind):
-	// whitespace and comments, then with or with recursive, then a shadow.
 	shadowsFirst *regexp.Regexp
 	mu           sync.Mutex
 	statements   []*probedStatement
-	// taken is how many of statements take has given.
-	taken int
-	// probing holds each connection whose search_path starts with asof_probe.
-	probing sync.Map
+	taken        int
+	probing      sync.Map
 }
 
 func newRelationProbe() *relationProbe {
@@ -166,9 +133,6 @@ func newRelationProbe() *relationProbe {
 		strings.Join(asof.ShadowedTables(), "|") + `)\s+as\s+not\s+materialized\s+\(`)}
 }
 
-// prepare is the pool's PrepareConn. It sets the search_path of conn for the context that
-// acquires it, with pgconn's own Exec, which the tracer does not see: the setting is a part of
-// the probe, not a statement of the read.
 func (p *relationProbe) prepare(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	marked := ctx.Value(probedRead{}) != nil
 	if _, probing := p.probing.Load(conn); probing == marked {
@@ -190,7 +154,6 @@ func (p *relationProbe) prepare(ctx context.Context, conn *pgx.Conn) (bool, erro
 	return true, nil
 }
 
-// record keeps the statement when the probe records it (relationProbe), and gives it, or nil.
 func (p *relationProbe) record(ctx context.Context, sql string, args []any) *probedStatement {
 	read, marked := ctx.Value(probedRead{}).(asOfProbeRead)
 	if !marked && !p.shadowsFirst.MatchString(sql) {
@@ -210,15 +173,12 @@ func (p *relationProbe) ended(statement *probedStatement, err error) {
 	statement.err = err
 }
 
-// recorded is a copy of each statement that the probe recorded, in the order they started.
 func (p *relationProbe) recorded() []probedStatement {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return probedCopies(p.statements)
 }
 
-// take is a copy of each statement that the probe recorded since the last take, in the order
-// they started.
 func (p *relationProbe) take() []probedStatement {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -227,7 +187,6 @@ func (p *relationProbe) take() []probedStatement {
 	return statements
 }
 
-// probedCopies is a copy of each of statements, in their order.
 func probedCopies(statements []*probedStatement) []probedStatement {
 	copies := make([]probedStatement, len(statements))
 	for index, statement := range statements {
@@ -261,10 +220,6 @@ func (p *relationProbe) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data p
 
 func (p *relationProbe) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// probeRead sends target as caller, with a fresh proof, on a context that carries read, and
-// keeps the answer. It asks for display trees (Dispatch-Trees: 1), so a read reaches the stored
-// trees it reads at the cut (displayTreeReader.storedTrees), which a read that asks for none never
-// reads.
 func probeRead(t *testing.T, rig *asOfRig, caller asOfReader, target string, read asOfProbeRead) asOfAnswer {
 	t.Helper()
 	request := rig.key.presenting(t, http.MethodGet, target, caller.token, nil)
@@ -274,21 +229,13 @@ func probeRead(t *testing.T, rig *asOfRig, caller asOfReader, target string, rea
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
 }
 
-// statementStart is the first word of a statement after whitespace and comments, or the "(" that
-// starts it.
 var statementStart = regexp.MustCompile(`(?s)^(?:\s|--[^\n]*|/\*.*?\*/)*([A-Za-z]+|\()`)
 
-// planned reports whether sql starts as a read that EXPLAIN plans: select, with, values, table or
-// "(". The other statements that a read at a cut sends set no table (asof.Bind sends set, show,
-// savepoint, release and rollback unbound), or they are the begin and the commit of pgx.
 func planned(sql string) bool {
 	match := statementStart.FindStringSubmatch(sql)
 	return match != nil && slices.Contains([]string{"select", "with", "values", "table", "("}, strings.ToLower(match[1]))
 }
 
-// scannedRelations adds to relations each relation, as schema.name, that node, a part of an
-// EXPLAIN (FORMAT JSON, VERBOSE) plan, scans, but for the scans inside the subplan of a
-// materialized common table expression whose name skip holds ("CTE <name>").
 func scannedRelations(node any, skip map[string]bool, relations map[string]bool) {
 	switch value := node.(type) {
 	case []any:
@@ -311,8 +258,6 @@ func scannedRelations(node any, skip map[string]bool, relations map[string]bool)
 	}
 }
 
-// explainScans is each relation, as schema.name, that the plan of sql with args scans, but for the
-// scans inside the subplan of a materialized common table expression whose name skip holds.
 func explainScans(ctx context.Context, database *store.Store, sql string, args []any, skip map[string]bool) (map[string]bool, error) {
 	var plan []byte
 	if err := database.Pool.QueryRow(ctx, "explain (format json, verbose) "+sql, args...).Scan(&plan); err != nil {
@@ -327,18 +272,13 @@ func explainScans(ctx context.Context, database *store.Store, sql string, args [
 	return relations, nil
 }
 
-// asOfStatementLength is how many bytes of a statement a failure names.
 const asOfStatementLength = 600
 
-// unlistedScan is the start of rule 2's failure of a statement that the store bound under the cut
-// and that scans relation outside the shadows, though no shadow reads it and no list names it.
 func unlistedScan(relation string) string {
 	return "a statement that the store bound under the cut scans " + relation + " outside the shadows, which no shadow reads, " +
 		"neither asof.MachineryTables nor asof.CutReadTables lists, and pg_partition_tree gives for no table they list"
 }
 
-// reportFailures fails t once for each failure of the relation inventory, in order, with each read
-// whose statement failed so.
 func reportFailures(t *testing.T, failures map[string][]string) {
 	t.Helper()
 	for _, failure := range slices.Sorted(maps.Keys(failures)) {
@@ -420,9 +360,6 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	cutCaller := rig.cutCaller(t, cut)
 
 	shadowed := map[string]bool{}
-	// members is each shadowed table's member of the shadows' WITH list at the cut. materialize
-	// makes each shadow of a bound statement materialized, and collapse writes each shadow as its
-	// name alone, for a failure.
 	members := map[string]string{}
 	var materialize, collapse []string
 	for _, table := range asof.ShadowedTables() {
@@ -441,9 +378,6 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		return text
 	}
 
-	// outside is each relation that a bound statement may scan outside the shadows: each base
-	// table that a shadow reads, each table of the two lists, and each partition of a listed table
-	// that admitPartitions adds.
 	outside := map[string]bool{}
 	for table := range shadowed {
 		bound, err := asof.Bind("select * from "+table, cut)
@@ -456,9 +390,6 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		}
 		maps.Copy(outside, scans)
 	}
-	// listed is each table of the two lists that no shadow reads. A shadowed table's partitions
-	// stay out of outside: rule 1 holds a shadowed table to its shadow, and no shadowed table is
-	// partitioned.
 	var listed []string
 	for _, name := range slices.Concat(slices.Collect(maps.Keys(asof.CutReadTables)), slices.Collect(maps.Keys(asof.MachineryTables))) {
 		outside["public."+name] = true
@@ -466,8 +397,6 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 			listed = append(listed, name)
 		}
 	}
-	// admitPartitions adds to outside each partition, at any depth, that pg_partition_tree gives
-	// for a table of listed. inspect runs it before each inspection.
 	admitPartitions := func() error {
 		rows, err := database.Pool.Query(t.Context(), `
 			select n.nspname || '.' || c.relname
@@ -489,15 +418,10 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		return nil
 	}
 
-	// plantedTable is the planted projection: a table of public that no shadow reads and neither
-	// list names, as a projection that a later change reads at a cut with no shadow would be.
 	const plantedTable = "public.asof_planted_projection"
 	if _, err := database.Pool.Exec(t.Context(), "create table "+plantedTable+" (issue_key text, note text)"); err != nil {
 		t.Fatalf("make the planted projection %s: %v", plantedTable, err)
 	}
-	// plantedPartition is the one partition of a planted partitioned projection that no shadow
-	// reads and neither list names. Its name begins as a partition of text_trees would, so a guard
-	// that admitted a partition by its name rather than by pg_partition_tree would admit it.
 	const plantedPartition = "public.text_trees_planted"
 	if _, err := database.Pool.Exec(t.Context(), `
 		create table public.asof_planted_partitioned (issue_key text, note text) partition by list (issue_key);
@@ -506,15 +430,9 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		t.Fatalf("make the planted partitioned projection and its partition %s: %v", plantedPartition, err)
 	}
 
-	// plans is the plan of each statement that the store bound under the cut, by its materialized
-	// SQL and its arguments, kept across the rows. recorded, bound and scannedOutside count the
-	// statements of the whole test, for its log.
 	plans := map[string]map[string]bool{}
 	scannedOutside := map[string]int{}
 	recorded, bound := 0, 0
-	// inspect holds statements to the two rules. It answers how many statements of each route the
-	// store bound under the cut, each shadowed table whose shadow those statements bound by route,
-	// and each failure with each read whose statement failed so (reportFailures).
 	inspect := func(statements []probedStatement) (map[string]int, map[string]map[string]bool, map[string][]string) {
 		boundByRoute, shadowsByRoute, failures := map[string]int{}, map[string]map[string]bool{}, map[string][]string{}
 		fail := func(failure string, read asOfProbeRead) {
@@ -574,10 +492,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		return boundByRoute, shadowsByRoute, failures
 	}
 
-	// boundShadows is each shadowed table whose shadow a statement of each row bound, by the
-	// row's route, for the test's log.
 	boundShadows := map[string]map[string]bool{}
-	// A statement that the probe recorded before the first row's reads is held here.
 	_, _, failures := inspect(probe.take())
 	reportFailures(t, failures)
 	for _, row := range asOfEqualityRows {
@@ -597,28 +512,21 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 					}
 				}
 			}
-			// The reads' detached work ends here, so the probe holds its statements too.
 			awaitBackgroundWrites(t, rig.served)
 			boundByRoute, shadowsByRoute, failures := inspect(probe.take())
 			reportFailures(t, failures)
 			if boundByRoute[row.route] == 0 {
 				t.Errorf("%s: its reads at the cut sent no statement that the store bound under the cut, so the test holds nothing of it", row.route)
 			}
-			// A statement that a read at the cut sent on a context of its own names no route
-			// (relationProbe): it is the row's.
 			shadows := map[string]bool{}
 			maps.Copy(shadows, shadowsByRoute[row.route])
 			maps.Copy(shadows, shadowsByRoute[""])
 			boundShadows[row.route] = shadows
 		})
 	}
-	// So is one that it recorded after the last row's.
 	_, _, failures = inspect(probe.take())
 	reportFailures(t, failures)
 
-	// Each planted read reads a planted relation at the cut, on the rig's pool, under the planted
-	// route. The guard must report it, naming the relation it scans and the route, and the read
-	// fails the test in no other way.
 	planted := asOfProbeRead{route: "GET /api/v1/_planted/projection", caller: "planted", target: "/api/v1/_planted/projection"}
 	for _, plant := range []struct{ name, statement, scanned string }{
 		{"planted_undeclared_projection_read", `select p.note from asof_planted_projection p join issues i on i.key = p.issue_key`, plantedTable},

@@ -29,28 +29,6 @@ type natsHealth struct {
 	presence *streamPresence
 }
 
-// dispatchHandler mounts the four probes the process serves - /healthz, /readyz, /livez and
-// /metrics - above every dashboard and API route, so each is answered whatever the router is
-// doing. Go's ServeMux prefers the longer pattern, so each probe wins over the router's "/",
-// which also keeps a scrape of /metrics from falling through to the SPA shell the router answers
-// an unknown path with. /livez answers 204 and touches nothing: it says only that the process
-// answers, for a liveness or startup probe, which must not wait on or fail with Postgres, NATS or
-// the file store. /metrics is unauthenticated like the other probes, so whoever reaches Dispatch's
-// HTTP port can read it, and registry serves it.
-//
-// health is the health probe /healthz and /readyz read through (store.HealthProbe); nil is a process
-// with no database, whose probes answer 503. d is the end of the /healthz database probe's bound,
-// armed on clock.Real (store.HealthProbe.SchemaVersionOnBy): main passes the zero value, which keeps
-// store.HealthProbeTimeout, and so do the tests of that bound; the other tests that probe a database
-// pass the test's give-up (clock.DeadlineAt(testwait.GiveUpAt(t))). database is the store /readyz
-// reads a step-off process's release prerequisites from (readyzHandler).
-//
-// release is a step-off process's readiness build, whose prerequisites /readyz reads until they are
-// all done (readyzHandler); nil where they passed before the process serves: a step-on process,
-// whose readiness gate read them, and the tests that serve no step-off boot.
-//
-// The handler it returns is the server's root handler, so refuseContentSniffing around it holds
-// every answer the process writes.
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, health *store.HealthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
@@ -110,7 +88,7 @@ type issuers struct {
 type gitHubReads struct {
 	runs              map[githubreads.Read]bool
 	ciReconcileActive func() bool
-	recordCopy *githubreads.Copy
+	recordCopy        *githubreads.Copy
 }
 
 type gitHubReadState string
@@ -175,90 +153,6 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 	}
 }
 
-// healthzHandler answers the readiness probe: 200 while this process can serve requests, which is
-// while Postgres answers on the health pool's own connection (health.SchemaVersionOnBy), and 503
-// while it does not; `ok` says the same. The store's block schema never decides it: a store a newer
-// build migrated is installed at this build's own version (pmdoc.Install), and the process keeps
-// serving, so a release that ships a type migration takes no process of the previous build out of
-// service. Nothing here waits on the shared pool, and each probe bounds its own wait
-// (store.HealthProbeTimeout, or the end d gives it, and files.HealthTimeout), which records why a
-// probe that answers late is as bad as one that never answers. The database and file-store probes
-// run side by side: each takes up to two seconds, and one after the other they would take four,
-// past the three-second prober (the compose healthcheck and the deploy script). A probe that fails
-// while the database is unreachable is right for readiness and wrong for liveness: a liveness probe
-// on it would restart every server process during a database failover.
-//
-// `nats` reports whether the server's publisher is connected to NATS (null when NATS is disabled),
-// and that is all it does: it never decides `ok`. A process serves reads and writes while the bus
-// is down or cut, and its outbox publishes what was written once the bus answers again, so a probe
-// that failed with the bus would take every server process out of service at once for an outage
-// each of them can serve through. The client declares a cut connection lost within seconds even
-// when no packet comes back to say so (bus.WithSilentCutDetection), so the field follows the bus
-// that closely. A check that needs the bus asserts `nats: true` itself, as the e2e scripts do.
-//
-// `missing_streams` is [] when the last accepted read found the notification stream,
-// ["ENVOY_NOTIFICATIONS"] when it found the stream missing, and null when presence is unknown
-// or NATS is disabled. It reads this process's cached answer, adds no bus request, and never
-// decides `ok` or the status.
-//
-// Where a file store is configured, `files` reports whether its bucket answered, and likewise
-// never decides `ok`: a bucket outage, a slow HeadBucket or a grant someone changed would
-// otherwise take documents, asks and comments down with the files. A deploy check that wants the
-// bucket asserts `files: true` itself.
-//
-// Where a sign-in issuer is configured, `signin` reports whether its discovery document has been
-// read, and where a service-account token issuer is, `service_tokens` reports the same of that
-// one; each is null when not configured. Neither decides `ok`: a process whose issuer is down
-// serves agents and the people whose confirmation stands, answers only what needs the issuer 503,
-// and discovers it in the background (oidc.CodeFlow.Run, oidc.LazyVerifier.Run), so failing the
-// probe would take that service away for an outage it serves through. A deploy check that needs
-// sign-in asserts `signin: true` itself.
-//
-// Where a GitHub App is configured, `github` names each GitHub read Dispatch makes under a lease
-// (githubreads), `webhook_redelivery`, `architecture_import`, `delivery_reconcile` and
-// `ci_reconcile` in that order, each with its newest attempt's `state`, `at` and `cause`; with no
-// App it is null. The state is `succeeded` when that attempt sent GitHub requests and noted no
-// failure, `failed` when it noted one, `no_attempt` while the record holds none, `unknown` before
-// this process has read the record, and `off` where this process does not run the read (no App
-// private key, or no NATS for the redelivery sweep and the CI reconcile). `at` is when a
-// succeeded or failed attempt was recorded, by the database's clock, and `cause` a failed one's
-// first failure, cut to githubreads.CauseLimit bytes; each is null where the state carries none.
-// It never decides `ok` or the status: a process serves everything but GitHub's own reads while
-// GitHub fails, so failing the probe would take every server process out of service for an outage
-// each of them serves through. It is read from this process's copy of the record
-// (githubreads.Copy), which a write by any process refreshes, so it adds no statement to the
-// database and waits on nothing. The delivery intakes read GitHub too, for each webhook event, and
-// report through `delivery_reconcile`: the delivery reconcile reads the same pull requests and
-// runs with the same App every interval, so a failure of those reads shows there within one pass.
-//
-// Beside those it reports what is deployed: `commit`, the legion commit this process's binary
-// was built from (null when the build did not stamp one), `fleet_commit`, the commit of the latest
-// announcement that every live server process serves one build (startup.Announcer.FleetCommit:
-// null when there is none, or before this process's announcer has first read the table, and read
-// again at each announcement's insert, which wakes every announcer, a read the announcer makes
-// anyway, so the probe adds no statement to the database), and `schema_version`, the highest
-// migration the database has applied, read by the same probe (null when the database did not
-// answer). A deploy check compares commit and schema_version with the commit its image pin names
-// and that commit's migrations, so neither is ever filled with a guess.
-//
-// `outbox_publisher` says whether this process publishes the events outbox now: true while it
-// holds the outbox's publisher hold and the hold's deadline has not passed, false when it stands
-// by, lost the hold, or runs with NATS disabled (publisher nil). One process of a deployment
-// publishes at a time, so a healthy process may well report false, and it never decides `ok`.
-//
-// `idempotency_keys` is true on every build that judges a write's Idempotency-Key
-// (api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
-// an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
-// binary, never of the probe, so it is true whatever the database or NATS answer.
-//
-// `decisions_step_owed` is one number: the sum of what the decisions step's last pass found the
-// restore and the conversion still owe (docs.DecisionStepOwed.Total) - the decisions documents
-// still standing, the answered asks whose block left their spec, and the stored lists of gated
-// steps that hold `decisions`. The step logs the three parts at each count. A deploy check reads
-// the member at zero as the step having nothing left to do. It is absent until a tick of the step
-// has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
-// DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
-// the step, so the probe adds no statement to the database. It never decides `ok`.
 func healthzHandler(health *store.HealthProbe, probeClock clock.Clock, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,

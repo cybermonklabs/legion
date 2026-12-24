@@ -35,33 +35,6 @@ func (r *registeredInstance) get() string {
 	return ""
 }
 
-// ciReconciler builds the CI reconcile pass for the App whose key Dispatch holds, writing through
-// the listener's own CI record bucket. It returns nil when the pass cannot run: no NATS to write
-// its records to, or no App private key to sign the reads with. The bucket is bound by each pass
-// that finds the client connected, not here, exactly as the webhook redelivery sweep's state is
-// (webhookSweeper): the client connects in the background (serverBus), and a bus that is down
-// at boot must not stop the boot; a pass before then reads GitHub nothing and says so. Its App
-// client obeys the GitHub rate limits every process shares, in the database's github_rate_limits,
-// since GitHub budgets the App rather than a process.
-//
-// interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
-// for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
-// next, so the loop's lease is never held past the pass that is due next, unless a test process
-// sets DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE (Reconciler.PassDeadline, set by the caller). The
-// pass leaves cireconcile.RequestPace between two of its requests.
-//
-// instance is the holder serve fills after registration (registeredInstance). Each pass reads
-// its current id to record its row, or records no row while the holder is empty.
-// counted is the process's one count of its calls to GitHub, which the pass's client counts on
-// for the rate reading (nil counts none), and lanes are the process's GitHub GraphQL lanes, which
-// the pass's client takes its slots through (ratelimit.New).
-//
-// requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
-// writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
-// the shutdown (endCIVerifyWatch).
-//
-// After its heads, each pass reads the CI-results runs an event missed with a reader of CI-results
-// runs (delivery.NewCIResults) built here on the pass's own App client.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, lanes *ratelimit.GraphQLLanes,
 	requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {

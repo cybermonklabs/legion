@@ -116,8 +116,6 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 
 var eventTypeLiteral = regexp.MustCompile(`'([a-z_]+(?:\.[a-z_]+)+)'`)
 
-// eventTypesTheShadowsName are the event types that the shadows' SQL names, by either definition:
-// the types whose events a shadow reads.
 func eventTypesTheShadowsName() map[string]bool {
 	named := map[string]bool{}
 	cut := asof.CutAt(time.Now())
@@ -217,10 +215,6 @@ var (
 		`"documents":[{"artifact_id":"00000000-0000-4000-8000-00000000a99a","name":"The present document","version":1,"requested_version":1}]}`)
 )
 
-// shapeSeed is the world of one captured event: a transaction, rolled back when the subtest ends,
-// that holds the project ACME (the redaction's one project), the row of the event's owner, and
-// what the event's reader seeds. The cut is a second after the event, and a read binds the shadows
-// with histories, the set of history fills done.
 type shapeSeed struct {
 	t                        *testing.T
 	tx                       pgx.Tx
@@ -233,8 +227,6 @@ type shapeSeed struct {
 	seq                      int
 }
 
-// seedShape opens the captured event's world, whose reads bind the shadows with histories: the
-// project ACME and the row of the event's owner, with values that are not the payload's.
 func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEvent, histories store.HistoryDone) *shapeSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -305,7 +297,6 @@ func (s *shapeSeed) read(sql string, args ...any) []map[string]any {
 	return s.readAt(s.cut, sql, args...)
 }
 
-// readAt runs sql at cut, bound to the shadows with the seed's histories (BindWith).
 func (s *shapeSeed) readAt(cut asof.Cut, sql string, args ...any) []map[string]any {
 	s.t.Helper()
 	bound, err := asof.BindWith(sql, cut, s.histories)

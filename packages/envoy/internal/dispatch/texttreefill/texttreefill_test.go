@@ -26,12 +26,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// openFill is a migrated database of this test's own and the pool the pass works through - Run's, a
-// pool of PoolPurpose beside the database's under its decorators, closed after the test ends -
-// holding no stored text but the ones the test seeds. The migrations seed the lens catalogue
-// (20261123174710 and 20261123174720), whose kinds' words and sources' standards and references
-// are stored texts the pass takes as it takes any other, so openFill deletes those rows: each test
-// counts the texts it seeded.
 func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -43,8 +37,6 @@ func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	return database, store.NewPool(opened, store.WithSameDecorators(database.Pool))
 }
 
-// fillPurpose is the display tree fill's pool beside database's, as Run declares it (PoolPurpose),
-// closed after the test ends: the pool a pass the test runs opens its fill through.
 func fillPurpose(t *testing.T, database *store.Store) *store.PurposePool {
 	t.Helper()
 	purpose := store.NewPurposePool(database.Pool, PoolPurpose)

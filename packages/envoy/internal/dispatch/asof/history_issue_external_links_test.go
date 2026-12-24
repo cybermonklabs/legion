@@ -12,9 +12,7 @@ func linkedTo(links ...model.ExternalLink) func(issue *model.Issue) {
 var (
 	trackedPullRequest = model.ExternalLink{URL: "https://example.com/track/pull/1", Kind: "github_pr"}
 	trackedPage        = model.ExternalLink{URL: "https://example.com/track/page", Kind: "url"}
-	// A link with no kind carries none in its payload (model.ExternalLink), which the shadow reads
-	// as url.
-	trackedUnkinded = model.ExternalLink{URL: "https://example.com/track/unkinded"}
+	trackedUnkinded    = model.ExternalLink{URL: "https://example.com/track/unkinded"}
 )
 
 func trackedExternalLinksAt(clock string, want any) historyPin {
@@ -76,13 +74,9 @@ func init() {
 	})
 }
 
-// issueExternalLinksWorkload are the design's workload rows that apply to issue_external_links:
-// 1, 5, 6, 7, 8 and 10.
 func issueExternalLinksWorkload() []historyWorkloadRow {
 	return []historyWorkloadRow{
 		{
-			// Row 1: the write that began at 10:30 commits first, so the one that began at 10:10 is
-			// the newer by seq.
 			name: "writes whose later one began first",
 			steps: []historyStep{
 				seedTracked,
@@ -96,7 +90,6 @@ func issueExternalLinksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 5: the patch at 10:00 leaves the external links out and writes none of them.
 			name: "a patch that leaves the external links out",
 			steps: []historyStep{
 				seedTracked,
@@ -108,7 +101,6 @@ func issueExternalLinksWorkload() []historyWorkloadRow {
 			pins: []historyPin{trackedExternalLinksAt("10:30:00", "https://example.com/track/page url")},
 		},
 		{
-			// Row 6: the seed's issue.created, then an issue.updated and an issue.closed.
 			name: "an event of each type of the when list on the issue",
 			steps: []historyStep{
 				seedTracked,
@@ -124,8 +116,6 @@ func issueExternalLinksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 7: written after the trigger, the patch is the release before's, which writes no
-			// history row; the trigger alone records it.
 			name: "a patch of the external links as the release before writes it",
 			steps: []historyStep{
 				seedTracked,
@@ -139,8 +129,6 @@ func issueExternalLinksWorkload() []historyWorkloadRow {
 			trackedExternalLinksAt("10:00:00", "https://example.com/track/pull/1 github_pr"),
 		),
 		{
-			// Row 10: one event names two (url, kind) pairs, one of them with no kind, and a later
-			// one clears them.
 			name: "an event that sets two links and a later one that clears them",
 			steps: []historyStep{
 				seedTracked,
@@ -153,8 +141,6 @@ func issueExternalLinksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// A payload of another shape, as no route of this build writes one: an element that is
-			// no object, one with no url, and one whose kind is empty, which the shadow reads as url.
 			name: "a payload whose links are not each a url and a kind",
 			steps: []historyStep{
 				seedTracked,
@@ -165,8 +151,6 @@ func issueExternalLinksWorkload() []historyWorkloadRow {
 			pins: []historyPin{trackedExternalLinksAt("10:30:00", "https://example.com/track/page url")},
 		},
 		{
-			// A payload that names one url twice, which both readers expand into two rows of one
-			// key.
 			name: "a payload that names one url twice",
 			steps: []historyStep{
 				seedTracked,
@@ -179,8 +163,6 @@ func issueExternalLinksWorkload() []historyWorkloadRow {
 	}
 }
 
-// issueExternalLinksRules: the shadow reads no present row of issue_external_links, so a change
-// of that row with no event changes no answer.
 func issueExternalLinksRules() []historyRuleRow {
 	return []historyRuleRow{
 		{

@@ -12,12 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// errRecorded is what recordingConn answers each call with: the call reached the decorator, and
-// nothing went on to a database.
 var errRecorded = errors.New("recorded by the inventory's decorator")
 
-// recordingConn is a decorator that records the name of each Conn method a Pool calls and answers
-// it without passing it on, so the inventory below needs no database.
 type recordingConn struct {
 	calls *[]string
 }
@@ -103,8 +99,6 @@ func TestPoolExposesNoFeatureAndDecoratesEverySQLPath(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// Each field is the Conn or what built it: one Conn, and the decorators and context checkers
-	// it was composed of (NewPool).
 	allowedFields := map[reflect.Type]string{
 		reflect.TypeFor[Conn]():             "the shared pool under its decorators",
 		reflect.TypeFor[[]Decorator]():      "the decorators the Conn was composed of",
@@ -125,8 +119,6 @@ func TestPoolExposesNoFeatureAndDecoratesEverySQLPath(t *testing.T) {
 		t.Errorf("store.Pool holds %d Conn fields, want 1: the shared pool is its one connection source", conns)
 	}
 
-	// A method that sends a statement or hands out a connection reaches the pool's decorators:
-	// each row calls it on a pool whose one decorator records the call.
 	var calls []string
 	pool := NewPool(nil, WithDecorator(func(Conn) Conn { return recordingConn{calls: &calls} }))
 	decorated := map[string]func(){
@@ -149,10 +141,8 @@ func TestPoolExposesNoFeatureAndDecoratesEverySQLPath(t *testing.T) {
 		"Stat":   func() { _ = pool.Stat() },
 		"Close":  func() { pool.Close() },
 	}
-	// A method that reads the pool's own composition sends nothing and hands out nothing.
 	ownComposition := map[string]bool{"Decorators": true}
 
-	// No method returns or reports a pool beside the shared one, or a count of their connections.
 	forbiddenResults := []reflect.Type{
 		reflect.TypeFor[*pgxpool.Pool](),
 		reflect.TypeFor[*Pool](),

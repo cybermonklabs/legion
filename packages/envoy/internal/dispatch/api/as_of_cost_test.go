@@ -47,9 +47,6 @@ func asOfCorpusDerivation(t *testing.T) string {
 	return string(statements)
 }
 
-// deriveAsOfCorpusWith runs statements, a derivation of the present tables from corpus.events, fills
-// the typed histories (fillAsOfCorpusHistories), and vacuums the tables the derivation writes
-// (asOfCorpusDerived): deriveAsOfCorpus's first run, with the file's text.
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	ctx := t.Context()
@@ -68,11 +65,6 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
 }
 
-// fillAsOfCorpusHistories sets each progress row to owe every event of public.events
-// (oweHistoryFills), since the derivation copies the log with the triggers of events off after
-// Migrate wrote each row over an empty log, and then runs each typed history's fill as a server runs
-// it (store.FillHistory), in the order of store.HistoryEntities, until its progress row records it
-// done.
 func fillAsOfCorpusHistories(t *testing.T, database *store.Store) {
 	t.Helper()
 	started := time.Now()

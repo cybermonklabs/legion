@@ -20,17 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// textTreeFillPurpose is the display tree fill's pool as texttreefill declares it
-// (texttreefill.PoolPurpose), which store's tests cannot import: two connections, each holding the
-// fill's statements to a minute.
 var textTreeFillPurpose = Purpose{Name: "display tree fill", Size: 2, MinSize: 1, Settings: map[string]string{
 	"statement_timeout": strconv.FormatInt(StatementTimeout(time.Minute).Milliseconds(), 10),
 }}
 
-// textTreeFillPool is the display tree fill's pool as texttreefill's pass opens it: one of
-// textTreeFillPurpose beside base, the shared pool, under its decorators, closed after the test
-// ends; and the purpose pool, whose connections a test takes directly. Its partitions are made
-// against the database's set of ensured versions (Store.TextTreeVersions), as the pass's are.
 func textTreeFillPool(t *testing.T, base *Pool) (*Pool, *PurposePool) {
 	t.Helper()
 	purpose := NewPurposePool(base, textTreeFillPurpose)
@@ -42,8 +35,6 @@ func textTreeFillPool(t *testing.T, base *Pool) (*Pool, *PurposePool) {
 	return NewPool(opened, WithSameDecorators(base)), purpose
 }
 
-// partitionReads counts, on every connection of the pools it traces, the reads of text_trees'
-// partitions from the catalog (TextTreePartitions).
 type partitionReads struct{ count atomic.Int64 }
 
 func (r *partitionReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -55,9 +46,6 @@ func (r *partitionReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (*partitionReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// otherProcessPool is a pool of the test's own on store's database, holding at most size
-// connections: another process's pool, whose caller gives it a set of ensured versions of its own
-// (NewTextTreeVersions).
 func otherProcessPool(t *testing.T, store *Store, size int32) *Pool {
 	t.Helper()
 	return tracedProcessPool(t, store, size, nil)

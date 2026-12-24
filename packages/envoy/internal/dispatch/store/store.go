@@ -75,11 +75,7 @@ type Store struct {
 	// Only a test changes the bounds or runs the
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing.
-	locking pgmigrate.Locking
-	// textTreeVersions is the database's set of display-tree versions known to have a partition of
-	// text_trees (TextTreeVersions), which Open makes; a Store a test builds by hand makes it at
-	// first use. An atomic pointer, so that callers racing to that first use share one set, and so
-	// that vet refuses a copy of a Store, which would split it.
+	locking          pgmigrate.Locking
 	textTreeVersions atomic.Pointer[TextTreeVersions]
 }
 
@@ -164,7 +160,6 @@ func (option PoolOption) applyOpen(options *openOptions) {
 	options.pool = append(options.pool, option)
 }
 
-// sharedPoolOption is a choice of the shared pool's configuration, which only Open makes.
 type sharedPoolOption func(*openOptions)
 
 func (option sharedPoolOption) applyOpen(options *openOptions) { option(options) }

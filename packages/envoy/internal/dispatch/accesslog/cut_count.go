@@ -18,13 +18,9 @@ type CutRequestLine struct {
 	Method string
 	Route  string
 	Status int
-	// Cut is the line's cut: "as_of" or "token" (CutSource), or "" for a request served at no
-	// cut, whose line carries no cut field.
-	Cut string
+	Cut    string
 }
 
-// cutLineKeys are the fields ParseCutRequestLine reads, by their place in its seen fields: the cut
-// last, the one of them a request line leaves out.
 var cutLineKeys = [...]string{slog.TimeKey, slog.MessageKey, "method", "route", "status", "cut"}
 
 // ParseCutRequestLine reads line, one line of the log as the server's default logger writes it
@@ -81,7 +77,6 @@ func ParseCutRequestLine(line string) (CutRequestLine, bool) {
 			parsed.Cut = value
 		}
 	}
-	// Every field but the cut is on every request line.
 	for place := range len(cutLineKeys) - 1 {
 		if !seen[place] {
 			return CutRequestLine{}, false
@@ -93,11 +88,6 @@ func ParseCutRequestLine(line string) (CutRequestLine, bool) {
 	return parsed, true
 }
 
-// nextField reads the first field of rest, a run of fields as slog's text handler writes them:
-// its key, its value, unquoted where it was quoted, and the fields after it. It is false where
-// rest does not start with such a field: no =, a key that is empty or holds a space or a quote, a
-// quoted value that is no Go string literal, or a quoted value that neither a space nor the line's
-// end follows.
 func nextField(rest string) (key, value, next string, ok bool) {
 	key, after, found := strings.Cut(rest, "=")
 	if !found || key == "" || strings.ContainsAny(key, ` "`) {
@@ -141,7 +131,6 @@ type CutRow struct {
 	Lines  int
 }
 
-// cutRowKey is the method, route, cut and status a CutCount counts lines under.
 type cutRowKey struct {
 	method, route, cut string
 	status             int
@@ -185,8 +174,6 @@ func (count *CutCount) Refused() []CutRow {
 	return count.rowsWhere(true)
 }
 
-// rowsWhere are the rows whose status is a refusal or is none, as refused says, sorted by route,
-// then method, cut and status.
 func (count *CutCount) rowsWhere(refused bool) []CutRow {
 	var rows []CutRow
 	for key, lines := range count.rows {

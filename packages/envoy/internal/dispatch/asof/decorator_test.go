@@ -23,12 +23,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// countEvents is the read most rows send: one event stands at their cut and two at the present
-// (seedTheCut).
 const countEvents = "select count(*) from events"
 
-// boundEvents is a part of the text of each statement that names events once Bind has bound it to
-// a cut: the events shadow's own read of the table.
 const boundEvents = "public.events where created_at <="
 
 // The cut decorator binds every way the pool sends a statement under a cut, and refuses every way
@@ -194,9 +190,6 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		trace.take()
 	})
 
-	// The rollback that ends a cursor's own read runs while the cursor's caller is still marked as
-	// holding its connection, and the mark clears after it: the connection is back in the pool
-	// before another call on the context may take one.
 	t.Run("a cursor at the cut ends its read before its caller's mark clears, however it ends", func(t *testing.T) {
 		for _, row := range []struct {
 			name string
@@ -236,12 +229,6 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		}
 	})
 
-	// A statement of QueryRow, Exec or SendBatch at the cut runs in a read-only transaction of its
-	// own that marks no hold and takes no BeforeCommit step, as such a statement with no cut marks
-	// none, so a second call on the same context is no nested acquire. A cursor holds its
-	// connection until it closes, as a cursor with no cut does. A transaction on the context takes
-	// the step, so the step is live there and an implicit read is what skips it. The row ran at the
-	// base, where the pool bound each statement itself, and passed there.
 	t.Run("an implicit read on a tracked context holds the connection as a read with no cut does", func(t *testing.T) {
 		var steps atomic.Int32
 		tracked := store.WithBeforeCommit(poolguard.WithTransactionTracking(atCut), func(context.Context, pgx.Tx) error {
@@ -352,8 +339,6 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 				t.Errorf("an empty batch at the cut sent %q, want nothing", sent)
 			}
 		})
-		// The refused statement writes a table no other row counts, so a batch sent anyway leaves
-		// the events the other rows read.
 		t.Run("a statement Bind refuses refuses the whole batch before any is sent", func(t *testing.T) {
 			var copied int
 			if err := database.Pool.QueryRow(ctx, "select count(*) from asof_copied").Scan(&copied); err != nil {
@@ -423,8 +408,6 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 				t.Errorf("the transaction after its savepoints counts %d events, want 1", n)
 			}
 		})
-		// The store tracks the transaction it opened, inside the decorator's: the step is given
-		// that transaction, whose connection it may use, while the caller's is the decorator's.
 		t.Run("its BeforeCommit step is given the transaction pgx opened, and its caller is not", func(t *testing.T) {
 			var steps int
 			var stepConn *pgx.Conn
@@ -464,8 +447,6 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		})
 	})
 
-	// A refusal comes before the pool takes or dials a connection: on a cancelled context, a pool
-	// that reached for one would answer the cancel instead.
 	t.Run("each connection handed out and each copy is refused at the cut before anything is dialled", func(t *testing.T) {
 		cancelled, cancel := context.WithCancel(atCut)
 		cancel()
@@ -486,8 +467,6 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if _, err := traced.BeginTx(cancelled, pgx.TxOptions{BeginQuery: "begin"}); !refusedAtCut(err, "BeginTx with BeginQuery") {
 			t.Errorf("a transaction at the cut that names its begin query: %v, want it refused", err)
 		}
-		// Hijack and Dedicated are outside the nested-acquire guard, so a caller holding a
-		// connection is refused them at the cut all the same.
 		held, release := poolguard.HoldsConnection(cancelled)
 		defer release()
 		listen, dedicate := storetest.Listener(t, traced), storetest.Dedicated(t, traced)
@@ -523,11 +502,6 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		}
 	})
 
-	// The pool runs its nested-acquire guard before it calls the decorator: a caller that holds a
-	// connection is refused that way first, even for a statement Bind would refuse, and the
-	// refusal's log names the caller's frame, the one past the pool's method, which keys the
-	// refusal (store's logRefusal). The store logs each call site once a process, so only the first
-	// run of this row in a process can read the lines.
 	t.Run("the nested-acquire guard runs before the decorator and names the caller", func(t *testing.T) {
 		recorder := &logtest.Recorder{}
 		logtest.SetDefault(t, recorder)
@@ -616,8 +590,6 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if err := single.Pool.SendBatch(atCut, batch).Close(); err != nil {
 			t.Fatalf("a batch at the cut: %v", err)
 		}
-		// The same text with no cut is prepared on the connection, as pgx's default mode
-		// prepares it, so the read below sees a prepared statement where there is one.
 		if n := countOf(t, "a row with no cut", single.Pool.QueryRow(ctx, present, "asof.single")); n != 2 {
 			t.Errorf("a row with no cut counts %d events, want 2", n)
 		}
@@ -737,9 +709,6 @@ func TestTheCutDecoratorReadsTheHistoryGateOncePerStatementOrTransaction(t *test
 	})
 }
 
-// issueLinksBoundBy names, for each statement of sent that reads issue_links, the definition it
-// binds the table by: its history reader, which reads public.issue_links_history, or its payload
-// derivation, which reads public.events and no history.
 func issueLinksBoundBy(t *testing.T, sent []string) []string {
 	t.Helper()
 	var definitions []string
@@ -757,11 +726,8 @@ func issueLinksBoundBy(t *testing.T, sent []string) []string {
 	return definitions
 }
 
-// guardRowLogged is whether a run of the guard's row has read the refusals' lines in this process:
-// the store logs each call site once a process, so a later run reads none (-count).
 var guardRowLogged atomic.Bool
 
-// nestedAcquireLine is the message of the store's log line of a refusal of a second connection.
 const nestedAcquireLine = "dispatch: second pooled connection requested while one is held"
 
 const (
@@ -769,9 +735,6 @@ const (
 	testPackage  = "github.com/sjawhar/envoy/internal/dispatch/asof_test"
 )
 
-// refusalFrames is the functions of a refusal's logged stack (runtime/debug.Stack) past the guard:
-// the pool's method that ran the guard, then that method's caller, and the frames below it. It is
-// empty unless the stack holds the store's logRefusal called by the pool's guard.
 func refusalFrames(stack string) []string {
 	var functions []string
 	for _, line := range strings.Split(stack, "\n") {
@@ -790,8 +753,6 @@ func refusalFrames(stack string) []string {
 	return functions[logged+2:]
 }
 
-// seedTheCut writes the two events every row reads: one at 2026-11-10T00:00:00Z, the cut, and one
-// a microsecond after it.
 func seedTheCut(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -803,7 +764,6 @@ func seedTheCut(t *testing.T, database *store.Store) {
 	}
 }
 
-// countOf is the count row answers, failing t on its error.
 func countOf(t *testing.T, what string, row pgx.Row) int {
 	t.Helper()
 	var n int
@@ -813,8 +773,6 @@ func countOf(t *testing.T, what string, row pgx.Row) int {
 	return n
 }
 
-// requireOwnRead fails t unless sent is one statement at the cut in a read-only transaction of its
-// own: the transaction's begin, the statement bound to the cut, and its rollback.
 func requireOwnRead(t *testing.T, what string, sent []string) {
 	t.Helper()
 	if len(sent) != 3 || sent[0] != "begin read only" || !strings.Contains(sent[1], boundEvents) || sent[2] != "rollback" {
@@ -822,10 +780,6 @@ func requireOwnRead(t *testing.T, what string, sent []string) {
 	}
 }
 
-// requireBoundTx fails t unless tx, a transaction or a savepoint opened at the cut, binds a read
-// and a batch to its cut under a context with none, refuses a write Bind sees and one it cannot see
-// (the database's read-only refusal, which ends tx's use), refuses its copy and its prepare, and
-// panics with the refusal from Conn and LargeObjects.
 func requireBoundTx(t *testing.T, what string, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -862,34 +816,26 @@ func requireBoundTx(t *testing.T, what string, tx pgx.Tx) {
 	}
 }
 
-// panicOf runs f and answers what it panicked with, or nil.
 func panicOf(f func()) (recovered any) {
 	defer func() { recovered = recover() }()
 	f()
 	return nil
 }
 
-// refusedAs reports whether recovered is the cut decorator's refusal of method.
 func refusedAs(recovered any, method string) bool {
 	refused, ok := recovered.(*asof.RefusedAtCutError)
 	return ok && refused.Method == method
 }
 
-// refusedAsAWrite reports whether err is PostgreSQL's refusal of a write in a read-only
-// transaction.
 func refusedAsAWrite(err error) bool {
 	return store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction)
 }
 
-// cutTrace records what a pool it traces sends: the SQL of each statement sent on its own and of
-// each statement of a batch, the batch counted where it starts, and for each rollback whether the
-// context it was sent under marked its caller as holding a connection of the pool then.
 type cutTrace struct {
 	mu   sync.Mutex
 	seen cutTraced
 }
 
-// cutTraced is what a cutTrace has recorded since its last take.
 type cutTraced struct {
 	sent           []string
 	heldAtRollback []bool
@@ -922,7 +868,6 @@ func (c *cutTrace) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.Trac
 
 func (c *cutTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// take answers what c has recorded since its last take, and forgets it.
 func (c *cutTrace) take() cutTraced {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -296,10 +296,6 @@ type drivenRead[T any] struct {
 	Armed []time.Time
 }
 
-// replica is a second Reconciler standing for the other Dispatch process of a deployment: a
-// GitHub client and GraphQL lanes of its own over the one stand-in, and a log of its own, over the
-// database, the NATS and the shared rate limits this harness's own Reconciler uses, reading its
-// time from ciClock as the harness's own does.
 func (h *harness) replica() *Reconciler {
 	h.t.Helper()
 	limits := lanestest.Limits(h.t, h.pool)

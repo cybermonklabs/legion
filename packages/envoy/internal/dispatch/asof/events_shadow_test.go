@@ -345,7 +345,6 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	}
 }
 
-// refusedAtCut reports whether err is the cut decorator's refusal of method under a cut.
 func refusedAtCut(err error, method string) bool {
 	var refused *asof.RefusedAtCutError
 	return errors.As(err, &refused) && refused.Method == method

@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The rows of the four issue histories (issues, issue_links, issue_external_links and
-// issue_components): the project TRACK and its document, the issue TRACK-1 whose writes each row
-// makes, TRACK-2, created with its own issue.created, and TRACK-3, a row with no whole-issue
-// event, as cmd/dispatch-seed writes one, which every issue shadow leaves out at every cut.
-// TRACK-2 and TRACK-3 are the targets of TRACK-1's blocked_by.
 const (
 	trackedProject  = "TRACK"
 	trackedIssue    = "TRACK-1"
@@ -23,10 +18,8 @@ const (
 	trackedSpec     = "00000000-0000-4000-8000-0000000a1102"
 )
 
-// trackedOwners is P of the four issue histories: each shadow reads its issue's own events.
 func trackedOwners(row string) string { return row + ".issue_key is not null" }
 
-// trackedAt is a time of 2026-11-10, the day of the tracked issue's writes, in UTC.
 func trackedAt(clock string) time.Time {
 	at, err := time.Parse(time.RFC3339, "2026-11-10T"+clock+"Z")
 	if err != nil {
@@ -35,7 +28,6 @@ func trackedAt(clock string) time.Time {
 	return at
 }
 
-// tracked is TRACK-1, made at 09:00, as a write that change describes leaves it.
 func tracked(change func(issue *model.Issue)) model.Issue {
 	issue := newIssue(trackedIssue, trackedProject, 1, "Tracked", trackedAt("09:00:00"))
 	if change != nil {
@@ -44,7 +36,6 @@ func tracked(change func(issue *model.Issue)) model.Issue {
 	return issue
 }
 
-// writtenTracked is TRACK-1 with a value in each field the issue shadows read, titled title.
 func writtenTracked(title string) model.Issue {
 	return tracked(func(issue *model.Issue) {
 		priority, due, assignee, route := 2, "2026-12-01", "carol", "role:implementer"
@@ -58,8 +49,6 @@ func writtenTracked(title string) model.Issue {
 	})
 }
 
-// trackedClaim is the payload of an issue.claimed of TRACK-1 by session at at, or of its
-// issue.released where session is "" (model.IssueClaimEventPayload).
 func trackedClaim(session string, at time.Time) model.IssueClaimEventPayload {
 	if session == "" {
 		return model.IssueClaimEventPayload{Key: trackedIssue, Status: model.IssueStatusTriage, Reason: "released"}
@@ -68,16 +57,12 @@ func trackedClaim(session string, at time.Time) model.IssueClaimEventPayload {
 	return model.IssueClaimEventPayload{Key: trackedIssue, Status: model.IssueStatusTriage, Claim: claim, Reason: "claimed"}
 }
 
-// trackedClaiming is an issue.claimed of TRACK-1 by session at clock, its claim's own time.
 func trackedClaiming(session, clock string) historyStep {
 	return func(w world) {
 		w.event(issueOwned(trackedIssue), "issue.claimed", sessionActor(session), trackedClaim(session, trackedAt(clock)), trackedAt(clock))
 	}
 }
 
-// unholdablePayload is a whole-issue payload titled title whose updated_at, priority and claim
-// time are no values of their columns' types, and whose closed_at and due_date are inputs a cast
-// resolves when it runs, as no build writes one.
 func unholdablePayload(title string) map[string]any {
 	return map[string]any{
 		"key": trackedIssue, "title": title, "updated_at": "not a time", "closed_at": "tomorrow 10:00", "priority": 70000,
@@ -85,8 +70,6 @@ func unholdablePayload(title string) map[string]any {
 	}
 }
 
-// trackedEventOf is an event of eventType on TRACK-1: a whole-issue event carries the issue, a
-// claim event the claim, and any other event the issue's key alone.
 func trackedEventOf(eventType string) historyWrite {
 	switch eventType {
 	case "issue.created", "issue.updated", "issue.closed":
@@ -99,8 +82,6 @@ func trackedEventOf(eventType string) historyWrite {
 	return historyWrite{issueOwned(trackedIssue), eventType, map[string]any{"issue_key": trackedIssue}}
 }
 
-// seedTracked writes the project at 08:00 with its document, TRACK-2 at 08:30 with its
-// issue.created, TRACK-3's row alone, and TRACK-1 at 09:00 with its issue.created.
 func seedTracked(w world) {
 	w.t.Helper()
 	w.project(trackedProject, "carol", trackedAt("08:00:00"))
@@ -114,8 +95,6 @@ func seedTracked(w world) {
 	w.issueEvent("issue.created", tracked(nil), trackedAt("09:00:00"))
 }
 
-// seedTrackedSpec is seedTracked and TRACK-1's primary document, whose one version, made at
-// 09:30, holds markdown.
 func seedTrackedSpec(markdown string) historyStep {
 	return func(w world) {
 		w.t.Helper()
@@ -127,19 +106,12 @@ func seedTrackedSpec(markdown string) historyStep {
 	}
 }
 
-// The tables beside issues that a write of TRACK-1 can rewrite.
 const (
 	keepsLinks         = "issue_links"
 	keepsExternalLinks = "issue_external_links"
 	keepsComponents    = "issue_components"
 )
 
-// writeTracked is a write of TRACK-1 at at as api/issue_create.go and api/issue_patch.go make
-// it: the row, then each table of kept rewritten from issue (writeBlockedBy's delete and insert at
-// the write's now(); the external links' delete and insert, a link with no kind stored as url;
-// writeIssueComponents' upsert at its now(), or its delete where the issue inherits its
-// attachment), then the whole-issue event that carries issue as the write left it. A table the
-// write leaves out keeps its rows and their times.
 func writeTracked(w world, kind string, issue model.Issue, at time.Time, kept ...string) int64 {
 	w.t.Helper()
 	w.exec(`update issues set title = $2, status = $3, closed_at = $4 where key = $1`, issue.Key, issue.Title, issue.Status, issue.ClosedAt)
@@ -181,17 +153,14 @@ func writingTracked(kind, clock string, issue model.Issue, kept ...string) histo
 	return func(w world) { writeTracked(w, kind, issue, trackedAt(clock), kept...) }
 }
 
-// trackedEvent is an event of kind on TRACK-1 at clock whose payload is payload.
 func trackedEvent(kind, clock string, payload any) historyStep {
 	return func(w world) { w.event(issueOwned(trackedIssue), kind, alice, payload, trackedAt(clock)) }
 }
 
-// trackedPin is the answer of read at clock with $1 TRACK-1.
 func trackedPin(read, clock string, want any) historyPin {
 	return historyPin{cut: "2026-11-10T" + clock + "Z", read: read, args: []any{trackedIssue}, want: want}
 }
 
-// clockOf is the time column of a row as its time of day in UTC.
 func clockOf(column string) string {
 	return `to_char(` + column + ` at time zone 'UTC', 'HH24:MI:SS')`
 }
@@ -212,8 +181,6 @@ func trackedClaimantAt(clock string, want any) historyPin {
 	return trackedPin(`select claimed_by->>'id' from issues where key = $1`, clock, want)
 }
 
-// requireTrackedHistory fails w's test unless the history of table holds want rows of the events
-// that where selects (alias e).
 func requireTrackedHistory(w world, table, what, where string, want int) {
 	w.t.Helper()
 	var count int
@@ -226,8 +193,6 @@ func requireTrackedHistory(w world, table, what, where string, want int) {
 	}
 }
 
-// trackedSameStart is design row 8 for table: two writes of TRACK-1 in transactions that began
-// at one time, 10:00, the second written after the trigger in the straddling run.
 func trackedSameStart(table string, first, second historyStep, pins ...historyPin) historyWorkloadRow {
 	return historyWorkloadRow{
 		name:     "two writes of the issue at one created_at",
@@ -249,8 +214,7 @@ func init() {
 	}
 	claimShapes := []historyShapeColumn{{"claimed_by", []string{"claim", "actor"}}}
 	registerHistory(historyEntity{
-		table: "issues",
-		// updated_at and last_seq read every event of the issue, whatever its type.
+		table:        "issues",
 		types:        slices.Clone(contracts.DispatchEventTypes),
 		owners:       trackedOwners,
 		ownerColumns: []string{"issue_key"},
@@ -346,8 +310,6 @@ func init() {
 	})
 }
 
-// issuesWorkload are the design's workload rows that apply to the issues shadow: 1, 6, 7, 8, 9
-// and 11.
 func issuesWorkload() []historyWorkloadRow {
 	everyType := []historyStep{seedTracked}
 	at := trackedAt("10:00:00")
@@ -363,8 +325,6 @@ func issuesWorkload() []historyWorkloadRow {
 	claimed := trackedAt(moment("issue.claimed"))
 	return []historyWorkloadRow{
 		{
-			// Row 1: the update that began at 10:30 commits first, so the one that began at 10:10
-			// is the newer by seq; the claim at 10:20 is newer than both by seq.
 			name: "writes whose later one began first",
 			steps: []historyStep{
 				seedTracked,
@@ -388,7 +348,6 @@ func issuesWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 6: last_seq and updated_at read every type; the state and the claim read five.
 			name:  "an event of each type of the when list on the issue",
 			steps: everyType,
 			pins: []historyPin{
@@ -398,8 +357,6 @@ func issuesWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 7: written after the trigger, each write is the release before's, which writes no
-			// history row; the trigger alone records it (historyRun.applyFill).
 			name: "a patch and a close as the release before writes them",
 			steps: []historyStep{
 				seedTracked,
@@ -418,9 +375,6 @@ func issuesWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 1 for the claim read: the claim that began at 10:30 commits first, so the one that
-			// began at 10:10 is the newer by seq; then a whole-issue event that began at 10:50
-			// commits before a claim that began at 10:45, which is the newer by seq.
 			name: "claims whose later one began first",
 			steps: []historyStep{
 				seedTracked,
@@ -443,8 +397,6 @@ func issuesWorkload() []historyWorkloadRow {
 			trackedTitleAt("10:00:00", "Second at 10:00"), trackedSeqAt("10:00:00", "3"), trackedSeqAt("09:59:59", "1"),
 		),
 		{
-			// Row 9: a comment's payload holds nothing the shadow reads, and alone it moves
-			// last_seq and updated_at.
 			name: "an event whose payload the shadow reads nothing of moves last_seq and updated_at",
 			steps: []historyStep{
 				seedTracked,
@@ -456,9 +408,6 @@ func issuesWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// updated_at is the greatest of the events' times and the payload's own updated_at,
-			// which a write can stamp later than its transaction's start, as production's
-			// issue.updated-566769 does.
 			name: "a write whose payload's updated_at is later than its event's time",
 			steps: []historyStep{
 				seedTracked,
@@ -469,9 +418,6 @@ func issuesWorkload() []historyWorkloadRow {
 			pins: []historyPin{trackedUpdatedAt("10:30:00", "10:45:00"), trackedUpdatedAt("09:59:59", "09:00:00")},
 		},
 		{
-			// A whole-issue event and a claim whose payload values their columns cannot hold, each
-			// followed in the same transaction start by a readable one, so neither is the newest at
-			// any cut, where the payload shadow failed to read it.
 			name: "payloads whose values their columns cannot hold",
 			steps: []historyStep{
 				seedTracked,
@@ -489,8 +435,6 @@ func issuesWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 11: comment.created is the issue's on an issue and the document's own on a
-			// project document, and the issues read only the former.
 			name: "comment.created on the issue and on the project's document",
 			steps: []historyStep{
 				seedTracked,
@@ -508,10 +452,6 @@ func issuesWorkload() []historyWorkloadRow {
 	}
 }
 
-// issuesRules are the rules of the issues shadow that read a source other than the events, each
-// source set after the fill, where the history reader still reads it live, and the rule that hides
-// an issue with no whole-issue event at the cut whatever its present row holds. The row's key has
-// none: events.issue_key references issues.
 func issuesRules() []historyRuleRow {
 	nothing := func(world) {}
 	matches := `select (search @@ to_tsquery('english', 'zebra'))::text from issues where key = $1`

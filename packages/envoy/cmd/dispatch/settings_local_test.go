@@ -1023,9 +1023,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_POOL_BUDGET=%q (expected a whole number of connections, at least minBudget's %d)", invalid, least))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_POOL_BUDGET": "19"}, "DISPATCH_TEST_HOOKS=1 required")
-		// Its reader: the server opens its database with every pool scaled to the budget, and,
-		// without one, at production's sizes (the zero store.Budget). Either way, an omitted idle
-		// option preserves the URL's nondefault idle settings.
 		database := storetest.Open(t)
 		databaseURL := databaseURLOf(t, database) + "&pool_max_conn_idle_time=7m&pool_health_check_period=13s"
 		scaled, err := store.NewBudget(least, budgetFixed, budgetedPools...)
@@ -1158,8 +1155,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT": invalid},
 				fmt.Sprintf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected a positive Go duration)", invalid))
 		}
-		// The ceiling: the health probe's own bound is taken, and anything longer would name a
-		// probe the health probe cuts to its two seconds (store.HealthProbeTimeout).
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT": "2s"}); boot.ShutdownProbe != 2*time.Second {
 			t.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=2s: ShutdownProbe = %v, want 2s", boot.ShutdownProbe)
 		}
@@ -1305,8 +1300,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
-// budgetSizes is the size budget gives each pool a serving process scales (budgetedPools), in
-// their order: production's under the zero Budget.
 func budgetSizes(budget store.Budget) []int32 {
 	sizes := make([]int32, len(budgetedPools))
 	for i, pool := range budgetedPools {
@@ -1315,9 +1308,6 @@ func budgetSizes(budget store.Budget) []int32 {
 	return sizes
 }
 
-// openBudgetedRooms opens a document rooms pool beside database's at the size budget gives it, as
-// the server's document service declares its own (docs.RoomsPurpose, docs.Deps.Budget), closed
-// after t ends.
 func openBudgetedRooms(t *testing.T, database *store.Store, budget store.Budget) *pgxpool.Pool {
 	t.Helper()
 	rooms := store.NewPurposePool(database.Pool, budget.Of(docs.RoomsPurpose))

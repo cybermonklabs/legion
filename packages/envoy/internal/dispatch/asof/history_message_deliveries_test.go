@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// seedMessageDelivery writes POSTS-1's message A to the session reader and its first attempt,
-// which the message's send inserts at 09:00, pending.
 func seedMessageDelivery(w world) {
 	w.t.Helper()
 	seedPostsOwners(w)
@@ -23,14 +21,10 @@ func insertMessageAttempt(w world, message string, attempt int, clock string) {
 		values ($1, $2, 'btw', 'reader', 'pending', $3, $4)`, message, attempt, w.encode(alice), postsClock(clock))
 }
 
-// messageReceipt is the message.delivery receipt of the message's attempt
-// (model.MessageDeliveryEventPayload).
 func messageReceipt(message string, attempt int, state string) model.MessageDeliveryEventPayload {
 	return model.MessageDeliveryEventPayload{MessageID: message, Attempt: attempt, Delivery: "btw", SessionID: "reader", Target: deliveryTarget, State: state}
 }
 
-// receivingMessage is a send's settle of the attempt of message at clock and its receipt, on o:
-// the message's issue, or no owner for a direct message.
 func receivingMessage(o owner, message string, attempt int, state, clock string) historyStep {
 	return func(w world) {
 		w.t.Helper()
@@ -39,8 +33,6 @@ func receivingMessage(o owner, message string, attempt int, state, clock string)
 	}
 }
 
-// replyingToMessage is the session's reply to message A at clock (message_delivery.go): the reply's
-// row, whose created_at is its event's, the attempt's reply and state, then message.answered.
 func replyingToMessage(reply, clock string) historyStep {
 	return func(w world) {
 		w.t.Helper()
@@ -52,8 +44,6 @@ func replyingToMessage(reply, clock string) historyStep {
 	}
 }
 
-// messageDeliveryAt pins the state of message's first attempt at clock, none where the shadow
-// holds no such attempt.
 func messageDeliveryAt(message, clock, want string) historyPin {
 	return historyPin{cut: postsCut(clock),
 		read: `select coalesce((select state from message_deliveries where message_id = $1 and attempt = 1), 'none')`,
@@ -77,8 +67,6 @@ func init() {
 	registerHistory(historyEntity{
 		table: "message_deliveries",
 		types: asof.MessageDeliveryTypes(),
-		// An issue message's receipt is its issue's event; a direct message's is an event of no
-		// owner, seq 0.
 		owners: func(row string) string {
 			return row + ".issue_key is not null or (" + row + ".issue_key is null and " + row + ".seq = 0 and " +
 				row + ".artifact_id is null and " + row + ".project_key is null)"
@@ -116,8 +104,6 @@ func init() {
 				write: historyWrite{projectOwned(postsProject), "message.delivery", messageReceipt(postA, 1, "sent")},
 			},
 			{
-				// The shadow compared the receipt's message id and attempt with the row's as text, so an
-				// id in upper case or an attempt written 01 matched no attempt.
 				name: "a receipt whose message id and attempt are no uuid's and no integer's own text names no attempt",
 				write: historyWrite{issue, "message.delivery", map[string]any{
 					"message_id": strings.ToUpper(postA), "attempt": "01", "state": "sent",
@@ -127,8 +113,6 @@ func init() {
 				filled:   true,
 			},
 			{
-				// -0 is an integer's text but not its own, so the shadow matched it with no attempt,
-				// attempt 0 among them.
 				name: "a receipt whose attempt is written -0 names no attempt",
 				write: historyWrite{issue, "message.delivery", map[string]any{
 					"message_id": postA, "attempt": "-0", "state": "sent",
@@ -165,14 +149,12 @@ func init() {
 		},
 		workload: []historyWorkloadRow{
 			{
-				// Row 5: a receipt and a reply, neither of which inserts an attempt.
 				name:  "5 a receipt and a reply date an attempt they insert no row of",
 				steps: []historyStep{seedMessageDelivery, receivingMessage(issue, postA, 1, "queued", "10:05:00"), replyingToMessage(postC, "10:10:00")},
 				pins: []historyPin{messageDeliveryAt(postA, "08:30:00", "none"), messageDeliveryAt(postA, "09:30:00", ""),
 					messageDeliveryAt(postA, "10:07:00", "queued"), messageDeliveryAt(postA, "10:12:00", "sent")},
 			},
 			{
-				// The newest receipt at the cut is the one that committed last, whatever its start.
 				name: "receipts whose later one began first",
 				steps: []historyStep{seedMessageDelivery, receivingMessage(issue, postA, 1, "queued", "10:30:00"),
 					receivingMessage(issue, postA, 1, "failed", "10:10:00")},
@@ -180,9 +162,6 @@ func init() {
 				pins:     []historyPin{messageDeliveryAt(postA, "10:20:00", "failed"), messageDeliveryAt(postA, "11:00:00", "failed")},
 			},
 			{
-				// Row 6: the when list's one type, and the attempt's writes that append no event of
-				// it: the sender's lease, the accept (whose message.accepted the shadow does not
-				// read), the command's outcome and the withdrawal.
 				name: "6 a receipt, and the attempt's writes that append no receipt",
 				steps: []historyStep{seedMessageDelivery, receivingMessage(issue, postA, 1, "sent", "10:00:00"),
 					set(`update message_deliveries set claimed_at = '2026-11-10T10:00:01Z' where message_id = $1`, postA),
@@ -195,15 +174,11 @@ func init() {
 				pins: []historyPin{messageDeliveryAt(postA, "10:00:00", "sent")},
 			},
 			{
-				// Row 7: written after the trigger, the release before's receipt, which writes no
-				// history row.
 				name:  "7 a receipt as the release before writes it",
 				steps: []historyStep{seedMessageDelivery, receivingMessage(issue, postA, 1, "sent", "10:00:00")},
 				pins:  []historyPin{messageDeliveryAt(postA, "09:59:59", ""), messageDeliveryAt(postA, "10:00:00", "sent")},
 			},
 			{
-				// Row 8: two receipts of one transaction start, the second after the trigger in the
-				// straddling run.
 				name: "8 two receipts of the attempt at one created_at",
 				steps: []historyStep{seedMessageDelivery, receivingMessage(issue, postA, 1, "queued", "10:00:00"),
 					receivingMessage(issue, postA, 1, "sent", "10:00:00")},
@@ -211,8 +186,6 @@ func init() {
 				pins:     []historyPin{messageDeliveryAt(postA, "09:59:59", ""), messageDeliveryAt(postA, "10:00:00", "sent")},
 			},
 			{
-				// Row 11: message.delivery of an issue message, its issue's event, and of a direct
-				// message, an event of no owner.
 				name: "11 receipts of an issue message and of a direct message",
 				steps: []historyStep{seedMessageDelivery, receivingMessage(issue, postA, 1, "queued", "10:00:00"),
 					func(w world) {
@@ -238,8 +211,6 @@ func init() {
 				},
 			},
 			{
-				// A receipt whose attempt is written -0 dates no attempt, though the message has an
-				// attempt 0: the shadow compared the attempt as text.
 				name: "a receipt whose attempt is written -0 beside an attempt 0",
 				steps: []historyStep{seedMessageDelivery,
 					func(w world) { insertMessageAttempt(w, postA, 0, "09:00:00") },

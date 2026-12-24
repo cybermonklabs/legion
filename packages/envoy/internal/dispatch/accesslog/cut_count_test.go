@@ -12,12 +12,8 @@ import (
 	"time"
 )
 
-// cutRequestLinesFixture is the request line the server wrote for each shape of line a count of
-// the reads at a cut reads, which api's TestCaptureCutRequestLineFixtures captures from the
-// server's own handler chain and holds the file to, from this package.
 var cutRequestLinesFixture = filepath.Join("..", "api", "testdata", "cut-request-lines.txt")
 
-// cutFixtureTime is the time that capture writes on each line (api's cutFixtureTime).
 var cutFixtureTime = time.Date(2026, 12, 1, 9, 0, 0, 250*int(time.Millisecond), time.UTC)
 
 // TestCutCountParserHandlesAllCapturedRequestLineShapes reads each line of cutRequestLinesFixture,

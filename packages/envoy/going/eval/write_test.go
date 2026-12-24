@@ -316,9 +316,6 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		}
 	}
 
-	// Two events of one owner at one time are numbered in the order the seed queued them, as a
-	// server that wrote them one by one numbered them: DEMO-16's file export-timeout-log, queued
-	// with the issue and document events, and its comment c03, both at 2026-11-15T09:00:00Z.
 	tied, err := database.Pool.Query(ctx, `
 		select type from events where issue_key = 'DEMO-16' and created_at = '2026-11-15T09:00:00Z' order by seq
 	`)
@@ -494,7 +491,6 @@ func TestTheSeedNumbersEventsByTheMicrosecondPostgresStores(t *testing.T) {
 	issue := "DEMO-1"
 	for _, row := range []struct {
 		name string
-		// past is each event's time past second, in the order the events are queued.
 		past []time.Duration
 		want []int
 	}{

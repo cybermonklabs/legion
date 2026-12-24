@@ -76,8 +76,6 @@ func TestBindWithWritesTheHistoryOfEachFillDoneAndThePayloadOfEachOwed(t *testin
 	}
 }
 
-// memberAt is the WITH member of s at cut under histories, written from the definition that
-// definitionOf names.
 func memberAt(s shadow, histories store.HistoryDone, cut Cut) string {
 	definition := s.Definition
 	if definitionOf(s, histories) == "payload derivation" {
@@ -86,8 +84,6 @@ func memberAt(s shadow, histories store.HistoryDone, cut Cut) string {
 	return s.Table + " as not materialized (" + definition(cut.Literal()) + ")"
 }
 
-// definitionOf names the definition of s that a read under histories binds: the payload
-// derivation of an entity whose fill histories does not hold, else Definition.
 func definitionOf(s shadow, histories store.HistoryDone) string {
 	if s.Payload != nil && !histories.Of(s.Table) {
 		return "payload derivation"
@@ -132,7 +128,6 @@ func TestATemplateThatIsNotItsDefinitionPanicsNamingItsTable(t *testing.T) {
 	}
 }
 
-// difference says where got first differs from want, with the next bytes of each from there.
 func difference(got, want string) string {
 	at := 0
 	for at < len(got) && at < len(want) && got[at] == want[at] {

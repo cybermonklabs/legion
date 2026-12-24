@@ -3257,10 +3257,6 @@ func TestSyncedEditorWaitsForItsOwnAppend(t *testing.T) {
 	marked := make(chan error, 1)
 	var began atomic.Int64
 	go func() { marked <- pair.markEditor(t.Name(), pair.a, dispatchTestLogin, artifactID, editor, &began) }()
-	// The tab's append is stored on the room-appends pool, whose connections name themselves
-	// dispatch-room-appends in pg_stat_activity (docs.RoomAppendsPurpose). Every other
-	// insert into doc_updates - a settlement's, a server write's (docs' append_writes.go and
-	// persistence.go) - runs on another pool, so the name tells the marker's append from them.
 	testwait.Until(t, "the marker's append to be waiting on the lock", func() (string, bool) {
 		select {
 		case err := <-marked:
@@ -3477,11 +3473,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	// Four passes are held inside their leases at once, each on a lease connection of whichever
-	// process took it, and the other process's tries for the same leases, and both processes'
-	// intakes, need lease connections beside them: production's lease pool has one per caller
-	// (duty.LeasePoolSize), and one scaled below that can leave a try waiting for a connection
-	// rather than finding the lease held.
 	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
 		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)

@@ -66,9 +66,6 @@ func TestASlotAskedForWhileTheLanesCloseIsRefused(t *testing.T) {
 		lanes.Close()
 		close(closed)
 	}()
-	// A slot asked for as the close begins can open its lane's pool just before and meet the pool's
-	// close at its acquire, which refuses it with an error of the pool's own; the next slot is
-	// refused at the open (store.ErrPoolClosed).
 	var last error
 	t.Cleanup(func() {
 		if t.Failed() {

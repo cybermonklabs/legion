@@ -5,8 +5,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// attached is an issue whose effective attachment is components (model.IssueComponents): its own
-// where inherited is "", else its ancestor inherited's.
 func attached(mode string, ids []string, reason, inherited string) func(issue *model.Issue) {
 	return func(issue *model.Issue) {
 		components := model.IssueComponents{Mode: mode, IDs: ids, Unknown: []string{}}
@@ -20,8 +18,6 @@ func attached(mode string, ids []string, reason, inherited string) func(issue *m
 	}
 }
 
-// trackedAttachmentAt is TRACK-1's attachment at clock as its mode, reason and times, SQL null for
-// no row.
 func trackedAttachmentAt(clock string, want any) historyPin {
 	return trackedPin(`select max(mode || ' ' || coalesce(reason, '-') || ' ' || `+clockOf("created_at")+` || ' ' || `+clockOf("updated_at")+`)
 		from issue_components where issue_key = $1`, clock, want)
@@ -92,13 +88,9 @@ var componentShapes = []historyShapeColumn{
 	{"inherited_from", []string{"components", "inherited_from"}},
 }
 
-// issueComponentsWorkload are the design's workload rows that apply to issue_components: 1, 5,
-// 6, 7, 8 and 10.
 func issueComponentsWorkload() []historyWorkloadRow {
 	return []historyWorkloadRow{
 		{
-			// Row 1: the write that began at 10:30 commits first, so the one that began at 10:10 is
-			// the newer by seq, and its row is the table's.
 			name: "writes whose later one began first",
 			steps: []historyStep{
 				seedTracked,
@@ -112,7 +104,6 @@ func issueComponentsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 5: the patch at 10:00 leaves the components out and writes no row of them.
 			name: "a patch that leaves the components out",
 			steps: []historyStep{
 				seedTracked,
@@ -125,8 +116,6 @@ func issueComponentsWorkload() []historyWorkloadRow {
 			pins: []historyPin{trackedAttachmentAt("10:30:00", "none A spike 09:30:00 09:30:00")},
 		},
 		{
-			// Row 6: the seed's issue.created, which inherits, then an issue.updated and an
-			// issue.closed.
 			name: "an event of each type of the when list on the issue",
 			steps: []historyStep{
 				seedTracked,
@@ -143,8 +132,6 @@ func issueComponentsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 7: written after the trigger, the patch is the release before's, which writes no
-			// history row; the trigger alone records it.
 			name: "a patch of the components as the release before writes it",
 			steps: []historyStep{
 				seedTracked,
@@ -158,8 +145,6 @@ func issueComponentsWorkload() []historyWorkloadRow {
 			trackedAttachmentAt("10:00:00", "explicit - 10:00:00 10:00:00"),
 		),
 		{
-			// Row 10: an explicit attachment with two members is one row with no member (reason
-			// M), and an attachment inherited since is no row.
 			name: "an explicit attachment of two members and a later inherited one",
 			steps: []historyStep{
 				seedTracked,
@@ -174,8 +159,6 @@ func issueComponentsWorkload() []historyWorkloadRow {
 	}
 }
 
-// issueComponentsRules are the rules of the issue_components shadow that read a source other
-// than the events, each source set after the fill.
 func issueComponentsRules() []historyRuleRow {
 	return []historyRuleRow{
 		{

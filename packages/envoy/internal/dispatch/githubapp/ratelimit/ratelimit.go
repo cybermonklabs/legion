@@ -25,10 +25,6 @@
 // writer that wrote it, and no other, hands it to its process's github_rate messages (HoldOf): a
 // process that only reads a row reports nothing, and two processes that write one live row report
 // one hold, since a hold's id is its scope and its start (githubrate.HoldID).
-//
-// It also holds the GitHub GraphQL lanes (GraphQLLanes), which let each installation send one
-// targeted and one bulk GraphQL read at a time across every process, each on a connection of its
-// lane's own pool beside the shared pool; a Store takes its GraphQL slots through them.
 package ratelimit
 
 import (

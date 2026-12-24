@@ -35,8 +35,6 @@ func init() {
 				columns:  map[string]any{"target_keys": `["TRACK-3","TRACK-2"]`},
 			},
 			{
-				// The history reader takes the issue's links from the newest whole-issue event's
-				// row, so an emptied list must still write a row, or the targets before it read on.
 				name:     "a whole-issue event that empties blocked_by records an empty list, which reads at its cut as no link",
 				write:    historyWrite{issueOwned(trackedIssue), "issue.updated", model.NewIssueEventPayload(tracked(nil), model.ReferenceChanges{})},
 				recorded: true,
@@ -75,13 +73,9 @@ func init() {
 	})
 }
 
-// issueLinksWorkload are the design's workload rows that apply to issue_links: 1, 5, 6, 7, 8 and
-// 10.
 func issueLinksWorkload() []historyWorkloadRow {
 	return []historyWorkloadRow{
 		{
-			// Row 1: the write that began at 10:30 commits first, so the one that began at 10:10 is
-			// the newer by seq, and its rows are the table's.
 			name: "writes whose later one began first",
 			steps: []historyStep{
 				seedTracked,
@@ -95,8 +89,6 @@ func issueLinksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 5: the patch at 10:00 leaves blocked_by out, so it writes no link, and its event
-			// carries the targets the row kept, written at 09:30.
 			name: "a patch that leaves blocked_by out",
 			steps: []historyStep{
 				seedTracked,
@@ -108,7 +100,6 @@ func issueLinksWorkload() []historyWorkloadRow {
 			pins: []historyPin{trackedLinkTimesAt("10:30:00", "TRACK-2 09:30:00"), trackedLinkTimesAt("09:45:00", "TRACK-2 09:30:00")},
 		},
 		{
-			// Row 6: the seed's issue.created, then an issue.updated and an issue.closed.
 			name: "an event of each type of the when list on the issue",
 			steps: []historyStep{
 				seedTracked,
@@ -124,8 +115,6 @@ func issueLinksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 7: written after the trigger, the patch is the release before's, which writes no
-			// history row; the trigger alone records it.
 			name: "a patch of blocked_by as the release before writes it",
 			steps: []historyStep{
 				seedTracked,
@@ -139,8 +128,6 @@ func issueLinksWorkload() []historyWorkloadRow {
 			trackedTargetsAt("10:00:00", "TRACK-2,TRACK-3"),
 		),
 		{
-			// Row 10: one event names two targets, and a later one clears them; the clear deletes
-			// the rows, so the two read the time of their event.
 			name: "an event that sets two links and a later one that clears them",
 			steps: []historyStep{
 				seedTracked,
@@ -152,8 +139,6 @@ func issueLinksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// A payload that names one target twice, which both readers expand into two rows of
-			// one key.
 			name: "a payload that names one target twice",
 			steps: []historyStep{
 				seedTracked,
@@ -164,8 +149,6 @@ func issueLinksWorkload() []historyWorkloadRow {
 	}
 }
 
-// issueLinksRules are the rules of the issue_links shadow that read a source other than the
-// events, each source set after the fill.
 func issueLinksRules() []historyRuleRow {
 	return []historyRuleRow{
 		{

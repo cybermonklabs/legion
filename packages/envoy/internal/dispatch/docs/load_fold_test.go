@@ -32,7 +32,6 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 		t.Fatalf("merge the unfoldable log: %v", err)
 	}
 	database := storetest.Open(t)
-	// Each mode's store is a store of its own, whose rooms pool its fold hook reads.
 	ctx := context.Background()
 	for _, mode := range []struct {
 		name  string

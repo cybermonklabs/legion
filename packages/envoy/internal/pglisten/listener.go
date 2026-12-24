@@ -28,10 +28,7 @@ const (
 )
 
 type Listener struct {
-	Owner string
-	// Dial opens the connection the listener holds for itself: a Dispatch caller passes a dial
-	// on its process's listener pool (store.Hijack, or store.Dedicated for the shared hub, which
-	// names its connection), a test its own or a proxy's dial.
+	Owner       string
 	Dial        func(ctx context.Context) (*pgx.Conn, error)
 	Channels    []string
 	DialTimeout time.Duration

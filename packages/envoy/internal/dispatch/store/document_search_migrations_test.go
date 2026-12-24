@@ -83,13 +83,8 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	}
 }
 
-// createTable finds the table a create table statement names, read as pgmigratetest reads the
-// tables a migration set creates, and also a quoted name and a public qualifier quoted or spaced.
 var createTable = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:(?:public|"public")\s*\.\s*)?("(?:[^"]|"")+"|[a-z_][a-z0-9_]*)`)
 
-// isHistory reports whether table, as pgmigrate names it (pgmigrate.TableName), is a *_history
-// table: its last part, read as PostgreSQL reads it (pgmigrate.Tokens), ends in _history, so
-// "Snapshot_history" is one.
 func isHistory(table string) bool {
 	var last string
 	tokens := pgmigrate.Tokens(table)

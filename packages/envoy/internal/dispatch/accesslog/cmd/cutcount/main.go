@@ -63,34 +63,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// payloadEntities are the twelve entities whose shadows read the events' payloads, which the count
-// picks from. The other shadowed tables are the six append-only tables and graph_tuples.
 var payloadEntities = [...]string{
 	"issues", "issue_links", "issue_external_links", "issue_components", "projects", "asks",
 	"ask_followers", "comments", "messages", "comment_deliveries", "message_deliveries", "artifacts",
 }
 
-// The terms of the count's Cloud Logging filter (countFilter). Cloud Logging reads =~ as RE2, as
-// Go's regexp package does, so the cut term is one text for the query and for this command.
 const (
-	// resourceTerms select the entries of Dispatch's own container.
 	resourceTerms = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch"`
-	// messageTerm is the text the filter's textPayload:"..." term holds: the request line's msg,
-	// whole, since the previous-shared-token warning's message starts with the same words.
-	messageTerm = `msg="` + accesslog.Message + `"`
-	// cutTerm is the regexp of the filter's textPayload=~"..." term: a cut field, as_of or token,
-	// after a space and before a space or the end of the line.
-	cutTerm = ` cut=(as_of|token)( |$)`
+	messageTerm   = `msg="` + accesslog.Message + `"`
+	cutTerm       = ` cut=(as_of|token)( |$)`
 )
 
-// countFilter is the count's Cloud Logging filter over [start, end), each written as Cloud Logging
-// takes a time, with cut the regexp of its cut term (cutTerm, but for a negative control).
 func countFilter(cut, start, end string) string {
 	return resourceTerms + " textPayload:" + strconv.Quote(messageTerm) + " textPayload=~" + strconv.Quote(cut) +
 		" timestamp>=" + strconv.Quote(start) + " timestamp<" + strconv.Quote(end)
 }
 
-// boundShadowsMarker starts the part of a map file's line that names one route's shadows.
 const boundShadowsMarker = "bound_shadows route="
 
 func main() {
@@ -186,8 +174,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return code
 }
 
-// readEntries reads input as Cloud Logging's entries:list answers, one JSON object per page, and
-// calls add with each entry's textPayload, the entry's insertId naming it.
 func readEntries(input io.Reader, add func(source, text string)) error {
 	decoder := json.NewDecoder(input)
 	for page := 1; ; page++ {
@@ -208,8 +194,6 @@ func readEntries(input io.Reader, add func(source, text string)) error {
 	}
 }
 
-// readLines reads input as one request line per line, and calls add with each line that is not
-// empty, its number naming it.
 func readLines(input io.Reader, add func(source, text string)) error {
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -224,11 +208,6 @@ func readLines(input io.Reader, add func(source, text string)) error {
 	return nil
 }
 
-// readShadows reads the map files at paths: each shadowed table a route binds at a cut, by the
-// route's "<METHOD> <pattern>", over every file. A file that holds no bound_shadows line, and a
-// bound_shadows line it cannot read, are errors. strangers names each table a line holds that is
-// no shadowed table (asof.ShadowedTables), with the line, since a misspelt table of the audit file
-// would bind no shadow and count toward no entity.
 func readShadows(paths []string) (shadows map[string]map[string]bool, strangers []string, err error) {
 	shadowed := asof.ShadowedTables()
 	shadows = map[string]map[string]bool{}
@@ -265,9 +244,6 @@ func readShadows(paths []string) (shadows map[string]map[string]bool, strangers 
 	return shadows, strangers, nil
 }
 
-// parseBoundShadows reads what follows `bound_shadows route=` on a map line: the quoted route, a
-// method and a pattern, then ` tables=` and the tables, comma-separated, none where the route
-// bound no shadow.
 func parseBoundShadows(rest string) (route string, tables []string, err error) {
 	literal, err := strconv.QuotedPrefix(rest)
 	if err != nil {
@@ -293,7 +269,6 @@ func parseBoundShadows(rest string) (route string, tables []string, err error) {
 	return route, tables, nil
 }
 
-// lineTotal is how many lines rows count.
 func lineTotal(rows []accesslog.CutRow) int {
 	total := 0
 	for _, row := range rows {
@@ -302,7 +277,6 @@ func lineTotal(rows []accesslog.CutRow) int {
 	return total
 }
 
-// writeRows prints rows under title, one row per line, and their total.
 func writeRows(stdout io.Writer, title string, rows []accesslog.CutRow) {
 	_, _ = fmt.Fprintf(stdout, "\n%s\nmethod\troute\tcut\tstatus\tlines\n", title)
 	for _, row := range rows {
@@ -311,8 +285,6 @@ func writeRows(stdout io.Writer, title string, rows []accesslog.CutRow) {
 	_, _ = fmt.Fprintf(stdout, "total\t%d\n", lineTotal(rows))
 }
 
-// mapKey is the map's entry a counted method and route join on: the route's GET entry for a HEAD
-// line, which the GET route's handler serves, and its own otherwise.
 func mapKey(method, route string) string {
 	if method == http.MethodHead {
 		method = http.MethodGet
@@ -320,10 +292,6 @@ func mapKey(method, route string) string {
 	return method + " " + route
 }
 
-// writePicks joins each method and route of qualifying and refused on shadows and prints each
-// one's tables, then the pick of the payload shadows' entities from the qualifying rows. It is
-// false, and prints neither, when shadows holds no entry for a route of either, each of which it
-// names on stderr.
 func writePicks(stdout, stderr io.Writer, shadows map[string]map[string]bool, qualifying, refused []accesslog.CutRow) bool {
 	type counted struct{ method, route string }
 	var routes []counted

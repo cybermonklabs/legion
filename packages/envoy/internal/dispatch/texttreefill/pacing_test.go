@@ -48,9 +48,6 @@ func (w *workTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 	w.deletes = append(w.deletes, data.CommandTag.RowsAffected())
 }
 
-// tracedFill is the fill's pool (PoolPurpose) beside a traced copy of a database of the test's own,
-// every statement of which moves fake by step where fake is not nil (workTracer): the purpose pool
-// copies the copy's configuration, its tracer with it.
 func tracedFill(t *testing.T, database *store.Store, fake *clocktest.Fake, step time.Duration) (*store.Pool, *workTracer) {
 	t.Helper()
 	tracer := &workTracer{fake: fake, step: step}

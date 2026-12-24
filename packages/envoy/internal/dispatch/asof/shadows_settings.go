@@ -9,14 +9,6 @@ const (
 	projectDefaultRepoBegan     = `(select m.applied_at from public.schema_migrations m where m.version = ` + projectDefaultRepoMigration + `)`
 )
 
-// projectTypes are the events of a project's create and update, which carry the project, and
-// defaultAssigneeTypes the event of its default assignee's change: the events of a project's own
-// settings that projectsShadow reads. The predicates of the partial indexes events_project_setting
-// (the reads of events of projectsShadow's payload derivation) and projects_history_setting
-// (projectsShadow's reads of projects_history) name exactly projectSettingTypes, in this order, so
-// that the planner can prove that each serves its reads, and the projects history's trigger
-// (migration 20261214100105) and its fill take the settings from these types alone: a change here
-// needs new indexes and a migration that replaces the trigger, and the new type filled.
 var (
 	projectTypes         = []string{"project.created", "project.updated"}
 	defaultAssigneeTypes = []string{"settings.project_default_assignee.updated"}
@@ -30,39 +22,6 @@ var (
 
 func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 
-// projectsShadow is decision 2's projects: each project created at or before the cut.
-//   - default_assignee: the newest settings.project_default_assignee.updated at the cut; else the
-//     present value, when no such event of the project is later than the cut and the cut is at or
-//     after projectDefaultsRecordedFrom; else null, which no row holds (the column is not null):
-//     the default is unknown, and the field it decides is absent (reason D).
-//   - gated_steps: the newest project.created or project.updated at the cut (each carries the
-//     project, api/project_gated_steps.go), '{}' in a payload written before the column existed;
-//     else the present value when no such event is later than the cut; else '{}'.
-//   - default_repo: the newest project.created or project.updated at the cut written at or after
-//     projectDefaultRepoBegan gives its default_repo (null if the payload omits it).
-//     Otherwise, use the present value if the cut is at or after that time and no such event
-//     is later than the cut. In all other cases the default is unknown and reads as null,
-//     as default_assignee does before Dispatch records it. An issue that names no repository of
-//     its own, and has no issue above it that names one, resolves to none at such a cut.
-//   - next_number: the present value less the project's issue.created events after the cut,
-//     since each create numbers its issue in the transaction that appends it (api/issue_create.go).
-//   - last_seq: the newest seq of the project's own events at the cut, as the append sets it.
-//   - key, name and created_at: no write changes them.
-//   - proven_sessions: the newest project.created or project.updated at the cut (each write of
-//     the setting appends project.updated with the row, api/project_proven_sessions.go), false in
-//     a payload written before the column existed, when no project had it on; else the present
-//     value when no such event is later than the cut; else false.
-//   - owner, visibility, slack_channels and slack_channels_changed_at: the row's, as they stand
-//     now. They decide who may see the project and where its credentials may post. No event
-//     records the owner or the channels (project.access_changed names the change and the
-//     visibility after it, and only events from that change on carry the visibility). Who may see
-//     what is read as it stands now at a cut, as graph_nodes' visibility is (CutReadTables), so an
-//     answer at a cut gives nothing its reader may not see today. No read at a cut reads them yet.
-//
-// The events are read from projects_history, one row of each event of a project's own sequence
-// and of each issue.created whose payload names a project, holding the payload fields read here
-// as typed columns (migration 20261214100005). Each column read from them is a scalar subquery of
-// the select list, so a statement that joins a project for its key alone reads none of them.
 func projectsShadow(cut string) string {
 	return `select p.key as key,
 		p.name as name,
@@ -120,9 +79,6 @@ func projectsShadow(cut string) string {
 	where p.created_at <= ` + cut
 }
 
-// projectsPayloadShadow is projectsShadow by the payload derivation, by the same rules, which reads
-// the events from public.events itself: a project's own events by its key, its settings through
-// events_project_setting, and each issue.created by the project its payload names.
 func projectsPayloadShadow(cut string) string {
 	return `select p.key as key,
 		p.name as name,

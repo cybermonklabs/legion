@@ -19,17 +19,6 @@ func (startup *startupState) openLeasePool() {
 	startup.leaseCallers = leaseCallers
 }
 
-// reserveLeases reserves a lease-pool connection for every caller by name at boot, before the
-// pool's first use, whether or not this configuration runs its loop. The inventory is in the
-// duty.LeasePoolSize comment (internal/dispatch/duty/exclusive.go). The reserve helper ends the
-// process if a name has reserved one already, and store.LeaseCallers.Complete refuses to serve
-// unless the reservations are exactly the pool's size.
-//
-// The check sees only callers that reserve. For hands every name the same pool, so a
-// goroutine added inside a caller that has reserved already, or one reservation variable
-// passed to a second consumer, takes a connection nothing counted, and the count still
-// matches. Each caller that can hold a connection while another does needs a reserve of its
-// own here.
 func (startup *startupState) reserveLeases() {
 	leaseCallers := startup.leaseCallers
 	reserve := func(name string) duty.Leases {

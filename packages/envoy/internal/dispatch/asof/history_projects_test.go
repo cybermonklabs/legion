@@ -10,18 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The projects of the projects history's rows: PROJ, whose settings and numbers the rows change,
-// and OTHER, whose events interleave with PROJ's. PROJ-1 is an issue of PROJ whose events are its
-// own, as an issue.created is.
 const (
 	historyProject      = "PROJ"
 	historyOtherProject = "OTHER"
 	historyProjectIssue = "PROJ-1"
 )
 
-// The fixed times the projects shadow compares a cut with beside the events' and the rows': when
-// Dispatch began to record default assignees, and the applied_at of default_repo's migration
-// (asof's projectDefaultsRecordedFrom and projectDefaultRepoBegan).
 const (
 	projectDefaultsRecordedFrom = `'2026-11-15T07:01:28Z'::timestamptz`
 	projectDefaultRepoBegan     = `(select m.applied_at from public.schema_migrations m where m.version = 20261119000230)`
@@ -30,10 +24,7 @@ const (
 func init() {
 	registerHistory(historyEntity{
 		table: "projects",
-		// last_seq reads every event of a project, whatever its type.
 		types: slices.Clone(contracts.DispatchEventTypes),
-		// last_seq and the settings read the project's own events, and next_number every
-		// issue.created whose payload names the project, whatever issue owns it.
 		owners: func(row string) string {
 			return row + ".project_key is not null or (" + row + ".type = 'issue.created' and " + row + ".payload->>'project' is not null)"
 		},
@@ -65,9 +56,6 @@ func init() {
 					"gated_steps": nil, "default_repo": nil, "proven_sessions": nil},
 			},
 			{
-				// No payload value may make an event's write raise: a proven_sessions that is no
-				// boolean is recorded as none, which a read at a cut after it takes as false over
-				// the true of the project.updated before it.
 				name: "a project.updated whose proven_sessions is no boolean records none",
 				write: historyWrite{projectOwned(historyProject), "project.updated",
 					map[string]any{"key": historyProject, "default_repo": "acme/odd", "proven_sessions": "maybe"}},
@@ -136,8 +124,6 @@ func init() {
 	})
 }
 
-// projectsClock is a time of 2026-11-20, the day of the projects' changes, in UTC: after
-// projects.default_repo's migration, whose applied_at the seeds set to 2026-11-19.
 func projectsClock(clock string) time.Time {
 	at, err := time.Parse(time.RFC3339, "2026-11-20T"+clock+"Z")
 	if err != nil {
@@ -146,25 +132,18 @@ func projectsClock(clock string) time.Time {
 	return at
 }
 
-// projectsMade is when the seeds made their projects, before every event of their workloads.
 var projectsMade = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
-// projectSettingsPayload is a project.created or project.updated payload (api/projects.go): the
-// project with its gated steps, its default repository and its proven sessions.
 func projectSettingsPayload(key string) map[string]any {
 	return map[string]any{"key": key, "name": key, "gated_steps": []string{model.GatedStepCriteria},
 		"default_repo": "acme/payload", "proven_sessions": true}
 }
 
-// beginDefaultRepositories dates projects.default_repo's migration 2026-11-19, as
-// TestTheProjectDefaultRepositoryAtACut does.
 func beginDefaultRepositories(w world) {
 	w.t.Helper()
 	w.exec(`update schema_migrations set applied_at = '2026-11-19T00:00:00Z' where version = 20261119000230`)
 }
 
-// seedHistoryProjects writes the projects PROJ and OTHER, each with its project.created, and the
-// row of PROJ's issue PROJ-1.
 func seedHistoryProjects(w world) {
 	w.t.Helper()
 	beginDefaultRepositories(w)
@@ -174,8 +153,6 @@ func seedHistoryProjects(w world) {
 	w.exec(`update projects set next_number = 2 where key = $1`, historyProject)
 }
 
-// updateProject is a write of a project's settings (api/project_gated_steps.go and its siblings):
-// the row, then project.updated carrying the project as the write left it.
 func updateProject(w world, key string, payload map[string]any, at time.Time) int64 {
 	w.t.Helper()
 	steps, _ := payload["gated_steps"].([]string)
@@ -186,7 +163,6 @@ func updateProject(w world, key string, payload map[string]any, at time.Time) in
 	return w.event(projectOwned(key), "project.updated", alice, payload, at)
 }
 
-// changeDefaultAssignee is the default assignee's change: the row, then its event.
 func changeDefaultAssignee(w world, key, assignee string, at time.Time) int64 {
 	w.t.Helper()
 	w.exec(`update projects set default_assignee = $2 where key = $1`, key, assignee)
@@ -194,14 +170,11 @@ func changeDefaultAssignee(w world, key, assignee string, at time.Time) int64 {
 		map[string]any{"project": key, "assignee": assignee}, at)
 }
 
-// changeAccess is project.access_changed (access/store.go), which names the change and no value.
 func changeAccess(w world, key string, at time.Time) int64 {
 	w.t.Helper()
 	return w.event(projectOwned(key), "project.access_changed", alice, model.ProjectAccessEventPayload{Project: key, Change: "visibility"}, at)
 }
 
-// createProjectIssue is api/issue_create.go's create: the issue numbered from its project's next
-// number, which it moves on, and issue.created on the issue.
 func createProjectIssue(w world, project string, number int, at time.Time) int64 {
 	w.t.Helper()
 	issue := newIssue(fmt.Sprintf("%s-%d", project, number), project, number, "Numbered", at)
@@ -214,9 +187,6 @@ func projectPin(read, clock, key string, want any) historyPin {
 	return historyPin{cut: clock, read: `select ` + read + ` from projects where key = $1`, args: []any{key}, want: want}
 }
 
-// projectsWorkload are the design's workload rows that apply to projects: 1 (the settings and
-// last_seq), 4, 6, 7, 8, 9 and 11 (an issue's events), and the cases of
-// TestTheProjectDefaultRepositoryAtACut.
 func projectsWorkload() []historyWorkloadRow {
 	access := func(key, clock string) historyStep {
 		return func(w world) { changeAccess(w, key, projectsClock(clock)) }
@@ -235,8 +205,6 @@ func projectsWorkload() []historyWorkloadRow {
 	last := at.Add(time.Duration(len(contracts.DispatchEventTypes)-1) * time.Second)
 	rows := []historyWorkloadRow{
 		{
-			// Row 1: the settings of the later created_at commit first, so the newest by seq at
-			// 11:00 is the 10:10 write's.
 			name: "settings whose later write began first",
 			steps: []historyStep{
 				seedHistoryProjects,
@@ -261,9 +229,6 @@ func projectsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 4: PROJ's issues 5 (begun 10:30, committed first) and 6 (begun 10:10, committed
-			// second), with OTHER's events interleaved, so each project's seq is no sort key of the
-			// log.
 			name: "issue numbers whose later one began first, in two interleaved projects",
 			steps: []historyStep{
 				seedHistoryProjects,
@@ -287,7 +252,6 @@ func projectsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 6: last_seq reads every type, the settings three of them.
 			name:  "an event of each type of the when list on the project",
 			steps: everyType,
 			pins: []historyPin{
@@ -299,8 +263,6 @@ func projectsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 7: written after the trigger, each write is the release before's, which writes no
-			// history row; the trigger alone records it (historyRun.applyFill).
 			name: "a settings change, an access change and an issue as the release before writes them",
 			steps: []historyStep{
 				seedHistoryProjects,
@@ -321,8 +283,6 @@ func projectsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 8: one transaction start, two events, the second written after the trigger in the
-			// straddling run.
 			name:     "two events of the project at one created_at",
 			steps:    []historyStep{seedHistoryProjects, access(historyProject, "10:00:00"), access(historyProject, "10:00:00")},
 			straddle: 2,
@@ -335,8 +295,6 @@ func projectsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 9: project.access_changed carries nothing the shadow reads, and alone moves
-			// last_seq.
 			name:  "access changes, whose payload the shadow reads nothing of, move last_seq",
 			steps: []historyStep{seedHistoryProjects, access(historyProject, "10:00:00"), access(historyProject, "10:30:00")},
 			pins: []historyPin{
@@ -346,8 +304,6 @@ func projectsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 1 for last_seq: the access change begun 10:30 commits first, so at 11:00 the
-			// newest by seq is the one begun 10:10.
 			name:  "access changes whose later one began first",
 			steps: []historyStep{seedHistoryProjects, access(historyProject, "10:30:00"), access(historyProject, "10:10:00")},
 			pins: []historyPin{
@@ -357,9 +313,6 @@ func projectsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 11: an issue's events are its own, and the projects read of them only the
-			// issue.created that numbers it, by its payload's project; issue.updated names the
-			// project too, and no read of the project counts it.
 			name: "an issue's creation, update and comment in the project",
 			steps: []historyStep{
 				seedHistoryProjects,
@@ -386,8 +339,6 @@ func projectsWorkload() []historyWorkloadRow {
 	return append(rows, defaultRepositoryWorkload()...)
 }
 
-// defaultRepositoryWorkload are the cases of TestTheProjectDefaultRepositoryAtACut, each a
-// workload row of its own over that test's writes.
 func defaultRepositoryWorkload() []historyWorkloadRow {
 	at := func(raw string) time.Time {
 		parsed, err := time.Parse(time.RFC3339, raw)
@@ -411,7 +362,6 @@ func defaultRepositoryWorkload() []historyWorkloadRow {
 		},
 		mapping("MAPPED", "acme/first", true, "2026-11-10T00:00:00Z"),
 		mapping("MAPPED", "acme/second", true, "2026-11-12T00:00:00Z"),
-		// The second mapping took the default, so its switch demoted the first, as the writer does.
 		mapping("MAPPED", "acme/first", false, "2026-11-12T00:00:00Z"),
 		func(w world) { w.exec(`update projects set default_repo = 'acme/second' where key = 'MAPPED'`) },
 		func(w world) {
@@ -469,8 +419,6 @@ func defaultRepositoryWorkload() []historyWorkloadRow {
 	return rows
 }
 
-// requireProjectsHistoryCount fails w's test unless the projects history holds want rows of the
-// events that where selects (alias e).
 func requireProjectsHistoryCount(w world, what, where string, want int) {
 	w.t.Helper()
 	var count int
@@ -483,13 +431,8 @@ func requireProjectsHistoryCount(w world, what, where string, want int) {
 	}
 }
 
-// projectsRules are the rules of the projects shadow that read a source other than the events or
-// hide a project at every cut, each source set after the fill, where the history reader still
-// reads it live.
 func projectsRules() []historyRuleRow {
 	nothing := func(world) {}
-	// quiet is PROJ as a release before its events wrote it: a row with every setting and no event,
-	// so each column the events do not decide is the row's.
 	quiet := func(w world) {
 		w.t.Helper()
 		beginDefaultRepositories(w)
@@ -498,8 +441,6 @@ func projectsRules() []historyRuleRow {
 			values ('PROJ', 'Project', 1, 'carol', 'acme/row', 'alice@example.com', 'public', '{C12345678}',
 				'2026-11-01T01:00:00Z', '2026-11-01T00:00:00Z')`)
 	}
-	// laterOnly is quiet and one project.updated at 12:00, after each rule's cut: the settings that
-	// event decides are unknown at the cut, and the row's are no answer for it.
 	laterOnly := func(w world) {
 		w.t.Helper()
 		quiet(w)
@@ -585,8 +526,6 @@ func projectsRules() []historyRuleRow {
 			},
 		},
 		{
-			// An event between when Dispatch began to record default assignees and the migration's
-			// applied_at gives its default_repo only where the applied_at, read live, is before it.
 			name: "an event's default repository counts from its migration's applied_at",
 			seed: func(w world) {
 				quiet(w)

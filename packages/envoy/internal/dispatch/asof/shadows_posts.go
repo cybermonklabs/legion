@@ -35,9 +35,6 @@ var (
 	messageRewriteTypes = []string{"message.edited", "message.deleted"}
 )
 
-// commentDeliveryTypes and messageDeliveryTypes are the receipts of a mention's attempt and of a
-// message's (model.CommentDeliveryEventPayload, model.MessageDeliveryEventPayload), which date the
-// attempt's state.
 var (
 	commentDeliveryTypes = []string{"comment.delivery"}
 	messageDeliveryTypes = []string{"message.delivery"}
@@ -268,14 +265,6 @@ func commentsShadow(cut string) string {
 	cross join lateral (select ` + postBodyAtCut("c", "comments_history", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
-// commentsPayloadShadow is commentsShadow by the payload derivation, by the same rules, which reads
-// the comment's events from public.events by its id in their payload, through
-// events_comment_state (postEvents), and the body at the cut by postEventBodyAtCut. Each read of
-// them is a lateral join of one row that names the comment's id and its types alone inside a
-// subquery of its own and tests the time outside it: PostgreSQL keeps no statistics of
-// payload->>'id' (a partial index's expression gives the table none), so it takes a comment to
-// have hundreds of events, and an EXISTS of the creating event, which it plans as a semi-join, it
-// then read as a hash of every comment.created.
 func commentsPayloadShadow(cut string) string {
 	return `select c.id as id,
 		c.issue_key as issue_key,
@@ -365,9 +354,6 @@ func messagesShadow(cut string) string {
 	where m.created_at <= ` + cut
 }
 
-// messagesPayloadShadow is messagesShadow by the payload derivation, by the same rules, which reads
-// the message's events from public.events by its id in their payload, through
-// events_message_state (postEvents), and the body at the cut by postEventBodyAtCut.
 func messagesPayloadShadow(cut string) string {
 	return `select m.id as id,
 		m.issue_key as issue_key,
@@ -407,9 +393,7 @@ func messagesPayloadShadow(cut string) string {
 // event at the cut dates holds a state the records cannot give (reason E): its state is the empty
 // string and every column a send or a Retry writes is its default (delivery the empty string;
 // session_id, envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
-// claimed_at is a sender's lease, which no record dates; it is null. The receipts and the
-// replies' creating events are read from the typed history comment_deliveries_history (migration
-// 20261214100010), by the comment's id through comment_deliveries_history_comment.
+// claimed_at is a sender's lease, which no record dates; it is null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -448,10 +432,6 @@ func commentDeliveriesShadow(cut string) string {
 	where d.created_at <= ` + cut + ` or r.id is not null or y.id is not null`
 }
 
-// commentDeliveriesPayloadShadow is commentDeliveriesShadow by the payload derivation, by the same
-// rules, which reads each attempt's newest receipt from public.events by the comment's id, the
-// target and the attempt in its payload, and the reply's creating event by the reply's id
-// (postEvents).
 func commentDeliveriesPayloadShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -506,9 +486,6 @@ func commentDeliveriesPayloadShadow(cut string) string {
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
 //     duplicate false.
 //   - claimed_at: a sender's lease, null.
-//
-// The receipts are read from the typed history message_deliveries_history (migration
-// 20261214100011), by the message's id through message_deliveries_history_message.
 func messageDeliveriesShadow(cut string) string {
 	return `select d.message_id as message_id,
 		d.attempt as attempt,
@@ -552,9 +529,6 @@ func messageDeliveriesShadow(cut string) string {
 	where d.created_at <= ` + cut + ` or r.id is not null or y.replied`
 }
 
-// messageDeliveriesPayloadShadow is messageDeliveriesShadow by the payload derivation, by the same
-// rules, which reads each attempt's newest receipt from public.events by the message's id and the
-// attempt in its payload.
 func messageDeliveriesPayloadShadow(cut string) string {
 	return `select d.message_id as message_id,
 		d.attempt as attempt,

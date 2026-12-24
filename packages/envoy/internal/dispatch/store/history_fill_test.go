@@ -22,16 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// historyFillEvent is an event a history fill's fixture stores before the histories' triggers:
-// its type, whether the project owns it rather than the issue, and its payload.
 type historyFillEvent struct {
 	kind    string
 	project bool
 	payload string
 }
 
-// historySelected is, for each history, an event its fill selects: a type of its trigger's when
-// list, with the owner and the payload member its owner predicate takes.
 var historySelected = map[string]historyFillEvent{
 	"issues":               {kind: "issue.updated", payload: `{"title": "Issue", "status": "open"}`},
 	"issue_links":          {kind: "issue.updated", payload: `{"title": "Issue", "blocked_by": ["HF-2"]}`},
@@ -47,8 +43,6 @@ var historySelected = map[string]historyFillEvent{
 	"artifacts":            {kind: "artifact.renamed", payload: `{"artifact": {"id": "00000000-0000-4000-8000-000000000003"}, "previous_name": "old.md"}`},
 }
 
-// historyLeftOut is an event the fill of entity leaves out: the project's for a history of the
-// issue's events, and the issue's, naming no project, for the projects history.
 func historyLeftOut(entity string) historyFillEvent {
 	if historySelected[entity].project {
 		return historyFillEvent{kind: "issue.updated", payload: `{"title": "Left out"}`}
@@ -56,7 +50,6 @@ func historyLeftOut(entity string) historyFillEvent {
 	return historyFillEvent{kind: "project.updated", project: true, payload: `{"gated_steps": []}`}
 }
 
-// historyFillVersion is the version of the migration that creates entity's progress row.
 func historyFillVersion(t *testing.T, entity string) int {
 	t.Helper()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
@@ -77,11 +70,6 @@ func historyFillVersion(t *testing.T, entity string) int {
 	return 0
 }
 
-// historyFillFixture is a database as a deployment stands just before this release's progress
-// rows: migrated through the migration before the first of them, holding events stored with every
-// history's trigger off, as the events stored before the triggers are, from id 1 on. It answers
-// the events' ids in the order given; Migrate then applies the progress rows, which record the
-// newest as end_id.
 func historyFillFixture(t *testing.T, events []historyFillEvent) (*Store, []int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -135,10 +123,6 @@ func historyFillFixture(t *testing.T, events []historyFillEvent) (*Store, []int6
 	return database, ids
 }
 
-// migrateHistoryFills applies the progress rows over a fixture, then sets each row's migration_xid
-// to 0, so a fill waits for no transaction: every writer of the fixture's events has committed, and
-// a transaction another test holds open on the shared server would otherwise hold each fill back
-// until it ends. The row that holds the wait itself migrates with migrateHistoryFillsWaiting.
 func migrateHistoryFills(t *testing.T, database *Store) {
 	t.Helper()
 	migrateHistoryFillsWaiting(t, database)
@@ -149,8 +133,6 @@ func migrateHistoryFills(t *testing.T, database *Store) {
 	}
 }
 
-// migrateHistoryFillsWaiting applies the progress rows over a fixture, each with the migration's
-// own migration_xid, which its fill waits past.
 func migrateHistoryFillsWaiting(t *testing.T, database *Store) {
 	t.Helper()
 	if err := database.Migrate(context.Background()); err != nil {
@@ -158,7 +140,6 @@ func migrateHistoryFillsWaiting(t *testing.T, database *Store) {
 	}
 }
 
-// historyFillRecord is a fill's progress row.
 type historyFillRecord struct {
 	cursor, endID int64
 	done          bool
@@ -186,7 +167,6 @@ func readHistoryFillRecord(t *testing.T, database *Store, entity string) history
 	return record
 }
 
-// historyRowsOf is which of ids entity's history holds a row of, in order.
 func historyRowsOf(t *testing.T, database *Store, entity string, ids []int64) []int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -201,7 +181,6 @@ func historyRowsOf(t *testing.T, database *Store, entity string, ids []int64) []
 	return held
 }
 
-// selectedOf is the ids of the events of events that are selected.
 func selectedOf(events []historyFillEvent, ids []int64, selected historyFillEvent) []int64 {
 	var picked []int64
 	for place, event := range events {
@@ -220,7 +199,6 @@ func repeatedHistoryEvent(event historyFillEvent, count int) []historyFillEvent 
 	return events
 }
 
-// errorLines are the records of records at level ERROR.
 func errorLines(records *logtest.Recorder) []slog.Record {
 	var errs []slog.Record
 	for _, record := range records.Records() {
@@ -231,8 +209,6 @@ func errorLines(records *logtest.Recorder) []slog.Record {
 	return errs
 }
 
-// historyRanges are the ranges a fill's ranged hook saw, kept for a test to read after the fill
-// or while it runs in another goroutine.
 type historyRanges struct {
 	mu     sync.Mutex
 	ranges []historyRange
@@ -462,9 +438,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 
 	t.Run("two processes write each row once and rest rather than wait for each other", func(t *testing.T) {
 		const entity = "issue_links"
-		// A's range stays open until B has looked at the row twice, historyFillHeldRest apart, which
-		// is more than three of these timeouts: a process that waited on the row under the timeout
-		// would have timed out.
 		const timeout = 300 * time.Millisecond
 		events := repeatedHistoryEvent(historySelected[entity], 8)
 		database, ids := historyFillFixture(t, events)
@@ -607,8 +580,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		events := repeatedHistoryEvent(historySelected[entity], 4)
 		database, ids := historyFillFixture(t, events)
 		migrateHistoryFills(t, database)
-		// A write of more than two rows outlasts any timeout the test sets; one of two or fewer
-		// takes milliseconds.
 		for _, statement := range []string{
 			`create function public.history_fill_test_slow() returns trigger language plpgsql as $$
 			 begin
@@ -658,8 +629,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		records := &logtest.Recorder{}
 		logtest.SetDefault(t, records)
 
-		// The first write's upper id is a value pgx cannot encode as the statement's bigint, so pgx
-		// refuses the write before it sends it, and the range's connection stays open.
 		refusedOnce := false
 		write := func(ctx context.Context, tx pgx.Tx, sql string, from, to int64) (pgconn.CommandTag, error) {
 			if !refusedOnce {
@@ -701,8 +670,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		records := &logtest.Recorder{}
 		logtest.SetDefault(t, records)
 
-		// An interval shorter than any range, so the line comes after each of the four ranges but
-		// the last, which logs that the fill finished instead.
 		if err := database.FillHistory(ctx, entity, NewHistoryGate(), HistoryFillOptions{Width: 2, progressEvery: time.Nanosecond}); err != nil {
 			t.Fatalf("fill: %v", err)
 		}
@@ -721,8 +688,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		}
 	})
 
-	// refuseHistoryEvent makes issue_links_history refuse the row of event id, as a payload the
-	// fill cannot write would.
 	refuseHistoryEvent := func(t *testing.T, database *Store, id int64) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(
@@ -822,9 +787,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		refuseHistoryEvent(t, database, 3)
 		logtest.SetDefault(t, &logtest.Recorder{})
 
-		// The retry comes this long after the pass, on the database's clock, which the ranges'
-		// times are read on too: long beside the moments between the pass and the next read of the
-		// rows, so a fill tried again at once starts well before it.
 		const retry = 2 * time.Second
 		var pass, written *historyFillRecord
 		seen := &historyRanges{}
@@ -835,8 +797,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			}
 			switch {
 			case r.err != nil && r.to == 3 && pass == nil:
-				// The one-id range of event 3 failed and recorded the pass: the payload is
-				// writable again from here on, as a fixed payload or code would make it.
 				record := readHistoryFillRecord(t, database, entity)
 				pass = &record
 				if _, err := database.Pool.Exec(ctx,
@@ -898,8 +858,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		}
 		logtest.SetDefault(t, &logtest.Recorder{})
 
-		// The first fill's one range stays open this long, so the rest it owes is far longer than
-		// the moments between one range's commit and the next range's start.
 		const hold = 300 * time.Millisecond
 		seen := &historyRanges{}
 		opts := HistoryFillOptions{ranged: seen.add, holding: func(ctx context.Context, tx pgx.Tx, entity string, _, _ int64) {
@@ -959,9 +917,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		refuseHistoryEvent(t, database, 1)
 		logtest.SetDefault(t, &logtest.Recorder{})
 
-		// Process B reads the rows while the passed fill is owed with no pass, then waits, before it
-		// takes that fill's row, until process A has passed over the fill's first event and the rest
-		// A's range set has run out, so nothing but the pass keeps B from writing a range there.
 		bPicked, proceed := make(chan struct{}), make(chan struct{})
 		var pickOnce sync.Once
 		seen := &historyRanges{}
@@ -1107,9 +1062,6 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		records := &logtest.Recorder{}
 		logtest.SetDefault(t, records)
 
-		// The first write closes the range's socket before it sends, so pgx fails the write on the
-		// socket, closes the connection, and no Postgres error exists: only the closed connection
-		// says the range lost it.
 		closedOnce := false
 		write := func(ctx context.Context, tx pgx.Tx, sql string, from, to int64) (pgconn.CommandTag, error) {
 			if !closedOnce {

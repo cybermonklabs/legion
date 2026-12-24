@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// historyFillBootIssue is the issue TestTheServerServesWhileAHistoryFillRuns stores before the
-// histories' triggers, with its project and its title.
 const (
 	historyFillBootProject = "HFB"
 	historyFillBootIssue   = "HFB-1"
@@ -125,8 +123,6 @@ func TestTheServerServesWhileAHistoryFillRuns(t *testing.T) {
 	}
 }
 
-// requireHistoryFillBootIssue holds answer, a read of historyFillBootIssue at a cut after its
-// creation, to 200 and the issue's title.
 func requireHistoryFillBootIssue(t *testing.T, when string, answer httpAnswer) {
 	t.Helper()
 	var issue struct {
@@ -144,14 +140,6 @@ func requireHistoryFillBootIssue(t *testing.T, when string, answer httpAnswer) {
 	}
 }
 
-// openBeforeTheHistoryFills is a store this tree's runner migrated with every embedded migration but
-// the history fills' progress rows: the store a deployment of the release before the fills holds,
-// with the histories' tables and triggers, which a later Migrate, as the next release's boot runs
-// it, brings to the progress rows alone, and with the search indexes that release's boot built
-// (store.BuildSearchIndexes). A boot that found another migration pending that builds an index
-// concurrently, or found the search indexes missing, would build them before it serves, and each
-// concurrent build waits for every older snapshot, the test's held transaction among them, for up
-// to pgmigrate.IndexBuildLockTimeout.
 func openBeforeTheHistoryFills(t *testing.T) *store.Store {
 	t.Helper()
 	embedded := store.Migrations()
@@ -196,10 +184,6 @@ func openBeforeTheHistoryFills(t *testing.T) *store.Store {
 	})
 }
 
-// seedIssueBeforeTheHistories writes historyFillBootIssue in its project, and its issue.created
-// event as Dispatch appends one (events.Broker), with every history's trigger off, in one
-// transaction: no history holds a row of the event, as none holds one of an event stored before
-// the triggers.
 func seedIssueBeforeTheHistories(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)

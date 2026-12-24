@@ -19,8 +19,6 @@ const (
 	dropsTable
 )
 
-// relationForm is the loose shape of a relation that readRelation checks: a name, with ONLY and
-// parentheses around the name before and after it.
 const relationForm = `(?:only\b\s*)?(?:\(\s*[\w."]+\s*\)|[\w."]+)`
 
 var touchedTablePatterns = []struct {
@@ -40,13 +38,6 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
 
-// rowWritingPatterns are the statement forms that write a table's rows and that
-// touchedTablePatterns leaves out: a table created from a query (create table … as, with any of
-// its column names, access method, storage parameters, on commit action and tablespace, and
-// select … into) is a new table, so its creation locks no table a migration waits on, and no
-// migration of the repository runs a merge into or a copy … from. A statement a form matches
-// writes rows unless its unless matches it too: the create table … as form takes its statement
-// whole, so that noData leaves out one that writes no row.
 var rowWritingPatterns = []extraPattern{
 	{pattern: regexp.MustCompile(`(?is)\bmerge\s+into\s+(` + relationForm + `)`)},
 	{pattern: regexp.MustCompile(`(?is)\bcopy\s+([\w."]+)(?:\s*\([\w\s,"]*\))?\s+from\b`)},
@@ -54,15 +45,11 @@ var rowWritingPatterns = []extraPattern{
 	{pattern: regexp.MustCompile(`(?is)\bselect\b[^;]*?\binto\s+(?:(?:temp|temporary|unlogged)\s+)?(?:table\s+)?([\w."]+)`)},
 }
 
-// extraPattern is a statement form that names a table in its first group, but not in a statement
-// unless matches.
 type extraPattern struct {
 	pattern *regexp.Regexp
 	unless  *regexp.Regexp
 }
 
-// noData is the clause of a table created from a query that leaves it empty: create table … as …
-// with no data, read over the form's whole statement.
 var noData = regexp.MustCompile(`(?is)\bwith\s+no\s+data\s*;?$`)
 
 func alterTableTouch(sql string, tokens []sqlToken) touch {
@@ -82,8 +69,6 @@ func alterTableTouch(sql string, tokens []sqlToken) touch {
 	return touch{name: name, only: enable}
 }
 
-// readRelation reads a relation as PostgreSQL's relation_expr names it: a name (readLockName),
-// which ONLY can precede, with parentheses around the name after ONLY.
 func readRelation(r *headReader) (name string, only bool) {
 	only = r.keyword("only")
 	parenthesized := only && r.punctuation("(")
@@ -164,8 +149,6 @@ func RowWrittenTables(sql string) []string {
 	return tableNames(sql, writes, rowWritingPatterns)
 }
 
-// tableNames names, sorted and once each, the tables of the touches keep keeps among the statements
-// sql's migration runs (matchedTouches), and the tables each of extra's forms names there.
 func tableNames(sql string, keep func(touch) bool, extra []extraPattern) []string {
 	code, matches := matchedTouches(sql)
 	var names []string
@@ -203,15 +186,11 @@ func matchedTouches(sql string) (string, []touch) {
 	return code, out
 }
 
-// scrubbedCode is the code readMigration writes for matchedTouches. It joins a qualifier's dot with
-// the space or comment PostgreSQL allows around it (public . events), so that each form reads the
-// qualified name whole. A quoted identifier is one token, so a dot inside it keeps its spaces.
 type scrubbedCode struct {
 	text             strings.Builder
 	gapped, afterDot bool
 }
 
-// gap puts a space before the next token, unless that token or the one before it is a dot.
 func (c *scrubbedCode) gap() {
 	c.gapped = true
 }
@@ -245,8 +224,6 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []str
 	return names
 }
 
-// namesIn names each table of a form's comma-separated list, each normalized as an ALTER TABLE
-// name is (TableName).
 func namesIn(list string) []string {
 	var names []string
 	for _, raw := range strings.Split(list, ",") {
@@ -326,11 +303,6 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	return keys, nil
 }
 
-// readMigration writes to code the text of the statements a migration runs, with each comment a
-// space and each literal empty, and returns out with the touch of each ALTER TABLE it reads
-// (alterTableTouch). The statements of a dollar-quoted DO block's body and of an SQL-standard
-// function body (begin atomic … end) are read as the migration's own; a function's body quoted as
-// a literal ($$ … $$ or '…') is a literal, so a statement in it names nothing.
 func readMigration(sql string, code *scrubbedCode, out []touch, inBody bool) []touch {
 	statement := ""
 	var alter []sqlToken

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The rows of the posts' histories (comments, messages and their deliveries) share one world:
-// the project POSTS, its issues POSTS-1 and POSTS-2 and its document posts.md, each with its
-// creating event, and the posts of the rows, all of 2026-11-10.
 const (
 	postsProject  = "POSTS"
 	postsIssue    = "POSTS-1"
@@ -25,11 +22,8 @@ const (
 	postD         = "00000000-0000-4000-8000-000000000a14"
 )
 
-// postsLong is a body past an event's cut, of which an event carries the first part alone
-// (model.EventBody, body_truncated).
 var postsLong = strings.Repeat("The whole body runs past the event's cut. ", 900)
 
-// postsMade is when each post of the rows is created, unless a row says otherwise.
 const postsMade = "08:00:00"
 
 func postsClock(clock string) time.Time {
@@ -42,8 +36,6 @@ func postsClock(clock string) time.Time {
 
 func postsCut(clock string) string { return "2026-11-10T" + clock + "Z" }
 
-// seedPostsOwners writes the project, its two issues and its document at 07:00, each with the
-// event its writer appends.
 func seedPostsOwners(w world) {
 	w.t.Helper()
 	made := postsClock("07:00:00")
@@ -58,16 +50,12 @@ func seedPostsOwners(w world) {
 	w.event(artifactOwned(postsDocument), "artifact.created", alice, map[string]any{"artifact_id": postsDocument}, made)
 }
 
-// postHistoryBeganAt is the time post_body_history began (postHistoryBegan) set to clock, as
-// TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut sets it.
 func postHistoryBeganAt(clock string) historyStep {
 	return func(w world) {
 		w.exec(`update schema_migrations set applied_at = $1 where version = 20261110224508`, postsClock(clock))
 	}
 }
 
-// historyPost writes a comment or an issue message as its routes write it, and reads its body at a
-// cut. rewrites are the post's edit and delete types.
 type historyPost struct {
 	table, kind, column string
 	states, rewrites    []string
@@ -80,9 +68,6 @@ var (
 
 func (p historyPost) history() string { return p.table + "_history" }
 
-// payload is the payload of an event of the post id that o owns, made at postsMade, with body,
-// edited at edited and deleted at deleted where they are not zero (model.CommentEventPayload,
-// model.MessageEventPayload).
 func (p historyPost) payload(id string, o owner, body string, edited, deleted time.Time) any {
 	made := postsClock(postsMade)
 	if p.table == "comments" {
@@ -111,8 +96,6 @@ func (p historyPost) payload(id string, o owner, body string, edited, deleted ti
 	return messagePayload(message)
 }
 
-// insertRow is the row a create of the post inserts at at: a comment's created_at is its insert's
-// clock_timestamp(), a moment after its event began; a message's is its event's.
 func (p historyPost) insertRow(w world, id string, o owner, body string, at time.Time) {
 	w.t.Helper()
 	if p.table == "comments" {
@@ -129,8 +112,6 @@ func (p historyPost) insertRow(w world, id string, o owner, body string, at time
 		id, o.issue, w.encode(alice), body, target, at)
 }
 
-// create writes the post id, owned by o, as its create does: its row, then its creating event at
-// clock.
 func (p historyPost) create(id string, o owner, body, clock string) historyStep {
 	return func(w world) {
 		at := postsClock(clock)
@@ -139,11 +120,6 @@ func (p historyPost) create(id string, o owner, body, clock string) historyStep 
 	}
 }
 
-// edit is an edit of POSTS-1's post id to body, begun at clock, as its route writes it
-// (editCommentAs, editMessageAs): from the time post_body_history began, the row keeping the body
-// it replaces, whose edited_at is kept (clock_timestamp() as the row is written, after each edit
-// committed before it), with kept empty for an edit made before that time; then the post's new
-// body; then its event.
 func (p historyPost) edit(id, body, clock, kept string) historyStep {
 	return func(w world) {
 		w.t.Helper()
@@ -157,9 +133,6 @@ func (p historyPost) edit(id, body, clock, kept string) historyStep {
 	}
 }
 
-// remove is the delete of POSTS-1's post id at clock, as its route writes it
-// (clearDeletedPostBody): the row keeping the body it clears, the post emptied and marked
-// deleted, then its event.
 func (p historyPost) remove(id, clock string) historyStep {
 	return func(w world) {
 		w.t.Helper()
@@ -175,8 +148,6 @@ func (p historyPost) remove(id, clock string) historyStep {
 	}
 }
 
-// postBodyShown is how a pin of a post's body shows it: a body of up to 40 bytes as it is, a
-// longer one by its md5, so a failure names a long body in a line.
 const postBodyShown = `case when octet_length(body) <= 40 then body else 'md5 ' || md5(body) end`
 
 func shownBody(body string) string {
@@ -187,15 +158,11 @@ func shownBody(body string) string {
 	return "md5 " + hex.EncodeToString(sum[:])
 }
 
-// bodyAt pins the body of the post id at clock.
 func (p historyPost) bodyAt(id, clock, body string) historyPin {
 	return historyPin{cut: postsCut(clock), read: `select ` + postBodyShown + ` from ` + p.table + ` where id = $1`,
 		args: []any{id}, want: shownBody(body)}
 }
 
-// requireEditRow holds the history row of POSTS-1's post id's event at clock to the full body
-// it left, its payload's part of it and the payload's body_truncated, and to replaced, the body
-// it copied from post_body_history (empty for none).
 func (p historyPost) requireEditRow(w world, id, clock, body, replaced string) {
 	w.t.Helper()
 	var full, part, copied *string
@@ -217,8 +184,6 @@ func (p historyPost) requireEditRow(w world, id, clock, body, replaced string) {
 	}
 }
 
-// requireHistoryRows holds the post's history to want rows of the events that where (alias h)
-// selects.
 func (p historyPost) requireHistoryRows(w world, what, where string, want int) {
 	w.t.Helper()
 	var count int
@@ -230,9 +195,6 @@ func (p historyPost) requireHistoryRows(w world, what, where string, want int) {
 	}
 }
 
-// postWorkload are the design's workload rows 3 (i) to (vi), 6, 7, 8 and 11 that apply to the
-// post: 3 (v) to a message, which a row can hold with no creating event, and 11 to a comment, whose
-// comment.created an issue or a document owns.
 func (p historyPost) postWorkload() []historyWorkloadRow {
 	issue := issueOwned(postsIssue)
 	written := func(began string, more ...historyStep) []historyStep {
@@ -254,7 +216,6 @@ func (p historyPost) postWorkload() []historyWorkloadRow {
 		}
 	}
 	if p.table == "comments" {
-		// The anchor orphaned and its block pinned with no event (undated_writes_test.go).
 		everyType = append(everyType, func(w world) {
 			w.exec(`update comments set anchor = '{"quote": "first", "orphaned": true, "block_id": "b-1"}' where id = $1`, postB)
 		})
@@ -303,21 +264,15 @@ func (p historyPost) postWorkload() []historyWorkloadRow {
 			check:    func(w world) { p.requireEditRow(w, postA, "10:10:00", postsLong, "") },
 		},
 		{
-			// Row 6: each type of the when list, the edit keeping what it replaced, and the writes
-			// that append no event.
 			name:  "6 an event of each type of the when list, and the post's writes that append none",
 			steps: everyType,
 		},
 		{
-			// Row 7: written after the trigger, each write is the release before's, which writes no
-			// history row; the trigger alone records it (historyRun.applyFill).
 			name:  "7 edits and a delete as the release before writes them",
 			steps: written("09:00:00", p.edit(postA, "B", "10:00:00", "10:00:00.001"), p.edit(postA, "C", "11:00:00", "11:00:00.001"), p.remove(postA, "12:00:00")),
 			pins:  []historyPin{p.bodyAt(postA, "10:30:00", "")},
 		},
 		{
-			// Row 8: one transaction start, two events, the second written after the trigger in the
-			// straddling run.
 			name:     "8 two edits of the post at one created_at",
 			steps:    written("09:00:00", p.edit(postA, "B", "10:00:00", "10:00:00.001"), p.edit(postA, "C", "10:00:00", "10:00:00.002")),
 			straddle: 4,
@@ -349,21 +304,14 @@ func (p historyPost) postWorkload() []historyWorkloadRow {
 	return rows
 }
 
-// editOf is an edit after the history began, which keeps what it replaced a millisecond after it
-// began.
 func (p historyPost) editOf(id, body, clock string) historyStep {
 	kept := postsClock(clock).Add(time.Millisecond).Format("15:04:05.000")
 	return p.edit(id, body, clock, kept)
 }
 
-// postRules are the rules of the post's shadow that read a source other than its events, each
-// source set after the fill, where the history reader still reads it live, or before the trigger,
-// for post_body_history, whose rows the history copies (B4, B6).
 func (p historyPost) postRules() []historyRuleRow {
 	issue := issueOwned(postsIssue)
 	nothing := func(world) {}
-	// edited writes the post A at 08:00, edited to B at 10:00 and to C at 11:00 after the history
-	// began at 09:00, each edit keeping what it replaced.
 	edited := func(w world) {
 		w.t.Helper()
 		for _, step := range []historyStep{seedPostsOwners, postHistoryBeganAt("09:00:00"), p.create(postA, issue, "A", postsMade),
@@ -446,15 +394,11 @@ func (p historyPost) postRules() []historyRuleRow {
 	return append(rules, p.rowRules(edited)...)
 }
 
-// postsAsk and postsNode are an ask and a graph node a rule names in a comment's row.
 const (
 	postsAsk  = "00000000-0000-4000-8000-000000000a31"
 	postsNode = "posts-node-1"
 )
 
-// rowRules are the rules of the columns the post's shadow takes from its row: each column no
-// event records, which a rule changes all at once, the comment's suggestion, which a delete hides,
-// and the message's row gate, which needs no event.
 func (p historyPost) rowRules(edited historyStep) []historyRuleRow {
 	nothing := func(world) {}
 	bob := `{"kind":"user","id":"bob"}`
@@ -549,9 +493,6 @@ func (p historyPost) rowRules(edited historyStep) []historyRuleRow {
 	}
 }
 
-// postEntity is the registry entry the comments and the messages share: L the post's state
-// types, P the post's id in the payload, by which the shadow reads a post's events whatever owns
-// them, and the rows the two posts share.
 func (p historyPost) postEntity() historyEntity {
 	issue := issueOwned(postsIssue)
 	editedAt := postsClock("10:00:00")
@@ -595,8 +536,6 @@ func (p historyPost) postEntity() historyEntity {
 					"body_truncated": "true", "replaced_body": "Before"},
 			},
 			{
-				// The shadow compared the payload's id with the post's as text, so an id in upper case
-				// matched no post.
 				name:     "an event whose post id is no uuid's own lower-case text names no post",
 				write:    historyWrite{issue, p.kind + ".edited", p.payload(strings.ToUpper(postA), issue, "A", editedAt, time.Time{})},
 				recorded: true,
@@ -644,9 +583,6 @@ func (p historyPost) postEntity() historyEntity {
 	}
 }
 
-// invalidCommit is a row of TestAHistoryRowCommitsWithItsWrite whose payload holds a value of no
-// type its column takes in each member the history casts, and a time a cast would resolve as it
-// runs, which the history records as null and which raise nothing.
 func (p historyPost) invalidCommit() historyCommitRow {
 	payload := map[string]any{"id": "not-a-uuid", "body": "Odd", "body_truncated": "partly", "edited_at": "tomorrow 10:00"}
 	columns := map[string]any{p.column: nil, "edited_at": nil, "body_truncated": "false", "payload_body": "Odd", "body": "Odd"}

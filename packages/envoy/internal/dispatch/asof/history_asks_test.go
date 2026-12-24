@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The asks of the asks and ask_followers histories' rows: ASKS-1's question and approval request,
-// each opened by the session s-1, an approval request on the project ASKS's own handbook, and the
-// replies in their threads. ASKS-2 is an issue an ask can be moved to with no event. An ask's
-// payload can name movedBlockDocument as its block's document where the row names another.
 const (
 	asksProject        = "ASKS"
 	asksIssue          = "ASKS-1"
@@ -30,12 +26,8 @@ const (
 
 func init() {
 	registerHistory(historyEntity{
-		table: "asks",
-		// The ask's state read and its hand-back read the seven state types; the hand-back's reply
-		// is the creating event of a reply in the ask's thread.
-		types: slices.Concat(asof.AskStateTypes(), asof.CommentCreatedTypes()),
-		// Each read names its event by the id in its payload, the ask's or the reply's, whatever
-		// the event's owner; the reader keeps the thread's gate on the present comments.ask_id.
+		table:  "asks",
+		types:  slices.Concat(asof.AskStateTypes(), asof.CommentCreatedTypes()),
 		owners: func(row string) string { return row + ".payload->>'id' is not null" },
 		keys:   []string{"id"},
 		seed:   seedAsks,
@@ -81,8 +73,6 @@ func init() {
 				filled:   true,
 			},
 			{
-				// The shadow compared the payload's id with the ask's as text, and so does the reader
-				// with the text the history keeps: an id in upper case names no ask in either.
 				name:     "an ask event whose payload id is in upper case records that text, which names no ask",
 				write:    historyWrite{issueOwned(asksIssue), "ask.edited", map[string]any{"id": strings.ToUpper(questionAskID), "question": "Ship it?"}},
 				recorded: true,
@@ -134,11 +124,7 @@ func init() {
 	})
 	registerHistory(historyEntity{
 		table: "ask_followers",
-		// The shadow tests ask.opened alone of the ask's state events, so the other six state types
-		// decide no follower and are left out; a reply in the thread follows from its creating event.
 		types: slices.Concat([]string{"ask.opened"}, asof.AskFollowerTypes(), asof.CommentCreatedTypes()),
-		// The opening and the replies are read by the id in their payload, the follows by the ask's
-		// id in theirs (ask_id).
 		owners: func(row string) string {
 			return row + ".payload->>'id' is not null or " + row + ".payload->>'ask_id' is not null"
 		},
@@ -182,8 +168,6 @@ func init() {
 				write: historyWrite{issueOwned(asksIssue), "ask.follower_added", map[string]any{"session_id": "s-4"}},
 			},
 			{
-				// The shadow compared the payload's ask_id with the ask's as text, and so does the
-				// reader with the text the history keeps: an id in upper case names no ask in either.
 				name:     "a follow whose ask id is in upper case records that text, which names no ask",
 				write:    historyWrite{issueOwned(asksIssue), "ask.follower_added", followPayload(strings.ToUpper(questionAskID), "s-4")},
 				recorded: true,
@@ -233,9 +217,6 @@ func init() {
 	})
 }
 
-// askShapeColumns are the typed columns the asks history takes from an ask state payload; its
-// times, which to_jsonb writes in another form than the payload, are held by the comparison with
-// the payload derivation instead.
 var askShapeColumns = []historyShapeColumn{
 	{"item_id", []string{"id"}}, {"question", []string{"question"}}, {"options", []string{"options"}},
 	{"multiple", []string{"multiple"}}, {"urgency", []string{"urgency"}}, {"anchor", []string{"anchor"}},
@@ -252,7 +233,6 @@ var (
 	askFollowShapeColumns = []historyShapeColumn{{"ask_id", []string{"ask_id"}}, {"session_id", []string{"session_id"}}}
 )
 
-// asksClock is a time of 2026-11-12, the day of the asks' rows, in UTC.
 func asksClock(clock string) time.Time {
 	at, err := time.Parse(time.RFC3339, "2026-11-12T"+clock+"Z")
 	if err != nil {
@@ -261,14 +241,11 @@ func asksClock(clock string) time.Time {
 	return at
 }
 
-// asksApproval is what an approval request on the handbook names, at its first version.
 var asksApproval = model.AskApproval{
 	ArtifactID: asksHandbook, Name: "handbook.md", Version: 1, RequestedVersion: 1,
 	Documents: []model.AskApprovalDocument{{ArtifactID: asksHandbook, Name: "handbook.md", Version: 1, RequestedVersion: 1}},
 }
 
-// seededAsk is the ask id as its opening's payload carries it (model.Ask), opened by the session
-// s-1 at 09:00: ASKS-1's question, ASKS-1's approval request, or the handbook's.
 func seededAsk(id string) model.Ask {
 	ask := model.Ask{ID: id, Author: sessionActor("s-1"), Kind: "question", Question: "Ship it?",
 		Options: []model.AskOption{{Label: "yes"}, {Label: "no"}}, Urgency: "med", State: "open", CreatedAt: asksClock("09:00:00")}
@@ -325,8 +302,6 @@ func askAnchored(ask model.Ask, quote string) model.Ask {
 	return ask
 }
 
-// askReply is a reply in ask's thread as its creating event carries it (model.Comment), on the
-// ask's owner.
 func askReply(ask model.Ask, id string, author model.Actor, at time.Time) model.Comment {
 	return model.Comment{ID: id, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Author: author, Body: "Shipped.",
 		CreatedAt: at, AskID: &ask.ID, Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{}}
@@ -336,8 +311,6 @@ func followPayload(askID, session string) model.AskFollowerEventPayload {
 	return model.AskFollowerEventPayload{AskID: askID, SessionID: session, By: sessionActor(session)}
 }
 
-// seedAsks writes the project ASKS, its issues ASKS-1 and ASKS-2 and its handbook at 08:00, each
-// with its event, and at 09:00 ASKS-1's question and approval request (openAsk).
 func seedAsks(w world) {
 	w.t.Helper()
 	made := asksClock("08:00:00")
@@ -354,8 +327,6 @@ func seedAsks(w world) {
 	openAsk(w, seededAsk(approvalAskID))
 }
 
-// openAsk writes the ask's row and its ask.opened, then the follow of its author, a session, as
-// the ask's write does (asks.FollowAuthor).
 func openAsk(w world, ask model.Ask) int64 {
 	w.t.Helper()
 	var approval any
@@ -370,16 +341,11 @@ func openAsk(w world, ask model.Ask) int64 {
 	return id
 }
 
-// askEvent appends an ask state event whose payload is ask as the write left it.
 func askEvent(w world, kind string, ask model.Ask, at time.Time) int64 {
 	w.t.Helper()
 	return w.event(askOwner(ask), kind, ask.Author, askPayload(ask), at)
 }
 
-// replyTo writes a reply in ask's thread as the comment route writes it (queueCommentRow,
-// queueCommentCreated): the row, its creating event (comment.created, or the comment.answered a
-// delivery callback's reply is created with), then the follow of its author where that is a
-// session.
 func replyTo(w world, ask model.Ask, id, kind string, author model.Actor, at time.Time) int64 {
 	w.t.Helper()
 	reply := askReply(ask, id, author, at)
@@ -392,16 +358,12 @@ func replyTo(w world, ask model.Ask, id, kind string, author model.Actor, at tim
 	return event
 }
 
-// handBack is handBackApprovalAsk (api/reviews.go): the row names the thread's newest reply, then
-// ask.handed_back with the ask as the hand-back left it.
 func handBack(w world, ask model.Ask, reply string, at time.Time) int64 {
 	w.t.Helper()
 	w.exec(`update asks set handed_back_reply_id = $2 where id = $1`, ask.ID, reply)
 	return askEvent(w, "ask.handed_back", ask, at)
 }
 
-// followAsk is a follow or an unfollow of ASKS-1's ask by a session: its row written or removed,
-// then ask.follower_added or ask.follower_removed.
 func followAsk(w world, askID, session string, follows bool, at time.Time) int64 {
 	w.t.Helper()
 	kind := "ask.follower_removed"
@@ -414,8 +376,6 @@ func followAsk(w world, askID, session string, follows bool, at time.Time) int64
 	return w.event(issueOwned(asksIssue), kind, sessionActor(session), followPayload(askID, session), at)
 }
 
-// receiveReply is the delivery receipt of a reply's mention (comment.delivery), which names the
-// reply as comment_id and is no event of either history.
 func receiveReply(w world, reply string, at time.Time) {
 	w.t.Helper()
 	askID, session := questionAskID, "s-3"
@@ -452,7 +412,6 @@ func askAt(clock, column, id string, want any) historyPin {
 	return askPin(clock, `select `+column+` from asks where id = $1`, id, want)
 }
 
-// askFollowersRead answers an ask's followers as session@since, in session order.
 const askFollowersRead = `select coalesce(string_agg(session_id || '@' || to_char(since at time zone 'UTC', 'HH24:MI:SS'), ',' order by session_id), '')
 	from ask_followers where ask_id = $1`
 
@@ -460,8 +419,6 @@ func followersAt(clock, id string, want any) historyPin {
 	return askPin(clock, askFollowersRead, id, want)
 }
 
-// requireAskHistoryRows fails w's test unless history holds want rows of the events that where
-// selects (alias e).
 func requireAskHistoryRows(w world, history, what, where string, want int) {
 	w.t.Helper()
 	var count int
@@ -474,8 +431,6 @@ func requireAskHistoryRows(w world, history, what, where string, want int) {
 	}
 }
 
-// asksWorkload are the design's workload rows that apply to asks: 5, 6, 7, 8 and 11, and 1's order
-// of commits.
 func asksWorkload() []historyWorkloadRow {
 	question, approval, handbook := seededAsk(questionAskID), seededAsk(approvalAskID), seededAsk(handbookAskID)
 	answeredApproval := askAnswered(approval, asksClock("10:02:00"))
@@ -491,8 +446,6 @@ func asksWorkload() []historyWorkloadRow {
 	}
 	return []historyWorkloadRow{
 		{
-			// Row 5: the replies and the receipt write no asks row, and the hand-back names the
-			// thread's last reply before it, by event id.
 			name: "replies and a delivery receipt in an approval request's thread around its hand-back",
 			steps: []historyStep{
 				seedAsks,
@@ -513,7 +466,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 5: the comment route queues comment.created before the follow it writes.
 			name:  "a reply whose comment.created comes before its follower row",
 			steps: []historyStep{seedAsks, replying(question, firstReplyID, "comment.created", sessionActor("s-2"), "09:10:00")},
 			pins:  []historyPin{askAt("09:15:00", "state", questionAskID, "open"), askAt("09:15:00", "question", questionAskID, "Ship it?")},
@@ -522,8 +474,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 6: every type of the when list, and the two undated writes of an ask, which append
-			// no event: the restore of a decided ask's wording and the backfill of an anchor's block.
 			name: "an event of each type of the when list, and the undated writes",
 			steps: []historyStep{
 				seedAsks,
@@ -556,8 +506,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 7: written after the trigger, each write is the release before's, the row and its
-			// event, which writes no history row; the trigger alone records it.
 			name: "an answer and a resolution as the release before writes them",
 			steps: []historyStep{
 				seedAsks,
@@ -578,8 +526,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 8: one transaction start, two events, the second written after the trigger in the
-			// straddling run.
 			name: "two events of one ask at one created_at",
 			steps: []historyStep{
 				seedAsks,
@@ -597,8 +543,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 1's order of commits: the answer that began at 10:30 commits first, the edit that
-			// began at 10:10 second, so from 10:10 on the newest state by event id is the edit's.
 			name: "an answer that began later and committed first, then an edit",
 			steps: []historyStep{
 				seedAsks,
@@ -614,8 +558,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// The hand-back's reply is the thread's last by event id before the hand-back: a reply
-			// that began before the hand-back and committed after it is not the one it names.
 			name: "a reply that began before the hand-back and committed after it",
 			steps: []historyStep{
 				seedAsks,
@@ -631,7 +573,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// At a cut after two hand-backs, the newest by event id names the reply before it.
 			name: "two hand-backs of one approval request",
 			steps: []historyStep{
 				seedAsks,
@@ -646,9 +587,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// The reply read holds no cut: a reply whose transaction began after the hand-back's and
-			// appended its event first is the one the hand-back names, at a cut between the two
-			// starts too.
 			name: "a reply that began after the hand-back and appended its event first",
 			steps: []historyStep{
 				seedAsks,
@@ -661,8 +599,6 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 11: comment.created is the issue's on an issue's ask and the document's own on a
-			// project document's ask; the asks read both, by the reply's id.
 			name: "replies on an issue's approval request and on a project document's",
 			steps: []historyStep{
 				seedAsks,
@@ -685,8 +621,6 @@ func asksWorkload() []historyWorkloadRow {
 	}
 }
 
-// asksRules are the rules of the asks shadow that read a source other than the events, each source
-// set after the fill, where the history reader still reads it live.
 func asksRules() []historyRuleRow {
 	nothing := func(world) {}
 	seedResolvedWithAnswer := func(w world) {
@@ -828,14 +762,10 @@ func asksRules() []historyRuleRow {
 	}
 }
 
-// askFollowersWorkload are the design's workload rows that apply to an ask's followers: 5, 6, 7, 8
-// and 11, and 1's order of commits.
 func askFollowersWorkload() []historyWorkloadRow {
 	question, handbook := seededAsk(questionAskID), seededAsk(handbookAskID)
 	return []historyWorkloadRow{
 		{
-			// Row 5: a session's reply follows from its creating event; a person's follows not, and
-			// the receipt is no follow.
 			name: "replies and a delivery receipt in a question's thread",
 			steps: []historyStep{
 				seedAsks,
@@ -854,7 +784,6 @@ func askFollowersWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 5: the comment route queues comment.created before the follower row it writes.
 			name:  "a reply whose comment.created comes before its follower row",
 			steps: []historyStep{seedAsks, replying(question, firstReplyID, "comment.created", sessionActor("s-2"), "09:10:00")},
 			pins: []historyPin{
@@ -863,8 +792,6 @@ func askFollowersWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// The followers group a session's follows: one row of a session that follows by its
-			// opening, its replies and a follow, and its unfollow ends all three.
 			name: "a session that opens, replies and follows is one follower",
 			steps: []historyStep{
 				seedAsks,
@@ -880,8 +807,6 @@ func askFollowersWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 6: every type of the when list; an unfollow ends a follow, and a later follow
-			// starts again.
 			name: "an event of each type of the when list",
 			steps: []historyStep{
 				seedAsks,
@@ -898,8 +823,6 @@ func askFollowersWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 7: written after the trigger, each write is the release before's, its row and its
-			// event, which writes no history row; the trigger alone records it.
 			name: "a follow and an unfollow as the release before writes them",
 			steps: []historyStep{
 				seedAsks,
@@ -912,8 +835,6 @@ func askFollowersWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 8: one transaction start, a follow and an unfollow, the second written after the
-			// trigger in the straddling run.
 			name: "a follow and an unfollow at one created_at",
 			steps: []historyStep{
 				seedAsks,
@@ -928,8 +849,6 @@ func askFollowersWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 1's order of commits: the unfollow that began at 10:30 commits first, the follow
-			// that began at 10:10 second, so the follow is the session's last word by event id.
 			name: "an unfollow that began later and committed first, then a follow",
 			steps: []historyStep{
 				seedAsks,
@@ -943,8 +862,6 @@ func askFollowersWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 11: comment.created is the issue's on an issue's ask and the document's own on a
-			// project document's ask; the followers read both, by the reply's id.
 			name: "replies on an issue's question and on a project document's approval request",
 			steps: []historyStep{
 				seedAsks,
@@ -966,8 +883,6 @@ func askFollowersWorkload() []historyWorkloadRow {
 	}
 }
 
-// askFollowersRules are the rules of the ask_followers shadow that read a source other than the
-// events, each source set after the fill, where the history reader still reads it live.
 func askFollowersRules() []historyRuleRow {
 	nothing := func(world) {}
 	return []historyRuleRow{

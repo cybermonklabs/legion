@@ -1,11 +1,5 @@
 package store
 
-// historyEveryType is the when list of the triggers of issues_history, projects_history and
-// artifacts_history (20261214100101, 20261214100105 and 20261214100112): every type of
-// contracts.DispatchEventTypes when those migrations were written. It is a list of its own, not
-// contracts.DispatchEventTypes, because the fill selects exactly what the trigger in force
-// selects, and a type added to contracts later gets a row only once a migration replaces those
-// triggers (README.md, typed history).
 const historyEveryType = `
     'access_group.changed',
     'architecture.sync_failed', 'architecture.synced', 'artifact.approved',
@@ -33,13 +27,6 @@ const historyEveryType = `
     'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
     'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated'`
 
-// historyFillWrites is each history fill's write statement, by entity: the rows of the events
-// whose id is between $1 and $2, selected by the entity's trigger's when list and owner predicate
-// and typed as that trigger types them, which are the entity's payload shadow's columns. Each
-// casts a payload value as the trigger casts it, a CASE that yields the text only where
-// pg_input_is_valid passes and the text names no time relative to the clock, so no stored payload
-// makes the statement raise. `on conflict (event_id) do nothing` keeps each row the trigger has
-// written since its migration committed.
 var historyFillWrites = map[string]string{
 	"issues": `
 insert into public.issues_history (event_id, event_seq, created_at, kind, issue_key, title, status, labels, parent_key, route,
@@ -164,17 +151,6 @@ where e.id between $1 and $2
   and (e.payload->>'id' is not null or e.payload->>'ask_id' is not null) is true
 on conflict (event_id) do nothing`,
 
-	// body is taken where the comments shadow takes the body an event left: the comment's row where
-	// no edit or delete follows the event, else the post_body_history row the next one kept, else
-	// the payload's body, '' where the payload holds only its first part (reason T). The replaced
-	// columns copy each post_body_history row of a comment once, onto one of its edits and deletes,
-	// paired from the newest: the n-th newest row onto the n-th newest edit or delete, as the
-	// trigger copies the newest row onto each, so the trigger's copies and the fill's never take one
-	// row twice. Edits made before post_body_history began kept no row and are the oldest, so they
-	// take none. The shadow reads the copies in their own (edited_at, id) order, so the pairing
-	// decides no answer. The later edits and deletes are read over every event, not the range's
-	// alone. The comment's id is a uuid only where it is a uuid's own lower-case text, as the
-	// shadow's text comparison matched it.
 	"comments": `
 insert into public.comments_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, comment_id, anchor, resolved,
     suggestion, resolved_by, resolved_at, edited_at, body_truncated, payload_body, body, replaced_body, replaced_edited_at, replaced_id)
@@ -222,8 +198,6 @@ where e.id between $1 and $2
   and (e.payload->>'id' is not null) is true
 on conflict (event_id) do nothing`,
 
-	// The messages' body and replaced columns are taken as the comments' are, from the message's
-	// row and its post_body_history rows.
 	"messages": `
 insert into public.messages_history (event_id, event_seq, created_at, kind, issue_key, message_id, edited_at, body_truncated,
     payload_body, body, replaced_body, replaced_edited_at, replaced_id)
@@ -264,8 +238,6 @@ where e.id between $1 and $2
   and (e.payload->>'id' is not null) is true
 on conflict (event_id) do nothing`,
 
-	// The comment's id and the attempt are a uuid and an integer only where each is that type's
-	// own text, as the shadow's text comparison matched them.
 	"comment_deliveries": `
 insert into public.comment_deliveries_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, comment_id, target,
     attempt, delivery, session_id, state, error, reply_id, duplicate)
@@ -287,7 +259,6 @@ where e.id between $1 and $2
   and (e.issue_key is not null or e.artifact_id is not null or e.payload->>'id' is not null) is true
 on conflict (event_id) do nothing`,
 
-	// The message's id and the attempt are typed as the comment deliveries' are.
 	"message_deliveries": `
 insert into public.message_deliveries_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, project_key, message_id,
     attempt, delivery, session_id, state, error, duplicate)
@@ -304,8 +275,6 @@ where e.id between $1 and $2
   and (e.issue_key is not null or (e.issue_key is null and e.seq = 0 and e.artifact_id is null and e.project_key is null)) is true
 on conflict (event_id) do nothing`,
 
-	// A document id that is not a uuid's own lower-case text is null, as the trigger writes it, so
-	// an id the shadow's text comparison matched with no document names none.
 	"artifacts": `
 insert into public.artifacts_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, document_id, previous_name, role)
 select e.id, e.seq, e.created_at, e.type, e.issue_key, e.artifact_id,

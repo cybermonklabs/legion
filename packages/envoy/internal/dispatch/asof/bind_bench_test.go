@@ -6,30 +6,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// benchmarkStatements are the statements BenchmarkBind binds, one of each kind that Bind reads
-// in its own way: a short read of one shadowed table, a read of no shadowed table, joins over a
-// WITH list of the statement's own, a recursive walk with search and cycle clauses, comments,
-// string literals, E'...' strings and dollar-quoted bodies, and a setting that Bind passes as
-// written. The comment over each says where it comes from. A route's statement is written out
-// here with the constants it is built from, so the benchmark binds the same text at each commit
-// however the routes change, and compares Bind before a change to Bind with Bind after it
-// (dispatch://INFRA-7377). testdata/bind-statements.txt holds each of them
-// (TestTheBindStatementCorpusHoldsEveryBindStatement).
 var benchmarkStatements = []string{
-	// A short read of one shadowed table: the open asks of TestTheShadowsUseTheirIndexes
-	// (indexes_test.go).
 	`select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
-	// The issue listing of TestTheShadowsUseTheirIndexes (indexes_test.go): the listing's own
-	// filters and order, reduced as that test reduces them.
 	`select i.key, i.status, i.rank from issues i
 				where ($1 = '' or i.project_key = $1) and (not $2::boolean or i.closed_at is null)
 				order by i.rank asc, i.created_at asc, i.key asc`,
-	// A read of no shadowed table, which Bind returns as written: whether a person is known
-	// (api/issue_assignee.go).
 	`select exists(select 1 from people where email = $1)`,
-	// Joins over a WITH list of the statement's own: the priority standing of one issue
-	// (issuePriorityStandingQuery, api/p0_scope.go), with refs.IssuePriorityTerms,
-	// refs.IssuePriorityColumns and refs.IssuePriorityJoin written out.
 	`
 	with recursive subjects as (select $1::text as key), priority_resolved_chain as (
 		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
@@ -51,9 +33,6 @@ var benchmarkStatements = []string{
 	join projects p on p.key = i.project_key
 	left join priority_resolved on priority_resolved.key = i.key
 	where i.key = $1`,
-	// A long statement of joins over a WITH list, with -- comments that hold quotes and with
-	// string literals: an agent's conversations (listAgentMessages, api/messages.go), with
-	// agentConversationRootsCTE, unreadDirectRepliesCTE and messageColumns written out.
 	`
 		with recursive
 	direct_roots as (
@@ -150,11 +129,6 @@ var benchmarkStatements = []string{
 		where rank <= 50 or unread
 		order by moved desc, id desc
 	`,
-	// A recursive walk with search and cycle clauses: the thread root of a reply
-	// (threadRootDelivery, api/messages.go), with messageThreadCTE written out. No statement of
-	// the routes writes a search or a cycle clause, so the walk takes the clauses of the row
-	// "search and cycle clauses stay in its list" of TestBindKeepsTheStatementsOwnWithList
-	// (bind_test.go).
 	`
 		with recursive thread as (
 			select id, target, in_reply_to from messages where id = $1
@@ -166,9 +140,6 @@ var benchmarkStatements = []string{
 			(select d.delivery from message_deliveries d join thread t on d.message_id = t.id
 			 order by d.created_at desc, d.attempt desc limit 1)
 	`,
-	// String literals that hold $, ? and @ in a path expression, and a lateral join: whom an open
-	// ask waits on (askWaitingOn, api/ask_rows.go), with waitingOnExpression and lastReplyJoin
-	// written out.
 	`select case
 	when (a.kind = 'approval'
 		and case when a.approval ? 'documents'
@@ -185,16 +156,8 @@ end
 			order by c.created_at desc, c.id desc
 			limit 1) lr on true
 		where a.id = $1 and a.state = 'open'`,
-	// No statement of the routes writes an E'...' string, a dollar-quoted body or a /* */
-	// comment, so these two are rows of bind_test.go: "literals inside its own WITH list hold a
-	// closing parenthesis and delete" of TestBindKeepsTheStatementsOwnWithList, and "table names
-	// inside a string literal, a dollar-quoted body and comments" of
-	// TestBindWritesOnlyTheShadowsAStatementNames.
 	`with x as (select $$ ) insert into t $$ as b, E'it\'s ) delete' as e, 'a'') update' as s, "update)" from events) select * from x`,
 	"-- events\nselect 'issues' as a, E'asks' as b, $q$ comments $q$ as c /* messages */ from people",
-	// A setting that Bind passes as written: the bound the Inbox's mark-all and dismissal open
-	// their transactions with (boundInboxStatements, api/inbox_read.go), at
-	// inboxReadStatementTimeout.
 	`set local statement_timeout = '10000ms'`,
 }
 

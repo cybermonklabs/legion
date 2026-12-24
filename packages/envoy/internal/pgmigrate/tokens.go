@@ -34,11 +34,8 @@ const (
 type Token struct {
 	Kind              TokenKind
 	Start, End, Depth int
-	// Identifier is a TokenQuoted "..."'s name: its bytes between the quotes, a doubled quote
-	// read as one ("a""b" is a"b). A U&"..." has none, since its escapes can spell any name.
-	Identifier string
-	// DollarString is whether a TokenString is a dollar-quoted literal.
-	DollarString bool
+	Identifier        string
+	DollarString      bool
 }
 
 // TokenReader reads a SQL text token by token as PostgreSQL 18's lexer reads it with
@@ -56,14 +53,11 @@ type Token struct {
 // holds a doubled quote, and an E'...' literal that holds an escape or goes on past a quote
 // continuation. A copy reads on from where it was made, apart from the original.
 type TokenReader struct {
-	lexer lexer
-	depth int
-	// unmatchedClose is whether a ")" closed no "(".
-	unmatchedClose bool
-	// unicodeIdentifier is whether a U&"..." identifier was read.
+	lexer             lexer
+	depth             int
+	unmatchedClose    bool
 	unicodeIdentifier bool
-	// ended is whether the lexer has run scan.l's <<EOF>> rules (lexer.atEOF).
-	ended bool
+	ended             bool
 }
 
 // Tokens is a TokenReader at the start of sql.
@@ -80,8 +74,6 @@ func (r *TokenReader) Next() Token {
 	for {
 		for !l.have && l.pos < len(l.text) {
 			if l.state == lexInitial && lexSpaceRuns[l.text[l.pos]] {
-				// {whitespace} reading a run of space, which actWhitespace takes and hands
-				// nobody: what step does there, without its search for the rule.
 				l.pos += matchWhitespace(l, l.pos)
 				continue
 			}
@@ -102,8 +94,6 @@ func (r *TokenReader) Next() Token {
 		token := Token{Kind: tokenKinds[t.kind], Start: t.start, End: t.end, Depth: r.depth}
 		switch {
 		case t.kind == sqlOther && t.end == t.start+1:
-			// "(", ")", "," and ";" are each one byte of {self}, which no other rule of
-			// INITIAL that returns sqlOther reads.
 			switch token.Kind = selfTokenKinds[l.text[t.start]]; token.Kind {
 			case TokenOpen:
 				r.depth++
@@ -120,7 +110,6 @@ func (r *TokenReader) Next() Token {
 		case t.kind == sqlDollarString:
 			token.DollarString = true
 		case t.kind == sqlUnicodeEscape && l.text[t.start+2] == '"':
-			// {xusstart} [uU]&{quote} or {xuistart} [uU]&{dquote}: the third byte says which.
 			token.Kind = TokenQuoted
 			r.unicodeIdentifier = true
 		}
@@ -128,10 +117,6 @@ func (r *TokenReader) Next() Token {
 	}
 }
 
-// tokenKinds is the TokenKind of each kind of token lexer returns that a TokenReader gives (Next
-// skips a comment, and the lexer returns no space to it): U&'...' and U&"..." are the one kind of
-// token to the lexer, which Next tells apart, and so are a one-byte {self} and the rest of
-// sqlOther (selfTokenKinds).
 var tokenKinds = [...]TokenKind{
 	sqlString:           TokenString,
 	sqlDollarString:     TokenString,
@@ -143,7 +128,6 @@ var tokenKinds = [...]TokenKind{
 	sqlOther:            TokenOther,
 }
 
-// selfTokenKinds is the TokenKind of a one-byte token of sqlOther, by its byte.
 var selfTokenKinds = func() (kinds [256]TokenKind) {
 	for c := range kinds {
 		kinds[c] = TokenOther
@@ -152,13 +136,6 @@ var selfTokenKinds = func() (kinds [256]TokenKind) {
 	return kinds
 }()
 
-// lexSpaceRuns is, for each byte, whether it is one of {space} and INITIAL's candidates there are
-// {whitespace} and after it only rules that match one byte at most ({other}, at every space but
-// the line feed, which {other} does not take). There {whitespace} matches the run of space from
-// that byte, at least the byte itself, so it wins, and actWhitespace to a reader with no emit is
-// the end of the run: Next takes the run without a step, as step would have taken it. It is built
-// from lexCandidates, so a rule that came to begin with a byte of space and go on past it would
-// take that byte out of it.
 var lexSpaceRuns = func() (runs [256]bool) {
 	for c := range runs {
 		list := lexCandidates[lexInitial][c]
@@ -224,14 +201,9 @@ func LeavesReadOnly(sql string) string {
 	return ""
 }
 
-// leavesReadOnly is LeavesReadOnly's reason for the statement whose first token is first, or ""
-// and the first token after first that it read and did not take as part of the statement's
-// head, which is first itself where it read none.
 func (r *TokenReader) leavesReadOnly(sql string, first Token) (string, Token) {
 	switch {
 	case isWord(sql, first, "set"):
-		// set [ session | local ] { transaction mode, ... | session characteristics as
-		// transaction mode, ... | parameter { to | = } value }
 		t := r.Next()
 		for isWord(sql, t, "session") || isWord(sql, t, "local") {
 			t = r.Next()
@@ -246,7 +218,6 @@ func (r *TokenReader) leavesReadOnly(sql string, first Token) (string, Token) {
 		}
 		return "", t
 	case isWord(sql, first, "rollback"):
-		// rollback [ work | transaction ] to [ savepoint ] name
 		t := r.Next()
 		if isWord(sql, t, "work") || isWord(sql, t, "transaction") {
 			t = r.Next()
@@ -259,13 +230,10 @@ func (r *TokenReader) leavesReadOnly(sql string, first Token) (string, Token) {
 	return "", first
 }
 
-// isWord reports whether t is the word keyword, in any case.
 func isWord(sql string, t Token, keyword string) bool {
 	return t.Kind == TokenWord && strings.EqualFold(sql[t.Start:t.End], keyword)
 }
 
-// isQuoted reports whether t is a quoted identifier "name", closed, in any case, as PostgreSQL
-// matches the name of a parameter.
 func isQuoted(sql string, t Token, name string) bool {
 	return t.Kind == TokenQuoted && t.End-t.Start == len(name)+2 && sql[t.End-1] == '"' &&
 		strings.EqualFold(sql[t.Start+1:t.End-1], name)

@@ -60,10 +60,6 @@ func logRefusal() {
 // PurposePool, which its owner closes. A statement sent through a purpose pool goes through none
 // of this pool's decorators, unless its user serves it under them (WithSameDecorators).
 type Pool struct {
-	// conn is the Conn of the pgx pool it serves, the shared pool's or that of a purpose pool its
-	// user serves under the shared pool's decorators (WithSameDecorators), under the pool's
-	// decorators, in the order they were given (NewPool). decorators is that list, and checkers
-	// each layer of conn that checks a context before a dial beside the pool (contextChecker).
 	conn       Conn
 	decorators []Decorator
 	checkers   []contextChecker
@@ -83,13 +79,6 @@ type Conn interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	Begin(ctx context.Context) (pgx.Tx, error)
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
-	// BeginRead opens a read-only transaction that marks no hold and takes no BeforeCommit step,
-	// for a statement the caller sent outside any transaction that a decorator sends in a
-	// transaction of its own and ends itself: the transaction is no caller's, so it leaves the
-	// caller's mark and step as the statement sent alone leaves them, and Postgres refuses every
-	// write in it, so no write commits outside the caller's own transactions through it. No method
-	// of Pool calls it, and a decorator returns rows, a row or a batch's results of it, never the
-	// transaction.
 	BeginRead(ctx context.Context) (pgx.Tx, error)
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 	AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) error
@@ -129,9 +118,6 @@ func WithSameDecorators(base *Pool) PoolOption {
 	}
 }
 
-// contextChecker is a layer of a Pool's Conn that refuses method under ctx, or answers nil, for a
-// connection dialled beside the Pool's Conn (checkContext). A decorator that refuses a connection
-// it hands out under a context refuses these the same way.
 type contextChecker interface {
 	CheckContext(ctx context.Context, method string) error
 }
@@ -157,11 +143,6 @@ func NewPool(pool *pgxpool.Pool, opts ...PoolOption) *Pool {
 // Decorators is the decorators the pool was opened with, in the order they were given.
 func (p *Pool) Decorators() []Decorator { return slices.Clone(p.decorators) }
 
-// checkContext asks each layer of the pool's Conn that checks a context (contextChecker) whether
-// method may dial a connection under ctx, and answers the first refusal. Hijack and Dedicated ask
-// it of the shared pool before they dial: the connection they hand out sends what its caller
-// writes, through no decorator. It is not the nested-acquire guard, which a connection of their
-// own is outside.
 func (p *Pool) checkContext(ctx context.Context, method string) error {
 	for _, checker := range p.checkers {
 		if err := checker.CheckContext(ctx, method); err != nil {
@@ -171,8 +152,6 @@ func (p *Pool) checkContext(ctx context.Context, method string) error {
 	return nil
 }
 
-// baseConn is a pgx pool's own Conn, the one a Pool's decorators wrap. Its Begin and BeginTx track
-// the transaction they open; its BeginRead opens a read-only one that nothing tracks.
 type baseConn struct {
 	*pgxpool.Pool
 }
@@ -244,33 +223,13 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // number argues it, and the pool opens through a PurposePool, the one way store opens one.
 // SharedPurpose, store's own, names no purpose pool but the shared pool, which Open opens.
 type Purpose struct {
-	// Name names the pool in the error of an open that failed, and in a Budget.
-	Name string
-	// Size is the most connections the pool opens (pgxpool's MaxConns) at production's size, which
-	// every deployment runs; a test process's connection budget can open it smaller (Budget.Of).
-	Size int32
-	// MinSize is the fewest connections at which the pool still serves each of its callers without
-	// a deadlock: the floor a test process's connection budget scales it to, and never below
-	// (NewBudget). Its user argues it beside Size. A pool no budget scales leaves it zero.
-	MinSize int32
-	// ApplicationName is how the pool's connections name themselves in pg_stat_activity, so a
-	// reader of the database's sessions can tell the pool's work from a request; empty keeps the
-	// shared pool's name.
+	Name            string
+	Size            int32
+	MinSize         int32
 	ApplicationName string
-	// Settings are server settings each of the pool's connections sends in its startup message
-	// beside the shared pool's (sessionSettings), as its session's defaults: a bound its user holds
-	// every statement of the pool to, such as texttreefill.StatementTimeout. None of them reaches
-	// the shared pool or another purpose pool.
-	Settings map[string]string
-	// KeepOpen opens every connection of the pool as the pool opens, and keeps them open
-	// (pgxpool's MinConns at its size), for a pool whose first statement of a burst must not wait
-	// for a dial; the rest build each connection on demand.
-	KeepOpen bool
-	// noAcquirePing turns off the ping pgxpool sends on a connection that sat idle before it hands
-	// it out (pgxpool.Config.ShouldPing), so a taken connection goes to its caller as it is. The
-	// health probe's pool alone sets it (NewHealthProbe): pgxpool destroys a connection whose ping
-	// failed inside Acquire, where no caller can close its socket or retire it.
-	noAcquirePing bool
+	Settings        map[string]string
+	KeepOpen        bool
+	noAcquirePing   bool
 }
 
 // PurposePool is a purpose pool (Purpose) beside a shared pool, on its database: opened on demand,
@@ -286,11 +245,8 @@ type Purpose struct {
 // WithSameDecorators or serves it through a route of the shared pool (Route), whose calls have
 // passed the guard and every decorator above the route.
 type PurposePool struct {
-	base *Pool
-	spec Purpose
-	// mu guards the open against the close's read of pool, so an Open under way when the close
-	// marks the pool closed has opened it before the close takes it. closed is read under mu and
-	// marked without it, so a close marks each of an owner's pools closed without waiting on any.
+	base   *Pool
+	spec   Purpose
 	mu     sync.Mutex
 	pool   *pgxpool.Pool
 	closed atomic.Bool
@@ -315,14 +271,8 @@ func (p *PurposePool) Open() (*pgxpool.Pool, error) {
 	if p.pool != nil {
 		return p.pool, nil
 	}
-	// Config answers a copy (pgxpool.Pool.Config), its runtime parameters among it, so the
-	// settings below change no other pool's.
 	config := p.base.Config()
 	config.MaxConns = p.spec.Size
-	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
-	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
-	// pool - which pgxpool re-attempts, and puddle refuses as full, every health-check period. A
-	// pool that keeps every connection open takes its own size, which it can always reach.
 	config.MinConns = 0
 	if p.spec.KeepOpen {
 		config.MinConns = config.MaxConns
@@ -469,7 +419,6 @@ func NewBudget(budget, fixed int, pools ...Purpose) (Budget, error) {
 		handed += share / givenUp
 		remainders[i] = share % givenUp
 	}
-	// The order the pools are given in breaks a tie, so one budget always gives the same sizes.
 	order := make([]int, len(pools))
 	for i := range order {
 		order[i] = i
@@ -526,8 +475,6 @@ func Dedicated(ctx context.Context, shared *Pool, dial *PurposePool, application
 	return conn, nil
 }
 
-// hijack takes a connection of dial and hijacks it, so it leaves with its caller and dial holds
-// none between dials.
 func hijack(ctx context.Context, dial *PurposePool) (*pgx.Conn, error) {
 	listen, err := dial.Open()
 	if err != nil {
@@ -551,20 +498,12 @@ func hijack(ctx context.Context, dial *PurposePool) (*pgx.Conn, error) {
 // reservation, and a reservation passed to a second consumer, are both outside what Complete can
 // see.
 type LeaseCallers struct {
-	pool LeasePool
-	// purpose is the lease pool's declaration, which Close closes.
-	purpose *PurposePool
-	// size is how many connections the callers reserve: the count Complete holds the reservations
-	// to.
-	size int
-	// mu guards the reserved names and the exit: the server takes the names one at a time from the
-	// goroutine that wires it, and a caller reserving from a goroutine of its own must not be lost
-	// from the count.
+	pool     LeasePool
+	purpose  *PurposePool
+	size     int
 	mu       sync.Mutex
 	reserved []string
-	// exit is serving shutdown's exit deadline (ArmExit), which bounds Close's wait for a cancelled
-	// lease callback; zero is none.
-	exit time.Time
+	exit     time.Time
 }
 
 // NewLeaseCallers opens pool, a lease pool whose callers reserve size connections, and returns the
@@ -762,11 +701,6 @@ func ConnectionUseOf(shared *Pool, extras ...*PurposePool) ConnectionUse {
 	return use
 }
 
-// guard refuses ctx a connection while its caller holds one (poolguard.ErrNestedAcquire). Each
-// exported method that hands out one of this pool's connections runs it first, itself, before it
-// calls its Conn: so a refusal records the caller that asked rather than one of this pool's own
-// frames or a decorator's (logRefusal skips guard and that method), and no decorator sees a call it
-// refuses.
 func (p *Pool) guard(ctx context.Context) error {
 	if err := poolguard.Check(ctx); err != nil {
 		logRefusal()
@@ -778,11 +712,9 @@ func (p *Pool) guard(ctx context.Context) error {
 // Query runs a query on a pooled connection. The rows hold that connection until they close,
 // so the caller counts as holding one for as long as they are open. A cursor is one of this
 // pool's three connection-holders - a transaction, an open cursor, and a connection taken
-// with Acquire (the durable append's withRoomLock, marked with poolguard.HoldsConnection) - and work
+// with Acquire (the durable append's withRoomLock, marked with HoldsConnection) - and work
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
-// that wedges the pool. Rows that a decorator answers are marked the same way, outside whatever
-// the decorator wraps them in, so rows that end a transaction of the decorator's own when they
-// close end it before the mark clears.
+// that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err

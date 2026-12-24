@@ -13,22 +13,10 @@ import (
 	"testing"
 )
 
-// lexSQLReference is lexSQL as it read a text before lexCandidates: its loop asks every rule of
-// the state at every position and takes the longest match, the earliest rule in a tie. The loop
-// is copied verbatim from lexSQL as the package held it at dispatch://INFRA-7377's base, but for
-// its name, and kept beside the live driver as the result that driver is held to
-// (TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement). It shares lexRules, the
-// matchers and the actions with lexSQL, since what changed is which rules the driver asks, and
-// no candidate table.
 func lexSQLReference(text string, standardConformingStrings bool, emit func(sqlToken), hooks *lexHooks) int {
 	l := &lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1, hooks: hooks}
 	for l.pos < len(text) {
 		if l.state == lexXQS {
-			// <xqs>{quotecontinue} is the only rule of this state with an action of its own.
-			// <xqs>{quotecontinuefail}, <xqs>{other} and <xqs><<EOF>> share one action: throw
-			// everything after the end quote back with yyless(0) and return the literal. That
-			// action runs wherever {quotecontinue} does not match, so the three need no
-			// patterns of their own and lexRules holds no row for this state.
 			if n := matchQuotecontinue(l, l.pos); n > 0 {
 				actQuotecontinue(l, l.pos, n)
 			} else {
@@ -38,18 +26,11 @@ func lexSQLReference(text string, standardConformingStrings bool, emit func(sqlT
 		}
 		best, length := -1, 0
 		for r := range lexRules[l.state] {
-			// flex takes the longest match, and the earliest rule of the file in a tie.
 			if n := lexRules[l.state][r].match(l, l.pos); n > length {
 				best, length = r, n
 			}
 		}
 		if best < 0 {
-			// No rule of this state matches. Every state of scan.l has a rule for any one byte,
-			// so this is a state of this reading that has lost one, and the byte it cannot read
-			// is a byte whose meaning it does not know: a carriage return in <xeu> was exactly
-			// that, and skipping it printed the tail of a refused statement. Failing here covers
-			// the rest of the text, which is the answer a reading that cannot go on owes, and
-			// taking the byte keeps the loop finite.
 			l.fail()
 			l.pos++
 			continue
@@ -60,24 +41,15 @@ func lexSQLReference(text string, standardConformingStrings bool, emit func(sqlT
 	return l.failAt
 }
 
-// driverText is one text TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement reads,
-// with the name its failure gives it.
 type driverText struct {
 	name, text string
 }
 
 const (
-	// driverMigrations is the directory of Dispatch's store migrations.
-	driverMigrations = "../dispatch/store/migrations"
-	// driverCipherMigrations is the directory of the secrets broker's store migrations, which this
-	// package's runner applies too.
+	driverMigrations       = "../dispatch/store/migrations"
 	driverCipherMigrations = "../cipher/store/migrations"
-	// driverBindStatements is the file of the statements asof.Bind's tests and BenchmarkBind
-	// bind; its first lines say how a line holds a statement.
-	driverBindStatements = "../dispatch/asof/testdata/bind-statements.txt"
-	// driverAlphabetDepth is how many pieces of alphabet a text holds at most, so the texts number
-	// about 44,000.
-	driverAlphabetDepth = 3
+	driverBindStatements   = "../dispatch/asof/testdata/bind-statements.txt"
+	driverAlphabetDepth    = 3
 )
 
 // The driver asks the rules of a state only where the byte at the scan position begins their
@@ -127,8 +99,6 @@ func TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement(t *testing.T
 	}
 }
 
-// migrationTexts is every *.up.sql and *.down.sql file of dir, each named its file name after
-// prefix.
 func migrationTexts(t *testing.T, dir, prefix string) []driverText {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -150,12 +120,9 @@ func migrationTexts(t *testing.T, dir, prefix string) []driverText {
 	return texts
 }
 
-// driverTexts are the texts TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement reads,
-// and how many of them are migrations, bind statements and texts of the alphabet.
 func driverTexts(t *testing.T) (texts []driverText, migrations, statements, alphabetTexts int) {
 	t.Helper()
 	dispatchTexts := migrationTexts(t, driverMigrations, "")
-	// 600 or fewer is a directory this test no longer reads, not a store that lost its migrations.
 	if len(dispatchTexts) <= 600 {
 		t.Fatalf("%s holds %d migrations, and the test reads more than 600: its path is no longer the store's migrations", driverMigrations, len(dispatchTexts))
 	}
@@ -204,10 +171,6 @@ func driverTexts(t *testing.T) (texts []driverText, migrations, statements, alph
 	return texts, migrations, statements, alphabetTexts
 }
 
-// driverDisagreement is how lexSQL's reading of text at standardConformingStrings departs from
-// lexSQLReference's, from lexMatcher's first bytes, or from a quoted identifier's name, or, with
-// standard_conforming_strings on, how a TokenReader's reading departs from lexSQL's; or "" where
-// it departs from none.
 func driverDisagreement(text string, standardConformingStrings bool) string {
 	var fast, reference []sqlToken
 	fastFailure := lexSQL(text, standardConformingStrings, func(token sqlToken) { fast = append(fast, token) }, nil)
@@ -237,13 +200,6 @@ func driverDisagreement(text string, standardConformingStrings bool) string {
 	return ""
 }
 
-// readerDisagreement is how a TokenReader's reading of text departs from lexSQL's tokens of it
-// and the byte lexSQL says scan.l refused it on, both with standard_conforming_strings on, or "":
-// the reader gives each of those tokens but space and comments, in order, over the same bytes,
-// of the kind readerKind says, with its quoted identifier's name and its dollar quote, and ends
-// refused on the same byte. That holds what the reader does apart from lexSQL - pulling each
-// token out of the lexer rather than being handed it, and taking a run of space without a step
-// (lexSpaceRuns) - to lexSQL's reading.
 func readerDisagreement(text string, tokens []sqlToken, failure int) string {
 	r := Tokens(text)
 	read := 0
@@ -267,8 +223,6 @@ func readerDisagreement(text string, tokens []sqlToken, failure int) string {
 	return ""
 }
 
-// readerKind is the TokenKind of token, which lexSQL read in text: a word, a quoted identifier
-// or a U&"...", a literal or U&'...', one of ( ) , ; and any other.
 func readerKind(text string, token sqlToken) TokenKind {
 	switch token.kind {
 	case sqlWord:
@@ -296,8 +250,6 @@ func readerKind(text string, token sqlToken) TokenKind {
 	return TokenOther
 }
 
-// quotedName is the name the quoted identifier that begins at text[start] spells: its bytes up to
-// the quote that closes it, or to the end where none does, each doubled quote read as one.
 func quotedName(text string, start int) string {
 	var name strings.Builder
 	for i := start + 1; i < len(text); i++ {
@@ -312,7 +264,6 @@ func quotedName(text string, start int) string {
 	return name.String()
 }
 
-// tokenAt describes tokens[i] of text, or says there is none.
 func tokenAt(text string, tokens []sqlToken, i int) string {
 	if i >= len(tokens) {
 		return "past the last token"
@@ -321,12 +272,6 @@ func tokenAt(text string, tokens []sqlToken, i int) string {
 	return fmt.Sprintf("%+v, %q", token, text[token.start:token.end])
 }
 
-// firstByteMiss is the first rule that matched, at a step of lexSQL's reading of text, otherwise
-// than its pattern's first bytes say - at a byte it does not begin with (lexMatcher.begins), one
-// byte long where it matches no byte alone (oneByte), or longer with a second byte it does not go
-// on with (follows) - or "" where none did. Each rule of the state is asked on a copy of the
-// lexer, whose run of {op_chars} each is handed afresh, so the asking changes nothing of the
-// reading.
 func firstByteMiss(text string, standardConformingStrings bool) string {
 	l := lexer{text: text, standardConformingStrings: standardConformingStrings, emit: func(sqlToken) {}, failAt: -1}
 	for l.pos < len(text) {

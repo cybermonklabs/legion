@@ -42,9 +42,7 @@ var graphQLLaneNames = [...]string{"targeted", "bulk"}
 // pool and closes (Close). A process declares one and gives it to every Store it makes (New), so
 // all its clients wait on the same local gates whatever Store they hold.
 type GraphQLLanes struct {
-	// pools are the lanes' pools, by lane, each opened at its first slot.
-	pools [2]*store.PurposePool
-	// mu guards the local gates, the holders and the wait counter.
+	pools   [2]*store.PurposePool
 	mu      sync.Mutex
 	slots   map[graphQLSlotKey]chan struct{}
 	holders [2][GraphQLLanePoolSize]int64
@@ -94,8 +92,6 @@ func (l *GraphQLLanes) noteWait(ctx context.Context, lane int, installation int6
 func (l *GraphQLLanes) track(lane int, installation int64) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	// This request already acquired a connection. Each other holder clears its entry before
-	// returning its connection, so at least one entry is free.
 	index := slices.Index(l.holders[lane][:], 0)
 	l.holders[lane][index] = installation
 	return index
@@ -112,7 +108,6 @@ type graphQLSlotKey struct {
 	bulk         bool
 }
 
-// localSlot returns a process-local gate. Only a known GitHub installation gets a gate.
 func (l *GraphQLLanes) localSlot(key graphQLSlotKey) chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -161,7 +156,6 @@ func (l *GraphQLLanes) TakeGraphQLSlot(ctx context.Context, installation int64, 
 	}
 	index := l.track(lane, installation)
 	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
-		// Cancellation can race the server granting the lock. Do not reuse that session.
 		cleanup, cancel := duty.LeaseCall()
 		defer cancel()
 		l.forget(lane, index)

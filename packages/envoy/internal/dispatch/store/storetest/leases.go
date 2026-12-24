@@ -63,17 +63,11 @@ func RawLeases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
 	return leases
 }
 
-// leaseCaller is a lease pool of its own beside pool (LeaseCallers) and a name no other
-// reservation of the test binary takes.
 func leaseCaller(t testing.TB, pool *store.Pool) (*store.LeaseCallers, string) {
 	t.Helper()
 	return LeaseCallers(t, pool), t.Name() + " " + strconv.FormatUint(testLeaseCallers.Add(1), 10)
 }
 
-// listenerPurpose is the listener pool a test dials its LISTEN and dedicated connections from
-// (ListenerPool, Listener, Dedicated), as a serving process dials its own from cmd/dispatch's
-// listenPurpose, which no test package can import: one connection, hijacked as soon as it is
-// opened, so the pool holds none between dials.
 var listenerPurpose = store.Purpose{Name: "test listener", Size: 1}
 
 // ListenerPool opens a listener pool beside pool, as the server opens its own, closed after t

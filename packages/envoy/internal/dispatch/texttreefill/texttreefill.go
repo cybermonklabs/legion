@@ -32,12 +32,6 @@ const (
 	fillPeriod = time.Hour
 )
 
-// fillWorkers is how many of the batch's texts are read for display at once. A reading is the
-// markdown parse this pass exists to spare a reader, and it is CPU the process owes its requests
-// first: the pass takes a processor only where the process has one to spare, which is one worker
-// on the pod the deployment's default gives it (appCpu "1", infra/gcp/dispatch.go, so
-// GOMAXPROCS is 1), one on a two-core pod, and two on any pod with three cores or more - never
-// more than two, which is also the number of connections its pool holds (PoolSize).
 var fillWorkers = min(2, max(1, runtime.GOMAXPROCS(0)-1))
 
 // PoolSize bounds the pool the background display tree fill reads and writes through
@@ -285,13 +279,6 @@ func Run(ctx context.Context, pool *store.Pool, versions *store.TextTreeVersions
 	})
 }
 
-// pass is one tick: the fill, and then, once the fill of this build's version has finished, the
-// retention. A pass whose fill is unfinished - stopped, failed, or cut short by ctx - leaves every
-// version where it is, and a version is dropped only once the version this build reads has a tree
-// of every stored text. Every tick after the fill has finished runs the retention, because it is a
-// deploy of another build and not this pass's own work that leaves a version behind. It works
-// through purpose, under shared's decorators, and with versions, the database's set of ensured
-// display-tree versions.
 func pass(ctx context.Context, shared *store.Pool, versions *store.TextTreeVersions, purpose *store.PurposePool, pace pacer, commit string) {
 	opened, err := purpose.Open()
 	if err != nil {

@@ -99,12 +99,6 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
 	if rule.On() {
-		// Each reopen of the repair restores asks as a person's reopen does, so it writes with
-		// what that path reads of the serving process's API dependencies: the document service,
-		// the broker, the server's origins, by which a restored ask's references are read, and
-		// The Spec's form, by which a restored approval request is judged.
-		// Its room sync's NOTIFY sender dials from a listener pool of the step's own
-		// (listenPurpose), as a serving process's does from its own.
 		broker := events.NewBroker()
 		listen := store.NewPurposePool(database.Pool, listenPurpose)
 		defer listen.Close()

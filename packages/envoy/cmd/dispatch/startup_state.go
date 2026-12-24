@@ -68,24 +68,10 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database *store.Store
-	// budget is the test process's connection budget the process's pools open under
-	// (DISPATCH_TEST_POOL_BUDGET); the zero Budget, which every deployment runs, opens them at
-	// production's sizes.
-	budget store.Budget
-	// histories is the set of history fills this process has read done, which the cut decorator
-	// binds each read at a cut by (openServerStore) and store.RunHistoryGate fills in.
-	histories *store.HistoryGate
-	// githubLanes are the GitHub GraphQL lanes every GitHub client of the process takes its slots
-	// through (ratelimit.New), whose two pools it declares beside the shared pool (openDatabase)
-	// and shutdown closes (processPools).
-	githubLanes *ratelimit.GraphQLLanes
-	// The purpose pools the process declares beside the shared pool (openDatabase), each opened at
-	// its first use: the health probe's, the listener pool every LISTEN and dedicated connection is
-	// dialled from (listenDial, store.Dedicated), the event horizon's and the lease pool. The
-	// delivery relay's and the events outbox's are opened before the outbox is built
-	// (openOutboxPools), the relay's served through relayRoute, the shared pool's route to it, and
-	// shutdown closes them all (processPools).
+	database                  *store.Store
+	budget                    store.Budget
+	histories                 *store.HistoryGate
+	githubLanes               *ratelimit.GraphQLLanes
 	health                    *store.HealthProbe
 	listen                    *store.PurposePool
 	horizon                   *store.PurposePool

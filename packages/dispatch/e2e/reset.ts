@@ -207,8 +207,6 @@ const tablesIfPresent = [
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
-  // No foreign key ties these rows to events, whose IDs the reset reuses.
-  // Older server builds have no typed history.
   ...eventHistoryTables,
   "merge_bot_runner_event_failures",
   "merge_bot_runner_events_parked",

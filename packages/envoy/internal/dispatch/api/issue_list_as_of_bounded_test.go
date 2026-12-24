@@ -55,8 +55,6 @@ func atCutListingRows(t *testing.T, database *store.Store, statement string, arg
 	return rowTexts(answer)
 }
 
-// listingNoiseTables are the tables of an issue that a cutBulk writes and the reads at a cut read
-// (boundedTables), which the noise of the listing's tests grows.
 var listingNoiseTables = boundedTables
 
 func vacuumCutTables(t *testing.T, database *store.Store) {

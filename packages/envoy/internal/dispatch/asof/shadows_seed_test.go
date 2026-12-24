@@ -60,8 +60,6 @@ func (w world) encode(value any) []byte {
 	return encoded
 }
 
-// owner is the owner of an event as events_one_owner holds it: an issue, a project document or a
-// project.
 type owner struct {
 	issue, artifact, project *string
 }
@@ -70,8 +68,6 @@ func issueOwned(key string) owner   { return owner{issue: &key} }
 func artifactOwned(id string) owner { return owner{artifact: &id} }
 func projectOwned(key string) owner { return owner{project: &key} }
 
-// eventAppender is what an event is appended through: the world's pool, or the transaction of a
-// test that decides whether the append commits.
 type eventAppender interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -81,7 +77,6 @@ func (w world) event(o owner, kind string, actor model.Actor, payload any, at ti
 	return w.eventThrough(w.database.Pool, o, kind, actor, payload, at)
 }
 
-// eventThrough is event appended through q.
 func (w world) eventThrough(q eventAppender, o owner, kind string, actor model.Actor, payload any, at time.Time) int64 {
 	w.t.Helper()
 	_, carriesRankRevision := payload.(interface{ WithRankRevision(*int64) any })

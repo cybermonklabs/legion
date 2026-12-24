@@ -1426,7 +1426,6 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 	}
 }
 
-// asOfKindName is kind as a failure names it.
 func asOfKindName(kind asOfKind) string {
 	switch kind {
 	case asOfUnset:

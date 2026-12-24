@@ -36,18 +36,7 @@ func (startup *startupState) startStoreLoops() {
 	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
-	// The history fills this process has read done, read from their progress rows now and every
-	// 30 s until all are done; until an entity's is, its reads at a cut keep its payload
-	// derivation (store.RunHistoryGate, asof.WithCutDecorator).
 	go store.RunHistoryGate(ctx, database, startup.histories)
-	// The typed histories' fills (migrations 20261218191510 to 20261218191521 hold their progress
-	// rows) write the rows of the events stored before each history's trigger, once, in the
-	// background on the shared pool with no lease, as priority_members' fill does: each range is a
-	// short transaction that takes its fill's progress row with skip locked, so processes booting
-	// together take turns rather than wait, work on one fill at a time in the order of the
-	// migrations, and stop once every row reads done. A process starts them with the migrate step
-	// on as with it off: neither the step nor the readiness gate waits for a history fill, and a
-	// fill this process records done reaches the gate above at once (store.RunHistoryFills).
 	go store.RunHistoryFills(ctx, database, startup.histories)
 	registered := &startup.registered
 	go (&schemanodes.Installer{
@@ -120,11 +109,6 @@ func decisionsStepInterval(boot bootConfig) time.Duration {
 	return docs.BlockIndexReconcileInterval
 }
 
-// runTextTreeFill runs the display tree fill (texttreefill.Run) on database's shared pool with
-// database's own set of display-tree versions, the set the boot's ensure
-// (ensureTextTreePartitionAtBoot) and the stores of display trees (texttrees.For) check too, so a
-// version whose partition one of them made or found is one the others trust with no read of the
-// catalog.
 func runTextTreeFill(ctx context.Context, database *store.Store, budget store.Budget, leases duty.Leases) {
 	texttreefill.Run(ctx, database.Pool, database.TextTreeVersions(), budget, leases, buildCommit)
 }

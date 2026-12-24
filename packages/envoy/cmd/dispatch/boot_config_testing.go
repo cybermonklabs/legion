@@ -252,10 +252,6 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	return nil
 }
 
-// testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
-// to Postgres in all, which its pools scale to (openServerStore, store.NewBudget); zero when it is
-// unset, which keeps production's sizes. Like every test-only setting it is refused without
-// DISPATCH_TEST_HOOKS=1, and so is a value that is not a whole number of at least minBudget.
 func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 	const name = "DISPATCH_TEST_POOL_BUDGET"
 	raw := strings.TrimSpace(env.get(name))

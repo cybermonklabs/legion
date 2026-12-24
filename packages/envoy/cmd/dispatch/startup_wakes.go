@@ -28,18 +28,6 @@ const (
 func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow := state.appCfg, state.mergeWindow
-	// This is the shared LISTEN connection built by buildAppContext, where the server also
-	// registers the relay's settle notices. Its name is what makes this process a member:
-	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
-	// one connection per process can answer for that, so the woken loops' wakes and the document
-	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
-	// still hold listener connections of their own, from the same listener pool (store.Hijack).
-	//
-	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
-	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
-	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
-	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
-	// GitHub reads' record (startGitHubLoops), so none of those channels is LISTENed on.
 	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}

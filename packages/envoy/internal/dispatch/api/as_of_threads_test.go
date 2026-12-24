@@ -86,10 +86,6 @@ func (w *asOfThreadWorld) readNow(t *testing.T, target string) any {
 	return decodeAsOfAnswer(t, target, response)
 }
 
-// writeApprovalAsBeforeItsDocuments writes the events of the approval request ask as a build
-// before approval requests held their documents wrote them, with no approval.documents, and the
-// request's typed history rows as its trigger records such events, so a read at a cut finds the
-// older shape in both.
 func (w *asOfThreadWorld) writeApprovalAsBeforeItsDocuments(t *testing.T, ask string) {
 	t.Helper()
 	if _, err := w.served.deps.Store.Pool.Exec(context.Background(), `
@@ -102,9 +98,6 @@ func (w *asOfThreadWorld) writeApprovalAsBeforeItsDocuments(t *testing.T, ask st
 	}
 }
 
-// keepNoBodiesOf writes the edits of comment as a build before post_body_history wrote them: no
-// post_body_history row of the comment, and no copy of one in its typed history, which a read at a
-// cut reads the kept bodies from.
 func (w *asOfThreadWorld) keepNoBodiesOf(t *testing.T, comment string) {
 	t.Helper()
 	if _, err := w.served.deps.Store.Pool.Exec(context.Background(), `

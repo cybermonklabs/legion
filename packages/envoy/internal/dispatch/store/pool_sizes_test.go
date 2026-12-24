@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A subset of the pools a serving process's budget scales (cmd/dispatch's budgetedPools), in its
-// order: all but the two GitHub GraphQL lanes, which package ratelimit declares. And the
-// connections a process opens outside them whatever its budget: the health probe's and the
-// registry's pools, the HNSW freeze's direct connection, the five production listeners and the test
-// hooks' listener.
 var (
 	testBudgetedPools = []Purpose{
 		SharedPurpose, testRoomsPurpose, testRoomAppendsPurpose, testLeasePurpose, testOutboxPurpose,
@@ -29,7 +24,6 @@ var (
 	testBudgetFixed = 1 + 1 + 1 + 5 + 1
 )
 
-// testBudgetSizes is the size b gives each of testBudgetedPools, in their order.
 func testBudgetSizes(b Budget) []int32 {
 	sizes := make([]int32, len(testBudgetedPools))
 	for i, pool := range testBudgetedPools {
@@ -204,7 +198,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	}
 
 	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
-	// pool and copied purpose pools.
+	// pool and copied separate pools.
 	plain, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open with default options: %v", err)
@@ -221,8 +215,6 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	// Configured idle time alone keeps the shared pool at SharedPoolSize and sets
-	// HealthCheckPeriod=idle/5 across the shared pool and every copied purpose pool.
 	const idle15s = 15 * time.Second
 	wantPeriod15s := 3 * time.Second
 	withIdle, err := Open(ctx, databaseURL, WithMaxConnIdleTime(idle15s))
@@ -244,8 +236,6 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	// Coexistence with WithBudget and observable idle retirement plus subsequent reuse across
-	// the shared pool and copied purpose pools, with HealthCheckPeriod floored at 1s.
 	budget := MinBudget(testBudgetFixed, testBudgetedPools...)
 	const shortIdle = 100 * time.Millisecond
 	scaled, err := NewBudget(budget, testBudgetFixed, testBudgetedPools...)

@@ -2015,17 +2015,10 @@ func run(t *testing.T, database *store.Store, publisher Publisher, broker *event
 	return runOn(t, outboxOn(t, database, publisher, broker))
 }
 
-// outboxOn is the outbox run runs: on database, publishing through publisher, its LISTEN
-// connection dialled from a listener pool beside database's (storetest.Listener) and every role's
-// holder held (withHeldRoles). The attempt test builds it here to set a hook (restReading) before
-// Run starts; a test that needs other Deps, as the idle test does, builds its own with New. Either
-// runs it with runOn.
 func outboxOn(t testing.TB, database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
 	return New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: storetest.Listener(t, database.Pool)}))
 }
 
-// openOutboxPool is a pool of PoolPurpose beside database's, under its decorators, as cmd/dispatch
-// opens the outbox's own, closed after t ends.
 func openOutboxPool(t testing.TB, database *store.Store) *store.Pool {
 	t.Helper()
 	purpose := store.NewPurposePool(database.Pool, PoolPurpose)

@@ -13,14 +13,8 @@ import (
 	"testing"
 )
 
-// cutRequestLinesFixture is the request line the server's own handler chain wrote for each shape
-// of line the count reads, which api's TestCaptureCutRequestLineFixtures captures and holds the
-// file to, from this package.
 var cutRequestLinesFixture = filepath.Join("..", "..", "..", "api", "testdata", "cut-request-lines.txt")
 
-// entriesPage is page number of an entries:list answer, as Cloud Logging writes it and the scan
-// passes it on: one JSON object on a line, an entry for each of texts, its textPayload, and
-// nextPageToken next where next is not empty.
 func entriesPage(t *testing.T, number int, texts []string, next string) []byte {
 	t.Helper()
 	var entries []map[string]string
@@ -38,9 +32,6 @@ func entriesPage(t *testing.T, number int, texts []string, next string) []byte {
 	return append(encoded, '\n')
 }
 
-// requestLine is a request line as the server's logger writes it, of method, route, status and
-// cut, with no cut field where cut is empty, and the user agent userAgent, quoted as slog quotes
-// it where it holds a space.
 func requestLine(method, route, status, cut, userAgent string) string {
 	line := `time=2026-12-01T09:00:00.250Z level=INFO msg="dispatch: request" method=` + method + ` route=` + route +
 		` path=/api/v1/issues/ACME-1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent=` + userAgent +
@@ -51,7 +42,6 @@ func requestLine(method, route, status, cut, userAgent string) string {
 	return line
 }
 
-// writeFile writes text to a file of the test's own named name, and answers its path.
 func writeFile(t *testing.T, name, text string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -61,15 +51,12 @@ func writeFile(t *testing.T, name, text string) string {
 	return path
 }
 
-// The window the tests count over, and the count's filter over it as the plan's COUNT_FILTER
-// writes it, which the scan sends.
 const (
 	testStart  = "2026-12-01T00:00:00Z"
 	testEnd    = "2026-12-02T00:00:00Z"
 	testFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" textPayload:"msg=\"dispatch: request\"" textPayload=~" cut=(as_of|token)( |$)" timestamp>="2026-12-01T00:00:00Z" timestamp<"2026-12-02T00:00:00Z"`
 )
 
-// window is the flags that name the tests' window.
 var window = []string{"-start", testStart, "-end", testEnd}
 
 // TestCutcountJoinsEachCountedRouteOnTheShadowMapAndPicks runs cutcount on two entries:list pages

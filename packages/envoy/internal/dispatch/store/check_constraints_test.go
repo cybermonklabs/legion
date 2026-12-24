@@ -438,7 +438,6 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_role_check":                                  onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
-	// The history fills' progress rows (store.FillHistory), one table for each history.
 	"issues_history_fill.issues_history_fill_singleton_check":                             singleton,
 	"issue_links_history_fill.issue_links_history_fill_singleton_check":                   singleton,
 	"issue_external_links_history_fill.issue_external_links_history_fill_singleton_check": singleton,

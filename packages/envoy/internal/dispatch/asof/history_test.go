@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// publicRelation is a relation a shadow names, which each names with its schema.
 var publicRelation = regexp.MustCompile(`\bpublic\.([a-z_][a-z0-9_]*)\b`)
 
 // The count of reads at a cut picked twelve entities, the fills of store.HistoryEntities in the
@@ -88,7 +87,6 @@ func TestTheShadowsThatReadHistoryAreThePickedSet(t *testing.T) {
 	}
 }
 
-// relationsNamed are the relations that members, a WITH list's body, names with their schema.
 func relationsNamed(members string) map[string]bool {
 	named := map[string]bool{}
 	for _, match := range publicRelation.FindAllStringSubmatch(members, -1) {
@@ -97,8 +95,6 @@ func relationsNamed(members string) map[string]bool {
 	return named
 }
 
-// historyCommitAt is the time of each event TestAHistoryRowCommitsWithItsWrite appends, a second
-// apart, after every entity's seed.
 var historyCommitAt = time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 
 // Each picked entity's trigger runs in the write's own transaction (the design's step 6). Its
@@ -139,8 +135,6 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin: %v", err)
 				}
-				// A failed check ends the subtest with its transaction open, and the store's
-				// pool closes only once every connection is given back.
 				defer func() { _ = tx.Rollback(ctx) }()
 				write := entity.eventOf(entity.types[0])
 				id := w.on(t).eventThrough(tx, write.owner, write.kind, alice, write.payload, historyCommitAt.Add(-time.Hour))
@@ -176,8 +170,6 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 					if row.read != nil {
 						commitHistoryWrite(t, w.on(t), row.read.prior, priorAt)
 					}
-					// historyCommitAppends times on one connection, so at least the last append runs
-					// past the trigger's five custom plans.
 					times := historyCommitTimes(at)
 					ids := commitHistoryWrites(t, w.on(t), row.write, times...)
 					for _, id := range ids {
@@ -205,7 +197,6 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 	}
 }
 
-// requireColumns holds what, the history row of event id that got holds, to row's columns.
 func requireColumns(t *testing.T, entity *historyEntity, id int64, row historyCommitRow, what string, got map[string]any) {
 	t.Helper()
 	for _, column := range slices.Sorted(maps.Keys(row.columns)) {
@@ -216,8 +207,6 @@ func requireColumns(t *testing.T, entity *historyEntity, id int64, row historyCo
 	}
 }
 
-// requireCommitRead holds row's read, bound to the cut at at through the history reader, to the
-// answer want, nil for SQL null.
 func requireCommitRead(t *testing.T, w world, entity *historyEntity, row historyCommitRow, at time.Time, want any) {
 	t.Helper()
 	cut := asof.CutAt(at)
@@ -234,9 +223,6 @@ func requireCommitRead(t *testing.T, w world, entity *historyEntity, row history
 	}
 }
 
-// requireFilledColumns holds the entity's fill to row's columns: in a transaction it rolls back, it
-// deletes the history rows of ids, runs the fill's write over those events again
-// (store.HistoryFillWriteForTest) and reads each row it writes.
 func requireFilledColumns(t *testing.T, w world, entity *historyEntity, ids []int64, row historyCommitRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -261,15 +247,11 @@ func requireFilledColumns(t *testing.T, w world, entity *historyEntity, ids []in
 	}
 }
 
-// commitHistoryWrite appends write at at in a transaction of its own, commits it and answers the
-// event's id.
 func commitHistoryWrite(t *testing.T, w world, write historyWrite, at time.Time) int64 {
 	t.Helper()
 	return commitHistoryWrites(t, w, write, at)[0]
 }
 
-// commitHistoryWrites appends write once at each of at in one transaction, on one connection,
-// commits it and answers the events' ids.
 func commitHistoryWrites(t *testing.T, w world, write historyWrite, at ...time.Time) []int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -288,8 +270,6 @@ func commitHistoryWrites(t *testing.T, w world, write historyWrite, at ...time.T
 	return ids
 }
 
-// requireRecorded holds the history to one row of the event id, of the type eventType, which
-// copies its event's columns.
 func requireRecorded(t *testing.T, w world, entity *historyEntity, id int64, eventType string) {
 	t.Helper()
 	row := historyRow(t, w.database.Pool, entity, id)
@@ -302,9 +282,6 @@ func requireRecorded(t *testing.T, w world, entity *historyEntity, id int64, eve
 	}
 }
 
-// requireTheHistoryTable holds the entity's history table to the columns every history copies
-// from its event, to a unique key on event_id alone named <table>_history_event_id_key, and to no
-// foreign key, which would lock the table it names at each write.
 func requireTheHistoryTable(t *testing.T, w world, entity *historyEntity) {
 	t.Helper()
 	ctx := context.Background()
@@ -335,11 +312,6 @@ func requireTheHistoryTable(t *testing.T, w world, entity *historyEntity) {
 	}
 }
 
-// requireTheSelectionRule holds the trigger on events to the entity's L and its function's first
-// statement to the guard of its P. Its when clause is L alone, or, where L is every type of
-// contracts.DispatchEventTypes and so selects every event, L and then the guard's P, compared as
-// pg_get_triggerdef deparses both (deparsedWhen), with L's types left out, which typeListProblems
-// holds.
 func requireTheSelectionRule(t *testing.T, w world, entity *historyEntity) {
 	t.Helper()
 	ctx := context.Background()
@@ -386,12 +358,8 @@ func requireTheSelectionRule(t *testing.T, w world, entity *historyEntity) {
 	}
 }
 
-// whenTypeList is the type list that leads a history trigger's WHEN clause as pg_get_triggerdef
-// deparses it: new.type = ANY (ARRAY[…]) for two types or more, new.type = '…'::text for one.
 var whenTypeList = regexp.MustCompile(`WHEN \(+new\.type = (?:ANY \(ARRAY\[((?:'(?:[^']|'')*'::text(?:, )?)+)\]\)|('(?:[^']|'')*'::text))`)
 
-// whenTypes are the types of the type list that leads the WHEN clause of definition, a trigger's
-// pg_get_triggerdef, in order; none where no type list leads it.
 func whenTypes(definition string) []string {
 	match := whenTypeList.FindStringSubmatch(definition)
 	if match == nil {
@@ -400,8 +368,6 @@ func whenTypes(definition string) []string {
 	return literalsOf(match[1] + match[2])
 }
 
-// whenWithoutTypes is the WHEN condition of definition, the pg_get_triggerdef of the trigger name
-// on events, with the types of the type list that leads it written as one "…".
 func whenWithoutTypes(definition, name string) string {
 	if match := whenTypeList.FindStringSubmatchIndex(definition); match != nil {
 		group := 2
@@ -414,9 +380,6 @@ func whenWithoutTypes(definition, name string) string {
 	return strings.TrimPrefix(before, "CREATE TRIGGER "+name+" AFTER INSERT ON public.events FOR EACH ROW WHEN (")
 }
 
-// deparsedWhen is clause, a WHEN condition of the entity's trigger, as whenWithoutTypes gives it: of
-// a trigger on events created with it in a transaction that rolls back, since Postgres keeps a
-// trigger's condition as a tree, not as text.
 func deparsedWhen(t *testing.T, w world, entity *historyEntity, clause string) string {
 	t.Helper()
 	ctx := context.Background()

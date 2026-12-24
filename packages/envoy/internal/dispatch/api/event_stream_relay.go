@@ -538,9 +538,6 @@ func firstEventInGaps(ctx context.Context, q queryer, gaps eventLogGaps) (int64,
 	return id, err
 }
 
-// listen dials a LISTEN connection of its own on the server's listener pool (Deps.Listen),
-// hijacked so it holds no pooled connection (store.Hijack): the event stream relay's, the delivery
-// hub's and the test hooks' listeners dial here.
 func (s *server) listen(ctx context.Context) (*pgx.Conn, error) {
 	return store.Hijack(ctx, s.deps.Store.Pool, s.deps.Listen)
 }

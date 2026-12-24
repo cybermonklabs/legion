@@ -27,10 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// listenPurpose is the listener pool WriteSeed's document service dials its dedicated connections
-// from (docs.Deps.Dedicated, store.Dedicated). Each connection is hijacked as soon as it is opened,
-// so the pool holds none between dials, and one bounds only the dials in flight, as cmd/dispatch's
-// listener pool argues of its own.
 var listenPurpose = store.Purpose{Name: "eval seed listener", Size: 1}
 
 // WriteSeed writes the seed into a migrated Dispatch database, in one transaction, as the rows a
@@ -167,8 +163,6 @@ type seedWriter struct {
 	documents []seededDocument
 }
 
-// seedEvent is one event a writer queued: its owner, its type, its actor and payload as JSON, and
-// when it happened.
 type seedEvent struct {
 	where          owner
 	kind           string
@@ -569,8 +563,6 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 	return nil
 }
 
-// queueEvent queues one published event under owner, which writeEvents numbers and writes once
-// every writer has queued its events.
 func (w *seedWriter) queueEvent(where owner, kind, actor, payload string, at time.Time) {
 	w.events = append(w.events, seedEvent{where: where, kind: kind, actor: actor, payload: payload, at: at})
 }
@@ -762,11 +754,6 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 	return nil
 }
 
-// writeEvents writes the queued events, each owner's numbered in the order they happened
-// (eventSeqs), and inserts each with its final number, in the order it was queued, since each
-// history trigger copies the number the insert writes. An issue event that carries the issue's
-// state also carries the issue's last_seq as that event left it, its own number, as the server's
-// append does (model.IssueEventPayload.WithOwnerLastSeq).
 func (w *seedWriter) writeEvents(ctx context.Context) error {
 	seqs := eventSeqs(w.events)
 	for i, event := range w.events {
@@ -783,12 +770,6 @@ func (w *seedWriter) writeEvents(ctx context.Context) error {
 	return nil
 }
 
-// eventSeqs numbers each owner's events in the order they happened, as a server that wrote them
-// one by one would have numbered them: the writers go kind by kind (issues, asks, comments,
-// messages), so a comment can be queued before an earlier message. Events of one owner stored at
-// the same time are numbered in the order they were queued, earliest first, as the writers queued
-// them one by one. The times are compared as Postgres stores them: pgx writes a time with its
-// nanoseconds below the microsecond cut off (store/microsecond_ceiling.go).
 func eventSeqs(events []seedEvent) []int {
 	order := make([]int, len(events))
 	for i := range order {

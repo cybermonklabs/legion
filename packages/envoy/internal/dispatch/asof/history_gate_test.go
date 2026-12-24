@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// historyGateReread is how long a process waits between two reads of the progress rows while a
-// fill it does not hold is owed (store.RunHistoryGate): 30 s, as the design names it.
 const historyGateReread = 30 * time.Second
 
 // A process reads an entity's history within one re-read of its gate after another process records
@@ -70,8 +68,6 @@ func TestAProcessReadsHistoryWithinOneReReadOfAFillDone(t *testing.T) {
 				stop()
 				<-exited
 			})
-			// nextRead waits for B's loop to read the rows and wait for a read later than after,
-			// and answers that read's moment, or zero where the loop ended instead.
 			nextRead := func(after time.Time) time.Time {
 				t.Helper()
 				return testwait.Until(t, "process B's gate loop to read the progress rows and wait for its next read, or to end", func() (time.Time, bool) {
@@ -130,8 +126,6 @@ func TestAProcessReadsHistoryWithinOneReReadOfAFillDone(t *testing.T) {
 	}
 }
 
-// requireReadAt holds read's statement, sent through q under ctx, to want, nil for SQL null, where
-// what names the reader; a statement that answers no row fails it too.
 func requireReadAt(t *testing.T, q eventAppender, ctx context.Context, read historyRead, want any, what string) {
 	t.Helper()
 	var value *string

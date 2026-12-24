@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The purposes this package's tests open purpose pools of: copies of the server's own (the display
-// tree fill's without its statement_timeout setting), which the packages that use them declare
-// (docs.RoomsPurpose, cmd/dispatch's healthPurpose, events.HorizonPurpose and the others) and which
-// a test of package store cannot import, since each of those packages imports store, and
-// cmd/dispatch's are unexported in a main package no test imports. The lease pool's takes duty's
-// name and sizes, which store imports.
 var (
 	testRoomsPurpose       = Purpose{Name: "document rooms", Size: 4, MinSize: 1, ApplicationName: "dispatch-rooms"}
 	testRoomAppendsPurpose = Purpose{Name: "document room appends", Size: 8, MinSize: 1, ApplicationName: "dispatch-room-appends"}
@@ -37,8 +31,6 @@ var (
 	testHorizonPurpose     = Purpose{Name: "event horizon", Size: 2, MinSize: 1}
 )
 
-// readSchemaVersionOn is health's read (HealthProbe.readSchemaVersion) on a connection of its pool,
-// under the bound ctx carries alone.
 func readSchemaVersionOn(ctx context.Context, health *HealthProbe) (int, error) {
 	pool, err := health.pool.Open()
 	if err != nil {
@@ -82,8 +74,6 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
-	// The health probe is the deliberate exception: it probes its own pool, so it cannot close
-	// the cycle the guard prevents and must answer even for a caller holding a connection.
 	health := NewHealthProbe(database.Pool, testHealthPurpose)
 	t.Cleanup(health.Close)
 	if _, err := readSchemaVersionOn(ctx, health); err != nil {
@@ -570,7 +560,6 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 		rooms.Close()
 		database.Pool.Close()
 	}()
-	// A purpose pool refuses from the moment its close begins.
 	refused := testwait.Until(t, "the close to begin, which the rooms pool shows by refusing an Open", func() (error, bool) {
 		_, err := rooms.Open()
 		return err, err != nil
@@ -616,7 +605,6 @@ func TestAnOwnersPoolsRefuseWhileAnOpenOfOneIsUnderWay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
-	// Holding the appends pool's lock stands for an Open of it under way.
 	appends.mu.Lock()
 	locked := true
 	defer func() {
@@ -637,8 +625,6 @@ func TestAnOwnersPoolsRefuseWhileAnOpenOfOneIsUnderWay(t *testing.T) {
 	if !errors.Is(refused, ErrPoolClosed) {
 		t.Fatalf("the rooms pool refused an Open with %v while an Open of the appends pool was under way, want ErrPoolClosed", refused)
 	}
-	// The error a pgx pool answers an Acquire with once its close has begun, read off a pool closed
-	// here, so that a failed dial cannot stand in for the close.
 	closedPool, err := pgxpool.NewWithConfig(ctx, opened.Config())
 	if err != nil {
 		t.Fatalf("open a pool to close: %v", err)

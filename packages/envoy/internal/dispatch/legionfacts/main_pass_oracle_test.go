@@ -492,8 +492,6 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 	}
 }
 
-// requireOneEventDeleted is requireOneRow for a control's deleted event, which takes its typed
-// history rows with it.
 func requireOneEventDeleted(t *testing.T, run *consumer, what, statement string, args ...any) {
 	t.Helper()
 	tag, err := storetest.DeleteEvents(t.Context(), run.database.Pool, statement, args...)

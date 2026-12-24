@@ -628,9 +628,6 @@ const boundedSeedIssues = 3000
 
 var boundedIndexes = []string{"issues_history_state", "issue_links_history_state", "issues_pkey", "events_issue_parent", "events_issue_blocked_by"}
 
-// boundedTables are the tables the bulk writes: issues, events and issue_links, and the typed
-// histories of an issue that the triggers of events write from its events, which the reads at a
-// cut read in place of the events.
 var boundedTables = []string{"issues", "events", "issue_links", "issues_history", "issue_links_history",
 	"issue_external_links_history", "issue_components_history"}
 
@@ -684,11 +681,6 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 	return rig
 }
 
-// settleTables vacuums and analyzes the tables the bulk writes (boundedTables), as the step's
-// "analyzes the tables": the analyze gives the planner the new rows, and the vacuum leaves
-// autovacuum nothing to do while the readings run, so none of them sees a visibility map or
-// statistics that changed under it, and counts the rows of the events' TOAST table exactly
-// (disable_page_skipping, so it reads every page).
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
 	if _, err := r.database.Pool.Exec(r.t.Context(), `vacuum (analyze, disable_page_skipping) `+strings.Join(boundedTables, ", ")); err != nil {
@@ -879,9 +871,8 @@ func (r *boundedRig) requireTwoLevels() {
 // Before the first reading the database holds a few thousand unrelated issues, each with its event
 // and its link, so the indexes the reads use are two levels deep already (boundedSeedIssues). Every
 // row a step adds goes straight into issues, events and issue_links in the shapes the server writes
-// (cutBulk), each payload a copy of one the handler wrote, the triggers of events write the typed
-// histories of its events, and each step ends in a vacuum and an analyze of those tables
-// (settleTables).
+// (cutBulk), each payload a copy of one the handler wrote, and each step ends in a vacuum and an
+// analyze of those tables (settleTables).
 // If this test fails because it is brittle, delete it.
 func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) {
 	t.Parallel()

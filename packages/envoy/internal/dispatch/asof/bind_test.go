@@ -19,8 +19,6 @@ func mustCut(t *testing.T, raw string) asof.Cut {
 	return cut
 }
 
-// boundRow is a statement that Bind binds, the name of its row, and the statement Bind makes of
-// it.
 type boundRow struct {
 	name string
 	sql  string
@@ -47,7 +45,6 @@ func TestBindKeepsTheStatementsOwnWithList(t *testing.T) {
 	}
 }
 
-// ownWithListRows are the rows of TestBindKeepsTheStatementsOwnWithList at cut.
 func ownWithListRows(cut asof.Cut) []boundRow {
 	shadows := asof.Shadows(cut, "events")
 	return []boundRow{
@@ -125,11 +122,8 @@ func TestABoundStatementThatWritesIsRefused(t *testing.T) {
 	})
 }
 
-// longWrite is a write longer than the 80 characters a refusal names.
 const longWrite = "delete from events where type in ('issue.created', 'issue.updated', 'issue.closed', 'ask.opened')"
 
-// refusedWriteRows are the rows of TestABoundStatementThatWritesIsRefused: a statement that
-// writes, and the statement its refusal names.
 var refusedWriteRows = []struct {
 	name      string
 	sql       string
@@ -150,8 +144,6 @@ var refusedWriteRows = []struct {
 	{name: "a long statement is named by its first 80 characters", sql: longWrite, statement: longWrite[:80]},
 }
 
-// selectForUpdate is the statement that locks rows and writes none of
-// TestABoundStatementThatWritesIsRefused.
 const selectForUpdate = "select id from issues where key = $1 for update"
 
 func TestBindWritesOnlyTheShadowsAStatementNames(t *testing.T) {
@@ -179,7 +171,6 @@ func TestBindWritesOnlyTheShadowsAStatementNames(t *testing.T) {
 	})
 }
 
-// namedShadowsRows are the rows of TestBindWritesOnlyTheShadowsAStatementNames at cut.
 func namedShadowsRows(cut asof.Cut) []boundRow {
 	return []boundRow{
 		{
@@ -223,7 +214,6 @@ func namedShadowsRows(cut asof.Cut) []boundRow {
 			want: "with " + asof.Shadows(cut, "events") + "\nselect 1 -- n\rfrom events",
 		},
 		{
-			// PostgreSQL's lexer reads B'...' and X'...' each as one literal.
 			name: "B'...' and X'...' literals",
 			sql:  "select B'101' as b, X'1F' as x from events",
 			want: "with " + asof.Shadows(cut, "events") + "\nselect B'101' as b, X'1F' as x from events",
@@ -231,8 +221,6 @@ func namedShadowsRows(cut asof.Cut) []boundRow {
 	}
 }
 
-// unshadowedWrite is the write that names no shadowed table of
-// TestBindWritesOnlyTheShadowsAStatementNames.
 const unshadowedWrite = "insert into people (login) values ('x')"
 
 func TestBindPassesStatementsThatReadNoTable(t *testing.T) {
@@ -250,7 +238,6 @@ func TestBindPassesStatementsThatReadNoTable(t *testing.T) {
 	}
 }
 
-// passedStatements are the statements of TestBindPassesStatementsThatReadNoTable.
 var passedStatements = []string{
 	"set local statement_timeout = '15s'",
 	"SET LOCAL hnsw.ef_search = 400",
@@ -284,8 +271,6 @@ func TestBindRefusesAStatementThatLeavesTheReadOnlyTransaction(t *testing.T) {
 	}
 }
 
-// leavingReadOnlyRows are the rows of TestBindRefusesAStatementThatLeavesTheReadOnlyTransaction:
-// a statement, and the reason of its refusal.
 func leavingReadOnlyRows() []struct {
 	sql    string
 	reason string
@@ -347,12 +332,8 @@ func TestBindRefusesAUnicodeEscapedIdentifier(t *testing.T) {
 	}
 }
 
-// unicodeIdentifierStatements are the statements of TestBindRefusesAUnicodeEscapedIdentifier
-// that hold a U&"..." identifier.
 var unicodeIdentifierStatements = []string{`select * from U&"\0065vents"`, `select * from people join u&"asks" on true`}
 
-// unicodeLiteral is the statement of TestBindRefusesAUnicodeEscapedIdentifier that holds a
-// U&'...' string.
 const unicodeLiteral = `select U&'\0065vents' as a from people`
 
 // PostgreSQL's lexer refuses a text that holds a literal, a quoted identifier, a dollar-quoted
@@ -382,8 +363,6 @@ func TestBindRefusesATextPostgreSQLsLexerRefuses(t *testing.T) {
 	}
 }
 
-// lexerRefusedRows are the rows of TestBindRefusesATextPostgreSQLsLexerRefuses: a text, the
-// statement its refusal names, and the byte of the text where PostgreSQL's lexer refuses it.
 var lexerRefusedRows = []struct {
 	sql       string
 	statement string
@@ -402,8 +381,6 @@ var lexerRefusedRows = []struct {
 	{sql: "/* events", statement: "", at: 0},
 }
 
-// bindStatementCorpus is the file of the statements that the tests of Bind and BenchmarkBind
-// bind. Its first lines say how a line holds a statement.
 const bindStatementCorpus = "testdata/bind-statements.txt"
 
 // The statements that the tests of Bind and BenchmarkBind bind are in a file too,
@@ -439,8 +416,6 @@ func TestTheBindStatementCorpusHoldsEveryBindStatement(t *testing.T) {
 	}
 }
 
-// boundStatements are the statements that the tests of Bind and BenchmarkBind bind, in the order
-// of the tests.
 func boundStatements(t *testing.T) []string {
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 	var statements []string

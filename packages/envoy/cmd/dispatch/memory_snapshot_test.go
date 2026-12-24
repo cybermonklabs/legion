@@ -78,8 +78,6 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	identity := requestIdentityFor(boot, signingKey, people, sessions, nil, nil)
 	broker := events.NewBroker()
-	// The router and the document service dial from a listener pool of the seed's own, as a serving
-	// process's dial from its own (listenPurpose), closed once their work has ended.
 	listen := store.NewPurposePool(database.Pool, listenPurpose)
 	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity,
 		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {

@@ -28,8 +28,6 @@ func TestServerComposesCutDecoratorAtBoot(t *testing.T) {
 	const before, after = "The title at the cut", "The title after the cut"
 	key, _ := process.createIssueIn(t, project, before, "A spec.")
 
-	// The cut is the database's clock once the issue is written, and the rename is written once
-	// that clock has passed it, so the rename's event stands after the cut.
 	var now time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
 		t.Fatalf("read the database's clock: %v", err)

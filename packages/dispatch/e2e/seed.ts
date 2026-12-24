@@ -11,8 +11,6 @@ export async function insertExternalLink(issueKey: string, url: string): Promise
   );
 }
 
-/** The typed histories of the events (packages/envoy/internal/dispatch/store/README.md), each of
- *  whose rows copies its event's `created_at`. A server build older than them has none. */
 export const eventHistoryTables = [
   "issues_history",
   "issue_links_history",
@@ -28,9 +26,6 @@ export const eventHistoryTables = [
   "artifacts_history",
 ] as const;
 
-/** The statement that sets each history row of the events `where` selects (a condition on `e`, a
- *  row of `events`) to its event's `created_at`, as the trigger copied it, so a read at a cut
- *  through a history dates a re-dated event as a read through its payload does. */
 function historiesDatedAsTheirEvents(where: string): string {
   return `DO $$
 DECLARE history text;

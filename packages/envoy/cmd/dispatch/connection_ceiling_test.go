@@ -26,30 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 )
 
-// Every Dispatch process a test starts against one Postgres may open testlimits.ConnectionsPerProcess
-// connections at production's pool sizes, and one more for the test hooks' listener, beside the
-// slots Postgres reserves for superusers. A server that allows fewer than the processes open does
-// not fail where the arithmetic is wrong. It fails later and elsewhere: a room that cannot take a
-// connection (503 DOC_SERVICE_UNAVAILABLE), a socket dropped mid-read, a lease that cannot be
-// taken, or a process that exits before it is healthy. Each has `FATAL: remaining connection slots
-// are reserved for roles with the SUPERUSER attribute` (SQLSTATE 53300) in its own log, and nothing
-// in the failure names the cause.
-//
-// So the count never passes testlimits.MaxProcessesAtOnce, which every CI lane's server is sized
-// from: every start first takes one of that many slots (dispatchSlots), where a first start waits
-// for a free one. And a server that allows less than testlimits.FullSizeServerConnections beyond
-// its superuser reserve, such as a pod's test server (legion-testpg's), cannot serve that many
-// processes at production's pool sizes, the test hooks' listener counted, so
-// requireConnectionCeiling checks each start against the server it meets.
-//
-// Each check reads max_connections, not the slots in use: a server whose slots other clients hold
-// (this binary's own pools, another test binary, any other program) passes it and refuses the
-// process later. A process that exits before it is healthy on such a refusal fails its test
-// naming the server's max_connections and the client backends open on it
-// (connectionRefusalCause).
-//
-// dispatchProcessesRunning is the count of this test binary's running Dispatch processes. A process
-// counts from its start until it exits, which is what it holds connections for.
 var dispatchProcessesRunning atomic.Int64
 
 func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release func(), budget int) {
@@ -83,14 +59,6 @@ func serverPoolBudget(t *testing.T, databaseURL string) int {
 	return budget
 }
 
-// requireRoomAtProductionSizes refuses a start of binary, a build that does not read
-// DISPATCH_TEST_POOL_BUDGET (readsPoolBudget), when the Postgres databaseURL is on cannot serve
-// processes Dispatch processes at production's pool sizes, since such a build opens its pools at
-// those sizes whatever budget its start gives it. processes is what requireConnectionCeiling's
-// count came to as it counted this start, this one among them. It counts
-// testlimits.ConnectionsPerProcess for each process, the test hooks' listener left out. It reads the
-// server's settings that requireConnectionCeiling's call of serverCeilingOf kept (serverCeilings),
-// so it opens no connection for them.
 func requireRoomAtProductionSizes(t *testing.T, databaseURL, binary string, processes int) {
 	t.Helper()
 	ceiling := serverCeilingOf(t, databaseURL)

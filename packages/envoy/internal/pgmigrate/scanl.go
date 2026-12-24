@@ -36,19 +36,10 @@ type lexer struct {
 	depth  int
 	dolq   string
 
-	// litFrom, litTo and lit are yyextra->literalbuf, which startlit() empties and addlit() and
-	// addlitchar() fill. While the literal is one run of the text, it is text[litFrom:litTo] and
-	// no byte of it is copied; the first byte added that is not the next byte of that run - an
-	// escape's, a doubled quote's, the next part after a quote continuation - copies the run into
-	// lit, which holds the literal from then on (litCopied). So a quoted identifier or an E'…'
-	// literal that holds no such byte costs its reader no allocation.
 	litFrom, litTo int
 	lit            strings.Builder
 	litCopied      bool
 
-	// emit is handed every token in order (lexSQL). A TokenReader, which pulls its tokens one at a
-	// time, gives none: ret then keeps the token in tok and sets have, and a run of space is
-	// handed to nobody (actWhitespace).
 	emit func(sqlToken)
 	tok  sqlToken
 	have bool
@@ -64,19 +55,14 @@ type lexer struct {
 	failAt int
 }
 
-// lexRule is one rule of scan.l's rules section: the name of its pattern as scan.l spells it, its
-// pattern (lexMatcher) and its action (lexAction).
 type lexRule struct {
 	name    string
 	matcher lexMatcher
 	action  lexAction
 }
 
-// match is the length of the rule's match at i: -1 for no match, which a zero-length match is
-// also reported as, flex never choosing one here.
 func (r lexRule) match(l *lexer, i int) int { return r.matcher.match(l, i) }
 
-// act takes the rule's action on the n bytes it matched at i.
 func (r lexRule) act(l *lexer, i, n int) { r.action.act(l, i, n) }
 
 var lexRules = [lexStates][]lexRule{
@@ -192,25 +178,8 @@ func lexSQL(text string, standardConformingStrings bool, emit func(sqlToken), ho
 	return l.failAt
 }
 
-// step reads at the scan position, which is before the end of the text, as flex reads there: it
-// takes the action of the rule with the longest match, the earliest rule of scan.l in a tie.
-// It asks only the rules of the state that can begin with the byte there (lexCandidates), and of
-// those only the ones that can still win (lexCandidate.mayWin), which is what makes it cheap: a
-// letter is read by asking {identifier} alone rather than every rule of INITIAL, and the dot of
-// a.b by asking {self} alone rather than {self} and the five numbers a dot can begin. lexSQL and
-// a TokenReader read a text through it alike.
-//
-// The patterns most tokens are read by - {identifier}, {whitespace} and {self} - and the actions
-// they take are called by name ahead of lexMatcher.match and lexAction.act, which call the same
-// functions through a jump table: a call by name is a direct call, and actOneToken's is inlined.
-// On the statements BenchmarkBind binds, a TokenReader read them about an eighth faster so.
 func (l *lexer) step() {
 	if l.state == lexXQS {
-		// <xqs>{quotecontinue} is the only rule of this state with an action of its own.
-		// <xqs>{quotecontinuefail}, <xqs>{other} and <xqs><<EOF>> share one action: throw
-		// everything after the end quote back with yyless(0) and return the literal. That
-		// action runs wherever {quotecontinue} does not match, so the three need no patterns
-		// of their own and lexRules holds no row for this state.
 		if n := matchQuotecontinue(l, l.pos); n > 0 {
 			actQuotecontinue(l, l.pos, n)
 		} else {
@@ -226,9 +195,7 @@ func (l *lexer) step() {
 	length := 0
 	candidates := lexCandidates[l.state][l.text[at]]
 	for i := range candidates {
-		// flex takes the longest match, and the earliest rule of scan.l in a tie.
 		if candidate := &candidates[i]; candidate.mayWin(length, next) {
-			// By name first, as step's comment says.
 			var n int
 			switch candidate.matcher {
 			case matcherIdentifier:
@@ -246,12 +213,6 @@ func (l *lexer) step() {
 		}
 	}
 	if length == 0 {
-		// No rule of this state matches. Every state of scan.l has a rule for any one byte, so
-		// this is a state of this reading that has lost one, and the byte it cannot read is a
-		// byte whose meaning it does not know: a carriage return in <xeu> was exactly that, and
-		// skipping it printed the tail of a refused statement. Failing here covers the rest of
-		// the text, which is the answer a reading that cannot go on owes, and taking the byte
-		// keeps the reading finite.
 		l.fail()
 		l.pos++
 		return
@@ -303,9 +264,6 @@ func (l *lexer) fail() {
 	}
 }
 
-// ret writes tok field by field: a token built whole and then copied in is stored a word at a time
-// and read back in wider loads, which the processor cannot forward from those stores, and that
-// stall was a sixth of a TokenReader's time.
 func (l *lexer) ret(kind sqlTokenKind, end int) {
 	identifier := ""
 	if kind == sqlQuotedIdentifier {
@@ -321,14 +279,11 @@ func (l *lexer) ret(kind sqlTokenKind, end int) {
 	l.pos = end
 }
 
-// startlit is scan.l's startlit(): the literal is empty.
 func (l *lexer) startlit() {
 	l.litFrom, l.litTo, l.litCopied = 0, 0, false
 	l.lit.Reset()
 }
 
-// addlit is addlit(yytext, yyleng) of the n bytes of the text at i. Bytes that carry on the run
-// the literal is are taken as that run (lexer.litFrom).
 func (l *lexer) addlit(i, n int) {
 	switch {
 	case l.litCopied:
@@ -343,14 +298,11 @@ func (l *lexer) addlit(i, n int) {
 	}
 }
 
-// addlitchar is addlitchar(c): a byte that is no byte of the text where it stands.
 func (l *lexer) addlitchar(c byte) {
 	l.copylit()
 	l.lit.WriteByte(c)
 }
 
-// copylit copies the run of the text the literal is into lit, which holds the literal from then
-// on.
 func (l *lexer) copylit() {
 	if !l.litCopied {
 		l.lit.WriteString(l.text[l.litFrom:l.litTo])
@@ -358,7 +310,6 @@ func (l *lexer) copylit() {
 	}
 }
 
-// literal is the literal startlit() began, as addlit() and addlitchar() made it.
 func (l *lexer) literal() string {
 	if l.litCopied {
 		return l.lit.String()
@@ -682,9 +633,6 @@ type lexHooks struct {
 
 func isLexOpChar(c byte) bool { return strings.IndexByte("~!@#^&|`?+-*/%<>=", c) >= 0 }
 
-// isOpChar is isLexOpChar asked by this reading, which its hooks count (lexHooks). The first
-// bytes of {operator} and <xc>{op_chars} (lexMatcher.begins) are not asked by a reading, and
-// ask isLexOpChar.
 func (l *lexer) isOpChar(c byte) bool {
 	if l.hooks != nil && l.hooks.opCharRead != nil {
 		l.hooks.opCharRead()
@@ -965,8 +913,6 @@ func matchNewlineByte(l *lexer, i int) int {
 	return -1
 }
 
-// matchLiteral matches one fixed string, for the rules scan.l spells out: "::", "..", ":=", "=>",
-// "<=", ">=", "<>", "!=", {xqdouble} and {xddouble} (lexLiterals).
 func matchLiteral(text string, i int, s string) int {
 	if strings.HasPrefix(text[i:], s) {
 		return len(s)
@@ -985,12 +931,6 @@ func runUntilByte(text string, i int, stop byte) int {
 	return j - i
 }
 
-// lexMatcher is one pattern of lexRules: a definition of scan.l's definitions section, or a
-// pattern the rules section spells out (<xc>\*+, <xeu>\n and the dot of <xe>, <xeu> and
-// <xdolq>). Its match calls the matcher written above for it by name rather than through a func
-// value, as do lexAction's act and its action: a call through a func value is one the compiler
-// cannot see into, so the lexer handed to it would be moved to the heap, where a TokenReader
-// keeps its lexer in its caller's own variable and allocates nothing.
 type lexMatcher uint8
 
 const (
@@ -1057,21 +997,19 @@ const (
 	lexMatchers
 )
 
-// lexLiterals holds the string of each pattern that is one fixed string (matchLiteral).
 var lexLiterals = [lexMatchers]string{
-	matcherTypecast:      "::", // typecast "::"
-	matcherDotDot:        "..", // dot_dot \.\.
-	matcherColonEquals:   ":=", // colon_equals ":="
-	matcherEqualsGreater: "=>", // equals_greater "=>"
-	matcherLessEquals:    "<=", // less_equals "<="
-	matcherGreaterEquals: ">=", // greater_equals ">="
-	matcherLessGreater:   "<>", // less_greater "<>"
-	matcherNotEquals:     "!=", // not_equals "!="
-	matcherXqdouble:      "''", // xqdouble {quote}{quote}
-	matcherXddouble:      `""`, // xddouble {dquote}{dquote}
+	matcherTypecast:      "::",
+	matcherDotDot:        "..",
+	matcherColonEquals:   ":=",
+	matcherEqualsGreater: "=>",
+	matcherLessEquals:    "<=",
+	matcherGreaterEquals: ">=",
+	matcherLessGreater:   "<>",
+	matcherNotEquals:     "!=",
+	matcherXqdouble:      "''",
+	matcherXddouble:      `""`,
 }
 
-// match is the length of m's match at i, or -1 (lexRule.match).
 func (m lexMatcher) match(l *lexer, i int) int {
 	switch m {
 	case matcherWhitespace:
@@ -1445,7 +1383,6 @@ func actXdinside(l *lexer, i, n int) {
 
 func actSkip(l *lexer, i, n int) { l.pos = i + n }
 
-// actOneToken is the action of a rule that returns one token of kind, the text it matched.
 func actOneToken(l *lexer, i, n int, kind sqlTokenKind) {
 	l.start = i
 	l.ret(kind, i+n)
@@ -1459,11 +1396,6 @@ func actParam(l *lexer, i, n int) {
 	l.ret(sqlParam, i+n)
 }
 
-// actJunk is the action of a rule scan.l raises an error from and reads nothing further after,
-// which returns one token of kind: {param_junk}, {hexfail}, {octfail}, {binfail}, {realfail},
-// {integer_junk}, {numeric_junk} and {real_junk}. Postgres stops here; lexSQL records where and
-// reads on, so that a reader which only wants tokens is not cut short by a text Postgres would
-// have refused.
 func actJunk(l *lexer, i, n int, kind sqlTokenKind) {
 	l.start = i
 	l.fail()
@@ -1490,10 +1422,6 @@ func actOperator(l *lexer, i, n int) {
 	l.ret(sqlOther, i+nchars)
 }
 
-// lexAction is one action of lexRules, the action function above that its act calls by name
-// (lexMatcher says why by name). actionOther, actionNumber and actionWord are actOneToken of
-// sqlOther, sqlNumber and sqlWord; actionParamJunk and actionNumberJunk are actJunk of sqlParam
-// and sqlNumber.
 type lexAction uint8
 
 const (
@@ -1537,7 +1465,6 @@ const (
 	actionXdinside
 )
 
-// act takes a's action on the n bytes matched at i (lexRule.act).
 func (a lexAction) act(l *lexer, i, n int) {
 	switch a {
 	case actionWhitespace:

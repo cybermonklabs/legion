@@ -571,8 +571,6 @@ func New(deps Deps) *Service {
 		persist = pg
 		owned = append(owned, pg.pools.compaction, pg.pools.roomAppends, pg.pools.rooms)
 	}
-	// The block-index tick's horizon pool is the caller's where it gives one; a service over a
-	// store that is given none declares its own beside the store's pool.
 	horizonPool := deps.Horizon
 	if deps.Store != nil && horizonPool == nil {
 		horizonPool = store.NewPurposePool(deps.Store.Pool, events.HorizonPurpose)

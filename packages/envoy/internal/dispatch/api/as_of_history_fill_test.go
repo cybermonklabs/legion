@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// historyFillRead is one read of a row of asOfEqualityRows: the row's route and the read's target,
-// with no as_of.
 type historyFillRead struct{ route, target string }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill holds each read at a cut to one
@@ -148,9 +146,6 @@ func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill(t *testin
 	}
 }
 
-// historyFillDifference says how later, an answer of route read again with the same as_of, differs
-// from first, and is empty when it answers the same status and bytes; a search's answers are
-// compared without the members each search makes afresh (dropFreshSearchMembers).
 func historyFillDifference(route string, first, later asOfAnswer) string {
 	if later.status != first.status {
 		return fmt.Sprintf("answers %d %s, and answered %d %s first", later.status, abbreviateAnswer(later.body), first.status, abbreviateAnswer(first.body))
@@ -175,9 +170,6 @@ func historyFillDifference(route string, first, later asOfAnswer) string {
 	return fmt.Sprintf("answers other bytes of the same JSON: %s, and %s first", abbreviateAnswer(later.body), abbreviateAnswer(first.body))
 }
 
-// setHistoryTriggers turns every history's trigger on events off or on (mode disable or enable), so
-// the events stored while they are off are recorded by none, as events stored before the triggers'
-// migrations are.
 func setHistoryTriggers(t *testing.T, database *store.Store, mode string) {
 	t.Helper()
 	for _, entity := range store.HistoryEntities {
@@ -187,11 +179,6 @@ func setHistoryTriggers(t *testing.T, database *store.Store, mode string) {
 	}
 }
 
-// oweHistoryFills sets each history fill's progress row as its migration writes it over a log
-// whose events were stored before the triggers: owed through the newest event of public.events
-// (end_id), from its start, with no rest and no pass, done only where the log is empty. Its
-// migration_xid is 0, as resetFieldsFill sets one: every writer of those events has committed, so
-// the fill waits for no transaction, another test's among them.
 func oweHistoryFills(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, entity := range store.HistoryEntities {
@@ -205,8 +192,6 @@ func oweHistoryFills(t *testing.T, database *store.Store) {
 	}
 }
 
-// historyFillProgress reads entity's fill's progress row: its end_id, its cursor and whether it is
-// done.
 func historyFillProgress(t *testing.T, database *store.Store, entity string) (endID, cursor int64, done bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), `select end_id, cursor, done from public.`+entity+`_history_fill`).Scan(&endID, &cursor, &done); err != nil {
@@ -215,7 +200,6 @@ func historyFillProgress(t *testing.T, database *store.Store, entity string) (en
 	return endID, cursor, done
 }
 
-// historyRowsThrough counts the rows of entity's history of the events up to endID.
 func historyRowsThrough(t *testing.T, database *store.Store, entity string, endID int64) int {
 	t.Helper()
 	var rows int
@@ -225,12 +209,6 @@ func historyRowsThrough(t *testing.T, database *store.Store, entity string, endI
 	return rows
 }
 
-// writeWhileTheHistoryFills writes, while the history fill of mark runs, an event of each picked
-// entity's when list and changes nothing a read at an earlier cut answers: no post is deleted and
-// no document removed, since a deleted post reads deleted and a removed document absent at every
-// cut. It edits a comment and a message and replies in the thread, sends the listener's session a
-// message, opens an ask and answers it, retitles the child and relabels the parent, moves the
-// project's default assignee between the two people by turn, and edits the project document.
 func (w *asOfWorld) writeWhileTheHistoryFills(t *testing.T, handler http.Handler, mark string, turn int) {
 	t.Helper()
 	while := "while the " + mark + " history fills"

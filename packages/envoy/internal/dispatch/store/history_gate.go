@@ -67,8 +67,6 @@ func (g *HistoryGate) MarkDone(d HistoryDone) {
 	g.done.Or(uint32(d))
 }
 
-// historyGateReread is how often RunHistoryGate reads the progress rows again while a fill is
-// owed, so a process reads a fill that another process finished within this time of its finish.
 const historyGateReread = 30 * time.Second
 
 // ReadHistoryDone reads the progress row of each history fill, public.<entity>_history_fill, and

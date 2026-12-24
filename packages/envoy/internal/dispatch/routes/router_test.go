@@ -59,8 +59,7 @@ func sharedAgentTokens(t *testing.T, setting string) *auth.SharedAgentTokens {
 
 // withDocuments is options with a document service of the test's own, which BuildAppContext
 // requires: one over the options' store, event broker, identity and server URL, shut down once
-// the test ends. Options with no broker get one, which the router and the service then share, and
-// options with a store and no listener pool get one (storetest.ListenerPool), which the API requires.
+// the test ends. Options with no broker get one, which the router and the service then share.
 func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 	t.Helper()
 	if options.Events == nil {

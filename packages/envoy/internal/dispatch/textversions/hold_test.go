@@ -741,8 +741,7 @@ func (r *renewalsApart) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuery
 // fillProcess is the fill one serving process runs (Run, through textversionstest.StartFill), on a
 // store of the test's own, so two of them take turns on the hold through the database as two
 // processes do. Its serving is the process's, open until the test closes it where startFill did
-// not. Its leases is the lease pool the fill takes, renews and releases its hold on
-// (Config.Leases): a pool of its own beside db's, so a test whose process dies closes both.
+// not.
 type fillProcess struct {
 	*textversionstest.Fill
 	db      *store.Store

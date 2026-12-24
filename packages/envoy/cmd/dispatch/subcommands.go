@@ -363,18 +363,6 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 	return database, true
 }
 
-// gatedDocumentService is the document service a maintenance command writes through: a store and a
-// broker, the server's origins (rebuildRefsOrigins), and the form gate of The Spec that specRoots
-// names (api.NewSpecForm), the same gate the server sets on its own. A settlement the command
-// runs, of a document a server left owing one, so carries a person's approval as the server's
-// settlement would, and carries none over a text that breaks the form. A value of specRoots that
-// is no list of issue keys is reported on out under label, and the service is shut down. The
-// service dials its room sync sender from a listener pool of the command's own (listenPurpose), and
-// stop shuts the service down and then closes that pool.
-//
-// dryRun builds the service with its compaction queue shut (docs.Deps.NoCompactionQueue): no load
-// or commit through it schedules a compaction, which would commit on a transaction of its own that
-// a dry run's rollback does not reach.
 func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
 	// kept for one release: decisions-step
 	dryRun bool,

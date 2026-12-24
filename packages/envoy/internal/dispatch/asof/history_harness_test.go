@@ -21,65 +21,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An entity's history table is migration historyTablesBlock+ii and its trigger
-// historyTriggersBlock+ii, ii its place in store.HistoryEntities counted from 01. All the tables
-// come first, then all the triggers, so TestAVersionBeforeTheHistoryAnswersAtItsCut applies each
-// block whole. Each fill's progress row, <entity>_history_fill, is a migration of its own after
-// them, in the same order.
 const (
 	historyTablesBlock   = 20261214100000
 	historyTriggersBlock = 20261214100100
 )
 
-// historyEntity is one picked entity, as its own file registers it (registerHistory): its shadow
-// reads public.<table>_history, which the trigger <table>_history_capture on events writes and
-// its fill fills, under one selection rule, types (L) and owners (P).
 type historyEntity struct {
-	table string
-	// types is L: the type lists the shadow reads, and every type of
-	// contracts.DispatchEventTypes but the ones it leaves out where it reads every event of its
-	// owner. The trigger in force after every migration must name exactly these.
-	types []string
-	// owners is P over the alias row ("new" in the trigger, "e" in the fill), written as both
-	// migrations write it.
-	owners func(row string) string
-	// ownerColumns are the event's owner columns the history copies (issue_key, artifact_id,
-	// project_key): the ones the shadow reads the events by.
+	table        string
+	types        []string
+	owners       func(row string) string
 	ownerColumns []string
-	// keys are the columns of the table that name one of its rows.
-	keys []string
-	// times selects the times the shadow compares the cut with beside the events' created_at,
-	// one timestamptz column: present rows' times, schema_migrations.applied_at, constants.
-	times string
-	// seed writes the rows eventOf's events need, before TestAHistoryRowCommitsWithItsWrite and
-	// TestAPickedEntityReadsItsHistoryAtACut write their own.
-	seed historyStep
-	// eventOf is an event of eventType that owners selects.
-	eventOf  func(eventType string) historyWrite
-	commits  []historyCommitRow
-	reads    []historyReadRow
-	workload []historyWorkloadRow
-	rules    []historyRuleRow
-	// shapes are the typed columns that the trigger and the fill take from each type's payload,
-	// which TestTheHistoryTakesEveryPayloadShapeProductionHolds holds to each captured shape.
-	shapes map[string][]historyShapeColumn
+	keys         []string
+	times        string
+	seed         historyStep
+	eventOf      func(eventType string) historyWrite
+	commits      []historyCommitRow
+	reads        []historyReadRow
+	workload     []historyWorkloadRow
+	rules        []historyRuleRow
+	shapes       map[string][]historyShapeColumn
 }
 
-// historyStep is a write of a workload: rows and events, each as its writer writes them.
 type historyStep func(w world)
 
-// historyWrite is one event a test appends.
 type historyWrite struct {
 	owner   owner
 	kind    string
 	payload any
 }
 
-// historyCommitRow is one of the entity's own rows of TestAHistoryRowCommitsWithItsWrite: an
-// event the shadow reads that writes no row of the entity's table, or one of a type of its when
-// list that its owners leave out. columns are the history row's values, as text, where recorded;
-// filled holds the fill to the same columns, run again over the row's events; read, where set,
-// holds what the row's events leave to read at their cut.
 type historyCommitRow struct {
 	name     string
 	write    historyWrite
@@ -89,17 +59,8 @@ type historyCommitRow struct {
 	read     *historyCommitRead
 }
 
-// historyCommitAppends is how many times TestAHistoryRowCommitsWithItsWrite appends a commit
-// row's event, a second apart, in one transaction on one connection. PL/pgSQL plans each statement
-// of the trigger's function for its first five executions on a connection with the event's values
-// as constants, which the planner folds (custom plans); from the sixth it runs the generic plan it
-// caches, in which they are parameters, unless that plan costs more than the custom plans did with
-// their planning. A guard that a folded value decides can keep a cast from running in a custom
-// plan and not in the generic one, so the sixth append, past the five custom plans whatever the
-// connection ran before, holds the row under the generic plan too.
 const historyCommitAppends = 6
 
-// historyCommitTimes are the times of a commit row's appends: at, then a second apart.
 func historyCommitTimes(at time.Time) []time.Time {
 	times := make([]time.Time, historyCommitAppends)
 	for index := range times {
@@ -108,9 +69,6 @@ func historyCommitTimes(at time.Time) []time.Time {
 	return times
 }
 
-// historyCommitRead is a read of the state a commit row's events change: prior, committed in a
-// transaction of its own just before them, sets that state, and read, bound to a cut through the
-// history reader, answers before at prior's time and after at the time of the row's last event.
 type historyCommitRead struct {
 	prior         historyWrite
 	read          string
@@ -118,14 +76,11 @@ type historyCommitRead struct {
 	before, after any
 }
 
-// historyReadRow is one row of TestAPickedEntityReadsItsHistoryAtACut.
 type historyReadRow struct {
 	name    string
 	prepare func(w world) historyRead
 }
 
-// historyRead is a state whose history row change edits away from its event's payload: read at
-// cut, read answers payload before the change and history after it.
 type historyRead struct {
 	event            int64
 	change           string
@@ -135,11 +90,6 @@ type historyRead struct {
 	payload, history any
 }
 
-// historyWorkloadRow is one workload row of TestAVersionBeforeTheHistoryAnswersAtItsCut. Its
-// steps run written before the trigger, after it, straddling it (the first straddle steps before
-// it, 0 for half of them) and after the fill. pins are answers the payload derivation gives, which name
-// the case the row holds; then is a write after the comparison, followed by another comparison
-// and thenPins; check holds what the answers alone do not.
 type historyWorkloadRow struct {
 	name     string
 	steps    []historyStep
@@ -150,7 +100,6 @@ type historyWorkloadRow struct {
 	check    func(w world)
 }
 
-// historyPin is the one text value read answers at cut, nil for SQL null.
 type historyPin struct {
 	cut  string
 	read string
@@ -158,9 +107,6 @@ type historyPin struct {
 	want any
 }
 
-// historyRuleRow is one non-event rule of the shadow: the payload and the cut held fixed by seed,
-// the rule's source set by each variant, after the fill (or before the trigger, for a source the
-// history copies), and read answering each variant's want at cut.
 type historyRuleRow struct {
 	name     string
 	seed     historyStep
@@ -177,7 +123,6 @@ type historyRuleVariant struct {
 	want             any
 }
 
-// historyShapeColumn is a typed column the history takes from a payload member.
 type historyShapeColumn struct {
 	column string
 	member []string
@@ -185,7 +130,6 @@ type historyShapeColumn struct {
 
 var historyEntities = map[string]*historyEntity{}
 
-// registerHistory adds an entity's history to the tests: each entity's file calls it from init.
 func registerHistory(entity historyEntity) {
 	if store.HistoryIndex(entity.table) < 0 {
 		panic(fmt.Sprintf("registerHistory: %s has no typed history in store.HistoryEntities", entity.table))
@@ -196,7 +140,6 @@ func registerHistory(entity historyEntity) {
 	historyEntities[entity.table] = &entity
 }
 
-// registeredHistory are the registered entities, in the order of store.HistoryEntities.
 func registeredHistory() []*historyEntity {
 	var entities []*historyEntity
 	for _, table := range store.HistoryEntities {
@@ -209,7 +152,6 @@ func registeredHistory() []*historyEntity {
 
 func (e *historyEntity) history() string { return e.table + "_history" }
 
-// trigger names the trigger on events and the function it executes.
 func (e *historyEntity) trigger() string { return e.table + "_history_capture" }
 
 func (e *historyEntity) version(block int) int {
@@ -224,13 +166,8 @@ func (e *historyEntity) keyOf(row map[string]any) string {
 	return strings.Join(parts, " ")
 }
 
-// on is w for the subtest t, so a failure of its helpers ends t and not the test that made w.
 func (w world) on(t *testing.T) world { return world{t: t, database: w.database} }
 
-// historyVersions are the versions TestAVersionBeforeTheHistoryAnswersAtItsCut migrates through:
-// the newest embedded migration through the last trigger, and the newest through the last
-// progress row of the history fills, above which no migration is part of what it compares.
-// progress is the version of each entity's progress row.
 type historyVersions struct {
 	throughTriggers, throughProgress int
 	progress                         map[string]int
@@ -272,15 +209,6 @@ func requireHistoryVersions(t *testing.T) historyVersions {
 	return versions
 }
 
-// historyStart is the migrations a run of TestAVersionBeforeTheHistoryAnswersAtItsCut starts
-// from, on an empty log: the release before the history, which is every embedded migration but the
-// history tables, their triggers and the fills' progress rows, as a deployment stands when the
-// next release boots; that release with the tables and the triggers applied over it, as that boot
-// applies them; or every migration. Each is a template made once: the first migrated from empty,
-// the second a copy of the first (storetest.Built), so no run pays for the whole history twice, and
-// the last Open's (storetest.Open). So a run whose steps begin after the triggers, or after the
-// fill, applies none of the migrations it writes nothing before, and a run that writes before the
-// triggers applies each history migration after its writes, as the next release's boot does.
 type historyStart int
 
 const (
@@ -302,7 +230,6 @@ var (
 	}
 )
 
-// open is a database cloned from the template of s, dropped after t ends.
 func (s historyStart) open(t *testing.T) *store.Store {
 	t.Helper()
 	switch s {
@@ -314,8 +241,6 @@ func (s historyStart) open(t *testing.T) *store.Store {
 	return storetest.Open(t)
 }
 
-// isHistoryMigration answers whether the migration version is a history table, a trigger or a
-// fill's progress row.
 func isHistoryMigration(versions historyVersions, version int) bool {
 	if version > historyTablesBlock && version <= historyTablesBlock+len(store.HistoryEntities) ||
 		version > historyTriggersBlock && version <= historyTriggersBlock+len(store.HistoryEntities) {
@@ -329,9 +254,6 @@ func isHistoryMigration(versions historyVersions, version int) bool {
 	return false
 }
 
-// migrateTheReleaseBeforeTheHistory brings the empty database databaseURL names to the release
-// before the history: the runner applies the embedded set less the history migrations
-// (store.MigrateSet), which a later MigrateThrough applies.
 func migrateTheReleaseBeforeTheHistory(ctx context.Context, databaseURL string) error {
 	versions, err := embeddedHistoryVersions()
 	if err != nil {
@@ -366,8 +288,6 @@ func migrateTheReleaseBeforeTheHistory(ctx context.Context, databaseURL string) 
 	return database.MigrateSet(ctx, set)
 }
 
-// migrateThroughTheTriggers applies the history tables and their triggers to a copy of the release
-// before the history, as the next release's boot does.
 func migrateThroughTheTriggers(ctx context.Context, databaseURL string) error {
 	versions, err := embeddedHistoryVersions()
 	if err != nil {
@@ -381,8 +301,6 @@ func migrateThroughTheTriggers(ctx context.Context, databaseURL string) error {
 	return database.MigrateThrough(ctx, versions.throughTriggers)
 }
 
-// requireHistoryMigrations fails t unless the embedded set holds the entity's history table, its
-// trigger and its fill's progress row.
 func requireHistoryMigrations(t *testing.T, entity *historyEntity) {
 	t.Helper()
 	for _, migration := range []struct {
@@ -398,16 +316,12 @@ func requireHistoryMigrations(t *testing.T, entity *historyEntity) {
 	}
 }
 
-// historyRun is one database of TestAVersionBeforeTheHistoryAnswersAtItsCut, which starts from a
-// template of its historyStart.
 type historyRun struct {
-	t        *testing.T
-	w        world
-	entity   *historyEntity
-	versions historyVersions
-	// gate is the history gate the run's reads take, which the entity's fill marks done.
-	gate *store.HistoryGate
-	// watermark is the newest event's id when the triggers were applied.
+	t         *testing.T
+	w         world
+	entity    *historyEntity
+	versions  historyVersions
+	gate      *store.HistoryGate
 	watermark int64
 }
 
@@ -417,8 +331,6 @@ func openHistoryRun(t *testing.T, entity *historyEntity, start historyStart) *hi
 	return &historyRun{t: t, w: world{t: t, database: start.open(t)}, entity: entity, versions: versions, gate: store.NewHistoryGate()}
 }
 
-// applyTriggers applies the history tables and the triggers, as the next release's boot does,
-// where the run's template has not.
 func (r *historyRun) applyTriggers() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -430,9 +342,6 @@ func (r *historyRun) applyTriggers() {
 	}
 }
 
-// applyFill holds the trigger to each event written since applyTriggers, then applies the
-// migrations through the history fills' progress rows (applyProgressRows) and runs the entity's
-// fill (store.FillHistory) until it records itself done in the gate the run's reads take.
 func (r *historyRun) applyFill() {
 	r.t.Helper()
 	if wrong := r.recordedWrong(r.watermark, triggerTypes(r.t, r.w.database.Pool, r.entity)); len(wrong) > 0 {
@@ -448,11 +357,6 @@ func (r *historyRun) applyFill() {
 	}
 }
 
-// applyProgressRows applies the migrations through the history fills' progress rows, as the next
-// release's boot does, where the run's template has not, then sets the entity's row's
-// migration_xid to 0, so its fill waits for no transaction: every writer of the run's events has
-// committed, and a transaction another test holds open on the shared server would otherwise hold
-// the fill back until it ends.
 func (r *historyRun) applyProgressRows() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -485,9 +389,6 @@ func (r *historyRun) texts(statement string, args ...any) []string {
 	return texts
 }
 
-// recordedWrong are the events after the id after, of the types types, that the entity's owners
-// select and that the history does not hold exactly one row of, each with its id, its type and
-// the rows it has.
 func (r *historyRun) recordedWrong(after int64, types []string) []string {
 	r.t.Helper()
 	return r.texts(`select e.id::text || ' ' || e.type || ' (' || count(h.event_id) || ' rows)' from public.events e
@@ -497,9 +398,6 @@ func (r *historyRun) recordedWrong(after int64, types []string) []string {
 		order by e.id`, types, after)
 }
 
-// requireTheRecordSet holds the history to exactly one row for each event that the trigger in
-// force names and the owners select, and no other. A type the trigger does not name yet has no
-// row until a migration replaces the trigger and fills it.
 func (r *historyRun) requireTheRecordSet() {
 	r.t.Helper()
 	types := triggerTypes(r.t, r.w.database.Pool, r.entity)
@@ -516,9 +414,6 @@ func (r *historyRun) requireTheRecordSet() {
 	}
 }
 
-// triggerTypes are the types of the type list that leads the WHEN clause of the entity's trigger
-// on events in the database q reads, in order, as pg_get_triggerdef gives it (whenTypes), and not
-// the literals of the owners after it; none where no such trigger exists.
 func triggerTypes(t *testing.T, q eventAppender, entity *historyEntity) []string {
 	t.Helper()
 	var definition *string
@@ -532,8 +427,6 @@ func triggerTypes(t *testing.T, q eventAppender, entity *historyEntity) []string
 	return whenTypes(*definition)
 }
 
-// cuts are the cuts the comparison reads at: each time T of the events and of the entity's own
-// times, and each of extra, at T - 1µs, T and T + 1µs.
 func (r *historyRun) cuts(extra ...string) []asof.Cut {
 	r.t.Helper()
 	statement := `select distinct created_at from public.events`
@@ -575,12 +468,8 @@ func (r *historyRun) cuts(extra ...string) []asof.Cut {
 	return cuts
 }
 
-// historyDifferencesShown bounds the differences one comparison names.
 const historyDifferencesShown = 20
 
-// compare holds the history reader, which the run's gate binds once the entity's fill is done, to
-// the payload derivation at every cut of the workload, row by row and column by column. stage
-// names the moment in the test's failures.
 func (r *historyRun) compare(stage string, extra ...string) {
 	r.t.Helper()
 	var differences []string
@@ -618,11 +507,6 @@ func (r *historyRun) compare(stage string, extra ...string) {
 	}
 }
 
-// rowsAt are the rows of the entity's table at cut by key, each a map of column to value as
-// to_jsonb gives it, from the entity's shadow under histories: its payload derivation where
-// histories lacks its fill, else its history reader. A key keeps every row that holds it, in the
-// order of their JSON text, so a reader that answers a row more or less often than the payload
-// derivation differs from it even where the derivation itself repeats a row.
 func (r *historyRun) rowsAt(cut asof.Cut, histories store.HistoryDone) map[string][]map[string]any {
 	r.t.Helper()
 	member := asof.ShadowsWith(cut, histories, r.entity.table)
@@ -640,10 +524,6 @@ func (r *historyRun) rowsAt(cut asof.Cut, histories store.HistoryDone) map[strin
 	return rows
 }
 
-// requirePins holds the payload derivation and the history reader to each pin's answer: the
-// payload derivation of the entity's table alone, and the read bound to the cut by the run's gate
-// (asof.BindWith), which binds the entity's history reader once its fill is done and the payload
-// derivation of each other picked table the read names, whose fill the run does not run.
 func (r *historyRun) requirePins(stage string, pins ...historyPin) {
 	r.t.Helper()
 	for _, pin := range pins {
@@ -664,7 +544,6 @@ func (r *historyRun) requirePins(stage string, pins ...historyPin) {
 	}
 }
 
-// answer is the one text value statement answers, nil for SQL null.
 func (r *historyRun) answer(statement string, args ...any) any {
 	r.t.Helper()
 	var value *string
@@ -677,7 +556,6 @@ func (r *historyRun) answer(statement string, args ...any) any {
 	return *value
 }
 
-// historyVariant places a workload's steps around the migrations.
 type historyVariant struct {
 	name                   string
 	before, between, after []historyStep
@@ -695,8 +573,6 @@ func workloadVariants(row historyWorkloadRow) []historyVariant {
 	return append(variants, historyVariant{name: "written after the fill", after: row.steps})
 }
 
-// start is the template the variant's run starts from: the release before the history where it
-// writes before the triggers, else the furthest template its first write comes after.
 func (v historyVariant) start() historyStart {
 	switch {
 	case len(v.before) > 0:
@@ -707,7 +583,6 @@ func (v historyVariant) start() historyStart {
 	return throughTheProgressRows
 }
 
-// run writes the variant's steps around the migrations and holds the record set.
 func (r *historyRun) run(variant historyVariant) {
 	r.t.Helper()
 	for _, step := range variant.before {
@@ -724,7 +599,6 @@ func (r *historyRun) run(variant historyVariant) {
 	r.requireTheRecordSet()
 }
 
-// historyRow is the history row of the event id as to_jsonb gives it, nil where there is none.
 func historyRow(t *testing.T, q eventAppender, entity *historyEntity, id int64) map[string]any {
 	t.Helper()
 	var text *string
@@ -741,7 +615,6 @@ func historyRow(t *testing.T, q eventAppender, entity *historyEntity, id int64) 
 	return row
 }
 
-// eventRow is the event id as to_jsonb gives it.
 func eventRow(t *testing.T, q eventAppender, id int64) map[string]any {
 	t.Helper()
 	var text string
@@ -755,8 +628,6 @@ func eventRow(t *testing.T, q eventAppender, id int64) map[string]any {
 	return row
 }
 
-// copiedWrong names each column of the entity's history row that does not hold its event's
-// value, a column the row lacks among them.
 func copiedWrong(entity *historyEntity, history, event map[string]any) []string {
 	pairs := [][2]string{{"event_seq", "seq"}, {"created_at", "created_at"}, {"kind", "type"}}
 	for _, column := range entity.ownerColumns {
@@ -775,7 +646,6 @@ func copiedWrong(entity *historyEntity, history, event map[string]any) []string 
 	return wrong
 }
 
-// asText is a value decoded from JSON as the text SQL would give it, nil for null.
 func asText(value any) any {
 	switch value := value.(type) {
 	case nil:
@@ -816,14 +686,10 @@ func mapKeys[V any](maps ...map[string]V) func(func(string) bool) {
 	}
 }
 
-// normalizedSQL is sql with every run of white space one space, which is how the selection rule
-// is compared across the migrations and the registry.
 func normalizedSQL(sql string) string { return strings.Join(strings.Fields(sql), " ") }
 
-// sqlLiteral is a SQL string literal, its quotes doubled.
 var sqlLiteral = regexp.MustCompile(`'((?:[^']|'')*)'`)
 
-// literalsOf are the string literals of sql, in order.
 func literalsOf(sql string) []string {
 	var literals []string
 	for _, match := range sqlLiteral.FindAllStringSubmatch(sql, -1) {
@@ -832,7 +698,6 @@ func literalsOf(sql string) []string {
 	return literals
 }
 
-// typeListProblems names each way got, a list of event types, is not want.
 func typeListProblems(got, want []string) []string {
 	var problems []string
 	if missing := slicesWithout(want, got); len(missing) > 0 {
@@ -847,7 +712,6 @@ func typeListProblems(got, want []string) []string {
 	return problems
 }
 
-// slicesWithout are the values of values that without lacks.
 func slicesWithout(values, without []string) []string {
 	var left []string
 	for _, value := range values {

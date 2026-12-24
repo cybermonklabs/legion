@@ -52,14 +52,8 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	keys := explaintest.NewIndexKeys(w.database.Pool)
 
 	for _, read := range []struct {
-		name, statement string
-		arguments       []any
-		// index is the index the read must search through the history readers, and payloadIndex
-		// the one it must search through the payload derivations, for a read that names a table
-		// of a picked entity; a run whose row names no index fails. anyKeyedIndex names none: it
-		// holds each index scan of the read to its own index's first key, so a scan of
-		// events_pkey under no index condition, which walks the event log from its first event,
-		// fails, and the read fails on a sequential scan of events as well.
+		name, statement     string
+		arguments           []any
 		index, payloadIndex string
 		whole               bool
 	}{
@@ -128,8 +122,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			payloadIndex: "events_message_state",
 		},
 		{
-			// The payload derivation reads a comment's receipts on its owner (asof's ownedBy):
-			// no index of events keys by the comment.
 			name:         "the delivery attempts of a comment",
 			statement:    `select d.target, d.attempt, d.state from comment_deliveries d where d.comment_id = $1`,
 			arguments:    []any{"00000000-0000-4000-8000-000000000007"},
@@ -137,8 +129,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			payloadIndex: anyKeyedIndex,
 		},
 		{
-			// The payload derivation reads a message's receipts on its issue, or as events of no
-			// owner.
 			name:         "the delivery attempts of a message",
 			statement:    `select d.attempt, d.state from message_deliveries d where d.message_id = $1`,
 			arguments:    []any{"00000000-0000-4000-8000-000000000007"},
@@ -226,8 +216,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			payloadIndex: "events_issue_blocked_by",
 		},
 		{
-			// The owner's first retirement restores the role before the cut. Both owner probes
-			// must remain keyed; the long-history cases below bound how many rows they read.
 			name:         "the role of an issue's document retired after the cut",
 			statement:    `select a.id, a.role from artifacts a where a.issue_key = $1`,
 			arguments:    []any{"IDX-10"},
@@ -235,7 +223,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			payloadIndex: anyKeyedIndex,
 		},
 		{
-			// The project document's probe is keyed by artifact_id.
 			name:         "the role of a project document retired after the cut",
 			statement:    `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
 			index:        anyKeyedIndex,
@@ -254,8 +241,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			{"its history reader", history, read.index},
 			{"its payload derivation", payload, read.payloadIndex},
 		} {
-			// A read that names no picked entity's table binds one text, which the history
-			// reader's row holds.
 			if through.definition == "its payload derivation" && payload == history {
 				continue
 			}
@@ -315,11 +300,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		})
 	}
 
-	// The role at the cut of a document retired after it, whose owner holds 500 events after the
-	// retirement (seedLongHistory): the role read takes the owner's first document.retired event
-	// by seq, and stops there, so it reads at most roleReadBound rows of the owner's events, in
-	// artifacts_history through the history reader and in events through the payload derivation:
-	// the owner's first event and the retirement, and none of the 500 after it.
 	for _, through := range []struct {
 		definition, relation string
 		histories            store.HistoryDone
@@ -366,9 +346,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 
 const roleReadBound = 2
 
-// anyKeyedIndex is the index of a read of TestTheShadowsUseTheirIndexes that may search any index
-// keyed by its first key (explaintest.AnyIndex), apart from a row that names no index, which is
-// refused: explaintest.AnyIndex is the empty name.
 const anyKeyedIndex = "any keyed index"
 
 func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map[string]bool, plan json.RawMessage, owner string) (read float64, probed bool) {
@@ -438,11 +415,8 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 			order by e.payload->>'id', e.id`
 		t.Run("at "+at, func(t *testing.T) {
 			for _, read := range []struct {
-				name, statement string
-				arguments       []any
-				// indexes are the indexes the read searches through the history readers, and
-				// payloadIndexes the ones it searches through the payload derivations, for a read
-				// that names a table of a picked entity.
+				name, statement         string
+				arguments               []any
 				indexes, payloadIndexes []string
 			}{
 				{
@@ -488,8 +462,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					// The history rows of a post at the cut (api's postHistory): the count reads the
-					// post's events, and the post's row at the cut its typed history.
 					name:           "a comment's history rows",
 					statement:      `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments:      []any{post},
@@ -532,9 +504,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					payloadIndexes: []string{"events_ask_state"},
 				},
 				{
-					// An ask's followers at the cut: its opening and the creating event of each
-					// reply of its thread by the id their payload names, and its follows by the
-					// ask's id.
 					name:           "an ask's followers",
 					statement:      `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
 					arguments:      []any{post},
@@ -609,8 +578,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					{"its history reader", history, read.indexes},
 					{"its payload derivation", payload, read.payloadIndexes},
 				} {
-					// A read that names no picked entity's table binds one text, which the history
-					// reader's row holds.
 					if through.definition == "its payload derivation" && payload == history {
 						continue
 					}
@@ -627,12 +594,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	}
 }
 
-// requireEventsReadThrough holds every scan of events, and of each picked entity's typed history
-// (registerHistory), in plan to one of indexes, keyed by its first key column: each index scan of
-// those relations reads one of them under a condition on that column, and each bitmap heap scan of
-// them builds its bitmap from such scans alone. Any other read of them, through another index or
-// none, fails t naming subject, the read under test, and so does an index of indexes that no scan
-// of the plan reads.
 func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
 	t.Helper()
 	held := []string{"events"}
@@ -676,23 +637,6 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 	}
 }
 
-// postEditStatistics states, over seedIndexedReads's events, the statistics ANALYZE leaves on a
-// log of production's size: 1,300,000 events, all of them in events_created_at, of which 3,250
-// change a post's text (events_post_text_changes), 54,730 are a comment's state events
-// (events_comment_state), 39,520 a message's (events_message_state), 18,200 an ask's
-// (events_ask_state) and 13,000 an ask's follows (events_ask_follower). The seed's own counts,
-// where a quarter of the events change a post's text, make a probe of the post's own index the
-// cheaper read of its first edit after the cut whatever the statement's shape, and left at the
-// seed's, events_created_at is priced on the seed's 13,200 events. The planner reads a relation's
-// rows as its reltuples over its relpages times the pages it holds on disk, so each relpages is
-// the pages the seed takes, as textversions' rereadLogStatistics states them. The most common
-// values of events.type are the seed's eleven types, among 120 types, at the frequencies that give
-// those counts.
-//
-// The counts of the two ask indexes are an estimate; no production count was read for them. Each
-// is chosen as the counts of the other partial indexes match: the log's 1,300,000 events times
-// the frequencies below of the seeded types that the index holds, ask.opened and ask.answered
-// (0.008 + 0.006) for events_ask_state and ask.follower_added (0.01) for events_ask_follower.
 var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events',
 	       'relpages', greatest(pg_relation_size('public.events') / current_setting('block_size')::bigint, 1)::integer,

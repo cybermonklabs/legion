@@ -82,8 +82,6 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		database, link := storetest.LinkedStore(t, base, tracer)
 		health := newHealthProbe(database.Pool)
 		t.Cleanup(health.Close)
-		// Registered after the stores and the health probe, so it runs before their Close, which joins
-		// the retirements.
 		t.Cleanup(func() {
 			for _, unblockOne := range unblock {
 				unblockOne()
@@ -173,8 +171,6 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			t.Fatalf("max simultaneously open health session sockets = %d; want 1", maxOpen)
 		}
 
-		// Release the retirements and close the health probe; verify BeforeClose ran exactly once
-		// per closed health connection and observed every failed one already closed.
 		for _, unblockRetired := range unblock[:retired] {
 			unblockRetired()
 		}
@@ -419,8 +415,6 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 	})
 }
 
-// newHealthProbe is a health probe over a health pool beside base, as cmd/dispatch makes one
-// (store.HealthPurposeForTest).
 func newHealthProbe(base *store.Pool) *store.HealthProbe {
 	return store.NewHealthProbe(base, store.HealthPurposeForTest)
 }

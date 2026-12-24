@@ -72,8 +72,6 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 	return newPgVersioned(database, store.Budget{})
 }
 
-// newPgVersioned is NewPgVersioned with its document pools at the sizes budget gives them: a
-// Service's store, whose Deps carry the process's budget.
 func newPgVersioned(database *store.Store, budget store.Budget) *PgVersioned {
 	return &PgVersioned{
 		store:           database,

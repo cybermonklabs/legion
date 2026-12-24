@@ -67,19 +67,12 @@ const CompactionPoolSize = 2
 // least, which serves one compaction (store.Purpose.MinSize).
 var CompactionPurpose = store.Purpose{Name: "document compaction", Size: CompactionPoolSize, MinSize: 1, ApplicationName: "dispatch-compaction"}
 
-// documentPools are the purpose pools a document store works through beside the shared pool: its
-// loads' (RoomsPurpose), its rooms' browser updates' (RoomAppendsPurpose) and its compactions'
-// (CompactionPurpose). Each opens at its first use. Whoever builds the store closes them
-// (PgVersioned.Close); a Service closes those of the store it builds (Service.ClosePools).
 type documentPools struct {
 	rooms       *store.PurposePool
 	roomAppends *store.PurposePool
 	compaction  *store.PurposePool
 }
 
-// newDocumentPools declares the document pools beside database's pool, each at the size budget
-// gives it, opening none. A store over no database, a test's service that opens no document,
-// declares them over none.
 func newDocumentPools(database *store.Store, budget store.Budget) documentPools {
 	var base *store.Pool
 	if database != nil {
@@ -92,9 +85,6 @@ func newDocumentPools(database *store.Store, budget store.Budget) documentPools 
 	}
 }
 
-// close closes the three pools together (store.ClosePurposePools): none takes a load, an append or
-// a compaction once the close begins, and it returns once every connection of each in use has come
-// back.
 func (d documentPools) close() {
 	store.ClosePurposePools(d.compaction, d.roomAppends, d.rooms)
 }

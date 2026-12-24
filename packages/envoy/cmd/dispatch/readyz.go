@@ -34,14 +34,6 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-// readyzHandler answers /readyz once a process serves. A step-on process's readiness gate read
-// every release prerequisite before it opened, so its only read is a bounded round trip on the
-// health pool (health), even after an outage. A step-off process (release is its readiness build)
-// serves before it builds the optional indexes (store.MigrateDeferredIndexes), so until one read
-// finds every prerequisite of its build done it reads them as the gate does, within readyzTimeout;
-// after that it only pings. A failed optional build stays pending, so such a process answers
-// 503 naming it until `envoy-dispatch migrate` or a restart builds it. No history fill is a
-// prerequisite: a process answers ready with one owed (readiness.Check lists none).
 func readyzHandler(database *store.Store, health *store.HealthProbe, release *readiness.Build) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
@@ -233,10 +225,6 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, health *stor
 	}
 }
 
-// openStepDatabase retries failed opens. The initial pgx pool dial may outlive cancellation;
-// keep it off the boot goroutine so a signal can still drain the starting HTTP server at once. The
-// store it answers binds its reads at a cut by histories (openServerStore), with the budget its
-// pools open at.
 func openStepDatabase(ctx context.Context, boot bootConfig, histories *store.HistoryGate, route *store.Route) (*store.Store, store.Budget) {
 	type openedStore struct {
 		database *store.Store

@@ -84,29 +84,18 @@ func ShadowedTables() []string {
 	return tables
 }
 
-// cutSentinel is the cut each shadow's template is made at (templateOf). It holds a NUL byte,
-// which no SQL text holds, so each place it stands in a definition's text is a place the
-// definition wrote its cut.
 const cutSentinel = "\x00cut\x00"
 
-// shadowTemplate is one shadow's member of a WITH list, `<table> as not materialized
-// (<definition>)`, split at its cut: the member at a cut is parts with the cut's literal between
-// each two of them. length is the length of parts together.
 type shadowTemplate struct {
 	parts  []string
 	length int
 }
 
-// shadowMember is what shadowList writes one shadow's member from: the template of its
-// Definition, and for an entity with a typed history the template of its Payload and the bit of
-// the entity's fill in a store.HistoryDone, 0 for every other shadow.
 type shadowMember struct {
 	definition, payload shadowTemplate
 	fill                store.HistoryDone
 }
 
-// template is the template shadowList writes the member from under histories, the set of history
-// fills done: the payload derivation's where histories lacks the entity's fill, else Definition's.
 func (m *shadowMember) template(histories store.HistoryDone) *shadowTemplate {
 	if histories&m.fill != m.fill {
 		return &m.payload
@@ -114,11 +103,6 @@ func (m *shadowMember) template(histories store.HistoryDone) *shadowTemplate {
 	return &m.definition
 }
 
-// shadowMembers are the members of shadows, by place, made once when the package starts.
-// shadowList writes each member from its template and builds no definition's text. They panic
-// where the shadows that have a payload derivation are not the entities of
-// store.HistoryEntities: an entity whose shadow had none would read its history while its fill is
-// owed.
 var shadowMembers = func() (members [len(shadows)]shadowMember) {
 	var fills store.HistoryDone
 	for index := range shadows {
@@ -141,12 +125,6 @@ var shadowMembers = func() (members [len(shadows)]shadowMember) {
 	return members
 }()
 
-// templateOf is the template of definition, the definition of table, made from its text at
-// cutSentinel. It panics, naming the table, where the template cannot give that text at every
-// cut: where the text holds a NUL byte outside a whole sentinel, and where the template at the
-// first instant of the year 1 is not definition's text there. Either means that the definition
-// writes its cut in a form other than the literal it is given. So a text that holds no sentinel
-// passes only where definition reads no cut, as graphTuplesShadow reads none.
 func templateOf(table string, definition func(cut string) string) shadowTemplate {
 	parts := strings.Split(definition(cutSentinel), cutSentinel)
 	for _, part := range parts {
@@ -339,26 +317,16 @@ func rewriteAfterCut(post, states, rewrites, cut string) string {
 		order by r.id limit 1`
 }
 
-// postHistoryRows is the select of the rows of the typed history history (comments_history or
-// messages_history) of the post whose id the expression id gives, which column holds, of the kinds
-// that the SQL list kinds holds: the post's own events (postEvents) as the history keeps them, read
-// through the history's index of a post's rows. A read of them tests the time, orders and limits
-// outside it, as a read of postEvents does.
 func postHistoryRows(history, column, id, kinds string) string {
 	return `select h.* from public.` + history + ` h where h.` + column + ` = ` + id + ` and h.kind in ` + kinds
 }
 
-// historyRewriteAfterCut is rewriteAfterCut over the post's typed history: the event id and the
-// created_at of the post's first edit or delete after the cut.
 func historyRewriteAfterCut(post, history, column, states, rewrites, cut string) string {
 	return `select r.event_id as id, r.created_at from (` + postHistoryRows(history, column, post+".id", states) + `) r
 		where r.kind in ` + rewrites + ` and r.created_at > ` + cut + `
 		order by r.event_id limit 1`
 }
 
-// historyRewritesCount is historyEventsCount over the post's typed history: the number of the
-// post's edits and deletes that began at or after post_body_history began and at or before the
-// cut, the time post_body_history began read as it is now.
 func historyRewritesCount(post, history, column, states, rewrites, cut string) string {
 	return `(select count(*) from (` + postHistoryRows(history, column, post+".id", states) + `) r
 		where r.kind in ` + rewrites + ` and r.created_at >= ` + postHistoryBegan + ` and r.created_at <= ` + cut + `)`
@@ -397,14 +365,6 @@ func postBodyAtCut(post, history, column, newest, later, states, rewrites, cut s
 		end`
 }
 
-// postEventBodyAtCut is postBodyAtCut's body at the cut for the payload derivations
-// (commentsPayloadShadow, messagesPayloadShadow), by the same four cases, read from the post's
-// events and from post_body_history itself. column is post_body_history's column that names the
-// post; newest is the alias of its newest state event at the cut and later the alias of its first
-// edit or delete event after the cut (rewriteAfterCut; each with no row when there is none). The
-// body that an edit or a delete after post_body_history began replaced is the post_body_history
-// row its transaction wrote: the post's edits and deletes at the cut since then wrote the rows
-// before it (historyEventsCount), so it is the row after as many rows as those events.
 func postEventBodyAtCut(post, column, newest, later, states, rewrites, cut string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
@@ -430,8 +390,6 @@ func postEventBodyAtCut(post, column, newest, later, states, rewrites, cut strin
 // and with every column, a search vector and a claim included. On a copy of production's event
 // log the issues shadow materialized made each statement measured slower: the issue listing 6.7 s
 // against 8.5 s, the issue read's row 0.15 s against 7.5 s, an issue's asks 0.4 s against 11 s.
-//
-// Each entity with a typed history has its history reader here (ShadowsWith with every fill done).
 func Shadows(cut Cut, tables ...string) string {
 	return ShadowsWith(cut, store.AllHistoriesDone, tables...)
 }
@@ -450,9 +408,7 @@ func ShadowsWith(cut Cut, histories store.HistoryDone, tables ...string) string 
 }
 
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
-// its place in shadows, each written from the template histories chooses (shadowMember.template).
-// It writes each member from its template into one buffer grown once to the list's length, so the
-// list is one allocation beside the cut's literal.
+// its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool, histories store.HistoryDone) string {
 	literal := cut.Literal()
 	length := 0

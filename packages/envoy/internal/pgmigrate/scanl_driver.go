@@ -2,26 +2,12 @@ package pgmigrate
 
 import "strconv"
 
-// The tables lexer.step reads to ask only the rules that can win at the scan position -
-// lexCandidates and lexFollows - and what they are built from: each pattern's first bytes, whether
-// it matches one byte alone, and its second bytes (lexMatcher.begins, oneByte and follows). None
-// of it is a rule of scan.l, so it is kept apart from scanl.go, the transcription a reader diffs
-// against scan.l.
-
-// lexCandidate is one rule of lexCandidates: its pattern, its action, and whether the pattern
-// can match one byte alone (lexMatcher.oneByte), which with the bytes the pattern can go on with
-// (lexFollows) says where it cannot win before it is asked (mayWin).
 type lexCandidate struct {
 	matcher lexMatcher
 	action  lexAction
 	oneByte bool
 }
 
-// mayWin reports whether the candidate can match more than length bytes where next follows the
-// byte it would begin with, next being -1 at the end of the text. flex takes the longest match
-// and the earliest rule of the file in a tie, so after a match of length the candidate wins only
-// with a longer one: a match of one byte where nothing has matched, or otherwise a match of two
-// bytes or more, whose second byte is next.
 func (c *lexCandidate) mayWin(length, next int) bool {
 	if length == 0 && c.oneByte {
 		return true
@@ -29,8 +15,6 @@ func (c *lexCandidate) mayWin(length, next int) bool {
 	return next >= 0 && lexFollows[c.matcher][next>>6]&(1<<(next&63)) != 0
 }
 
-// lexFollows holds, for each pattern, the bytes that can follow its first in a match of two
-// bytes or more (lexMatcher.follows), one bit for each.
 var lexFollows = func() (follows [lexMatchers][4]uint64) {
 	for m := range lexMatchers {
 		for c := range 256 {
@@ -42,13 +26,6 @@ var lexFollows = func() (follows [lexMatchers][4]uint64) {
 	return follows
 }()
 
-// lexCandidates holds, per start state and per byte, the rules of lexRules[state] whose pattern
-// can begin with that byte, in scan.l's order. It is built from each pattern's own first bytes
-// (lexMatcher.begins) and from nothing else, so a list leaves out only a rule that cannot match
-// where the byte stands: the driver asks those it holds and no other, and reads the same longest
-// match, and the same earliest rule of a tie, as asking all of them. INITIAL holds two of its 41
-// rules at a letter that begins no literal, and fifteen at a 0. The bytes of a state whose lists
-// hold the same rules share one list.
 var lexCandidates = func() (candidates [lexStates][256][]lexCandidate) {
 	built := map[string][]lexCandidate{}
 	for state := range lexStates {
@@ -73,82 +50,77 @@ var lexCandidates = func() (candidates [lexStates][256][]lexCandidate) {
 	return candidates
 }()
 
-// begins reports whether m's pattern can match where the text holds c: whether c is a byte of
-// the pattern's first character class, as scan.l defines the pattern beside each case.
-// lexCandidates asks it, and the driver's tests.
 func (m lexMatcher) begins(c byte) bool {
 	if s := lexLiterals[m]; s != "" {
 		return c == s[0]
 	}
 	switch m {
-	case matcherWhitespace: // ({space}+|{comment}), and comment is ("--"{non_newline}*)
+	case matcherWhitespace:
 		return isLexSpace(c) || c == '-'
-	case matcherXcstart: // \/\*{op_chars}*
+	case matcherXcstart:
 		return c == '/'
-	case matcherXbstart: // [bB]{quote}
+	case matcherXbstart:
 		return c == 'b' || c == 'B'
-	case matcherXhstart: // [xX]{quote}
+	case matcherXhstart:
 		return c == 'x' || c == 'X'
-	case matcherXnstart: // [nN]{quote}
+	case matcherXnstart:
 		return c == 'n' || c == 'N'
-	case matcherQuote: // '
+	case matcherQuote:
 		return c == '\''
-	case matcherXestart: // [eE]{quote}
+	case matcherXestart:
 		return c == 'e' || c == 'E'
-	case matcherXusstart, matcherXuistart, matcherXufailed: // [uU]&{quote}, [uU]&{dquote}, [uU]&
+	case matcherXusstart, matcherXuistart, matcherXufailed:
 		return c == 'u' || c == 'U'
-	case matcherDolqdelim, matcherDolqfailed: // \$({dolq_start}{dolq_cont}*)?\$, \${dolq_start}{dolq_cont}*
+	case matcherDolqdelim, matcherDolqfailed:
 		return c == '$'
-	case matcherParam, matcherParamJunk: // \${decdigit}+, \${decdigit}+{identifier}
+	case matcherParam, matcherParamJunk:
 		return c == '$'
-	case matcherDquote: // \"
+	case matcherDquote:
 		return c == '"'
-	case matcherSelf: // [,()\[\].;\:\+\-\*\/\%\^\<\>\=]
+	case matcherSelf:
 		return isSelfChar(c)
-	case matcherOperator, matcherOpChar: // {op_chars}+, {op_chars}
+	case matcherOperator, matcherOpChar:
 		return isLexOpChar(c)
-	case matcherDecinteger, matcherNumericfail, matcherIntegerJunk: // {decdigit}(_?{decdigit})*, {decinteger}\.\., {decinteger}{identifier}
+	case matcherDecinteger, matcherNumericfail, matcherIntegerJunk:
 		return isDigit(c)
-	case matcherHexinteger, matcherHexfail: // 0[xX](_?{hexdigit})+, 0[xX]_?
+	case matcherHexinteger, matcherHexfail:
 		return c == '0'
-	case matcherOctinteger, matcherOctfail: // 0[oO](_?{octdigit})+, 0[oO]_?
+	case matcherOctinteger, matcherOctfail:
 		return c == '0'
-	case matcherBininteger, matcherBinfail: // 0[bB](_?{bindigit})+, 0[bB]_?
+	case matcherBininteger, matcherBinfail:
 		return c == '0'
-	case matcherNumeric: // (({decinteger}\.{decinteger}?)|(\.{decinteger}))
+	case matcherNumeric:
 		return isDigit(c) || c == '.'
-	case matcherReal, matcherRealfail: // ({decinteger}|{numeric})[Ee][-+]?{decinteger}, ({decinteger}|{numeric})[Ee][-+]
+	case matcherReal, matcherRealfail:
 		return isDigit(c) || c == '.'
-	case matcherNumericJunk, matcherRealJunk: // {numeric}{identifier}, {real}{identifier}
+	case matcherNumericJunk, matcherRealJunk:
 		return isDigit(c) || c == '.'
-	case matcherIdentifier: // {ident_start}{ident_cont}*
+	case matcherIdentifier:
 		return isIdentStart(c)
-	case matcherOther, matcherDot: // . , flex's [^\n]
+	case matcherOther, matcherDot:
 		return c != '\n'
-	case matcherXcstop, matcherStars: // \*+\/, \*+
+	case matcherXcstop, matcherStars:
 		return c == '*'
-	case matcherXcinside: // [^*/]+
+	case matcherXcinside:
 		return c != '*' && c != '/'
-	case matcherXbinside, matcherXhinside, matcherXqinside: // [^']*, [^']*, [^']+
+	case matcherXbinside, matcherXhinside, matcherXqinside:
 		return c != '\''
-	case matcherXeinside: // [^\\']+
+	case matcherXeinside:
 		return c != '\\' && c != '\''
-	case matcherXeunicode, matcherXeunicodefail: // [\\](u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}), [\\](u[0-9A-Fa-f]{0,3}|U[0-9A-Fa-f]{0,7})
+	case matcherXeunicode, matcherXeunicodefail:
 		return c == '\\'
-	case matcherXeescape, matcherXeoctesc, matcherXehexesc: // [\\][^0-7], [\\][0-7]{1,3}, [\\]x[0-9A-Fa-f]{1,2}
+	case matcherXeescape, matcherXeoctesc, matcherXehexesc:
 		return c == '\\'
-	case matcherNewlineByte: // \n
+	case matcherNewlineByte:
 		return c == '\n'
-	case matcherDolqinside: // [^$]+
+	case matcherDolqinside:
 		return c != '$'
-	case matcherXdinside: // [^"]+
+	case matcherXdinside:
 		return c != '"'
 	}
 	panic("pgmigrate: lexMatcher " + strconv.Itoa(int(m)) + " has no first bytes")
 }
 
-// oneByte reports whether m's pattern can match one byte alone, as scan.l defines the pattern
-// (begins has each definition beside its case). lexCandidates asks it, and the driver's tests.
 func (m lexMatcher) oneByte() bool {
 	switch m {
 	case matcherWhitespace, matcherQuote, matcherDquote, matcherSelf, matcherOperator,
@@ -160,71 +132,67 @@ func (m lexMatcher) oneByte() bool {
 	return false
 }
 
-// follows reports whether c can be the second byte of a match of m's pattern that is two bytes
-// or longer, as scan.l defines the pattern beside each case: the bytes the pattern can go on with
-// after any byte it begins with. A pattern that matches one byte at most is followed by none.
-// lexFollows asks it, once for each pattern and byte, and the driver's tests.
 func (m lexMatcher) follows(c byte) bool {
 	if s := lexLiterals[m]; s != "" {
 		return c == s[1]
 	}
 	switch m {
-	case matcherWhitespace: // ({space}+|{comment}), and comment is ("--"{non_newline}*)
+	case matcherWhitespace:
 		return isLexSpace(c) || c == '-'
-	case matcherXcstart: // \/\*{op_chars}*
+	case matcherXcstart:
 		return c == '*'
-	case matcherXbstart, matcherXhstart, matcherXnstart, matcherXestart: // [bB]{quote}, [xX]{quote}, [nN]{quote}, [eE]{quote}
+	case matcherXbstart, matcherXhstart, matcherXnstart, matcherXestart:
 		return c == '\''
-	case matcherXusstart, matcherXuistart, matcherXufailed: // [uU]&{quote}, [uU]&{dquote}, [uU]&
+	case matcherXusstart, matcherXuistart, matcherXufailed:
 		return c == '&'
-	case matcherDolqdelim: // \$({dolq_start}{dolq_cont}*)?\$
+	case matcherDolqdelim:
 		return isDolqStart(c) || c == '$'
-	case matcherDolqfailed: // \${dolq_start}{dolq_cont}*
+	case matcherDolqfailed:
 		return isDolqStart(c)
-	case matcherOperator: // {op_chars}+
+	case matcherOperator:
 		return isLexOpChar(c)
-	case matcherParam, matcherParamJunk: // \${decdigit}+, \${decdigit}+{identifier}
+	case matcherParam, matcherParamJunk:
 		return isDigit(c)
-	case matcherDecinteger: // {decdigit}(_?{decdigit})*
+	case matcherDecinteger:
 		return isDigit(c) || c == '_'
-	case matcherHexinteger, matcherHexfail: // 0[xX](_?{hexdigit})+, 0[xX]_?
+	case matcherHexinteger, matcherHexfail:
 		return c == 'x' || c == 'X'
-	case matcherOctinteger, matcherOctfail: // 0[oO](_?{octdigit})+, 0[oO]_?
+	case matcherOctinteger, matcherOctfail:
 		return c == 'o' || c == 'O'
-	case matcherBininteger, matcherBinfail: // 0[bB](_?{bindigit})+, 0[bB]_?
+	case matcherBininteger, matcherBinfail:
 		return c == 'b' || c == 'B'
-	case matcherNumeric, matcherNumericfail, matcherNumericJunk: // (({decinteger}\.{decinteger}?)|(\.{decinteger})), {decinteger}\.\., {numeric}{identifier}
+	case matcherNumeric, matcherNumericfail, matcherNumericJunk:
 		return isDigit(c) || c == '_' || c == '.'
-	case matcherReal, matcherRealfail, matcherRealJunk: // ({decinteger}|{numeric})[Ee][-+]?{decinteger}, ({decinteger}|{numeric})[Ee][-+], {real}{identifier}
+	case matcherReal, matcherRealfail, matcherRealJunk:
 		return isDigit(c) || c == '_' || c == '.' || c == 'e' || c == 'E'
-	case matcherIntegerJunk: // {decinteger}{identifier}
+	case matcherIntegerJunk:
 		return isDigit(c) || isIdentStart(c)
-	case matcherIdentifier: // {ident_start}{ident_cont}*
+	case matcherIdentifier:
 		return isIdentCont(c)
-	case matcherXcstop: // \*+\/
+	case matcherXcstop:
 		return c == '*' || c == '/'
-	case matcherXcinside: // [^*/]+
+	case matcherXcinside:
 		return c != '*' && c != '/'
-	case matcherStars: // \*+
+	case matcherStars:
 		return c == '*'
-	case matcherXbinside, matcherXhinside, matcherXqinside: // [^']*, [^']*, [^']+
+	case matcherXbinside, matcherXhinside, matcherXqinside:
 		return c != '\''
-	case matcherXeinside: // [^\\']+
+	case matcherXeinside:
 		return c != '\\' && c != '\''
-	case matcherXeunicode, matcherXeunicodefail: // [\\](u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}), [\\](u[0-9A-Fa-f]{0,3}|U[0-9A-Fa-f]{0,7})
+	case matcherXeunicode, matcherXeunicodefail:
 		return c == 'u' || c == 'U'
-	case matcherXeescape: // [\\][^0-7]
+	case matcherXeescape:
 		return c < '0' || c > '7'
-	case matcherXeoctesc: // [\\][0-7]{1,3}
+	case matcherXeoctesc:
 		return '0' <= c && c <= '7'
-	case matcherXehexesc: // [\\]x[0-9A-Fa-f]{1,2}
+	case matcherXehexesc:
 		return c == 'x'
-	case matcherDolqinside: // [^$]+
+	case matcherDolqinside:
 		return c != '$'
-	case matcherXdinside: // [^"]+
+	case matcherXdinside:
 		return c != '"'
 	case matcherQuote, matcherDquote, matcherSelf, matcherOther, matcherOpChar, matcherDot, matcherNewlineByte:
-		return false // ', \", {self}, ., {op_chars}, . and \n: one byte each
+		return false
 	}
 	panic("pgmigrate: lexMatcher " + strconv.Itoa(int(m)) + " has no second bytes")
 }

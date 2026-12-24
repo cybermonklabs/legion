@@ -11,18 +11,11 @@ import (
 
 func (startup *startupState) openOutboxPools() *store.Pool {
 	database := startup.database
-	// The delivery relay's own pool (outbox.RelayPurpose), opened with every one of its connections
-	// at once and served through the shared pool's relay route before the outbox that drives the
-	// relay is built: on the shared pool the relay's statements queue behind the requests, and a
-	// burst of messages to one session is relayed only once the connections those requests are
-	// growing the pool by have been built (outbox.RelayPoolSize).
 	startup.relayPurpose = store.NewPurposePool(database.Pool, startup.budget.Of(outbox.RelayPurpose))
 	if err := startup.relayRoute.Serve(startup.relayPurpose); err != nil {
 		slog.Error("dispatch: open the delivery relay's pool", "error", err)
 		startup.exitBoot()
 	}
-	// The outbox's own pool (outbox.PoolPurpose), which serves under the shared pool's
-	// decorators.
 	startup.outboxPurpose = store.NewPurposePool(database.Pool, startup.budget.Of(outbox.PoolPurpose))
 	outboxPool, err := startup.outboxPurpose.Open()
 	if err != nil {
@@ -43,9 +36,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
-	// The relay runs in both arms; the intent pass and its claim renewal run on the relay's own
-	// pool, where the relay writes (outbox.OnRelayPool): the outbox's own holds two connections,
-	// the publisher hold's renewal and the scan's one statement at a time (outbox.PoolSize).
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker, deps.Listen = broker, startup.listenDial
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database

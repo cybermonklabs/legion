@@ -315,16 +315,6 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 	"order fill's update of priority_members' rows), which write priority_members or " +
 	"issue_resolved, no item row either"
 
-// historyFillException is why a history fill's range (store's historyFiller.step) and its record
-// of a failed range (historyFiller.failed) are on the census with no lock. Each updates the fill's
-// progress row, whose table the fill names at run time (historyFillTable: <entity>_history_fill
-// for an entity of store.HistoryEntities), the shape the rule cannot read, and no item row. The
-// range's other write is its insert into the entity's typed history from public.events
-// (historyFillWrites), a history row, no item row either, so there is no owner lock to take. The
-// lock it takes is its progress row's (for update), for the length of the range. As every entry
-// of this census does, the entry admits whatever the two functions write (censusEntry keys it by
-// function): an item-row write added to either is reported by no rule here, and of the item
-// tables only comments, a projected one, is reported, by the code-rule analyzer projectionwrites.
 const historyFillException = "none, and none to take: its table is a history fill's progress row " +
 	"(<entity>_history_fill), no item row, and the range's other write is its insert into the " +
 	"entity's typed history from public.events (historyFillWrites), no item row either"

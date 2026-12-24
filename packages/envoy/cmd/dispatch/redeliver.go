@@ -27,23 +27,6 @@ import (
 
 const redeliveryPace = time.Second
 
-// webhookSweeper builds the redelivery sweep for the App whose key Dispatch holds, its state in a
-// bucket of replicas copies (ENVOY_NATS_REPLICAS) under hook (DISPATCH_REDELIVERY_HOOK,
-// redeliver.Sweeper.Hook). It returns nil when there is no key to sign with (the endpoints take
-// only an App JWT) or no NATS for its state. The sweep's KV bucket is opened by the first sweep
-// that finds the client connected, not here: the client connects in the background (serverBus),
-// and a bus that is down at boot must not stop the boot. A sweep before then is skipped and logged
-// as failed. Its App client and its own backoff obey the GitHub rate limits every process shares,
-// in the database's github_rate_limits: under the process's primary App scope when appID is zero,
-// as the server's sweep is, and under that App's own (githubapp.AppIDScope) otherwise, as
-// redeliver-webhooks is when DISPATCH_APP_ID names its App, since it can run for another App than
-// the server's own and that App's limits must hold neither the server's calls nor its sweep.
-// counted is the process's one count of its calls to GitHub, which the sweep's client counts on
-// (nil counts none): the server passes it, and it counts every call of the sweep under the App,
-// since each is the App's JWT's, and under the caller kind webhook_redelivery its pass tags it
-// with (githubreads.Begin); the operator command passes nil. lanes are the process's GitHub GraphQL
-// lanes (ratelimit.New), which the server passes; the operator command passes none, since the
-// sweep's every call is an App JWT's REST call and takes no GraphQL slot.
 func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
 	lanes *ratelimit.GraphQLLanes) (*redeliver.Sweeper, error) {
 	if natsClient == nil {

@@ -43,8 +43,6 @@ func onFake(hub *Hub) *clocktest.Fake {
 	return fake
 }
 
-// hubDialer records every connection a hub under test dials through listen, so a test can kill
-// the backend it listens on.
 type hubDialer struct {
 	listen func(ctx context.Context) (*pgx.Conn, error)
 	mu     sync.Mutex

@@ -132,9 +132,8 @@ var shared struct {
 // (migrateWithThisTree).
 const openKey = "this tree's runner (storetest.Open)"
 
-// Open returns a store on a new database carrying every migration, dropped after t ends, its pool
-// opened with the package's default options (SetDefaultPoolOptions): a clone of the server's
-// template, resolved in TestMain or on demand when preparation is lazy. It skips t when
+// Open returns a store on a new database carrying every migration, dropped after t ends: a clone
+// of the server's template, resolved in TestMain or on demand when preparation is lazy. It skips t when
 // DISPATCH_TEST_DATABASE_URL is unset. Where the clone finds the template gone, which a sweep can
 // drop once this process's template connection, and with it its hold, was lost, it resolves the
 // template again, once, and clones it (clone).
@@ -492,13 +491,13 @@ func serverFromEnv() (raw string, set bool, err error) {
 	return raw, true, nil
 }
 
-// clone returns a store on a new database cloned from template, its pool opened with opts, dropped
-// after t ends, and logs `storetest: <database> cloned from <template> in <d>` through t, which go
-// test prints under -v or -json, or where t failed: which test of a process opened a database
-// first, and what one clone cost. The store's pool closes before the drop runs
-// (closeThroughTheSharedWait), and the drop, which runs after it, ends the connections still held
-// (dropDatabase's forced drop). The store ends the settings restore and the lock-holder diagnosis
-// of its migrations at t's give-up (withTestDeadline).
+// clone returns a store on a new database cloned from template, dropped after t ends, and logs
+// `storetest: <database> cloned from <template> in <d>` through t, which go test prints under -v
+// or -json, or where t failed: which test of a process opened a database first, and what one
+// clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
+// drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
+// store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
+// (withTestDeadline).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -746,16 +745,15 @@ func hostPort(host string, port uint16) string {
 }
 
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
-// alone: it returns a store on a new database cloned from the template of key, its pool opened with
-// the package's default options (SetDefaultPoolOptions), dropped after t ends. The template is made
-// once per key in the test binary (makeTemplate), by the first test that asks, or by RunEagerFrom
-// before the tests when its From names the same key, and Run drops it: a new empty database whose
-// connection string migrate is given, which migrate migrates and leaves with no connection open.
-// That string's connect bound is the seconds left, when the template is made, until the binary's
-// deadline less testwait's margin (testdb.WithConnectEnd with the connect end of the test that
-// asks, or RunEagerFrom's), so a template first asked for long after the admin pool opened still
-// fails on pgx's error inside the margin. A template whose migrate failed, or ended its test, fails
-// every test that asks for it again.
+// alone: it returns a store on a new database cloned from the template of key, dropped after t
+// ends. The template is made once per key in the test binary (makeTemplate), by the first test
+// that asks, or by RunEagerFrom before the tests when its From names the same key, and Run drops
+// it: a new empty database whose connection string migrate is given, which migrate migrates and
+// leaves with no connection open. That string's connect bound is the seconds left, when the
+// template is made, until the binary's deadline less testwait's margin (testdb.WithConnectEnd with
+// the connect end of the test that asks, or RunEagerFrom's), so a template first asked for long
+// after the admin pool opened still fails on pgx's error inside the margin. A template whose
+// migrate failed, or ended its test, fails every test that asks for it again.
 func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) *store.Store {
 	t.Helper()
 	return openTemplate(t, key, func(end time.Time, bounded bool) (string, error) {
@@ -823,9 +821,8 @@ type Filled struct {
 }
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
-// cloned from filled's template, its pool opened with the package's default options
-// (SetDefaultPoolOptions), dropped after t ends. It skips t when DISPATCH_TEST_DATABASE_URL is
-// unset. Where RunEager has not made it, the first test that asks makes filled's template
+// cloned from filled's template, dropped after t ends. It skips t when DISPATCH_TEST_DATABASE_URL
+// is unset. Where RunEager has not made it, the first test that asks makes filled's template
 // (Filled), from Open's, which TestMain resolved (Run), or from From's, made first where no caller
 // has.
 func OpenFilled(t testing.TB, filled Filled) *store.Store {
@@ -878,11 +875,6 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	}, nil, defaultPoolOptions)
 }
 
-// openTemplate is what Open, OpenWith, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t
-// can have a database (ready), has maker answer the template of key under t's connect end
-// (testdb.ConnectEnd), failing t where it could not be made, and returns a store on a new database
-// cloned from it, its pool opened with opts, dropped after t ends. again, Open's alone, answers the
-// template once more under the same end where the clone finds it gone (clone).
 func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error), opts []store.PoolOption) *store.Store {
 	t.Helper()
 	ready(t)
@@ -1303,8 +1295,6 @@ func SetDefaultParallel() {
 	}
 }
 
-// defaultPoolOptions is what Open, OpenFrom, OpenFilled and OpenBuilt open each test's pool with,
-// and what a Filled's Fill writes through (SetDefaultPoolOptions).
 var defaultPoolOptions []store.PoolOption
 
 // SetDefaultPoolOptions sets the options Open, OpenFrom, OpenFilled and OpenBuilt open each test's

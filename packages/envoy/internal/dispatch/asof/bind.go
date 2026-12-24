@@ -83,7 +83,6 @@ func BindWith(sql string, cut Cut, histories store.HistoryDone) (string, error) 
 	if at := r.tokens.FailAt(); at >= 0 {
 		return "", refuse(sql, first, fmt.Sprintf("PostgreSQL's lexer refuses it at byte %d of its text", at))
 	}
-	// A text of space and comments only holds no statement.
 	if first.Kind == pgmigrate.TokenEnd {
 		return sql, nil
 	}
@@ -163,19 +162,12 @@ func (h statementHead) notARead(sql string) string {
 	return "it begins with " + word + ", not with select, values, table or ("
 }
 
-// reader reads a statement's tokens with pgmigrate's TokenReader and marks each shadowed table
-// that a word or a quoted identifier among them names.
 type reader struct {
 	sql    string
 	tokens pgmigrate.TokenReader
-	// named marks each shadowed table that a word or a quoted identifier of the tokens read so
-	// far names, by its place in shadows.
-	named [len(shadows)]bool
+	named  [len(shadows)]bool
 }
 
-// next is the next token of the statement: a TokenEnd at its end. A word marks the shadowed
-// table it names, and a quoted identifier the one its name names (shadowNamed). A U&"..."
-// identifier has no name to the reader, and Bind refuses it.
 func (r *reader) next() pgmigrate.Token {
 	t := r.tokens.Next()
 	index := -1
@@ -191,10 +183,6 @@ func (r *reader) next() pgmigrate.Token {
 	return t
 }
 
-// head reads a statement's WITH list, when it has one, from its first token, and leaves the
-// reader after the first token that follows the list. A list that does not follow PostgreSQL's
-// grammar ends at the token where it stops following it: PostgreSQL refuses that statement in
-// any case.
 func (r *reader) head(first pgmigrate.Token) statementHead {
 	if !r.isWord(first, "with") {
 		return statementHead{main: first}
@@ -247,23 +235,23 @@ func (r *reader) head(first pgmigrate.Token) statementHead {
 		}
 		t = r.next()
 		if r.isWord(t, "search") {
-			r.next() // breadth or depth
-			r.next() // first
-			r.next() // by
+			r.next()
+			r.next()
+			r.next()
 			r.columns()
-			r.next() // the sequence column
+			r.next()
 			t = r.next()
 		}
 		if r.isWord(t, "cycle") {
 			r.columns()
-			r.next() // the mark column
+			r.next()
 			t = r.next()
 			if r.isWord(t, "to") {
 				for t.Kind != pgmigrate.TokenEnd && !r.isWord(t, "using") {
 					t = r.next()
 				}
 			}
-			r.next() // the path column
+			r.next()
 			t = r.next()
 		}
 		if t.Kind != pgmigrate.TokenComma {

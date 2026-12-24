@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// probeReadStart is how the health probe's read starts (HealthProbe.readSchemaVersion), as the row below finds
-// that read among the statements of its database.
 const probeReadStart = "select coalesce(max(version), 0)"
 
-// probeReadDeadline is a pgx tracer that reads, as the health probe's read starts, the deadline
-// the context pgx was handed for it reports, and hands the first reading to seen. It is installed
-// on a store's pool, and the health pool copies it (PurposePool.Open).
 type probeReadDeadline struct {
 	seen chan readDeadline
 }

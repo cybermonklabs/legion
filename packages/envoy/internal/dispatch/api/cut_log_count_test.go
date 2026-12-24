@@ -26,31 +26,17 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// updateCutFixtures rewrites cutRequestLinesFixture from the request lines
-// TestCaptureCutRequestLineFixtures captures.
 var updateCutFixtures = flag.Bool("update-cut-fixtures", false,
 	"rewrite testdata/cut-request-lines.txt from the request lines TestCaptureCutRequestLineFixtures captures")
 
-// cutRequestLinesFixture holds the request line the server writes for each shape of line a count
-// of the reads at a cut reads (TestCaptureCutRequestLineFixtures). accesslog's
-// TestCutCountParserHandlesAllCapturedRequestLineShapes reads it.
 var cutRequestLinesFixture = filepath.Join("testdata", "cut-request-lines.txt")
 
-// cutFixtureTime is the time each captured line names in place of the time it was written.
 var cutFixtureTime = time.Date(2026, 12, 1, 9, 0, 0, 250*int(time.Millisecond), time.UTC)
 
-// cutFixtureAddress is the address each captured line names as its address and its peer in place
-// of the request's.
 const cutFixtureAddress = "192.0.2.1"
 
-// cutFixtureMeasures are the fields of a request line that measure its run: the time it took, the
-// bytes it wrote and its waits on others (accesslog.Timing). A captured line names each as 0.
 var cutFixtureMeasures = []string{"elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms"}
 
-// normalizeCutLine is the capture's ReplaceAttr: it writes the time, the addresses and the
-// measures of a line as the fixture names them (cutFixtureTime, cutFixtureAddress,
-// cutFixtureMeasures), which differ on every run, and leaves every other field as the server
-// wrote it.
 func normalizeCutLine(groups []string, attr slog.Attr) slog.Attr {
 	switch {
 	case len(groups) > 0:
@@ -65,9 +51,6 @@ func normalizeCutLine(groups []string, attr slog.Attr) slog.Attr {
 	return attr
 }
 
-// cutStatementWaiting is the backend of this test's database whose statement, one the store
-// bound under a cut (it names a shadow, `<table> as not materialized (`), waits on a lock, or 0
-// when none does.
 func cutStatementWaiting(t *testing.T, rig *asOfRig) int {
 	t.Helper()
 	var backend int
@@ -84,11 +67,6 @@ func cutStatementWaiting(t *testing.T, rig *asOfRig) int {
 	return backend
 }
 
-// serveInterrupted serves request while the test holds events, which every shadow reads, so the
-// request's first statement bound at its cut waits on the lock, and calls interrupt with that
-// statement's backend once it waits. It lets events go once the interrupt has ended the wait, the
-// handler having returned or the backend waiting no more, and answers what the request was
-// answered.
 func serveInterrupted(t *testing.T, rig *asOfRig, request *http.Request, interrupt func(backend int)) *httptest.ResponseRecorder {
 	t.Helper()
 	release := holdLock(t, rig.database, "lock table events in access exclusive mode")
@@ -121,8 +99,6 @@ func serveInterrupted(t *testing.T, rig *asOfRig, request *http.Request, interru
 	return response
 }
 
-// requestLineFields are the fields of a request line as slog's text handler writes them, each as
-// written, a quoted value whole.
 func requestLineFields(line string) []string {
 	var fields []string
 	for rest := line; rest != ""; {
@@ -189,10 +165,8 @@ func TestCaptureCutRequestLineFixtures(t *testing.T) {
 		return response.Code
 	}
 	shapes := []struct {
-		name string
-		send func(t *testing.T) int
-		// answered is the status the client is sent; the line names status, which differs from
-		// it where the client closed the request.
+		name             string
+		send             func(t *testing.T) int
 		answered, status int
 		method, route    string
 		cut, userAgent   string

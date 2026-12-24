@@ -579,8 +579,6 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	if err := testwait.Receive(t, "Shutdown to answer once it closed the browser's socket", shutdown); err != nil {
 		t.Fatalf("shutdown with document peer: %v", err)
 	}
-	// Shutdown has closed the pools the service declared (ClosePools), so a service of its own over
-	// the same store reads the text the shutdown left, as the next process reads it.
 	reloaded := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	defer func() {
 		if err := docstest.Shutdown(t, context.Background(), reloaded); err != nil {

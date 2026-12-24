@@ -1235,8 +1235,6 @@ type gitHubReadsHealth struct {
 	GitHub json.RawMessage `json:"github"`
 }
 
-// probeGitHubReads answers one /healthz from database's health pool (healthProbeOf) and reads,
-// returning its status and body. A nil database is a process with none, and so no health pool.
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
 	var pool *store.HealthProbe
@@ -1365,7 +1363,6 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 
 func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 	t.Parallel()
-	// A closed health pool is the probe of a process whose shutdown closed its pools.
 	closed := healthProbeOf(t, storetest.Open(t))
 	closed.Close()
 	for name, probe := range map[string]struct {

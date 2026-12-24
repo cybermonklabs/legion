@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The documents of the artifacts history's rows: the issue DOCS-1's plan document, whose events
-// are its issue's, the project DOCS's own handbook, whose events are its own, and an issue's draft
-// that a test removes.
 const (
 	docsProject    = "DOCS"
 	docsIssue      = "DOCS-1"
@@ -25,10 +22,7 @@ const (
 func init() {
 	registerHistory(historyEntity{
 		table: "artifacts",
-		// last_seq reads every event of a project document, whatever its type.
 		types: slices.Clone(contracts.DispatchEventTypes),
-		// The name reads a rename of any owner, the role a retirement on the issue of an issue's
-		// document or on the document itself, and last_seq every event of the document.
 		owners: func(row string) string {
 			return row + ".artifact_id is not null or " + row + ".type = 'artifact.renamed' or (" +
 				row + ".issue_key is not null and " + row + ".type = 'document.retired')"
@@ -83,8 +77,6 @@ func init() {
 				columns:  map[string]any{"issue_key": docsIssue, "artifact_id": nil, "document_id": nil, "previous_name": nil, "role": "plan"},
 			},
 			{
-				// The shadow compared the payload's document id with the document's as text, so an id
-				// in upper case matched no document.
 				name: "a rename whose document id is no uuid's own lower-case text names no document",
 				write: historyWrite{issueOwned(docsIssue), "artifact.renamed",
 					map[string]any{"artifact": map[string]any{"id": strings.ToUpper(notesID)}, "previous_name": "plan.md"}},
@@ -135,7 +127,6 @@ func init() {
 	})
 }
 
-// docsClock is a time of 2026-11-10, the day of the documents' rows, in UTC.
 func docsClock(clock string) time.Time {
 	at, err := time.Parse(time.RFC3339, "2026-11-10T"+clock+"Z")
 	if err != nil {
@@ -161,8 +152,6 @@ func draftArtifact(name string) model.Artifact {
 		CreatedBy: alice, CreatedAt: docsClock("09:30:00")}
 }
 
-// renamedPayload is artifact.renamed's payload (api/artifact_rename.go): the document as renamed
-// and the name the rename replaced.
 func renamedPayload(renamed model.Artifact, previous string) map[string]any {
 	return map[string]any{"artifact": renamed, "previous_name": previous}
 }
@@ -171,9 +160,6 @@ func retiredPayload(id, name, role string) model.DocumentRetiredEventPayload {
 	return model.DocumentRetiredEventPayload{ArtifactID: id, Name: name, Role: role, Reason: "Folded into the spec."}
 }
 
-// seedDocuments writes the project DOCS and its issue DOCS-1 at 08:00, and at 09:00 the issue's
-// plan document, with the role plan, and the project's handbook, each with its artifact.created
-// on its owner.
 func seedDocuments(w world) {
 	w.t.Helper()
 	made := docsClock("08:00:00")
@@ -190,8 +176,6 @@ func seedDocuments(w world) {
 	w.event(artifactOwned(handbookID), "artifact.created", alice, map[string]any{"artifact": handbookArtifact("handbook.md")}, documents)
 }
 
-// seedDraft writes DOCS-1's draft at 09:30, whose events are its issue's, so its row can be
-// removed with them standing.
 func seedDraft(w world) {
 	w.t.Helper()
 	made := docsClock("09:30:00")
@@ -200,8 +184,6 @@ func seedDraft(w world) {
 	w.event(issueOwned(docsIssue), "artifact.created", alice, map[string]any{"artifact": draftArtifact("draft.md")}, made)
 }
 
-// seedVerification writes DOCS-1's verification document at 09:00, beside its plan document, so
-// a role read of one document by its issue meets the other's retirement too.
 func seedVerification(w world) {
 	w.t.Helper()
 	w.exec(`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at, role)
@@ -209,16 +191,12 @@ func seedVerification(w world) {
 		verificationID, docsIssue, docsProject, w.encode(alice), docsClock("09:00:00"))
 }
 
-// renameDocument is the title correction of renameArtifactTo (api/artifact_rename.go): the row's
-// new name, then artifact.renamed on the document's owner.
 func renameDocument(w world, o owner, renamed model.Artifact, previous string, at time.Time) int64 {
 	w.t.Helper()
 	w.exec(`update artifacts set name = $2 where id = $1`, renamed.ID, renamed.Name)
 	return w.event(o, "artifact.renamed", alice, renamedPayload(renamed, previous), at)
 }
 
-// retireDocument is docs.RetireDocument: the retirement row, whose retired_at a later retirement
-// keeps, the role cleared, then document.retired on the document's owner with the role it held.
 func retireDocument(w world, o owner, id, name, role string, at time.Time) int64 {
 	w.t.Helper()
 	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)
@@ -261,8 +239,6 @@ func rowsAt(clock, id string, want any) historyPin {
 	return documentPin(`select count(*)::text from artifacts where id = $1`, clock, id, want)
 }
 
-// requireHistoryCount fails w's test unless the artifacts history holds want rows of the events
-// that where selects (alias e).
 func requireHistoryCount(w world, what, where string, want int) {
 	w.t.Helper()
 	var count int
@@ -275,8 +251,6 @@ func requireHistoryCount(w world, what, where string, want int) {
 	}
 }
 
-// artifactsWorkload are the design's workload rows that apply to documents: 2 (with 1's order of
-// commits), 6, 7, 8, 9 and 11, and the role's retirements.
 func artifactsWorkload() []historyWorkloadRow {
 	everyType := []historyStep{seedDocuments}
 	at := docsClock("10:00:00")
@@ -300,8 +274,6 @@ func artifactsWorkload() []historyWorkloadRow {
 	clock := func(at time.Time) string { return at.Format("15:04:05") }
 	return []historyWorkloadRow{
 		{
-			// Row 2: each rename of the later created_at commits first, so the first rename after
-			// 10:20 by id is the 10:30 one, and the first after 10:05 is too.
 			name: "renames whose later one began first, of an issue's document and of the project's",
 			steps: []historyStep{
 				seedDocuments,
@@ -319,7 +291,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 2: a removed document has no row, and so none at a cut where it stood.
 			name:     "a document removed since is in no shadow at a cut where it stood",
 			steps:    []historyStep{seedDocuments, seedDraft, renaming(issueOwned(docsIssue), draftArtifact("draft-b.md"), "draft.md", "10:00:00")},
 			pins:     []historyPin{rowsAt("10:30:00", draftID, "1"), nameAt("09:45:00", draftID, "draft.md")},
@@ -327,7 +298,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			thenPins: []historyPin{rowsAt("10:30:00", draftID, "0"), rowsAt("09:45:00", draftID, "0")},
 		},
 		{
-			// Row 6: last_seq reads every type, and the name and the role read two of them.
 			name:  "an event of each type of the when list on the project's document",
 			steps: everyType,
 			pins: []historyPin{
@@ -337,8 +307,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 7: written after the trigger, each write is the release before's, which writes
-			// no history row; the trigger alone records it (historyRun.applyFill).
 			name: "a rename and a retirement as the release before writes them",
 			steps: []historyStep{
 				seedDocuments,
@@ -352,8 +320,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 8: one transaction start, two events, the second written after the trigger in
-			// the straddling run.
 			name: "two events of the project's document at one created_at",
 			steps: []historyStep{
 				seedDocuments,
@@ -367,8 +333,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// Row 9: artifact.version and comment.created carry nothing the shadow reads, and each
-			// alone moves last_seq.
 			name: "events whose payload the shadow reads nothing of move last_seq",
 			steps: []historyStep{
 				seedDocuments,
@@ -379,8 +343,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			pins: []historyPin{lastSeqAt("10:15:00", handbookID, "2"), lastSeqAt("10:45:00", handbookID, "3"), lastSeqAt("11:00:00", handbookID, "4")},
 		},
 		{
-			// Row 11: comment.created is the issue's on an issue and the document's own on a project
-			// document, and the documents read only the latter.
 			name: "comment.created on the issue and on the project's document",
 			steps: []historyStep{
 				seedDocuments,
@@ -396,8 +358,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// The role before the first retirement is that retirement's, by seq, and null from it
-			// on, whatever a later retirement or a rollback upload wrote.
 			name: "retirements of an issue's document and of the project's",
 			steps: []historyStep{
 				seedDocuments,
@@ -412,8 +372,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// The issue's arm reads the retirements of its issue by document: the plan's at 12:00
-			// is the issue's first, and the verification document's first is its own at 14:00.
 			name: "two documents of one issue retired at different times",
 			steps: []historyStep{
 				seedDocuments,
@@ -427,8 +385,6 @@ func artifactsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			// The retirement that began at 13:00 commits first, so it is the document's first by
-			// seq, though the one that began at 12:30 has the earlier created_at.
 			name: "two retirements of a document whose later one began first",
 			steps: []historyStep{
 				seedDocuments,
@@ -440,9 +396,6 @@ func artifactsWorkload() []historyWorkloadRow {
 	}
 }
 
-// artifactsRules are the rules of the artifacts shadow that read a source other than the events
-// or hide a state at every cut, each source set after the fill, where the history reader still
-// reads it live.
 func artifactsRules() []historyRuleRow {
 	nothing := func(world) {}
 	seedRenamed := func(w world) {

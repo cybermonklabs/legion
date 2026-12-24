@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// deliveryTarget is the session the posts' mentions and messages go to.
 const deliveryTarget = "session:reader"
 
-// seedCommentDelivery writes POSTS-1's comment A, which mentions the session reader, and the
-// first attempt of that mention, which the comment's create inserts at 09:00, pending.
 func seedCommentDelivery(w world) {
 	w.t.Helper()
 	seedPostsOwners(w)
@@ -27,15 +24,11 @@ func insertCommentAttempt(w world, comment string, attempt int, clock string) {
 		comment, deliveryTarget, attempt, postsClock(clock))
 }
 
-// commentReceipt is the comment.delivery receipt of the comment's attempt
-// (model.CommentDeliveryEventPayload).
 func commentReceipt(comment string, attempt int, state string) model.CommentDeliveryEventPayload {
 	session := "reader"
 	return model.CommentDeliveryEventPayload{CommentID: comment, Target: deliveryTarget, Attempt: attempt, Delivery: "btw", SessionID: &session, State: state}
 }
 
-// receivingComment is a send's settle of the attempt of comment A at clock and its receipt
-// (deliveryOutcome): the row's state, session and envelope, then comment.delivery on POSTS-1.
 func receivingComment(attempt int, state, clock string) historyStep {
 	return func(w world) {
 		w.t.Helper()
@@ -45,9 +38,6 @@ func receivingComment(attempt int, state, clock string) historyStep {
 	}
 }
 
-// replyingTo is the reply that answers the first attempt of the comment mentioned at clock, owned
-// by o: the reply's row, the attempt's reply and state, then its creating event of kind
-// (comment.answered for a delivery callback's reply, api/comment_delivery.go).
 func replyingTo(mentioned, reply string, o owner, kind, clock string) historyStep {
 	return func(w world) {
 		w.t.Helper()
@@ -58,8 +48,6 @@ func replyingTo(mentioned, reply string, o owner, kind, clock string) historySte
 	}
 }
 
-// commentDeliveryAt pins the state of comment's first attempt at clock, none where the shadow
-// holds no such attempt.
 func commentDeliveryAt(comment, clock, want string) historyPin {
 	return historyPin{cut: postsCut(clock),
 		read: `select coalesce((select state from comment_deliveries where comment_id = $1 and attempt = 1), 'none')`,
@@ -77,10 +65,7 @@ func init() {
 	withReceipt := func(w world) { seedCommentDelivery(w); receivingComment(1, "queued", "10:00:00")(w) }
 	registerHistory(historyEntity{
 		table: "comment_deliveries",
-		// The receipts, and the creating events of the replies that date an attempt.
 		types: slices.Concat(asof.CommentDeliveryTypes(), asof.CommentCreatedTypes()),
-		// A receipt is read on the mentioned comment's owner (ownedBy), a reply's creating event by
-		// the reply's id in its payload, whatever owns it.
 		owners: func(row string) string {
 			return row + ".issue_key is not null or " + row + ".artifact_id is not null or " + row + ".payload->>'id' is not null"
 		},
@@ -125,8 +110,6 @@ func init() {
 				write: historyWrite{owner{}, "comment.delivery", commentReceipt(postA, 1, "sent")},
 			},
 			{
-				// The shadow compared the receipt's comment id and attempt with the row's as text, so an
-				// id in upper case or an attempt written 01 matched no attempt.
 				name: "a receipt whose comment id and attempt are no uuid's and no integer's own text names no attempt",
 				write: historyWrite{issue, "comment.delivery", map[string]any{
 					"comment_id": strings.ToUpper(postA), "target": deliveryTarget, "attempt": "01", "state": "sent",
@@ -136,8 +119,6 @@ func init() {
 				filled:   true,
 			},
 			{
-				// -0 is an integer's text but not its own, so the shadow matched it with no attempt,
-				// attempt 0 among them.
 				name: "a receipt whose attempt is written -0 names no attempt",
 				write: historyWrite{issue, "comment.delivery", map[string]any{
 					"comment_id": postA, "target": deliveryTarget, "attempt": "-0", "state": "sent",
@@ -182,7 +163,6 @@ func init() {
 		},
 		workload: []historyWorkloadRow{
 			{
-				// Row 5: a receipt and a reply, neither of which inserts an attempt.
 				name: "5 a receipt and a reply date an attempt they insert no row of",
 				steps: []historyStep{seedCommentDelivery, receivingComment(1, "queued", "10:05:00"),
 					replyingTo(postA, postB, issue, "comment.answered", "10:10:00")},
@@ -190,15 +170,12 @@ func init() {
 					commentDeliveryAt(postA, "10:07:00", "queued"), commentDeliveryAt(postA, "10:12:00", "sent")},
 			},
 			{
-				// The newest receipt at the cut is the one that committed last, whatever its start.
 				name:     "receipts whose later one began first",
 				steps:    []historyStep{seedCommentDelivery, receivingComment(1, "queued", "10:30:00"), receivingComment(1, "failed", "10:10:00")},
 				straddle: 2,
 				pins:     []historyPin{commentDeliveryAt(postA, "10:20:00", "failed"), commentDeliveryAt(postA, "11:00:00", "failed")},
 			},
 			{
-				// Row 6: each type of the when list, the reply created twice over, and the sender's
-				// lease, which appends no event.
 				name: "6 an event of each type of the when list, and the lease written with none",
 				steps: []historyStep{seedCommentDelivery, receivingComment(1, "queued", "10:00:00"),
 					replyingTo(postA, postB, issue, "comment.created", "10:00:01"),
@@ -209,23 +186,17 @@ func init() {
 				pins: []historyPin{commentDeliveryAt(postA, "10:00:00", "queued"), commentDeliveryAt(postA, "10:00:01", "sent")},
 			},
 			{
-				// Row 7: written after the trigger, the release before's receipt, which writes no
-				// history row.
 				name:  "7 a receipt as the release before writes it",
 				steps: []historyStep{seedCommentDelivery, receivingComment(1, "sent", "10:00:00")},
 				pins:  []historyPin{commentDeliveryAt(postA, "09:59:59", ""), commentDeliveryAt(postA, "10:00:00", "sent")},
 			},
 			{
-				// Row 8: two receipts of one transaction start, the second after the trigger in the
-				// straddling run.
 				name:     "8 two receipts of the attempt at one created_at",
 				steps:    []historyStep{seedCommentDelivery, receivingComment(1, "queued", "10:00:00"), receivingComment(1, "sent", "10:00:00")},
 				straddle: 2,
 				pins:     []historyPin{commentDeliveryAt(postA, "09:59:59", ""), commentDeliveryAt(postA, "10:00:00", "sent")},
 			},
 			{
-				// Row 11: comment.created on the issue and on the project's document, each a reply
-				// that dates an attempt of its owner's comment.
 				name: "11 comment.created replies on the issue and on the project's document",
 				steps: []historyStep{seedCommentDelivery,
 					func(w world) {
@@ -252,8 +223,6 @@ func init() {
 				},
 			},
 			{
-				// A receipt whose attempt is written -0 dates no attempt, though the comment has an
-				// attempt 0: the shadow compared the attempt as text.
 				name: "a receipt whose attempt is written -0 beside an attempt 0",
 				steps: []historyStep{seedCommentDelivery,
 					func(w world) { insertCommentAttempt(w, postA, 0, "09:00:00") },

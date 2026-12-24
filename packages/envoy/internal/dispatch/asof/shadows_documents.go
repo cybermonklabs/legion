@@ -2,30 +2,6 @@ package asof
 
 import "slices"
 
-// artifactsShadow is decision 2's artifacts: each row made at or before the cut (created_at, its
-// insert's now()). A document a removal took has no row and is in no shadow: it answers 404 by id
-// and is left out of every list at the cut, as it is now. A document a build of the marked delete
-// deleted keeps its row, and its mark is read at the cut from the artifact_deletions shadow
-// (artifactDeletionsShadow), which a statement that reads the mark joins.
-//   - name: the previous_name of the first artifact.renamed after the cut, which records the
-//     name the correction replaced (renameArtifact, api/artifact_rename.go); else the row's. The
-//     rename names the document in its payload (artifact.id), which artifacts_history keeps as
-//     document_id and artifacts_history_renamed keys.
-//   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
-//     for a document whose events are its issue's.
-//   - role: the row's if it was never retired. At or after its first retirement it is null,
-//     even if a later rollback upload has set a role. Before the first retirement the shadow
-//     reads the role recorded by that document.retired event, its owner's first for the
-//     document by seq, which each owner's read finds at its first match in its index
-//     (artifactHistoryRetiredOnOwner).
-//   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
-//     project_key, ref_key or session_id.
-//
-// The versions of a document are artifact_versions' rows made at or before the cut
-// (createdByTheCut). A version's summary and renamed_by_delete are the present ones: a comment's
-// delete renames the version its accepted suggestion named (renameAcceptedVersion,
-// api/comment_delete.go), and a post deleted after the cut reads at the cut as deleted, with no
-// part of its body (decision 14).
 func artifactsShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
@@ -54,10 +30,6 @@ func artifactsShadow(cut string) string {
 	where a.created_at <= ` + cut
 }
 
-// artifactsPayloadShadow is artifactsShadow by the payload derivation, by the same rules, which
-// reads the renames from public.events by the document's id in their payload, through
-// events_artifact_renamed, its own events by artifact_id, and the role of its first retirement
-// from its owner's events (documentRetiredOnOwner).
 func artifactsPayloadShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
@@ -86,8 +58,6 @@ func artifactsPayloadShadow(cut string) string {
 	where a.created_at <= ` + cut
 }
 
-// Each arm stops at its owner's first retirement. The outer order and limit preserve the merge
-// of those ordered probes, rather than a bitmap read of every event of the owner.
 func artifactHistoryRetiredOnOwner() string {
 	arm := func(owner string) string {
 		return `(select * from public.artifacts_history

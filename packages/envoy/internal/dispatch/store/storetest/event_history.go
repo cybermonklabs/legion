@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// eventHistoryTables is a SQL text[] of every typed history table, <entity>_history of each of
-// store.HistoryEntities.
 var eventHistoryTables = func() string {
 	names := make([]string, len(store.HistoryEntities))
 	for index, entity := range store.HistoryEntities {

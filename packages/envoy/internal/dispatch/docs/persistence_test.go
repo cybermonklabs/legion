@@ -484,9 +484,6 @@ func TestAStoresCloseRefusesALoadAndAnAppendWhileACompactionHoldsIt(t *testing.T
 		versioned.Close()
 		close(closed)
 	}()
-	// A load asked for as the close begins can open the rooms pool just before and meet its close at
-	// the acquire, which refuses it with an error of the pool's own; the next load is refused at the
-	// open (store.ErrPoolClosed).
 	var last error
 	testcleanup.Add(t, func() {
 		if t.Failed() {
@@ -509,10 +506,6 @@ func TestAStoresCloseRefusesALoadAndAnAppendWhileACompactionHoldsIt(t *testing.T
 	testwait.Receive(t, "the store's close once the compaction's connection is released", closed)
 }
 
-// testVersioned is NewPgVersioned(database) for a test: the store's document pools close once t
-// and its subtests end, before database's own pool closes (storetest.Open's cleanup runs after
-// this one), so a test that reads or writes through a store it built leaves no connection open
-// for its database's drop to wait on. A test that reads in a loop builds one before the loop.
 func testVersioned(t testing.TB, database *store.Store) *PgVersioned {
 	t.Helper()
 	versioned := NewPgVersioned(database)

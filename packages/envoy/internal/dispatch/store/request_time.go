@@ -11,28 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// requestTimer is the pool tracer that adds what a request spends in the database to that
-// request's access-log line (accesslog.Timing), so an operator can split a slow request's
-// elapsed_ms: each statement's time from its send to its end, and how many statements it sent, as
-// db_ms and db_calls, and each wait for a pooled connection as db_wait_ms. pgx hands it the
-// context its caller passed, so a statement run on a request's context adds to that request's
-// line, and one run on another context (the server's lifetime, a background worker's) adds
-// nothing, allocates nothing and reads no clock, but costs two reads of its context's values for
-// each statement, batch or copy (accesslog.TimingOf at its start, timedSpanOf at its end), and two
-// more for each acquire, which the pool now traces.
-//
-// pgx ends a statement where its caller is done with it: an Exec when it answers, a Query when its
-// rows close, so the caller's reading and scanning of the rows is inside its time, a batch when its
-// results close, and a copy when it ends. A statement pgx prepares first (its statement cache) is
-// prepared inside that span, so a prepare is never counted on its own, while a transaction's begin
-// and commit are statements of their own. A batch counts each of its queries. A wait for a
-// connection runs from the start of the pool's Acquire to the connection it hands over, so it
-// takes in the time to open one when the pool opens one for it. The overwrite that
-// argumentReleaser runs at a release runs on a context of its own and is counted nowhere.
-//
-// Open installs it on the shared pool's configuration (withRequestTime), and every pool opened from
-// a copy of that configuration has it too (PurposePool.Open, processes.Register). A test pool that
-// storetest.Traced opens replaces the tracer, so its requests' lines count nothing.
 type requestTimer struct{}
 
 func withRequestTime(tracer pgx.QueryTracer) pgx.QueryTracer {

@@ -78,13 +78,11 @@ const apiTestParallelism = 8
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server), and through testnats.Main, which removes the shared NATS
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
-// the one built for the binary (mergewindowtest.Run). Each test's store is opened under the cut
-// decorator, as the server opens the pool it serves from (asof.WithCutDecorator), so a route that
-// answers at a cut reads through it. The contract rows' broker databases are each a test's own
-// (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the run. Once
-// the tests end it removes the counted test binary that the walks of the list of terms share if
-// they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the binary their
-// target declares and leave it in place.
+// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
+// run. Once the tests end it removes the counted test binary that the walks of the list of terms
+// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
+// binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -319,12 +317,6 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	return buildTestServer(t, options, cleanupsOf(t))
 }
 
-// openWithItsHistoryGate opens the database databaseURL names, one no test of this package made (a
-// seed, a corpus or a clone), under the cut decorator with a gate of its own, as cmd/dispatch's boot
-// opens the shared pool. Its history fills are done only where its own progress rows record them
-// done, so readGate reads those rows into the gate (store.Store.ReadHistoryDone), as a booting
-// server's gate does (store.RunHistoryGate), and the entity of a fill still owed reads its payload
-// derivation. A caller that migrates the database calls readGate after the migration.
 func openWithItsHistoryGate(ctx context.Context, databaseURL string) (database *store.Store, readGate func(context.Context) error, err error) {
 	gate := store.NewHistoryGate()
 	database, err = store.Open(ctx, databaseURL, asof.WithCutDecorator(gate))
@@ -663,11 +655,6 @@ func directServer(deps Deps) *server {
 	return served
 }
 
-// processPurposePools are the listener pool and the event horizon pool a test server is given, as
-// cmd/dispatch gives its own (api.Deps.Listen, docs.Deps.Dedicated and Horizon), beside pool and
-// closed once the server is done (atEnd, buildTestServer's): after t ends for a registered server,
-// and at its stop for a stoppable one, so a server stopped inside a template's Fill leaves no
-// connection of them on the template.
 func processPurposePools(t testing.TB, pool *store.Pool, atEnd func(func())) (listen, horizon *store.PurposePool) {
 	t.Helper()
 	listen = storetest.ListenerPool(t, pool)
@@ -677,8 +664,6 @@ func processPurposePools(t testing.TB, pool *store.Pool, atEnd func(func())) (li
 	return listen, horizon
 }
 
-// testVersioned is docs.NewPgVersioned(database) for a test: the store's document pools close once
-// t and its subtests end, before database's own pool closes.
 func testVersioned(t testing.TB, database *store.Store) *docs.PgVersioned {
 	t.Helper()
 	versioned := docs.NewPgVersioned(database)

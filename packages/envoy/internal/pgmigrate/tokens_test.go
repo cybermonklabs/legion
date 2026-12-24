@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// wantToken is one token a row of TestTokenReaderMatchesBindAndClassOfContracts reads: its kind,
-// its text, which is found in the statement after the token before it, its depth, and a quoted
-// identifier's name and whether a literal is dollar-quoted.
 type wantToken struct {
 	kind       TokenKind
 	text       string
@@ -16,7 +13,6 @@ type wantToken struct {
 	dollar     bool
 }
 
-// The reasons LeavesReadOnly gives, in asof.Bind's words.
 const (
 	setsModes           = "it sets the modes of a transaction, and read write can make a read at a cut read-write"
 	setsReadOnly        = "it sets transaction_read_only, and off can make a read at a cut read-write"
@@ -51,7 +47,7 @@ func TestTokenReaderMatchesBindAndClassOfContracts(t *testing.T) {
 		name     string
 		sql      string
 		tokens   []wantToken
-		depth    int // the depth TokenEnd has
+		depth    int
 		failAt   int
 		complete bool
 		unicode  bool

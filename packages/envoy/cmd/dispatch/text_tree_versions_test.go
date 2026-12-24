@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// partitionCatalogReads counts, on every connection of the pools it traces, the reads of
-// text_trees' partitions from the catalog (store.TextTreePartitions).
 type partitionCatalogReads struct{ count atomic.Int64 }
 
 func (r *partitionCatalogReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -29,10 +27,6 @@ func (r *partitionCatalogReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (*partitionCatalogReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// requireAStoreReadsNoCatalog stores a tree at this build's display-tree version through
-// texttrees.For(database), as a request's store does, and fails where that store read the
-// partitions of text_trees from the catalog: once a path given database's set has made or found
-// the version's partition, a store that checks the same set trusts it.
 func requireAStoreReadsNoCatalog(t *testing.T, database *store.Store, reads *partitionCatalogReads, after string) {
 	t.Helper()
 	before := reads.count.Load()

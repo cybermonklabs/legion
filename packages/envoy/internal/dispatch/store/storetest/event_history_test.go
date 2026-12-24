@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// historyTables are the typed history tables, <entity>_history of each of store.HistoryEntities.
 var historyTables = func() []string {
 	tables := make([]string, len(store.HistoryEntities))
 	for index, entity := range store.HistoryEntities {
@@ -19,8 +18,6 @@ var historyTables = func() []string {
 	return tables
 }()
 
-// eventsWithHistory makes a database whose events carry ids from 1 and whose histories each hold a
-// row of every event, so the tests need no migration.
 func eventsWithHistory(t *testing.T, events int, tables []string) *pgx.Conn {
 	t.Helper()
 	ctx := t.Context()

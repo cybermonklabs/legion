@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// setCommentVisibility sets the visibility of the node of the comment id with a direct update of
-// graph_nodes, since no route writes a node's visibility.
 func setCommentVisibility(t *testing.T, database *store.Store, id, visibility string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `update graph_nodes set visibility = $3 where kind = $1 and id = $2`,
@@ -27,8 +25,6 @@ func setCommentVisibility(t *testing.T, database *store.Store, id, visibility st
 	}
 }
 
-// commentShownAt reports whether login's keyword search of word at cut (GET /api/v1/search with
-// as_of) holds the comment id. It fails t unless the search answers 200 at the cut.
 func commentShownAt(t *testing.T, handler http.Handler, login, word, id string, cut asof.Cut) bool {
 	t.Helper()
 	target := withAsOf(t, "/api/v1/search?"+keywords(word).Encode(), cut)
@@ -61,13 +57,9 @@ func commentShownAt(t *testing.T, handler http.Handler, login, word, id string, 
 func TestAReadAtACutSeesANodeByItsVisibilityNow(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASVN", "Read each node by its visibility now", "The visibility rows' issue.")
-	// The world's comments are alice's (searchAtCutWorld.comment); bob is the other person
-	// newTestServer seeds.
 	const author, other = "alice", "bob"
 	rows := []struct {
-		name, word string
-		// atTheCut is the node's visibility at the cut, and now the one a direct update gives it
-		// after the cut.
+		name, word    string
 		atTheCut, now string
 		comment       string
 	}{
@@ -88,9 +80,6 @@ func TestAReadAtACutSeesANodeByItsVisibilityNow(t *testing.T) {
 
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			// hold reads the row's word at the cut as each person while the node's visibility is
-			// visibility: the author always sees the comment, and the other person only while its
-			// node is project.
 			hold := func(when, visibility string) {
 				for _, login := range []string{author, other} {
 					want := visibility == graphstore.VisibilityProject || login == author

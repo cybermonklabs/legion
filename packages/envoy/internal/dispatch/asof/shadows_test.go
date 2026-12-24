@@ -84,7 +84,6 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("bind a read of %s to a cut of now: %v", table, err)
 				}
-				// Every column of every row is read, so each expression of the definition runs.
 				rows, err := w.database.Pool.Query(ctx, bound)
 				if err != nil {
 					t.Fatalf("select * from %s at a cut of now: %v", table, err)
@@ -110,15 +109,11 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	}
 }
 
-// shadowDefinition is a definition of a shadow that a read can bind, with the set of history
-// fills done that binds it, and its name in a subtest's name: none for a shadow of one definition.
 type shadowDefinition struct {
 	name      string
 	histories store.HistoryDone
 }
 
-// shadowDefinitions are the definitions of the shadow of table at cut: a picked entity's history
-// reader and its payload derivation, or a shadow's one definition.
 func shadowDefinitions(cut asof.Cut, table string) []shadowDefinition {
 	if asof.ShadowsWith(cut, 0, table) == asof.Shadows(cut, table) {
 		return []shadowDefinition{{"", store.AllHistoriesDone}}
@@ -143,11 +138,6 @@ func catalogColumns(t *testing.T, catalog catalogQuerier, schema, relation strin
 	return columns
 }
 
-// shadowColumns are the columns the shadow of table answers under histories: the columns of a
-// temporary view of a statement that reads it through the WITH list ShadowsWith writes for it.
-// PostgreSQL gives a view's column the type and the collation of its expression, which the catalog
-// names as it names a table's, so the shadow's columns are read as the table's are. The view lives
-// in a transaction that the read rolls back.
 func shadowColumns(t *testing.T, w world, cut asof.Cut, table string, histories store.HistoryDone) []column {
 	t.Helper()
 	ctx := context.Background()
@@ -528,9 +518,6 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		messageID, key, w.encode(alice), made, second)
 	w.event(issueOwned(key), "message.created", alice, messagePayload(message), made)
 
-	// Each edit keeps the body it replaced under the post's lock, then writes the post and appends
-	// its event, as the routes write them: the first edit at a moment after the second began, the
-	// second once the first committed.
 	for _, edit := range []struct {
 		at, kept time.Time
 		replaced string
