@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,8 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -128,6 +132,75 @@ nats_urls: [%q]
 	}
 	state := r.state()
 	wantFlowTargetReading(t, state, liveRepo, 48, 2)
+}
+
+func TestFlowTargetUnderTheOldNameOutlivesTheRenameAlias(t *testing.T) {
+	t.Parallel()
+	const project, first, waiting, kept, oldName = "FP", "FP-1", "FP-2", "FP-50", "acme/old-widgets"
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.Project = project
+	cfg.Projects = map[string]config.Project{project: {FlowTargetHours: map[string]*big.Rat{oldName: big.NewRat(24, 1)}}}
+	renames, err := ghrepo.NewRenames([]ghrepo.Rename{ghrepo.MustRename(oldName, liveRepo)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RepositoryRenames = renames
+	r := &flowLive{liveProof: newLiveProofWithConfig(t, cfg, false, true), clock: newWaveClock()}
+	r.boot()
+	write := func(what string, change func(ctx context.Context, tx pgx.Tx) error) {
+		t.Helper()
+		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
+			return change(ctx, tx)
+		}); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	aliases := func() int {
+		t.Helper()
+		var n int
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from flow_repo_renames where project=$1 and old_repo=$2`, project, oldName).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	write("keep a record on the old name and confirm the rename", func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: kept, Tree: kept, Title: kept, Project: project,
+			Repo: oldName, GitHubRepo: oldName, DefaultBranch: "main", Phase: phase.Done, Generation: 1,
+			Status: "done", DispatchStatus: "done"}); err != nil {
+			return err
+		}
+		_, err := record.RenameFlowRepository(ctx, tx, project, oldName, liveRepo)
+		return err
+	})
+	if got := aliases(); got != 1 {
+		t.Fatalf("after the confirmed rename with %s still on %s: got %d aliases, want 1", kept, oldName, got)
+	}
+	r.move(1, "todo", 2)
+	r.waitSlot(first)
+	r.move(2, "todo", 2)
+	wantHeld := func(stage string) {
+		t.Helper()
+		state, _ := settled(t, r.d, stage+" records "+waiting, func(state api.State) bool {
+			return holdsSlot(state, waiting) || state.Issues[waiting].WaitingLine != nil
+		})
+		if holdsSlot(state, waiting) || state.Issues[waiting].WaitingLine == nil {
+			t.Fatalf("%s: got %s admitted, want it waiting at flow limit 1 by the target under %s", stage, waiting, oldName)
+		}
+		wantFlowTargetReading(t, state, liveRepo, 24, 1)
+	}
+	wantHeld("with the rename's alias")
+	write("release the last record on the old name", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.RenameIssueRepository(ctx, tx, kept, oldName, liveRepo)
+		return err
+	})
+	if got := aliases(); got != 0 {
+		t.Fatalf("after %s left %s: got %d aliases, want 0", kept, oldName, got)
+	}
+	r.setFlowHolds(true)
+	wantHeld("after the alias went")
 }
 
 func wantFlowTargetReading(t *testing.T, state api.State, repo string, target, limit int) {
