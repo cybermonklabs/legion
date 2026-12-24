@@ -89,10 +89,6 @@ func checkSplitCarried(t *testing.T, dir, rev string) {
 	}
 }
 
-// A branch that edits the shared file's preamble and one of its entries, and adds an entry,
-// carries clean over the split into the per-entry files, keeping main's edit of another entry made
-// after the move; an ordinary git merge of the same commits conflicts. In a jj workspace,
-// colocated and not, the carry gives the same tree.
 func TestTransformedBaseCarrySplit(t *testing.T) {
 	t.Parallel()
 	t.Run("a branch that edits the preamble and an entry, and adds an entry", func(t *testing.T) {
@@ -737,10 +733,6 @@ func malformedMove(t *testing.T, dir, parent string, m, shipped manifest.Manifes
 	return commit
 }
 
-// The carry refuses, with exit 1 and before writing anything, a splitter that exits non-zero, one
-// that writes a path outside the map's writes, one whose output is not the protocol's, and a split
-// that the map's joiner does not join back into the shared file, listing every offending line of
-// each in one refusal.
 func TestCarryRefusesMalformedSplit(t *testing.T) {
 	t.Parallel()
 
@@ -934,10 +926,6 @@ func onMainPatched(t *testing.T, s *split, m manifest.Manifest, patchesBase, dif
 	return m
 }
 
-// The whole-file recovery must split the author's resolved content without applying a patch
-// again at an entry path the target's new boundary no longer puts that hunk in. Where the map
-// also sets bazel_format, the Next line leaves the split uncommitted for the standard formatter
-// steps it names, and commits it only by a separate command.
 func TestCarrySplitWholePatchRecovery(t *testing.T) {
 	t.Parallel()
 	bin := testrepo.LegionCarry(t, "../../cmd/legion-carry")
@@ -1140,8 +1128,6 @@ func recoverFormattingPending(t *testing.T, s split, o outcome, m manifest.Manif
 	}
 }
 
-// Native patch choices must survive replacing the entry merge with a whole-file merge.
-// An unresolved whole-file result also retains the original entry conflict at a companion.
 func TestCarrySplitWholePatchConflict(t *testing.T) {
 	t.Parallel()
 	bin := testrepo.LegionCarry(t, "../../cmd/legion-carry")
@@ -1281,11 +1267,6 @@ func TestCarrySplitWholePatchConflict(t *testing.T) {
 	}
 }
 
-// A patched map's whole-file merge takes the merge base's own whole file as its base where the
-// map's patches_base is a later commit of main: generating the kind transform of patches_base for
-// the patch preimages records no whole file over the merge base's. Main changes line X of the
-// shared file between the merge base B and patches_base C1, outside the patch and every other
-// edit, and the branch forks at B and leaves X as B has it; the carried file keeps main's X.
 func TestCarrySplitWholePatchMergesOverTheMergeBaseNotPatchesBase(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(t.Context())
@@ -1343,8 +1324,6 @@ func checkWholePatchMarkers(t *testing.T, path, content, first, last string) {
 	testrepo.Contains(t, path+" branch marker side", content[c:d], last)
 }
 
-// Kind-only apply uses the existing apply path, including its onto proof, but never replays
-// a patch or evaluates native formatting on an author's already-resolved whole file.
 func TestApplyKindOnly(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(t.Context())

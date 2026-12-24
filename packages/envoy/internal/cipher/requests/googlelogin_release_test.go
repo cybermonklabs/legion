@@ -48,14 +48,14 @@ func TestAPersonsLoginReleasesOnlyATokenOfItsDeclaredScopesAndOwner(t *testing.T
 			google := httptest.NewServer(mux)
 			t.Cleanup(google.Close)
 			minter := secrets.GoogleLogin{TokenURL: google.URL + "/token", TokenInfoURL: google.URL + "/tokeninfo", HTTP: google.Client()}
-			machine.Minters = map[string]Minter{policy.TypeGoogleLogin: minter.Mint}
+			machine.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: minter.Mint, Metadata: minter.Metadata}}
 
 			hour := 3600
 			compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "GCLOUD_READ", Actions: []string{"inject"}}}, "read logs", "", &hour, time.Now())
 			if err != nil {
 				t.Fatalf("record.Sign: %v", err)
 			}
-			request, err := machine.Create(t.Context(), enrollmentID, compact, "")
+			request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), compact, "")
 			if err != nil || request.GrantID == nil {
 				t.Fatalf("Create(GCLOUD_READ) = %+v, %v; want a grant at once, the owner's own agent-tier login", request, err)
 			}
