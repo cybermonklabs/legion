@@ -1,0 +1,2 @@
+v1 v2 PAUSE_POINT_INPUT 400, v1 PAUSE_POINT_INPUT 400	400	application/json	{}	{"code":"PAUSE_POINT_INPUT","error":"m"}
+v2 v2 PAUSE_POINT_INPUT 400, v1 PAUSE_POINT_INPUT 400	400	application/json	{}	{"code":"PAUSE_POINT_INPUT","error":"m"}

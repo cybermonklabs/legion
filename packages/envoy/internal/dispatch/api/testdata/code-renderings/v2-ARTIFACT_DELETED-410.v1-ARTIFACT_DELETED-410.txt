@@ -1,0 +1,2 @@
+v1 v2 ARTIFACT_DELETED 410, v1 ARTIFACT_DELETED 410	410	application/json	{}	{"code":"ARTIFACT_DELETED","error":"m"}
+v2 v2 ARTIFACT_DELETED 410, v1 ARTIFACT_DELETED 410	410	application/json	{}	{"code":"ARTIFACT_DELETED","error":"m"}

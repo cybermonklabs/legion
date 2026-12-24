@@ -84,6 +84,7 @@ func issueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		priorityInvalidRefusal, labelsInvalidRefusal, actingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
+		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
 	), more...)...)
 }
 

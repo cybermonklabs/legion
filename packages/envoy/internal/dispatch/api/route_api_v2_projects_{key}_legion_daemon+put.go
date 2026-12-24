@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -19,6 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"write appends no event. The settings row records who created it and when it last changed. Needs " +
 			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler:     s.putLegionSetting,
+		Refusals:    slices.Concat(handlerJSONBodyRefusals, []apicode.Refusal{legionStateURLInvalidRefusal, pathProjectMalformedRefusal, projectMissingRefusal}),
 		Body:        requestBody{Kind: bodyJSON, Type: putLegionSettingInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: legion.Settings{}},
 		Scope:       scopeDeployment,

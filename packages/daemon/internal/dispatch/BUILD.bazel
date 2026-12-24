@@ -102,6 +102,7 @@ exports_files(
 exports_files(
     [
         "testdata/issue-row/no-route-status-writes-v2.json",
+        "testdata/issue-row/no-route-v2-problem.json",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",

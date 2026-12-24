@@ -1,0 +1,1 @@
+v2 v2 SCOPES_ON_DENIAL 400, v1 none	400	application/json	{}	{"code":"SCOPES_ON_DENIAL","error":"m"}

@@ -1,0 +1,2 @@
+v1 v2 ACTOR_KIND 400, v1 ACTOR_KIND 400	400	application/json	{}	{"code":"ACTOR_KIND","error":"m"}
+v2 v2 ACTOR_KIND 400, v1 ACTOR_KIND 400	400	application/json	{}	{"code":"ACTOR_KIND","error":"m"}

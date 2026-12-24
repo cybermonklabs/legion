@@ -1,0 +1,2 @@
+v1 v2 INVALID_SESSION_ID 400, v1 INVALID_SESSION_ID 400	400	application/json	{}	{"code":"INVALID_SESSION_ID","error":"m"}
+v2 v2 INVALID_SESSION_ID 400, v1 INVALID_SESSION_ID 400	400	application/json	{}	{"code":"INVALID_SESSION_ID","error":"m"}

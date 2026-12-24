@@ -1,0 +1,2 @@
+v1 v2 MAP_TOO_LARGE 422, v1 MAP_TOO_LARGE 422	422	application/json	{}	{"code":"MAP_TOO_LARGE","error":"m"}
+v2 v2 MAP_TOO_LARGE 422, v1 MAP_TOO_LARGE 422	422	application/json	{}	{"code":"MAP_TOO_LARGE","error":"m"}

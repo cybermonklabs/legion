@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -157,7 +158,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	room := socketRoom(r)
 	if signIn != nil {
-		refuseSignIn(w, signIn)
+		refuseSignIn(w, r, signIn)
 		return
 	}
 	if _, carried := model.SocketReader(r.Context()); !carried {
@@ -286,9 +287,9 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 	documentNotFound(w)
 }
 
-func refuseSignIn(w http.ResponseWriter, err error) {
+func refuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrSignInUnavailable) {
-		identity.WriteError(w, err)
+		identity.WriteError(w, r, apirefusal.V1, err)
 		return
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)

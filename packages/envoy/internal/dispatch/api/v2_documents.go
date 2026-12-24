@@ -503,7 +503,7 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		}
 		reply.Ask = &ask
 	}
-	WriteJSON(w, status, reply)
+	WriteJSON(w, createdOrOK(status == http.StatusCreated), reply)
 }
 
 type approvalRequestV2 struct {

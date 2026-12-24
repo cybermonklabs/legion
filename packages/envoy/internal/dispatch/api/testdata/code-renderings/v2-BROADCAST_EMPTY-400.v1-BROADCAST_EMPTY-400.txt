@@ -1,0 +1,2 @@
+v1 v2 BROADCAST_EMPTY 400, v1 BROADCAST_EMPTY 400	400	application/json	{}	{"code":"BROADCAST_EMPTY","error":"m"}
+v2 v2 BROADCAST_EMPTY 400, v1 BROADCAST_EMPTY 400	400	application/json	{}	{"code":"BROADCAST_EMPTY","error":"m"}

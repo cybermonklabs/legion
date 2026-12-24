@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -158,13 +160,17 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 
 func githubReadRefusal(err error, what, why string, notShown, unreadable apicode.Code) *apiError {
 	if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
-		return errorf(notShown, "GitHub refuses Dispatch the read of %s, %s: the result is refused, and a write again is refused the same: %v", what, why, err)
+		slog.Warn("dispatch: GitHub refused Dispatch a read that a result needs",
+			append([]any{"read", what, "code", notShown.String()}, apirefusal.LogFields(err)...)...)
+		return errorf(notShown, "GitHub refuses Dispatch the read of %s, %s: the result is refused, and a write again is refused the same", what, why)
 	}
 	return githubUnanswered(what, unreadable, err)
 }
 
 func githubUnanswered(what string, code apicode.Code, err error) *apiError {
-	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again: %v", what, err)
+	slog.Warn("dispatch: GitHub did not answer a read that a result needs",
+		append([]any{"read", what, "code", code.String()}, apirefusal.LogFields(err)...)...)
+	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again", what)
 }
 
 func jobRefusal(err error) error {

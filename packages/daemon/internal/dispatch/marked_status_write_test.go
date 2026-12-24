@@ -92,6 +92,7 @@ func TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute(t *testing.T) {
 		noRoute bool
 	}{
 		{file: "no-route-status-writes-v2.json", noRoute: true},
+		{file: "no-route-v2-problem.json", noRoute: true},
 		{file: "issue-not-found.json"},
 		{file: "not-found-v1.json"},
 	} {

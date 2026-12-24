@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1657,7 +1657,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
+	handler := s.withinSeenDocument(route, withinHandlerScope(s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -2219,7 +2219,7 @@ func (e *apiError) Error() string { return e.message }
 
 // statusFor is the status e answers r with, in the version r's route serves.
 func (e *apiError) statusFor(r *http.Request) int {
-	_, status, _ := codePair(requestAPIVersion(r), e.code)
+	_, status, _ := apirefusal.VersionPair(requestRefusalForm(r), e.code)
 	return status
 }
 
@@ -3628,91 +3628,42 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 	}
 }
 
-// errorBody is the body of every refusal writeError answers, on every route.
-type errorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
+// createdOrOK is the status of a write's success: 201 where the write made what it answers, 200
+// where that already stood. The errorbody analyzer proves its result a success's status, which it
+// cannot prove of a status another function returns beside a flag that says whether to write it,
+// as requestApproval returns 0 on each path that refuses.
+func createdOrOK(created bool) int {
+	if created {
+		return http.StatusCreated
+	}
+	return http.StatusOK
 }
+
+type errorBody = apirefusal.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code as the version the
 // mount put on the request names it (requestAPIVersion), with its v1 name and status on a
-// /api/v1 route and its v2 ones on a /api/v2 route. A code the version does not answer - the
+// /api/v1 route and its v2 ones on a /api/v2 route, in the form the mount decides
+// (requestRefusalForm). A code the version does not answer - the
 // zero Code, a code of the other version alone, or AnswerNotKept, whose status is the call's
 // (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL with the site that wrote
-// it logged (renderCode). So a v2-only code written on a /api/v1 route answers 500: a handler or
-// helper both versions share must never return or write a v2-only code (one /api/v1 alone answers
-// likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only /api/v2 takes.
+// it logged (apirefusal.RenderCode). So a v2-only code written on a /api/v1 route answers 500: a
+// handler or helper both versions share must never return or write a v2-only code (one /api/v1
+// alone answers likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only
+// /api/v2 takes.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, 0, message)
+	apirefusal.Write(w, r, requestRefusalForm(r), code, message)
 }
 
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, status, message)
+	apirefusal.WriteAt(w, r, requestRefusalForm(r), code, status, message)
 }
 
-// writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
-// request, which the writer that refuses from inside a ResponseWriter needs: the drain holds
-// no request, and the mount builds it with the route's version (drainingWriter.begin). status is
-// the call's status for a code that takes one, and 0 for every other.
-func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode.Code, status int, message string) {
-	name, answered := renderCode(version, code, status)
-	WriteJSON(w, answered, errorBody{Code: name, Error: message})
-}
-
-// refusalPair is the name and status the request's version answers code with, for a refusal
-// whose body carries more than errorBody does (editPreconditionError, issueClaimedError and the
-// like): the handler writes that body with this name and status, as writeError would write its
-// own.
-func refusalPair(r *http.Request, code apicode.Code) (string, int) {
-	return renderCode(requestAPIVersion(r), code, 0)
-}
-
-// codePair is the name and status code answers with under version, and whether that version
-// answers it at all. A code whose status is the call's answers with status 0 here.
-func codePair(version apiVersion, code apicode.Code) (string, int, bool) {
-	if version == apiV2 {
-		return code.Name(), code.Status(), code.InV2()
-	}
-	return code.V1Name(), code.V1Status(), code.InV1()
-}
-
-// renderCode is the name and status code answers with under version. callStatus is the status
-// of a code that takes its status from the call, and 0 for any other. A code the version does
-// not answer, or one given a status it does not take (or not given the one it does), renders as
-// INTERNAL 500, and the site that wrote it - the first caller outside the writers - is logged,
-// since only the server's own code can be at fault.
-func renderCode(version apiVersion, code apicode.Code, callStatus int) (string, int) {
-	name, status, answers := codePair(version, code)
-	if code.StatusFromCall() {
-		status = callStatus
-	}
-	if !answers || code.StatusFromCall() != (callStatus != 0) {
-		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
-			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
-		name, status, _ = codePair(version, apicode.InternalError)
-	}
-	return name, status
-}
-
-// refusalSite is the file and line of the first caller outside the error writers, for
-// renderCode's log line.
-func refusalSite() string {
-	pcs := make([]uintptr, 16)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError":
-		default:
-			return frame.File + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return "unknown"
-		}
-	}
+func writeBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
+	apirefusal.WriteBody(w, r, requestRefusalForm(r), code, callStatus, build)
 }
 
 func encodeJSON(value any) ([]byte, error) {
@@ -3774,6 +3725,8 @@ func (s *server) clock() clock.Clock {
 	return clock.Real()
 }
 
+var errDatabaseUnavailable = errors.New("database unavailable")
+
 // log is the logger a line of the server is written to (Deps.Logger names which): Deps.Logger, or
 // the default logger as it is now when that is nil, so a server built with none writes exactly
 // where slog.Info would. It answers the logger rather than writing the line itself, so each line
@@ -3801,7 +3754,7 @@ func (s *server) pollClock() clock.Clock {
 // caller's first lock.
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return nil, errDatabaseUnavailable
 	}
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -3818,7 +3771,7 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 // refusal begin would make when there is no database.
 func (s *server) readyPool() (*store.Pool, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return nil, errDatabaseUnavailable
 	}
 	return s.deps.Store.Pool, nil
 }

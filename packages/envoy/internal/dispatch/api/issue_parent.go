@@ -413,8 +413,8 @@ func (e openForeignChildrenError) Error() string {
 		e.issue, named)
 }
 
-func (e openForeignChildrenError) body(code string) foreignChildOpenError {
-	return foreignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
+func (e openForeignChildrenError) body(name string) foreignChildOpenError {
+	return foreignChildOpenError{Code: name, Error: e.Error(), Issues: e.children}
 }
 
 // refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries

@@ -1,0 +1,2 @@
+v1 v2 AUTHOR_NAMES_NOBODY 403, v1 AUTHOR_NAMES_NOBODY 403	403	application/json	{}	{"code":"AUTHOR_NAMES_NOBODY","error":"m"}
+v2 v2 AUTHOR_NAMES_NOBODY 403, v1 AUTHOR_NAMES_NOBODY 403	403	application/json	{}	{"code":"AUTHOR_NAMES_NOBODY","error":"m"}

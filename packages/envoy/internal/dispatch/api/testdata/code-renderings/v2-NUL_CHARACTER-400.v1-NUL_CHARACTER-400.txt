@@ -1,0 +1,2 @@
+v1 v2 NUL_CHARACTER 400, v1 NUL_CHARACTER 400	400	application/json	{}	{"code":"NUL_CHARACTER","error":"m"}
+v2 v2 NUL_CHARACTER 400, v1 NUL_CHARACTER 400	400	application/json	{}	{"code":"NUL_CHARACTER","error":"m"}

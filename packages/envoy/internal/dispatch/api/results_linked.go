@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -43,7 +44,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	unread := err != nil
 	if unread {
 		slog.Info("dispatch: GitHub could not say whether a recorded result's commit is held",
-			"repo", *repo, "commit", sha, "error", err)
+			append([]any{"repo", *repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 	checked := []string{*repo}
 	asked := []string{*repo}
@@ -53,7 +54,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
-				"issue", issueKey, "repo", other, "commit", sha, "error", err)
+				append([]any{"issue", issueKey, "repo", other, "commit", sha}, apirefusal.LogFields(err)...)...)
 			unread = true
 		case held:
 			return &other, nil
@@ -76,7 +77,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
-				"issue", issueKey, "repo", link.repo, "commit", sha, "error", err)
+				append([]any{"issue", issueKey, "repo", link.repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 			if failed == nil {
 				failed, failedRepo = err, link.repo
 			}
@@ -123,7 +124,6 @@ func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []strin
 }
 
 func linkedReadRefusal(repo, sha string, err error) error {
-	reason := gitHubReason(err)
 	limited, rateLimited := githubapp.AsRateLimit(err)
 	again := "record the result again"
 	retryAfter := 0
@@ -135,7 +135,7 @@ func linkedReadRefusal(repo, sha string, err error) error {
 	if errors.Is(err, delivery.ErrTokenMint) {
 		failed = fmt.Sprintf("Dispatch could not obtain a GitHub installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
 	}
-	refusal := errorf(apicode.GitHubUnreadable, "%s: %s. Nothing was recorded: %s", failed, reason, again)
+	refusal := errorf(apicode.GitHubUnreadable, "%s. Nothing was recorded: %s", failed, again)
 	refusal.retryAfter = retryAfter
 	return refusal
 }

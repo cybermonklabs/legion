@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "codeliterals",
+    srcs = ["codeliterals.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/codeliterals",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "codeliterals_test",
+    srcs = ["codeliterals_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":codeliterals"],
+    deps = ["@org_golang_x_tools//go/analysis/analysistest"],
+)

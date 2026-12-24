@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,7 +45,7 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	}
 	if err := s.deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", len(input.content), "error", err)
+			slog.Error("dispatch: store an uploaded file", append([]any{"sha256", sha, "size", len(input.content)}, apirefusal.LogFields(err)...)...)
 		}
 		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
 		return false
@@ -160,12 +161,12 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	object, err := s.deps.Files.Get(r.Context(), *sha)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
-			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: a file version's object is missing from the file store", append([]any{"artifact", artifactID, "version", number, "sha256", *sha}, apirefusal.LogFields(err)...)...)
 			writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 			return
 		}
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: read a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: read a file version from the file store", append([]any{"artifact", artifactID, "version", number, "sha256", *sha}, apirefusal.LogFields(err)...)...)
 		}
 		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")
 		return

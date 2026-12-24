@@ -81,9 +81,13 @@ const apiTestParallelism = 8
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place.
+// run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
+// (routePolicyReport). Once the tests end it removes the counted test binary that the walks of the
+// list of terms share if they built it under go test (removeCountedWalkBuild); under Bazel the
+// tests run the binary their target declares and leave it in place. It then fails the binary if
+// any request of a test wrote a refusal code its route does not declare, listing each one
+// (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server does, still fails
+// the run.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -93,8 +97,13 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
+	routePolicyReport = recordRoutePolicyViolation
 	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
+	if violations := leftRoutePolicyViolations(); len(violations) > 0 {
+		fmt.Fprint(os.Stderr, formatRoutePolicyViolations(violations))
+		code = max(code, 1)
+	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))

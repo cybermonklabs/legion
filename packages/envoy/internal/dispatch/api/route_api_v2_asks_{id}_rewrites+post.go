@@ -46,6 +46,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, plainRewriteBodyRefusal,
+			{Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
 		},
 	}
 })

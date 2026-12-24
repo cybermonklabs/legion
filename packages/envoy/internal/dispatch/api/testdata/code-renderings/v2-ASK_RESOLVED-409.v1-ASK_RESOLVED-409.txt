@@ -1,0 +1,2 @@
+v1 v2 ASK_RESOLVED 409, v1 ASK_RESOLVED 409	409	application/json	{}	{"code":"ASK_RESOLVED","error":"m"}
+v2 v2 ASK_RESOLVED 409, v1 ASK_RESOLVED 409	409	application/json	{}	{"code":"ASK_RESOLVED","error":"m"}

@@ -1,0 +1,2 @@
+v1 v2 ASK_ANSWER_CHANGED 409, v1 ASK_ANSWER_CHANGED 409	409	application/json	{}	{"code":"ASK_ANSWER_CHANGED","error":"m"}
+v2 v2 ASK_ANSWER_CHANGED 409, v1 ASK_ANSWER_CHANGED 409	409	application/json	{}	{"code":"ASK_ANSWER_CHANGED","error":"m"}

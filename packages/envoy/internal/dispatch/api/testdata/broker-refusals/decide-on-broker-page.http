@@ -1,0 +1,7 @@
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+X-Broker-Answer-Id: c8854ee1ccbb92dd3e3856954934a7a8
+Date: Fri, 04 Dec 2026 03:37:14 GMT
+Content-Length: 402
+
+{"code":"DECIDE_ON_BROKER_PAGE","error":"a secret request is decided only on the secrets broker's own page, by a person signed in to the broker: http://127.0.0.1:40739/approve/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb","approve_url":"http://127.0.0.1:40739/approve/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb","answer_id":"c8854ee1ccbb92dd3e3856954934a7a8"}

@@ -16,6 +16,27 @@ func InModule(path string) bool {
 	return path == ModulePath || strings.HasPrefix(path, ModulePath+"/")
 }
 
+const DispatchPrefix = ModulePath + "/internal/dispatch/"
+
+const APIPackage = DispatchPrefix + "api"
+
+const APICodePackage = APIPackage + "/apicode"
+
+const APIRefusalPackage = DispatchPrefix + "apirefusal"
+
+func DispatchProduction(path string) bool {
+	rest, ok := strings.CutPrefix(path, DispatchPrefix)
+	if !ok || rest == "" {
+		return false
+	}
+	for part := range strings.SplitSeq(rest, "/") {
+		if strings.HasSuffix(part, "test") {
+			return false
+		}
+	}
+	return true
+}
+
 type Site struct {
 	Path   string
 	Line   int

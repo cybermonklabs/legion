@@ -1,0 +1,2 @@
+v1 v2 ARTIFACT_LINKED 400, v1 ARTIFACT_LINKED 400	400	application/json	{}	{"code":"ARTIFACT_LINKED","error":"m"}
+v2 v2 ARTIFACT_LINKED 400, v1 ARTIFACT_LINKED 400	400	application/json	{}	{"code":"ARTIFACT_LINKED","error":"m"}

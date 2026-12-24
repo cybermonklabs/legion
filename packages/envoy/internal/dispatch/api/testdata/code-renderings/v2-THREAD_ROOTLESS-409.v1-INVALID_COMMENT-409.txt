@@ -1,0 +1,2 @@
+v1 v2 THREAD_ROOTLESS 409, v1 INVALID_COMMENT 409	409	application/json	{}	{"code":"INVALID_COMMENT","error":"m"}
+v2 v2 THREAD_ROOTLESS 409, v1 INVALID_COMMENT 409	409	application/json	{}	{"code":"THREAD_ROOTLESS","error":"m"}

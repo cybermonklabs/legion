@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -62,8 +63,9 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay  keyedReplay
-	resumes bool
+	replay      keyedReplay
+	resumes     bool
+	brokerRelay bool
 	// as every route does (refuseKeyed).
 	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	reread keyedReread
@@ -228,7 +230,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base := keyedRoute{
+		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
+		brokerRelay: mounted.BrokerRelay,
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -645,6 +650,14 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 	return filePickerUpload{artifactID: values[0], version: version}
 }
 
+const storedOwnRefusal = storedSuccessorValue + "own refusal"
+
+func takeOwnRefusal(headers http.Header) bool {
+	_, marked := headers[storedOwnRefusal]
+	delete(headers, storedOwnRefusal)
+	return marked
+}
+
 type heldRequestKey struct {
 	digest           string
 	method           string
@@ -656,6 +669,7 @@ type heldRequestKey struct {
 	filePickerUpload filePickerUpload
 	recipients       *model.WriteRecipients
 	response         []byte
+	ownRefusal       bool
 	kept             bool
 	recovery         json.RawMessage
 	finished         bool
@@ -854,6 +868,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
 	}
+	held.ownRefusal = takeOwnRefusal(held.headers)
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
@@ -1050,6 +1065,16 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Del("Content-Length")
 		}
 		body = s.refreshWriteRecipients(r.Context(), body)
+		if !held.ownRefusal {
+			form := requestRefusalForm(r)
+			if replayed := replayedBody(form, route, *held.status, body); !bytes.Equal(replayed, body) {
+				headers = headers.Clone()
+				headers.Del("Content-Length")
+				headers.Set("Content-Type", form.ContentType())
+				body = replayed
+			}
+		}
+		noteStoredRefusal(w, *held.status, body)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
@@ -1070,6 +1095,13 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	}
 	message := fmt.Sprintf("Dispatch answered %d to this request, but that answer is not kept, since %s: the request wrote nothing, so it may be sent again under a new %s", *held.status, cause, contracts.IdempotencyKeyHeader)
 	s.refuseAnswerNotKept(w, r, route, held, message)
+}
+
+func noteStoredRefusal(w http.ResponseWriter, status int, body []byte) {
+	if status/100 == 2 {
+		return
+	}
+	apirefusal.NoteBodyCode(w, body)
 }
 
 // refuseAnswerNotKept keeps the original status, even for a successful write.
@@ -1227,6 +1259,10 @@ func (s *server) settleRequestKey(
 		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
+		}
+		if status/100 != 2 {
+			headers = maps.Clone(headers)
+			headers[storedOwnRefusal] = []string{}
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
@@ -1388,6 +1424,17 @@ type keyedAnswer struct {
 	body       bytes.Buffer
 	passed     bool
 	recipients *model.WriteRecipients
+	refusal    string
+}
+
+// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
+// accesslog.RefusalHolder: noteRefusal names it on the request's line once the answer goes out.
+func (a *keyedAnswer) HoldRefusal(name string) { a.refusal = name }
+
+func (a *keyedAnswer) noteRefusal() {
+	if a.refusal != "" {
+		accesslog.NoteRefusal(a.w, a.refusal)
+	}
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1414,6 +1461,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
+	a.noteRefusal()
 	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
 		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)
@@ -1450,6 +1498,7 @@ func (a *keyedAnswer) deliver() {
 	if a.passed {
 		return
 	}
+	a.noteRefusal()
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 

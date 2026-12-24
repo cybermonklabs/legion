@@ -3,9 +3,11 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -29,7 +31,9 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrInstallationSuspended):
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
 	case err != nil:
-		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read the GitHub App's installation on %s/%s: %s", owner, name, gitHubReason(err)))
+		slog.Warn("dispatch: GitHub could not be read for the App's installation on a repository",
+			append([]any{"repository", owner + "/" + name}, apirefusal.LogFields(err)...)...)
+		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("GitHub could not be read for the GitHub App installation on %s/%s", owner, name))
 	default:
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
 	}

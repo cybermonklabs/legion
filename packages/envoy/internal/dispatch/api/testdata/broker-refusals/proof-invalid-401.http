@@ -1,0 +1,4 @@
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+
+{"code":"PROOF_INVALID","error":"proof invalid: not a single ES256 JWS","answer_id":"235bd9ea861391d2ed4121f6a6d5cd75"}

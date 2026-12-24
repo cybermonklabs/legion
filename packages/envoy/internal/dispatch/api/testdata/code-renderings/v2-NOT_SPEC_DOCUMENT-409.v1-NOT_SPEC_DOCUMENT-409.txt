@@ -1,0 +1,2 @@
+v1 v2 NOT_SPEC_DOCUMENT 409, v1 NOT_SPEC_DOCUMENT 409	409	application/json	{}	{"code":"NOT_SPEC_DOCUMENT","error":"m"}
+v2 v2 NOT_SPEC_DOCUMENT 409, v1 NOT_SPEC_DOCUMENT 409	409	application/json	{}	{"code":"NOT_SPEC_DOCUMENT","error":"m"}

@@ -72,7 +72,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
 		if err != nil || seq < 0 {
-			conn.Send(liveRefusal(frame.Sub, "INVALID_FRAME", "resume.seq must be a decimal change position"))
+			conn.Send(liveRefusal(frame.Sub, apicode.InvalidFrame, "resume.seq must be a decimal change position"))
 			return false
 		}
 		oldest, err := delivery.OldestChangeSeq(poolguard.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
@@ -282,7 +282,7 @@ type deliveryLiveSpec struct {
 
 func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 	if !slices.Contains(visible, spec.project) {
-		return invalidLiveView(apicode.ProjectNotFound.V1Name(), "project not found")
+		return invalidLiveView(apicode.ProjectNotFound, "project not found")
 	}
 	spec.visible = visible
 	spec.key += strings.Join(visible, ",")
@@ -335,7 +335,7 @@ func (h *deliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 		}
 		switch {
 		case !slices.Contains(check.viewer.Sees, view.spec.project):
-			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound.V1Name(), "project not found"))
+			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound, "project not found"))
 			h.dropLocked(sub.conn, sub.id)
 		case !seesAll(check.viewer.Sees, view.spec.visible):
 			h.moveLegionSubLocked(g, sub, check.viewer, now)
@@ -553,8 +553,12 @@ func (h *deliveryHub) catchUpNow() {
 	}
 }
 
-func liveRefusal(sub, code, message string) LiveError {
-	return LiveError{Type: "error", Sub: sub, Code: code, Message: message}
+func liveRefusal(sub string, code apicode.Code, message string) LiveError {
+	name := code.V1Name()
+	if code.IsFrame() {
+		name = code.FrameName()
+	}
+	return LiveError{Type: "error", Sub: sub, Code: name, Message: message}
 }
 
 func timeOrZero(t *time.Time) time.Time {

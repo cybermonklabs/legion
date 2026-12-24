@@ -14,11 +14,16 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError). The router in front of the route writes its own refusals at this path as RFC 9457 problems.",
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/ErrorBody"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -71,11 +76,16 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError). The router in front of the route writes its own refusals at this path as RFC 9457 problems.",
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/ErrorBody"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 const bodyDrainLimit = time.Minute
@@ -50,7 +51,7 @@ func (s *server) uploadRefusal(err error) error {
 var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
+	form, limit, tooLarge := route.refusalForm(), route.BodyLimit.Bytes, route.BodyLimit.TooLarge
 	if tooLarge == errUploadTooLarge {
 		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
 	}
@@ -63,7 +64,8 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 		r.Body = body
 		handler(&drainingWriter{
 			ResponseWriter: w,
-			version:        version,
+			req:            r,
+			form:           form,
 			body:           body,
 			limit:          limit,
 			tooLarge:       tooLarge,
@@ -92,7 +94,8 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 
 type drainingWriter struct {
 	http.ResponseWriter
-	version       apiVersion
+	req           *http.Request
+	form          apirefusal.Form
 	body          *drainedBody
 	limit         int64
 	tooLarge      *apiError
@@ -134,7 +137,7 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	writeVersionedError(w.ResponseWriter, w.version, w.tooLarge.code, 0, w.tooLarge.message)
+	apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.code, 0, w.tooLarge.message)
 	w.replaced = true
 }
 

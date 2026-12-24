@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/limit-set` answers two more members: `file_bytes`, the largest file an upload may
+  hold, and `file_too_large`, the words the server refuses a larger upload with, which name the
+  deployment's place for larger files where `DISPATCH_LARGE_FILE_STORAGE` sets one. A client reads
+  them to refuse such a file before it sends it. `GET /api/v1/limits` answers as before.
+time: 2026-12-21T16:00:00Z
+custom:
+    Issue: INFRA-7350

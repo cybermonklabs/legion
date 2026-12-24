@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -611,8 +612,12 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
 	}
 	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
+		form := apirefusal.V1
+		if c.Catalogue.version == apiV2 {
+			form = apirefusal.V2Problem
+		}
 		response := httptest.NewRecorder()
-		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0,
+		apirefusal.WriteAt(response, nil, form, apicode.GoingInput, 0,
 			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
 		return response.Result(), nil
 	}

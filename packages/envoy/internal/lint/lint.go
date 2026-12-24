@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
 	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
+	"github.com/sjawhar/envoy/internal/lint/codeliterals"
+	"github.com/sjawhar/envoy/internal/lint/codesites"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/dispatchboundary"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
+	"github.com/sjawhar/envoy/internal/lint/errortext"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
@@ -74,6 +77,8 @@ var Analyzers = []*analysis.Analyzer{
 	changekinds.Analyzer,
 	changelocktakers.Analyzer,
 	cirecordwriters.Analyzer,
+	codeliterals.Analyzer,
+	codesites.Analyzer,
 	copylockorder.Analyzer,
 	copyrule.Analyzer,
 	decisionblock.Analyzer,
@@ -81,6 +86,7 @@ var Analyzers = []*analysis.Analyzer{
 	deletedwriters.Analyzer,
 	dispatchboundary.Analyzer,
 	errorbody.Analyzer,
+	errortext.Analyzer,
 	eventinsert.Analyzer,
 	eventtypes.Analyzer,
 	expectsreply.Analyzer,

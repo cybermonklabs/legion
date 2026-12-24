@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchwire",
+    srcs = ["problem.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchwire",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatchwire_test",
+    srcs = ["deps_test.go"],
+    # Its test runs the declared go (go list -deps) in the tree of the files declared here
+    # (source_tree, testcheckout): this package's own files and the workspace and module files.
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
+    deps = ["//packages/envoy/testcheckout"],
+)

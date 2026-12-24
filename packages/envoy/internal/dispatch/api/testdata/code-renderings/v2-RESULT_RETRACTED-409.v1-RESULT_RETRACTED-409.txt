@@ -1,0 +1,2 @@
+v1 v2 RESULT_RETRACTED 409, v1 RESULT_RETRACTED 409	409	application/json	{}	{"code":"RESULT_RETRACTED","error":"m"}
+v2 v2 RESULT_RETRACTED 409, v1 RESULT_RETRACTED 409	409	application/json	{}	{"code":"RESULT_RETRACTED","error":"m"}

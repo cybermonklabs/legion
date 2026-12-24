@@ -317,6 +317,32 @@ func (e callWindowError) Error() string {
 
 func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow} }
 
+// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
+// where err is a call its window ended (ErrCallWindow), as the client answers it or as a
+// transport worded it (windowNamed). It is Dispatch's own bound, so a refusal may name it, where
+// the call's error may carry the listener's text.
+func EndedWindow(err error) (string, bool) {
+	var named windowNamed
+	if errors.As(err, &named) {
+		return named.window, true
+	}
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return ended.window, true
+	}
+	return "", false
+}
+
+// windowNamed is a call's failure as do's transport worded it, where the call's window ended the
+// call (callWindowError): a transport keeps its cause's words and not its chain, so this keeps the
+// window beside them for EndedWindow. Its words and its chain are the transport's own.
+type windowNamed struct {
+	error
+	window string
+}
+
+func (e windowNamed) Unwrap() error { return e.error }
+
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
 
@@ -324,7 +350,7 @@ func (e callWindowError) Timeout() bool { return true }
 func (e callWindowError) Temporary() bool { return true }
 
 func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
-	if err == nil || err == io.EOF || ctx.Err() == nil || parent.Err() != nil {
+	if err == nil || err == io.EOF || parent.Err() != nil || !c.windowPassed(ctx, parent) {
 		return err
 	}
 	window := c.window.String()
@@ -332,6 +358,24 @@ func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
 		window = "the end " + c.callDeadline.String()
 	}
 	return callWindowError{err: err, window: window}
+}
+
+// windowPassed reports whether ctx, a call's window, ended or reached a deadline of its own, one
+// before parent's. The transport's timeouts of the window's length (listenerTransport) fire at or
+// after that deadline, and can end the call before ctx's own timer marks ctx ended. A context of
+// a test's clock reports no deadline of its own, so its end alone counts.
+func (c *Client) windowPassed(ctx, parent context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	end, bounded := ctx.Deadline()
+	if !bounded {
+		return false
+	}
+	if callerEnd, ok := parent.Deadline(); ok && !callerEnd.After(end) {
+		return false
+	}
+	return !c.clock.Now().Before(end)
 }
 
 // Option configures a Client.
@@ -489,7 +533,11 @@ func (c *Client) do(ctx context.Context, route string, identityAlone bool, build
 		}
 		response, err := c.roundTrip(request)
 		if err != nil {
-			return nil, transport(c.transportCause(err))
+			cause := c.transportCause(err)
+			if ended, ok := cause.(callWindowError); ok {
+				return nil, windowNamed{error: transport(cause), window: ended.window}
+			}
+			return nil, transport(cause)
 		}
 		return response, nil
 	}

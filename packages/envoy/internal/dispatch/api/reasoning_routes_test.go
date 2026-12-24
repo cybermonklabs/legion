@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -745,7 +746,7 @@ func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 		risks, places := rig.counts(graphstore.KindRisk, graphstore.TuplePartOf)
 		lenses, _ := rig.counts(graphstore.KindLens, graphstore.TuplePartOf)
 		answer := requireRefusedNaming(t, refused.name, rig.post(refused.path, refused.body, "alice"),
-			http.StatusBadRequest, codeVisibilityWiderThanParent, refused.parent)
+			http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), refused.parent)
 		if !strings.HasPrefix(answer.Error, refused.child) {
 			t.Errorf("%s is refused %q, want it to name the node it drew, %s<uuid>, first", refused.name, answer.Error, refused.child)
 		}

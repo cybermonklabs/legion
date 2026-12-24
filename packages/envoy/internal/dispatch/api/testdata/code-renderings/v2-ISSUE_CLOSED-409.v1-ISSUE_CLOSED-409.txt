@@ -1,0 +1,2 @@
+v1 v2 ISSUE_CLOSED 409, v1 ISSUE_CLOSED 409	409	application/json	{}	{"code":"ISSUE_CLOSED","error":"m"}
+v2 v2 ISSUE_CLOSED 409, v1 ISSUE_CLOSED 409	409	application/json	{}	{"code":"ISSUE_CLOSED","error":"m"}

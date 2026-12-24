@@ -369,7 +369,11 @@ func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
-	return issueRowAnswer{status: status, contentType: "application/json", body: string(body)}
+	contentType := "application/json"
+	if strings.HasSuffix(name, "-problem.json") {
+		contentType = "application/problem+json"
+	}
+	return issueRowAnswer{status: status, contentType: contentType, body: string(body)}
 }
 
 type loggedLine struct {
@@ -435,6 +439,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	detailV1Body := issueRowFixture(t, http.StatusOK, "detail-v1.json")
 	queryKeyUnknown := issueRowFixture(t, http.StatusBadRequest, "query-key-unknown.json")
 	issueNotFound := issueRowFixture(t, http.StatusNotFound, "issue-not-found.json")
+	issueNotFoundProblem := issueRowFixture(t, http.StatusNotFound, "issue-not-found-problem.json")
 	noRouteV1 := issueRowFixture(t, http.StatusNotFound, "no-route-v1.json")
 	noRouteV2 := issueRowFixture(t, http.StatusNotFound, "no-route-v2.json")
 	notFoundV1 := issueRowFixture(t, http.StatusNotFound, "not-found-v1.json")
@@ -478,6 +483,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			requests: []madeRead{row}, fails: refused(http.StatusTooManyRequests, "RATE_LIMITED")},
 		{name: "l. a read that outlives its context", answers: []issueRowAnswer{{held: true}}, requests: []madeRead{row},
 			fails: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }, deadline: 50 * time.Millisecond},
+		{name: "m. an issue that does not exist, answered as an RFC 9457 problem", answers: []issueRowAnswer{issueNotFoundProblem},
+			requests: []madeRead{row}, fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex

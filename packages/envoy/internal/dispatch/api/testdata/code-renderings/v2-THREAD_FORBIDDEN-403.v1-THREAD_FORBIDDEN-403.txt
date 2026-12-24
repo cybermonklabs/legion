@@ -1,0 +1,2 @@
+v1 v2 THREAD_FORBIDDEN 403, v1 THREAD_FORBIDDEN 403	403	application/json	{}	{"code":"THREAD_FORBIDDEN","error":"m"}
+v2 v2 THREAD_FORBIDDEN 403, v1 THREAD_FORBIDDEN 403	403	application/json	{}	{"code":"THREAD_FORBIDDEN","error":"m"}

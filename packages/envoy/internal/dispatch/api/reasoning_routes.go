@@ -28,17 +28,6 @@ func lensCatalogueRead(version apiVersion) string {
 	return "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
 }
 
-const (
-	codeLensKindRequired          = "LENS_KIND_REQUIRED"
-	codeLensInput                 = "LENS_INPUT"
-	codeFindingInput              = "FINDING_INPUT"
-	codeRiskInput                 = "RISK_INPUT"
-	codeConstraintInput           = "CONSTRAINT_INPUT"
-	codePointerInput              = "POINTER_INPUT"
-	codeInvalidPointer            = "INVALID_POINTER"
-	codeVisibilityWiderThanParent = "VISIBILITY_WIDER_THAN_PARENT"
-)
-
 type reasoningAuthor struct {
 	Kind string `json:"kind" enum:"person,session"`
 	ID   string `json:"id"`

@@ -28,6 +28,9 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes: v2SettlesScope,
 		Scope:       scopeSession,
 		IDs:         v2TokenIDs(),
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal},
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal,
+			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
+		},
 	}
 })

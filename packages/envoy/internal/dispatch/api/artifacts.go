@@ -560,8 +560,7 @@ func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, readErr)
 			return
 		}
-		body, status := uploadPreconditionBody(r, stale, version)
-		WriteJSON(w, status, body)
+		writeEditPrecondition(w, r, uploadPreconditionBody(stale, version))
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionUnavailable) {
@@ -571,24 +570,24 @@ func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request
 	s.writeHandlerError(w, r, err)
 }
 
-func uploadPreconditionBody(r *http.Request, stale *docs.ErrPreconditionFailed, version int) (editPreconditionError, int) {
-	body, status := editPreconditionBody(r, stale)
+func uploadPreconditionBody(stale *docs.ErrPreconditionFailed, version int) editPreconditionError {
+	body := editPreconditionBody(stale)
 	body.Current.Version = &version
 	body.Error += "; " + uploadAdvice("document")
-	return body, status
+	return body
 }
 
-func fileUploadPreconditionBody(r *http.Request, kind, name, named string, standing model.Version) (editPreconditionError, int) {
+func fileUploadPreconditionBody(kind, name, named string, standing model.Version) editPreconditionError {
 	what := "file"
 	if kind == "image" {
 		what = "picture"
 	}
 	token := *standing.Token
-	body, status := preconditionBody(r, token, []model.EditPreconditionMismatch{{Scope: "document", Expected: named, Current: &token}},
+	body := preconditionBody(token, []model.EditPreconditionMismatch{{Scope: "document", Expected: named, Current: &token}},
 		fmt.Sprintf("%s upload precondition failed: %q stands at version %d, whose token is not the one this upload names; %s",
 			what, name, standing.Number, uploadAdvice(what)))
 	body.Current.Version = &standing.Number
-	return body, status
+	return body
 }
 
 // refuseFileBase answers an upload of a file or an image of the given kind that names base, the
@@ -604,8 +603,7 @@ func (s *server) refuseFileBase(w http.ResponseWriter, r *http.Request, kind, na
 	if base.Document == *standing.Token {
 		return false
 	}
-	body, status := fileUploadPreconditionBody(r, kind, name, base.Document, standing)
-	WriteJSON(w, status, body)
+	writeEditPrecondition(w, r, fileUploadPreconditionBody(kind, name, base.Document, standing))
 	return true
 }
 
@@ -1119,8 +1117,9 @@ func (s *server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
-	code, status := refusalPair(r, apicode.DocSchema)
-	WriteJSON(w, status, outsideSchemaText{Code: code, DeleteCount: deletes, Error: outside.Error()})
+	writeBody(w, r, apicode.DocSchema, 0, func(name string) any {
+		return outsideSchemaText{Code: name, DeleteCount: deletes, Error: outside.Error()}
+	})
 	s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside)
 }
 

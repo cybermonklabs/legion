@@ -150,9 +150,10 @@ func TestAProjectNamesItsSpecSources(t *testing.T) {
 
 // A save takes only the name of a branch of a repository the GitHub App reads, as an
 // architecture source's save does (checkSourceAccess): a full commit SHA, HEAD, a refs/ path and a
-// branch the repository does not have are each 409 SOURCE_ACCESS naming the value and the
-// repository, and so is a repository the App is not installed on. None writes a row or an event,
-// and re-pointing a saved source at one leaves it on its branch.
+// branch the repository does not have are each 409 SOURCE_ACCESS in Dispatch's own sentence
+// (sourceAccessMessage), naming the branch and the repository, and so is a repository the App is
+// not installed on. None writes a row or an event, and re-pointing a saved source at one leaves it
+// on its branch.
 func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app"))

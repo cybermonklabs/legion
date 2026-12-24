@@ -1,11 +1,11 @@
 package apicode
 
-// Condition names one condition a request can be refused for. A v2 route but a row of the
-// INFRA-979 tree, which keeps its /api/v1 answers, and a test hook,
+// Condition names one condition a request can be refused for. A v2 route but a test hook
 // declares a refusal it answers as a Refusal, a (condition, code) pair, so one condition gets
-// one code on every route that declares it (dispatch://INFRA-4071/spec R7). Like a Code it is a
-// struct with an unexported field, so a string does
-// not convert to one.
+// one code on every route that declares it; a row OfINFRA979 marks, which keeps its /api/v1
+// answers, declares each refusal its handler writes too,
+// since the handler is held to what its row declares. Like a Code it is a struct with an
+// unexported field, so a string does not convert to one.
 type Condition struct {
 	name string
 }
@@ -299,7 +299,7 @@ var (
 	// database's now, or more than 366 days after it.
 	AgentTokenExpiryOutOfBounds = Condition{"agent token expiry out of bounds"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
-	// scope the deployment does not know or the caller does not hold.
+	// scope the deployment does not know (one the caller does not hold is TokenScopeNotHeld).
 	TokenScopesInvalid = Condition{"token scopes invalid"}
 	// MarkKindUnknown is a mark's kind that is none a mark has.
 	MarkKindUnknown = Condition{"mark kind unknown"}
@@ -718,7 +718,7 @@ var (
 	// none.
 	ProjectHasNoSource = Condition{"project has no architecture source"}
 	// SourceInputInvalid is a repository that is no owner/name, or a blank branch, an
-	// architecture source's route names.
+	// architecture source's route names, and the deploy_repo of PUT /api/v2/settings/delivery.
 	SourceInputInvalid = Condition{"source input invalid"}
 	// SourceUnreadable is a repository, or a branch of it, the GitHub App cannot read: no App
 	// key, no installation, no contents read, or no such branch.
@@ -924,8 +924,9 @@ var (
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects. The handler decides it from the caller it resolves, by
-	// the api package's provesServiceAlone, before it reads anything.
+	// repositories of private projects, by the api package's provesServiceAlone; and
+	// GET /api/v2/projects/{key}/exclusion-roster, by the read-only broker service configured for
+	// the project. The handler decides it from the caller it resolves, before it reads anything.
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler

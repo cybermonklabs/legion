@@ -500,9 +500,9 @@ func (conflict *parentStatusConflict) Error() string {
 	return text.String()
 }
 
-func (conflict *parentStatusConflict) body(code string) parentStatusConflictBody {
+func (conflict *parentStatusConflict) body(name string) parentStatusConflictBody {
 	return parentStatusConflictBody{
-		Code:   code,
+		Code:   name,
 		Error:  conflict.Error(),
 		Issues: conflict.issues,
 	}

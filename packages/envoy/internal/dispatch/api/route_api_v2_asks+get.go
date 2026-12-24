@@ -47,6 +47,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: listRefusals(
 			actingSessionMismatchRefusal, assigneeNotSignedInRefusal, refPrefixAmbiguousRefusal, documentDeletedRefusal,
 			apicode.Refusal{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
+			apicode.Refusal{Condition: apicode.AskListSourceMalformed, Code: apicode.InvalidQuery},
 		),
 	}
 })

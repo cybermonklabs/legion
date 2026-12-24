@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1236,7 +1236,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		return nil
 	})
 	if isUniqueViolation(err) {
-		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+		return &externalLinkTakenError{key: key, urls: urls}
 	}
 	return err
 }
@@ -1269,14 +1269,25 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 	return changed
 }
 
-func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
-			if url, found = strings.CutSuffix(url, ") already exists."); found {
-				return url
-			}
-		}
+type externalLinkTakenError struct {
+	key  string
+	urls []string
+}
+
+func (e *externalLinkTakenError) Error() string {
+	return "an external link the request names is already linked from another issue"
+}
+
+func (s *server) takenExternalLink(ctx context.Context, taken *externalLinkTakenError) string {
+	var url string
+	err := s.deps.Store.Pool.QueryRow(ctx,
+		`select url from issue_external_links where url = any($1) and issue_key <> $2 order by url limit 1`,
+		taken.urls, taken.key).Scan(&url)
+	switch {
+	case err == nil:
+		return url
+	case !errors.Is(err, pgx.ErrNoRows):
+		slog.Warn("dispatch: the holder of a taken external link could not be read", apirefusal.LogFields(err)...)
 	}
-	return strings.Join(urls, ", ")
+	return strings.Join(taken.urls, ", ")
 }

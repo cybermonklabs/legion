@@ -374,11 +374,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		nearCopyRecord = newNearCopyCheckRow(s.newNearCopyRowID(), input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		if len(outcome.Refuse) > 0 {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
-				code, status := refusalPair(r, apicode.PossibleDuplicate)
-				WriteJSON(w, status, issueDuplicateError{
-					Candidates: outcome.Refuse,
-					Code:       code,
-					Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
+				writeBody(w, r, apicode.PossibleDuplicate, 0, func(name string) any {
+					return issueDuplicateError{
+						Candidates: outcome.Refuse,
+						Code:       name,
+						Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
+					}
 				})
 				return
 			}

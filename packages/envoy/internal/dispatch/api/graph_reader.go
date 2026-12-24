@@ -116,7 +116,11 @@ func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
 }
 
 func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	pool, err := s.readyPool()
+	if err != nil {
+		return model.Viewer{}, err
+	}
+	return access.Resolve(asof.WithoutCut(ctx), pool, caller)
 }
 
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {

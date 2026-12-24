@@ -6,14 +6,23 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
+    # The declaration files by the package's own //go:embed pattern (codes.go *_code.go), so a code's
+    # new file needs no line here. `# keep`: Gazelle leaves the glob as it is.
+    embedsrcs = glob([
+        "codes.go",
+        "*_code.go",
+    ]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/contracts",
+    ],
 )
 
 go_test(
     name = "apicode_test",
     size = "small",
-    srcs = ["codes_test.go"],
+    srcs = glob(["*_test.go"]),  # keep
     embed = [":apicode"],
 )

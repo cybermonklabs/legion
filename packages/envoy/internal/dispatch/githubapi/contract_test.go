@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var updateContract = flag.Bool("update", false, "rewrite testdata/proxy-contract.json from the proxy's declarations")
@@ -99,7 +101,7 @@ func renderContract() []byte {
 		WorkflowRunsQuery:  workflowRunsQuery.String(),
 		WorkflowRunsCommit: workflowRunsCommit,
 		WorkflowRunsChecks: verdicts(runsGroup, contractQueries),
-		ErrorCodes:         []string{codeMethodNotAllowed, codePathRefused, codeAppNotInstalled, codeTokenUnavailable, codeUpstream, codeRateLimited},
+		ErrorCodes:         []string{apicode.MethodNotAllowed.ServerName(), apicode.GitHubPathRefused.ServerName(), apicode.GitHubAppNotInstalled.ServerName(), apicode.GitHubTokenUnavailable.ServerName(), apicode.GitHubUpstream.ServerName(), apicode.GitHubRateLimited.ServerName()},
 		CheckRuns:          fieldsOf(reflect.TypeFor[checkRuns]()),
 		WorkflowRuns:       fieldsOf(reflect.TypeFor[workflowRuns]()),
 	}

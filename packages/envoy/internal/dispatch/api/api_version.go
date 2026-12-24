@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 type apiVersion int
@@ -22,16 +24,20 @@ type mount struct {
 }
 
 func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, handler)
+	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, route.refusalPolicy(), handler)
 }
 
 func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: version}, handler)
+	return withMount(&mount{version: version}, nil, handler)
 }
 
-func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
+func withMount(served *mount, policy *apirefusal.RoutePolicy, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(context.WithValue(r.Context(), mountKey{}, served)))
+		ctx := context.WithValue(r.Context(), mountKey{}, served)
+		if policy != nil {
+			ctx = apirefusal.WithRoutePolicy(ctx, policy)
+		}
+		handler(w, r.WithContext(ctx))
 	}
 }
 
@@ -47,6 +53,32 @@ func contextAPIVersion(ctx context.Context) apiVersion {
 		return served.version
 	}
 	return apiV1
+}
+
+func (route apiRoute) refusalForm() apirefusal.Form {
+	switch {
+	case route.v2Bound():
+		return apirefusal.V2Problem
+	case route.Version == apiV2:
+		return apirefusal.V2
+	}
+	return apirefusal.V1
+}
+
+func requestRefusalForm(r *http.Request) apirefusal.Form {
+	if r == nil {
+		return apirefusal.V1
+	}
+	served, ok := r.Context().Value(mountKey{}).(*mount)
+	switch {
+	case !ok:
+		return apirefusal.V1
+	case served.route != nil:
+		return served.route.refusalForm()
+	case served.version == apiV2:
+		return apirefusal.V2
+	}
+	return apirefusal.V1
 }
 
 func mountedRoute(ctx context.Context) (*apiRoute, bool) {

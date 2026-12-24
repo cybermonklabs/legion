@@ -50,6 +50,10 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
+- Every JSON refusal of the server goes through one writer, `internal/dispatch/apirefusal`, which takes a code `internal/dispatch/api/apicode` declares, and whose log line holds structured fields, never an error's text.
+  A refusal of a `/api/v2` route is an RFC 9457 problem (`application/problem+json`, the type `dispatchwire.Problem`) that keeps `code` and `error`; `/api/v1`, `/auth`, the GitHub proxy, the test hooks and the own layers of the `/api/v2` rows that keep a `/api/v1` body keep `{code, error}` byte for byte, since deployed clients read those bytes (`apirefusal.Form` names the shape a writer answers).
+  The analyzers `errorbody`, `errortext` and `codeliterals` (`internal/lint`) refuse a refusal written another way, upstream error text in a refusal or its log line, and a code's wire name spelled as a string outside `apicode`.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
@@ -216,6 +220,8 @@ The three share one module, which pins their dependency versions, and one image;
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
+
+- `envoy-code-rules.md`: the module's code rules (`internal/lint`, `cmd/code-rules`), which CI runs over the module's packages as `//packages/envoy:code_rules_vet`.
 
 - `envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
 

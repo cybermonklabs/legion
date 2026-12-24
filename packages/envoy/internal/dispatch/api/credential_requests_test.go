@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -284,9 +286,20 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 	}
 }
 
-func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
+func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 	t.Parallel()
-	refusal := `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide it at https://secrets.example.com/approve/rec1","approve_url":"https://secrets.example.com/approve/rec1"}`
+	const brokerWords = "decide it at https://secrets.example.com/approve/rec1"
+	refusal := `{"code":"DECIDE_ON_BROKER_PAGE","error":"` + brokerWords + `","approve_url":"https://secrets.example.com/approve/rec1"}`
+	type answer struct {
+		Code       string `json:"code"`
+		Error      string `json:"error"`
+		ApproveURL string `json:"approve_url"`
+	}
+	want := answer{
+		Code:       "DECIDE_ON_BROKER_PAGE",
+		Error:      "a secret request is decided only on the secrets broker's own page, not through Dispatch",
+		ApproveURL: "https://secrets.example.com/approve/rec1",
+	}
 	for _, action := range []string{"approve", "deny"} {
 		t.Run(action, func(t *testing.T) {
 			rig := newFakeBrokerRig(t)
@@ -299,8 +312,11 @@ func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
 			if response.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", response.Code, response.Body.String())
 			}
-			if response.Body.String() != refusal {
-				t.Fatalf("body = %s, want the broker's error body verbatim", response.Body.String())
+			if got := decodeBody[answer](t, response); got != want {
+				t.Fatalf("body = %s, want %+v", response.Body.String(), want)
+			}
+			if strings.Contains(response.Body.String(), brokerWords) {
+				t.Fatalf("body = %s, holds the broker's words", response.Body.String())
 			}
 		})
 	}
@@ -322,9 +338,12 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 			handler := newCredentialTestHandler(t, rig.server.URL)
 
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "alice")
-			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || response.Body.String() != string(outage.Body) {
-				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and its body %s",
-					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, outage.Body)
+			var answered map[string]any
+			_ = json.Unmarshal(response.Body.Bytes(), &answered)
+			want := map[string]any{"code": apicode.IssuerUnavailable.Name(), "error": brokerFixedMessages[apicode.IssuerUnavailable]}
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || !maps.Equal(answered, want) {
+				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and %v",
+					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, want)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -21,7 +23,8 @@ type pastAnswer struct {
 	http.ResponseWriter
 	route    string
 	cut      asof.Cut
-	misnamed func(route, problem string)
+	req      *http.Request
+	misnamed func(route string, err error)
 
 	mu               sync.Mutex
 	members          []string
@@ -38,6 +41,7 @@ func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.C
 }
 
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
+	a.req = r
 	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
 	noteReadShape(ctx, readShape{})
 	next(a, r.WithContext(ctx))
@@ -62,16 +66,20 @@ func (a *pastAnswer) leave(members []string) {
 	}
 	a.mu.Unlock()
 	if decided {
-		a.misnamed(a.route, "it leaves out "+strings.Join(members, ", ")+" after it wrote the answer's status")
+		a.misnamed(a.route, fmt.Errorf("it leaves out %s after it wrote the answer's status", strings.Join(members, ", ")))
 	}
 }
 
-func misnamedAbsent(route, problem string) {
+func misnamedAbsent(route string, err error) {
 	if misnamedAbsentPanics {
-		panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
+		panic("dispatch: the past-time answer of " + route + " is wrong: " + err.Error())
 	}
+	logMisnamedAbsent(route, err)
+}
+
+func logMisnamedAbsent(route string, err error) {
 	slog.Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",
-		"route", route, "problem", problem)
+		append([]any{"route", route}, apirefusal.LogFields(err)...)...)
 }
 
 var misnamedAbsentPanics bool
@@ -96,11 +104,7 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	version := apiV1
-	if strings.Contains(a.route, " /api/v2/") {
-		version = apiV2
-	}
-	writeVersionedError(a.ResponseWriter, version, apicode.InternalError, 0, "internal server error")
+	writeError(a.ResponseWriter, a.req, apicode.InternalError, "internal server error")
 }
 
 func (a *pastAnswer) isRefused() bool {
@@ -139,7 +143,7 @@ func (a *pastAnswer) WriteHeader(status int) {
 		return
 	}
 	if err := asof.WriteHeaders(a.Header(), a.route, a.cut, members); err != nil {
-		a.misnamed(a.route, err.Error())
+		a.misnamed(a.route, err)
 		a.refuse()
 		return
 	}
@@ -221,7 +225,7 @@ func (a *pastAnswer) finish() {
 	}
 	body, err := asof.OmitAbsent(a.held.Bytes(), a.members)
 	if err != nil {
-		a.misnamed(a.route, err.Error())
+		a.misnamed(a.route, err)
 		a.refuse()
 		return
 	}

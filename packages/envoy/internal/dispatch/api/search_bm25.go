@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -1092,7 +1093,7 @@ func (s *server) searchItemsReady(ctx context.Context) error {
 	}
 	done, err := s.deps.Store.SearchItemsFillDone(ctx)
 	if errors.Is(err, store.ErrSearchItemsFillGone) {
-		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
+		slog.ErrorContext(ctx, searchItemsFillGoneLine, apirefusal.LogFields(err)...)
 		return errorf(apicode.SearchItemsNotFilled,
 			"search is not ready: the search table's fill has no record of its progress, so whether the table holds every item is unknown")
 	}

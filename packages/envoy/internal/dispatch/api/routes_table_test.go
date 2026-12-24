@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -297,7 +298,7 @@ func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) 
 	if !own || response.Code != http.StatusForbidden {
 		return false
 	}
-	want, _, _ := codePair(route.Version, code)
+	want, _, _ := apirefusal.VersionPair(route.refusalForm(), code)
 	return refusalCode(response.Body.Bytes()) == want
 }
 

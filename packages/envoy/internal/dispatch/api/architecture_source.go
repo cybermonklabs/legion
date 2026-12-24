@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -178,23 +179,41 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, sourceAccessError(err, owner+"/"+name, branch)
 	}
 	token, err := s.deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, sourceAccessError(err, owner+"/"+name, branch)
 	}
 	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, sourceAccessError(err)
+		return 0, sourceAccessError(err, owner+"/"+name, branch)
 	}
 	return check.InstallationID, nil
 }
 
-func sourceAccessError(err error) error {
-	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-		return errorf(apicode.SourceAccess, "%s", err.Error())
+func sourceAccessError(err error, repo, branch string) error {
+	if words := githubAccessWords(err); words != "" {
+		return errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
 	}
 	return err
+}
+
+func sourceAccessMessage(words, repo, branch string) string {
+	return fmt.Sprintf("Dispatch cannot read branch %s of %s: %s", branch, repo, words)
+}
+
+func githubAccessWords(err error) string {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return "the app has no private key configured"
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		return "the GitHub App is not installed"
+	case errors.Is(err, githubapp.ErrNoContentsRead):
+		return "the installation lacks Contents: read"
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return "the branch does not exist"
+	}
+	return ""
 }
 
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +293,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	case source.Project == "":
 		s.writeHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
-		writeError(w, r, apicode.SourceAccess, err.Error())
+		writeError(w, r, apicode.SourceAccess, sourceAccessMessage(githubAccessWords(err), repo, source.Branch))
 	default:
 		WriteJSON(w, http.StatusOK, source)
 	}

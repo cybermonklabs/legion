@@ -270,6 +270,7 @@ type apiRoute struct {
 	Delegation          delegationWrite
 	DelegationState     string
 	storesNothing       bool
+	BrokerRelay         bool
 	columns             bool
 }
 
@@ -282,6 +283,9 @@ func (route apiRoute) shape() routeShape {
 	}
 	if !route.columns {
 		return shape
+	}
+	if route.v2Bound() && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
+		shape.Refusals = append(slices.Clone(shape.Refusals), routeAnswer{Status: apicode.ArtifactDeleted.Status(), Body: artifactDeletedBody{}})
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {

@@ -1,0 +1,2 @@
+v1 v2 REPLACE_FIELDS 400, v1 REPLACE_FIELDS 400	400	application/json	{}	{"code":"REPLACE_FIELDS","error":"m"}
+v2 v2 REPLACE_FIELDS 400, v1 REPLACE_FIELDS 400	400	application/json	{}	{"code":"REPLACE_FIELDS","error":"m"}

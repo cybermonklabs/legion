@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -25,6 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "ci-reconcile-passes", Kind: kindCollection, TimeFields: []string{"started_at"},
 		Query:    ciReconcilePassesV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[passRecord]{}},
-		Refusals: listRefusals(),
+		Refusals: listRefusals(apicode.Refusal{Condition: apicode.CIReconcilePassWindowReversed, Code: apicode.InvalidQuery}),
 	}
 })

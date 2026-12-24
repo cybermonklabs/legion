@@ -436,21 +436,21 @@ func (written *writtenAskV2) answer(r *http.Request) (askWriteV2, error) {
 	return row, err
 }
 
-func (written *writtenAskV2) write(w http.ResponseWriter, r *http.Request, status int) {
+func (written *writtenAskV2) write(w http.ResponseWriter, r *http.Request) {
 	row, err := written.answer(r)
 	if err != nil {
 		written.server.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, status, row)
+	WriteJSON(w, http.StatusOK, row)
 }
 
-func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Request, status int, id string) {
+func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Request, id string) {
 	if err := written.readBack(r.Context(), written.server.deps.Store.Pool, id); err != nil {
 		written.server.writeHandlerError(w, r, err)
 		return
 	}
-	written.write(w, r, status)
+	written.write(w, r)
 }
 
 func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -712,7 +712,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	written.write(w, r, http.StatusOK)
+	written.write(w, r)
 }
 
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
@@ -756,7 +756,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			}
 			current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
 			if putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
-				written.writeUnchanged(w, r, http.StatusOK, id)
+				written.writeUnchanged(w, r, id)
 				return
 			}
 		}
@@ -775,7 +775,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			sent, current := body, body
 			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
-				written.writeUnchanged(w, r, http.StatusOK, id)
+				written.writeUnchanged(w, r, id)
 				return
 			}
 		}
@@ -801,7 +801,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			sent, current := body, body
 			sent.Reason, current.Reason = &note, &stored
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
-				written.writeUnchanged(w, r, http.StatusOK, id)
+				written.writeUnchanged(w, r, id)
 				return
 			}
 		}
@@ -812,7 +812,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of an ask is", r.URL.Path, body))
 		return
 	}
-	written.write(w, r, http.StatusOK)
+	written.write(w, r)
 }
 
 func actorIdentity(actor model.Actor) string {

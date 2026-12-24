@@ -1,0 +1,2 @@
+v1 v2 TOKEN_REVOKED 401, v1 TOKEN_REVOKED 401	401	application/json	{}	{"code":"TOKEN_REVOKED","error":"m"}
+v2 v2 TOKEN_REVOKED 401, v1 TOKEN_REVOKED 401	401	application/json	{}	{"code":"TOKEN_REVOKED","error":"m"}

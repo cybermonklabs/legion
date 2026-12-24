@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -14,7 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -46,15 +48,6 @@ var pageQuery = regexp.MustCompile(`^(per_page|page)=[0-9]+$`)
 var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$|^(per_page|page)=[0-9]+$`)
 
 const workflowRunsCommit = "head_sha"
-
-const (
-	codeMethodNotAllowed = "METHOD_NOT_ALLOWED"
-	codePathRefused      = "GITHUB_PATH_REFUSED"
-	codeAppNotInstalled  = "GITHUB_APP_NOT_INSTALLED"
-	codeTokenUnavailable = "GITHUB_TOKEN_UNAVAILABLE"
-	codeUpstream         = "GITHUB_UPSTREAM"
-	codeRateLimited      = "GITHUB_RATE_LIMITED"
-)
 
 const (
 	proxyResponseLimit   = 1 << 20
@@ -208,20 +201,20 @@ func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		api.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "the GitHub proxy reads only: use GET", "code": codeMethodNotAllowed})
+		apirefusal.Write(w, r, apirefusal.V1, apicode.MethodNotAllowed, "the GitHub proxy reads only: use GET")
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, Prefix)
 	match := readable.FindStringSubmatch(path)
 	if match == nil {
-		refusePath(w)
+		refusePath(w, r)
 		return
 	}
 	owner, repo := match[1], match[2]
 	name := owner + "/" + repo
 	read, group := kindOf(match)
 	if _, _, err := refs.ParseGitHubRepo(name); err != nil || !read.query(r.URL.RawQuery) {
-		refusePath(w)
+		refusePath(w, r)
 		return
 	}
 	target := "/" + path
@@ -230,29 +223,30 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	}
 	repository := responseKey{client: client, path: name}
 	if suspended, ok := cache.knownAbsent(repository); ok {
-		appNotInstalled(w, name, suspended)
+		appNotInstalled(w, r, name, suspended)
 		return
 	}
 	token, grants, err := client.RepositoryTokenGrants(r.Context(), owner, repo)
 	if limited, ok := githubapp.AsRateLimit(err); ok {
-		rateLimited(w, target, limited)
+		rateLimited(w, r, target, limited)
 		return
 	}
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
 		slog.Warn("dispatch: GitHub proxy has no App key", "path", target)
-		api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the GitHub App is not configured", "code": codeTokenUnavailable})
+		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubTokenUnavailable, "the GitHub App is not configured")
 		return
 	case errors.Is(err, githubapp.ErrNoInstallation), errors.Is(err, githubapp.ErrInstallationSuspended):
 		suspended := errors.Is(err, githubapp.ErrInstallationSuspended)
 		cache.rememberAbsent(repository, suspended)
-		appNotInstalled(w, name, suspended)
+		appNotInstalled(w, r, name, suspended)
 		return
 	case err != nil:
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Warn("dispatch: GitHub proxy could not mint an installation token", "path", target, "repository", name, "error", err)
+			slog.Warn("dispatch: GitHub proxy could not mint an installation token",
+				append([]any{"path", target, "repository", name}, apirefusal.LogFields(err)...)...)
 		}
-		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub installation token: " + err.Error(), "code": codeUpstream})
+		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, "GitHub installation token could not be minted")
 		return
 	}
 	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
@@ -310,33 +304,33 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		case answer.limited != nil:
 			slog.Warn(kept, "path", target, "age_seconds", seconds, "limit", answer.limited)
 		case answer.failedErr != nil:
-			slog.Warn(kept, "path", target, "age_seconds", seconds, "error", answer.failedErr)
+			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.failedErr)...)...)
 		default:
 			slog.Warn(kept, "path", target, "age_seconds", seconds, "status", answer.failedStatus)
 		}
 	} else if limited, ok := githubapp.AsRateLimit(err); ok {
-		rateLimited(w, target, limited)
+		rateLimited(w, r, target, limited)
 		return
 	}
 	if answer.status/100 == 5 {
 		slog.Warn("dispatch: GitHub proxy read failed", "path", target, "status", answer.status)
-		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub answered " + strconv.Itoa(answer.status), "code": codeUpstream})
+		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, "GitHub answered "+strconv.Itoa(answer.status))
 		return
 	}
 	if err != nil {
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Warn("dispatch: GitHub proxy read failed", "path", target, "error", err)
+			slog.Warn("dispatch: GitHub proxy read failed", append([]any{"path", target}, apirefusal.LogFields(err)...)...)
 		}
 		message := "GitHub read failed"
 		var tooLarge *githubapp.ResponseTooLargeError
 		var bad *undecodable
 		switch {
 		case errors.As(err, &tooLarge):
-			message = tooLarge.Error()
+			message = fmt.Sprintf("GitHub response body exceeds the %d-byte limit", tooLarge.Limit)
 		case errors.As(err, &bad):
 			message = bad.answer()
 		}
-		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": message, "code": codeUpstream})
+		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, message)
 		return
 	}
 	if answer.contentType != "" {
@@ -347,26 +341,23 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	_, _ = w.Write(answer.body)
 }
 
-func refusePath(w http.ResponseWriter) {
-	api.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "the GitHub proxy reads a pull request, an issue, a commit's check runs or a commit's workflow runs only", "code": codePathRefused})
+func refusePath(w http.ResponseWriter, r *http.Request) {
+	apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubPathRefused, "the GitHub proxy reads a pull request, an issue, a commit's check runs or a commit's workflow runs only")
 }
 
-func appNotInstalled(w http.ResponseWriter, repository string, suspended bool) {
+func appNotInstalled(w http.ResponseWriter, r *http.Request, repository string, suspended bool) {
 	var message string
 	if suspended {
 		message = "the GitHub App installation on " + repository + " is suspended"
 	} else {
 		message = "the GitHub App is not installed on " + repository
 	}
-	api.WriteJSON(w, http.StatusNotFound, map[string]string{"error": message, "code": codeAppNotInstalled})
+	apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubAppNotInstalled, message)
 }
 
-func rateLimited(w http.ResponseWriter, path string, limited *githubapp.RateLimitError) {
-	slog.Warn("dispatch: GitHub proxy answered a rate limit", "path", path, "limit", limited)
+func rateLimited(w http.ResponseWriter, r *http.Request, path string, limited *githubapp.RateLimitError) {
+	slog.Warn("dispatch: GitHub proxy answered a rate limit", append([]any{"path", path}, apirefusal.LogFields(limited)...)...)
 	seconds := strconv.Itoa(ratelimit.RetryAfterSeconds(limited.Wait))
 	w.Header().Set("Retry-After", seconds)
-	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
-		"error": "GitHub rate-limited the App; retry after " + seconds + "s",
-		"code":  codeRateLimited,
-	})
+	apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubRateLimited, "GitHub rate-limited the App; retry after "+seconds+"s")
 }

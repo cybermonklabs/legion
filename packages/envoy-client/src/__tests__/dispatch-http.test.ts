@@ -2866,6 +2866,56 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
+// Dispatch answers an /api/v2 refusal as an RFC 9457 problem: its own members behind `type`,
+// `title`, `status` and `detail`, typed `application/problem+json`. The client reads it as the
+// refusal those members make under `application/json`, with no retry, since /api/v2's no-route
+// code is NO_ROUTE.
+describe("an /api/v2 refusal typed application/problem+json", () => {
+  const route = "/api/v2/merge-bot/shadow";
+  const members = {
+    code: "NO_ROUTE",
+    error: `no route for GET ${route}`,
+    hint: "GET /api/v2 lists every route",
+  };
+  const problem = {
+    type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route",
+    title: "Not Found",
+    status: 404,
+    detail: members.error,
+    ...members,
+  };
+
+  test.each([
+    ["application/problem+json", problem],
+    ["application/json", members],
+  ])("is Dispatch's refusal under %s, with its code, error and hint", async (type, body) => {
+    const { fetchImpl, requests } = fakeFetch([
+      new Response(`${JSON.stringify(body)}\n`, {
+        status: 404,
+        headers: { "Content-Type": type },
+      }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    const error = await client
+      .mergeBotShadow("acme/web", "2026-12-20")
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      fromDispatch: true,
+      status: 404,
+      code: members.code,
+      message: members.error,
+      hint: members.hint,
+    });
+    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route]);
+  });
+});
+
 describe("a broker token Dispatch says is not live", () => {
   const notLive = () =>
     jsonResponse(

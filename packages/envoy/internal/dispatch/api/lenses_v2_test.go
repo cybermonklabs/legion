@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -236,8 +239,12 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 
 	v1Refused := rig.lensesResponse("person/alice", "alice")
 	v2Refused := rig.lensesV2Response(url.Values{"on": {"person/alice"}}, "alice")
-	if v1Refused.Code != http.StatusNotFound || v2Refused.Code != http.StatusNotFound ||
-		!jsonEqual(t, v2Refused.Body.Bytes(), v1Refused.Body.String()) {
+	var v1Body apirefusal.ErrorBody
+	var v2Body dispatchwire.Problem
+	v1Decoded, v2Decoded := json.Unmarshal(v1Refused.Body.Bytes(), &v1Body), json.Unmarshal(v2Refused.Body.Bytes(), &v2Body)
+	if v1Refused.Code != http.StatusNotFound || v2Refused.Code != http.StatusNotFound || v1Decoded != nil || v2Decoded != nil ||
+		v2Refused.Header().Get("Content-Type") != apirefusal.ProblemContentType ||
+		v2Body.Code != v1Body.Code || v2Body.Error != v1Body.Error || v2Body.Detail != v1Body.Error {
 		t.Fatalf("refused kind mismatch: v1=%d %s; v2=%d %s", v1Refused.Code, v1Refused.Body.String(), v2Refused.Code, v2Refused.Body.String())
 	}
 

@@ -1,0 +1,2 @@
+v1 v2 NOT_REMOVABLE 409, v1 NOT_REMOVABLE 409	409	application/json	{}	{"code":"NOT_REMOVABLE","error":"m"}
+v2 v2 NOT_REMOVABLE 409, v1 NOT_REMOVABLE 409	409	application/json	{}	{"code":"NOT_REMOVABLE","error":"m"}

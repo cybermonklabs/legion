@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -240,7 +242,8 @@ func (s *server) keptRoleHolder(ctx context.Context, target string) (keptRoleRep
 		return keptRoleReplier{}, nil
 	}
 	if err != nil {
-		return keptRoleReplier{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+		slog.Warn("dispatch: the Envoy listener did not say who holds a role", append([]any{"role", role}, apirefusal.LogFields(err)...)...)
+		return keptRoleReplier{}, errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
 	}
 	if holder.State != dispatchenvoy.StateLive {
 		return keptRoleReplier{}, nil

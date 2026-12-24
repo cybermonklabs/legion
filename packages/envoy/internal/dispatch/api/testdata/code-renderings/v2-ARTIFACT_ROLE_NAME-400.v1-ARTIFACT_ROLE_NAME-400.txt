@@ -1,0 +1,2 @@
+v1 v2 ARTIFACT_ROLE_NAME 400, v1 ARTIFACT_ROLE_NAME 400	400	application/json	{}	{"code":"ARTIFACT_ROLE_NAME","error":"m"}
+v2 v2 ARTIFACT_ROLE_NAME 400, v1 ARTIFACT_ROLE_NAME 400	400	application/json	{}	{"code":"ARTIFACT_ROLE_NAME","error":"m"}

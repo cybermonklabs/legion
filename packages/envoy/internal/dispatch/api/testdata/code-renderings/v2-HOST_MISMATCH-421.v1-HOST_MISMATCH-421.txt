@@ -1,0 +1,2 @@
+v1 v2 HOST_MISMATCH 421, v1 HOST_MISMATCH 421	421	application/json	{}	{"code":"HOST_MISMATCH","error":"m"}
+v2 v2 HOST_MISMATCH 421, v1 HOST_MISMATCH 421	421	application/json	{}	{"code":"HOST_MISMATCH","error":"m"}

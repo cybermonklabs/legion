@@ -21,15 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	codeStateNotWritable   = "NODE_STATE_NOT_WRITABLE"
-	codeNodeGone           = "NODE_GONE"
-	codeNotProposed        = "NODE_NOT_PROPOSED"
-	codeSettleNotPermitted = "SETTLE_NOT_PERMITTED"
-	codeStateNotPermitted  = "STATE_NOT_PERMITTED"
-	codeAskHoldsState      = "ASK_HOLDS_STATE"
-)
-
 func nodeGone(kind, address string) error {
 	if slices.Contains(refs.StandingKinds(), kind) {
 		return errorf(apicode.NodeGone, "the %s %s is gone, and gone is final: no write writes on it", kind, address)

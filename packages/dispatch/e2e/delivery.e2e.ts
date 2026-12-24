@@ -549,7 +549,7 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
     await page.getByLabel("Excluded repositories").fill("acme/dojo");
     await page.getByRole("button", { name: "Save delivery settings" }).click();
     await expect(
-      page.getByRole("alert").filter({ hasText: "the GitHub App is not installed on acme/unseen" })
+      page.getByRole("alert").filter({ hasText: "acme/unseen: the GitHub App is not installed" })
     ).toBeVisible();
     await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
     expect(await sql("SELECT count(*) FROM delivery_settings")).toBe("0");

@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -98,7 +99,7 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 		return 0, m.end(ctx, email, membership.Subject, err.Error())
 	}
 	if err != nil {
-		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "email", email, "error", err)
+		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 		return 0, fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
 	}
 	person, err := m.Rule.Person(session.Claims)

@@ -1,0 +1,2 @@
+v1 v2 SHUTTING_DOWN 503, v1 SHUTTING_DOWN 503	503	application/json	{}	{"code":"SHUTTING_DOWN","error":"m"}
+v2 v2 SHUTTING_DOWN 503, v1 SHUTTING_DOWN 503	503	application/json	{}	{"code":"SHUTTING_DOWN","error":"m"}

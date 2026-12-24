@@ -1,0 +1,2 @@
+v1 v2 SESSION_REQUIRED 400, v1 SESSION_REQUIRED 400	400	application/json	{}	{"code":"SESSION_REQUIRED","error":"m"}
+v2 v2 SESSION_REQUIRED 400, v1 SESSION_REQUIRED 400	400	application/json	{}	{"code":"SESSION_REQUIRED","error":"m"}

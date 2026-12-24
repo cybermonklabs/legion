@@ -1,0 +1,2 @@
+v1 v2 MEMBER_INPUT 400, v1 MEMBER_INPUT 400	400	application/json	{}	{"code":"MEMBER_INPUT","error":"m"}
+v2 v2 MEMBER_INPUT 400, v1 MEMBER_INPUT 400	400	application/json	{}	{"code":"MEMBER_INPUT","error":"m"}

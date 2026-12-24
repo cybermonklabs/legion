@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -117,7 +118,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 			return row
 		}
-		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"}
+		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"}
 		check := func(name string, codes map[string]any, public bool) {
 			for _, code := range limited {
 				if _, exists := codes[code]; exists {
@@ -125,8 +126,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 			for _, callerCode := range callerCodes {
-				if _, exists := codes[callerCode.Name()]; exists == public {
-					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
+				want := !public || callerCode == apicode.Unauthorized
+				if _, exists := codes[callerCode.Name()]; exists != want {
+					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, want)
 				}
 			}
 		}

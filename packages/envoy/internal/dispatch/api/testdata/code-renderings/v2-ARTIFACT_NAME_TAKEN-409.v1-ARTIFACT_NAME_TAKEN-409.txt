@@ -1,0 +1,2 @@
+v1 v2 ARTIFACT_NAME_TAKEN 409, v1 ARTIFACT_NAME_TAKEN 409	409	application/json	{}	{"code":"ARTIFACT_NAME_TAKEN","error":"m"}
+v2 v2 ARTIFACT_NAME_TAKEN 409, v1 ARTIFACT_NAME_TAKEN 409	409	application/json	{}	{"code":"ARTIFACT_NAME_TAKEN","error":"m"}

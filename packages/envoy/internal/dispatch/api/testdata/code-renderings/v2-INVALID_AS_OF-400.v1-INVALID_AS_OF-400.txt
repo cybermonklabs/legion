@@ -1,0 +1,2 @@
+v1 v2 INVALID_AS_OF 400, v1 INVALID_AS_OF 400	400	application/json	{}	{"code":"INVALID_AS_OF","error":"m"}
+v2 v2 INVALID_AS_OF 400, v1 INVALID_AS_OF 400	400	application/json	{}	{"code":"INVALID_AS_OF","error":"m"}

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `envoy-dispatch problem-types` prints the entry of each code `/api/v2` answers: its `code`,
+  `status` (`*` for `ANSWER_NOT_KEPT`, which answers at the status of the call it answers),
+  `title`, `type` and `meaning`, read from the route table and the code declarations the binary
+  carries, with no database. The docs site generates from it the page of problem types,
+  `https://cybermonklabs.github.io/legion/dispatch/reference/problems/`, one heading per code,
+  which the `type` of each `/api/v2` problem names. A code's meaning is its doc comment from the
+  sentence that begins with its Go identifier, then the conditions the `/api/v2` routes declare
+  for it, and each code `/api/v2` answers has one of the two.
+time: 2026-12-21T17:45:00Z
+custom:
+    Issue: INFRA-7350

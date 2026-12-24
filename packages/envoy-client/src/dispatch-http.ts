@@ -204,6 +204,14 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
+/** What `limitSet` reads of `GET /api/v2/limit-set`'s answer, beside the bounds `limits` names:
+ *  `file_bytes`, the largest file the server stores, and `file_too_large`, the words it refuses a
+ *  larger upload with. A server older than the two answers without them. */
+export interface DispatchLimitSet {
+  readonly file_bytes?: number;
+  readonly file_too_large?: string;
+}
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -1747,6 +1755,12 @@ export class DispatchClient {
 
   async limits(): Promise<DispatchLimits> {
     return this.#json("GET", ["api", "v1", "limits"]);
+  }
+
+  /** `GET /api/v2/limit-set`: the bounds `limits` answers, and the largest file the server stores
+   *  with the words it refuses a larger upload with. The route is served at /api/v2 alone. */
+  async limitSet(): Promise<DispatchLimitSet> {
+    return this.#json("GET", ["api", "v2", "limit-set"]);
   }
 
   async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {

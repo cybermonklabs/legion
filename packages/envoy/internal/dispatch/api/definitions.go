@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -172,7 +173,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	writer, question := "", ""
 	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
-			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
+			slog.Warn("dispatch: write a definition's side question", append([]any{"ask", *where.askID}, apirefusal.LogFields(err)...)...)
 			question = ""
 		} else {
 			writer = where.subject.Writer
@@ -347,7 +348,7 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	}
 	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
 	if err != nil {
-		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", claim.writer, "error", err)
+		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
 	}
 	if err := s.settleSideQuestion(claim, err == nil); err != nil {
 		return fmt.Errorf("settle definition %s's side question: %w", id, err)

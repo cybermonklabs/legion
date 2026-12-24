@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -58,12 +60,21 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 	if err != nil {
 		var brokerErr *cipher.Error
 		if errors.As(err, &brokerErr) {
-			w.Header().Set("Content-Type", "application/json")
 			if brokerErr.Status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
 				w.Header().Set("Retry-After", brokerErr.RetryAfter)
 			}
-			w.WriteHeader(brokerErr.Status)
-			_, _ = w.Write(brokerErr.Body)
+			if !apicode.IsValidCodeShape(brokerErr.Code) {
+				apirefusal.Write(w, r, apirefusal.V1, apicode.Relayed(apicode.AgentSecretsUnavailable.V1Name(), brokerErr.Status), brokerUnreadableMessage)
+				return
+			}
+			message, declared := brokerMessageOnWire(brokerErr.Status, brokerErr.Code)
+			if !declared {
+				message = brokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)
+			}
+			kept := keptBrokerMembers(brokerErr.Body)
+			apirefusal.WriteBody(w, r, apirefusal.V1, apicode.Relayed(brokerErr.Code, brokerErr.Status), 0, func(name string) any {
+				return brokerRefusalV1{refusal: kept.refusal(name, message), order: brokerMemberNames(brokerErr.Body)}
+			})
 			return
 		}
 		writeBrokerUnanswered(w, r, err)
@@ -73,19 +84,52 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 	_, _ = w.Write(body)
 }
 
+type brokerRefusalV1 struct {
+	refusal brokerRefusalV2
+	order   []string
+}
+
+func (body brokerRefusalV1) MarshalJSON() ([]byte, error) {
+	encoded, err := json.Marshal(body.refusal)
+	if err != nil {
+		return nil, err
+	}
+	members, err := apirefusal.ObjectMembers(encoded)
+	if err != nil {
+		return nil, err
+	}
+	ordered := make([]apirefusal.Member, 0, len(members))
+	for _, name := range body.order {
+		if at := slices.IndexFunc(members, func(member apirefusal.Member) bool { return member.Name == name }); at >= 0 {
+			ordered = append(ordered, members[at])
+			members = slices.Delete(members, at, at+1)
+		}
+	}
+	return apirefusal.JoinMembers(append(ordered, members...)), nil
+}
+
+func brokerMemberNames(body []byte) []string {
+	members, _ := apirefusal.ObjectMembers(body)
+	names := make([]string, len(members))
+	for i, member := range members {
+		names[i] = member.Name
+	}
+	return names
+}
+
 func writeBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
 	var tokenErr *cipher.AccountTokenError
 	if errors.As(err, &tokenErr) {
-		reason := tokenErr.Err.Error()
+		fields := []any{"setting", tokenErr.Setting}
 		var pathErr *fs.PathError
 		if errors.As(tokenErr.Err, &pathErr) {
-			reason = fileerr.Class(tokenErr.Err)
+			fields = append(fields, "reason", fileerr.Class(tokenErr.Err))
 		}
-		slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", "setting", tokenErr.Setting, "reason", reason)
+		slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", append(fields, apirefusal.LogFields(tokenErr.Err)...)...)
 		writeError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
 		return
 	}
-	writeError(w, r, apicode.AgentSecretsUnavailable, "the secrets broker is unreachable")
+	writeError(w, r, apicode.AgentSecretsUnavailable, brokerUnreachableMessage)
 }
 
 func resolveApproverMe(w http.ResponseWriter, r *http.Request, actor model.Actor) (string, bool) {

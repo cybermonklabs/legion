@@ -63,33 +63,71 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
-test("an /api/v2 route answered 404 NO_ROUTE is sent again, and the next answer resolves the request", async () => {
+function problem(
+  status: number,
+  title: string,
+  refusal: { code: string; error: string; hint?: string }
+): Response {
+  const body = {
+    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${refusal.code.toLowerCase()}`,
+    title,
+    status,
+    detail: refusal.error,
+    ...refusal,
+  };
+  return new Response(`${JSON.stringify(body)}\n`, {
+    status,
+    headers: { "Content-Type": "application/problem+json" },
+  });
+}
+
+const commentBodyNoRoute = {
+  code: "NO_ROUTE",
+  error: "no route for GET /api/v2/comments/c-1/body",
+  hint: "GET /api/v2 lists every route",
+};
+
+for (const [form, noRouteAnswer] of [
+  ["a problem", () => problem(404, "Not Found", commentBodyNoRoute)],
+  ["a bare {code, error, hint}", () => Response.json(commentBodyNoRoute, { status: 404 })],
+] as const) {
+  test(`an /api/v2 route answered 404 NO_ROUTE as ${form} is sent again, and the next answer resolves the request`, async () => {
+    const stub = scriptedFetch([
+      noRouteAnswer,
+      () =>
+        Response.json(
+          { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+          { headers: { ETag: '"3"' } }
+        ),
+    ]);
+    const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+    expect(await api.getCommentBody("c-1")).toEqual({
+      answer: { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+      etag: '"3"',
+    });
+    expect(stub.requests.map((request) => request.path)).toEqual([
+      "/api/v2/comments/c-1/body",
+      "/api/v2/comments/c-1/body",
+    ]);
+  });
+}
+
+test("an /api/v2 404 problem other than NO_ROUTE is not sent again", async () => {
   const stub = scriptedFetch([
     () =>
-      Response.json(
-        {
-          code: "NO_ROUTE",
-          error: "no route for GET /api/v2/comments/c-1/body",
-          hint: "GET /api/v2 lists every route",
-        },
-        { status: 404 }
-      ),
-    () =>
-      Response.json(
-        { blocks: [], body: "Alpha", id: "c-1", indexed: false },
-        { headers: { ETag: '"3"' } }
-      ),
+      problem(404, "Not Found", { code: "COMMENT_NOT_FOUND", error: "no comment has the id c-1" }),
   ]);
-  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
 
-  expect(await api.getCommentBody("c-1")).toEqual({
-    answer: { blocks: [], body: "Alpha", id: "c-1", indexed: false },
-    etag: '"3"',
+  await expect(api.getCommentBody("c-1")).rejects.toMatchObject({
+    code: "COMMENT_NOT_FOUND",
+    message: "no comment has the id c-1",
+    status: 404,
   });
-  expect(stub.requests.map((request) => request.path)).toEqual([
-    "/api/v2/comments/c-1/body",
-    "/api/v2/comments/c-1/body",
-  ]);
+  expect(stub.requests).toHaveLength(1);
+  expect(wait.waits).toEqual([]);
 });
 
 // If this test fails because it is brittle, delete it.

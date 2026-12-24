@@ -27,8 +27,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
 		Handler:  s.listEventPagesV2,
 		Resource: "pages", Kind: kindReport,
-		Query:    eventPagesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: eventPagesV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, positionRefusal},
+		Query: eventPagesV2Query{},
+		Shape: routeShape{Status: http.StatusOK, Response: eventPagesV2{}},
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, positionRefusal,
+			{Condition: apicode.EventPagesIssuesInvalid, Code: apicode.InvalidQuery},
+		},
 	}
 })

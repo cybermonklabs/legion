@@ -5,7 +5,7 @@ People sign in through a configured Cognito pool, directly with Google, or throu
 Dispatch identifies people by lowercase email.
 Dispatch keeps application state in Postgres.
 The [`subcommands` table](subcommands.go) defines the subcommands and lists them when Dispatch refuses an unknown argument.
-See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
+See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/), [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) and [problem types](https://cybermonklabs.github.io/legion/dispatch/reference/problems/) references.
 
 ## Required configuration
 

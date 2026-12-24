@@ -1,0 +1,2 @@
+v1 v2 RANK_CONTENDED 409, v1 RANK_CONTENDED 409	409	application/json	{}	{"code":"RANK_CONTENDED","error":"m"}
+v2 v2 RANK_CONTENDED 409, v1 RANK_CONTENDED 409	409	application/json	{}	{"code":"RANK_CONTENDED","error":"m"}

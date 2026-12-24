@@ -316,7 +316,7 @@ func TestEach5xxAndEachKeptAnswerLogsOneWarn(t *testing.T) {
 	}{
 		{"no app key", 0, false, "has no App key", nil},
 		{"upstream 5xx", 504, false, "read failed", []string{"status=504"}},
-		{"rate limit", 403, false, "answered a rate limit", []string{"limit="}},
+		{"rate limit", 403, false, "answered a rate limit", []string{"rate_limit_wait_ms="}},
 		{"kept after 5xx", 504, true, "served a kept answer", []string{"status=504", "age_seconds=30"}},
 		{"kept after rate limit", 403, true, "served a kept answer", []string{"limit=", "age_seconds=30"}},
 	} {

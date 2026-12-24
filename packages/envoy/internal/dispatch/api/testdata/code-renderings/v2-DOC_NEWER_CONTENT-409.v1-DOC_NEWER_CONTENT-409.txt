@@ -1,0 +1,2 @@
+v1 v2 DOC_NEWER_CONTENT 409, v1 DOC_NEWER_CONTENT 409	409	application/json	{}	{"code":"DOC_NEWER_CONTENT","error":"m"}
+v2 v2 DOC_NEWER_CONTENT 409, v1 DOC_NEWER_CONTENT 409	409	application/json	{}	{"code":"DOC_NEWER_CONTENT","error":"m"}

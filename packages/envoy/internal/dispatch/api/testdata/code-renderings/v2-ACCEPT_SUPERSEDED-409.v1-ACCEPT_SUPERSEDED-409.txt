@@ -1,0 +1,2 @@
+v1 v2 ACCEPT_SUPERSEDED 409, v1 ACCEPT_SUPERSEDED 409	409	application/json	{}	{"code":"ACCEPT_SUPERSEDED","error":"m"}
+v2 v2 ACCEPT_SUPERSEDED 409, v1 ACCEPT_SUPERSEDED 409	409	application/json	{}	{"code":"ACCEPT_SUPERSEDED","error":"m"}

@@ -22,10 +22,22 @@ import (
 )
 
 type issueTreeQuery struct {
-	Branch         string `query:"branch"`
-	Kind           string `query:"kind" enum:"issue"`
-	Cursor         string `query:"cursor"`
-	CommentsBefore string `query:"comments_before"`
+	Branch         *string `query:"branch"`
+	Kind           *string `query:"kind" enum:"issue"`
+	Cursor         *string `query:"cursor"`
+	CommentsBefore *string `query:"comments_before"`
+}
+
+func (query issueTreeQuery) values() url.Values {
+	values := url.Values{}
+	for name, value := range map[string]*string{
+		"branch": query.Branch, "kind": query.Kind, "cursor": query.Cursor, "comments_before": query.CommentsBefore,
+	} {
+		if value != nil {
+			values.Set(name, *value)
+		}
+	}
+	return values
 }
 
 type treeQuery struct {
@@ -128,7 +140,8 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	asked, err := parseIssueTreeQuery(r.URL.Query(), who, treeProjectScope(r))
+	values := v2Query[issueTreeQuery](r).values()
+	asked, err := parseIssueTreeQuery(values, who, treeProjectScope(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -158,7 +171,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	before := r.URL.Query().Get("comments_before")
+	before := values.Get("comments_before")
 	if c := asked.cursor; c != nil {
 		if c.Issue != key || c.Branch != position.ID {
 			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "cursor does not match this branch"))

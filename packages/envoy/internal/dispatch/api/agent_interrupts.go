@@ -153,8 +153,9 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	code, status := refusalPair(r, apicode.AgentNoAnswer)
-	WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
+	writeBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
+		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
+	})
 }
 
 func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *pressTime) (agentstream.Frame, error) {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 const (
@@ -42,34 +43,34 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 	}
 	intake := r.ctx.rumIntakeURL
 	if intake.Host == "" {
-		writeCodeError(w, http.StatusServiceUnavailable, "RUM is not configured", "RUM_DISABLED")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.RUMDisabled, "RUM is not configured")
 		return
 	}
 
 	query, err := url.ParseQuery(req.URL.RawQuery)
 	forward := query["ddforward"]
 	if err != nil || len(forward) != 1 {
-		refuseRUMTarget(w)
+		refuseRUMTarget(w, req)
 		return
 	}
 	target, err := url.Parse(forward[0])
 	if err != nil || target.IsAbs() || target.Host != "" || target.User != nil ||
 		target.EscapedPath() != rumIntakePath || strings.Contains(forward[0], "#") {
-		refuseRUMTarget(w)
+		refuseRUMTarget(w, req)
 		return
 	}
 	intake.RawQuery, intake.ForceQuery = target.RawQuery, target.ForceQuery
 
 	if req.ContentLength > maxRUMBodyBytes {
-		refuseRUMSize(w)
+		refuseRUMSize(w, req)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxRUMBodyBytes))
 	if err != nil {
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-			refuseRUMSize(w)
+			refuseRUMSize(w, req)
 		} else {
-			writeCodeError(w, apicode.RequestBodyUnreadable.Status(), "could not read RUM request body", apicode.RequestBodyUnreadable.Name())
+			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RequestBodyUnreadable, "could not read RUM request body")
 		}
 		return
 	}
@@ -87,13 +88,13 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	writeCodeError(w, http.StatusBadGateway, "could not reach RUM intake", "RUM_INTAKE_UNAVAILABLE")
+	apirefusal.Write(w, req, routeRefusalForm(req), apicode.RUMIntakeUnavailable, "could not reach RUM intake")
 }
 
-func refuseRUMTarget(w http.ResponseWriter) {
-	writeCodeError(w, apicode.InvalidQuery.Status(), "ddforward must name /api/v2/rum exactly once, with no origin or fragment", apicode.InvalidQuery.Name())
+func refuseRUMTarget(w http.ResponseWriter, req *http.Request) {
+	apirefusal.Write(w, req, routeRefusalForm(req), apicode.InvalidQuery, "ddforward must name /api/v2/rum exactly once, with no origin or fragment")
 }
 
-func refuseRUMSize(w http.ResponseWriter) {
-	writeCodeError(w, apicode.RequestTooLarge.Status(), fmt.Sprintf("RUM request body exceeds %d bytes", maxRUMBodyBytes), apicode.RequestTooLarge.Name())
+func refuseRUMSize(w http.ResponseWriter, req *http.Request) {
+	apirefusal.Write(w, req, routeRefusalForm(req), apicode.RequestTooLarge, fmt.Sprintf("RUM request body exceeds %d bytes", maxRUMBodyBytes))
 }

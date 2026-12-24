@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -283,7 +284,7 @@ func (s *server) brokerTokenRefusal(err error) error {
 		return refusal
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 
-		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
+		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", apirefusal.LogFields(err)...)
 		refusal := errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {

@@ -85,12 +85,13 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 		status        int
 		dryRetryAfter string
 		heldLimit     bool
+		lacks         []string
 	}{
 		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
-			http.StatusBadGateway, "", false},
+			http.StatusBadGateway, "", false, []string{"status 500", "Server Error"}},
 		{"a linked read GitHub rate-limited", func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
-			http.StatusBadGateway, wait, true},
-		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false},
+			http.StatusBadGateway, wait, true, []string{"API rate limit exceeded", "installation ID 77"}},
+		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

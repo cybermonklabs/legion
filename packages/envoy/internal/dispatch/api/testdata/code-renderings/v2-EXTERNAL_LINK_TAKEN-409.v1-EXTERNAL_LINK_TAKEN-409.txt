@@ -1,0 +1,2 @@
+v1 v2 EXTERNAL_LINK_TAKEN 409, v1 EXTERNAL_LINK_TAKEN 409	409	application/json	{}	{"code":"EXTERNAL_LINK_TAKEN","error":"m"}
+v2 v2 EXTERNAL_LINK_TAKEN 409, v1 EXTERNAL_LINK_TAKEN 409	409	application/json	{}	{"code":"EXTERNAL_LINK_TAKEN","error":"m"}

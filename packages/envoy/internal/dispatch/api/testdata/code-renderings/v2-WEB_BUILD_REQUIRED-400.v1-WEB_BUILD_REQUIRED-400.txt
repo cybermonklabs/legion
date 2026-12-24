@@ -1,0 +1,2 @@
+v1 v2 WEB_BUILD_REQUIRED 400, v1 WEB_BUILD_REQUIRED 400	400	application/json	{}	{"code":"WEB_BUILD_REQUIRED","error":"m"}
+v2 v2 WEB_BUILD_REQUIRED 400, v1 WEB_BUILD_REQUIRED 400	400	application/json	{}	{"code":"WEB_BUILD_REQUIRED","error":"m"}

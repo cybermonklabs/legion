@@ -20,7 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"a version that stores a file is 400 NOT_DOCUMENT naming the version, without a file-store read. " +
 			"A version with no Markdown, no bytes and no hash answers as GET of that version does: 500 FILE_MISSING " +
 			"with a file store, or 503 FILE_STORE_UNCONFIGURED when no file store is configured " +
-			"(503 FILE_STORE_UNAVAILABLE on /api/v1). Neither non-Markdown row is compared as empty text.",
+			"(503 FILE_STORE_UNAVAILABLE on /api/v1). Neither non-Markdown row is compared as empty text. A version " +
+			"holding content a newer build wrote, which this build cannot read, is 409 DOC_NEWER_CONTENT.",
 		Handler:  s.getArtifactChangesV2,
 		Resource: "changes", Kind: kindReport,
 		Query: artifactChangesV2Query{},
@@ -28,10 +29,12 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs:   v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
+			documentNewerContentRefusal,
 			{Condition: apicode.QueryVersionMissing, Code: apicode.NotFound},
 			{Condition: apicode.QueryVersionStoresFile, Code: apicode.NotDocument},
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
+			{Condition: apicode.ChangeSetVersionsInvalid, Code: apicode.InvalidQuery},
 		},
 	}
 })

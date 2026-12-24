@@ -1,0 +1,2 @@
+v1 v2 REASON_REQUIRED 400, v1 REASON_REQUIRED 400	400	application/json	{}	{"code":"REASON_REQUIRED","error":"m"}
+v2 v2 REASON_REQUIRED 400, v1 REASON_REQUIRED 400	400	application/json	{}	{"code":"REASON_REQUIRED","error":"m"}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -27,6 +28,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:     routeShape{Status: http.StatusOK, Response: markdownRoundTripResponse{}},
 		Scope:     scopeNoWrite,
 		BodyLimit: fileRoundTripBodyLimit,
-		Refusals:  markdownWriteRefusals(undeclaredKeyRefusal),
+		Refusals: markdownWriteRefusals(undeclaredKeyRefusal,
+			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter},
+			apicode.Refusal{Condition: apicode.RoundTripFileNotUTF8, Code: apicode.InvalidUTF8}),
 	}
 })

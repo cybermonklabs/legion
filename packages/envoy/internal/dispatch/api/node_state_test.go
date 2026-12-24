@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -112,10 +113,10 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 		requireNodeState(t, rig.handler, rig.requirement, state)
 	}
 	requireRefusedNaming(t, "gone on the requirement", writeStateAs(t, rig.handler, rig.issue, rig.requirement, graphstore.StateGone, "alice"),
-		http.StatusConflict, codeStateNotWritable, refs.BlockNodeKind, rig.requirement, graphstore.StateLive, graphstore.StateGone)
+		http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, rig.requirement, graphstore.StateLive, graphstore.StateGone)
 	requireNodeState(t, rig.handler, rig.requirement, graphstore.StateLive)
 	requireRefusedNaming(t, "settled through the state route", writeStateAs(t, rig.handler, rig.issue, rig.requirement, graphstore.StateSettled, "alice"),
-		http.StatusConflict, codeStateNotWritable, refs.BlockNodeKind, rig.requirement, graphstore.StateLive, graphstore.StateSettled)
+		http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, rig.requirement, graphstore.StateLive, graphstore.StateSettled)
 
 	before := stateTupleCount(t, rig.database)
 	requireRefusedNaming(t, "a word that is no value", writeStateAs(t, rig.handler, rig.issue, rig.requirement, "propsed", "alice"),
@@ -136,7 +137,7 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 
 func requireGoneRefused(t *testing.T, name string, response *httptest.ResponseRecorder, address string) {
 	t.Helper()
-	requireRefusedNaming(t, name, response, http.StatusConflict, codeNodeGone, address)
+	requireRefusedNaming(t, name, response, http.StatusConflict, apicode.NodeGone.V1Name(), address)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -198,7 +199,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 
 	before := stateTupleCount(t, rig.database)
 	shared := asToken("agent-token", "ses_shared_bearer_01", nodePath(lens.Address, "state"), map[string]any{"state": graphstore.StateGone})
-	sharedRefusal := requireRefusedNaming(t, "the shared bearer's gone on alice's lens", shared, http.StatusForbidden, codeStateNotPermitted, lens.Address)
+	sharedRefusal := requireRefusedNaming(t, "the shared bearer's gone on alice's lens", shared, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
 	if after := stateTupleCount(t, rig.database); after != before {
 		t.Fatalf("the shared bearer's refused gone moved the state tuples from %d to %d", before, after)
 	}
@@ -211,7 +212,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	}))
 	before = stateTupleCount(t, rig.database)
 	refused := asToken(bobToken, bobSession, nodePath(own.Address, "state"), map[string]any{"state": graphstore.StateGone})
-	bobsRefusal := requireRefusedNaming(t, "bob's gone on his own lens, holding only his own finding", refused, http.StatusForbidden, codeStateNotPermitted, own.Address)
+	bobsRefusal := requireRefusedNaming(t, "bob's gone on his own lens, holding only his own finding", refused, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), own.Address)
 	if bobs, sharedBearers := strings.ReplaceAll(bobsRefusal.Error, own.Address, "<lens>"), strings.ReplaceAll(sharedRefusal.Error, lens.Address, "<lens>"); bobs != sharedBearers {
 		t.Fatalf("bob's gone on his own lens is refused %q, and the shared bearer's on alice's %q: want one body once the lens is substituted", bobs, sharedBearers)
 	}
@@ -545,7 +546,7 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
 		requireRefusedNaming(t, state+" on the comment's block", writeStateAs(t, rig.handler, rig.issue, block, state, "alice"),
-			http.StatusConflict, codeStateNotWritable, refs.BlockNodeKind, block, graphstore.StateLive, state, graphstore.KindComment)
+			http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive, state, graphstore.KindComment)
 	}
 	if afterRows, afterTuples := stored(); afterRows != rows || afterTuples != tuples {
 		t.Fatalf("the refused writes moved the comment's block from %d rows and %d tuples to %d and %d", rows, tuples, afterRows, afterTuples)
@@ -553,7 +554,7 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	requireNodeState(t, rig.handler, block, graphstore.StateLive)
 	requireRefusedNaming(t, "the settle of the comment's block",
 		dispatchRequest(t, rig.handler, http.MethodPost, statePath(rig.issue, block, "settle"), nil, "alice"),
-		http.StatusConflict, codeNotProposed, refs.BlockNodeKind, block, graphstore.StateLive)
+		http.StatusConflict, apicode.NodeNotProposed.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive)
 }
 
 // If this test fails because it is brittle, delete it.

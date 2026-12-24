@@ -1,0 +1,2 @@
+v1 v2 COMMENT_ID_INPUT 400, v1 COMMENT_ID_INPUT 400	400	application/json	{}	{"code":"COMMENT_ID_INPUT","error":"m"}
+v2 v2 COMMENT_ID_INPUT 400, v1 COMMENT_ID_INPUT 400	400	application/json	{}	{"code":"COMMENT_ID_INPUT","error":"m"}

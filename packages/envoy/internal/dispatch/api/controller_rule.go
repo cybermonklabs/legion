@@ -165,3 +165,8 @@ func controllerRuleFaults(routes []apiRoute) []string {
 	}
 	return faults
 }
+
+func namesControllerRule(route apiRoute) bool {
+	return route.OAuthAlternative == controllerRule ||
+		slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Alternative == controllerRule })
+}

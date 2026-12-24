@@ -1,0 +1,687 @@
+{
+  "api-v1-ended": {
+    "status": 410,
+    "content_type": "application/json",
+    "headers": {
+      "Deprecation": [
+        "@1795824000"
+      ],
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route\",\"hint\":\"GET /api/v2\"}\n"
+  },
+  "api-v1-ended-member": {
+    "status": 410,
+    "content_type": "",
+    "headers": {},
+    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route\",\"hint\":\"GET /api/v2\"}"
+  },
+  "auth-callback-unconfigured": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_UNCONFIGURED\",\"error\":\"Google sign-in is not configured on this server (DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET, one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN)\"}\n"
+  },
+  "auth-logout-revoke-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SESSION_FAILED\",\"error\":\"revoke session\"}\n"
+  },
+  "auth-params-code-too-long": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"the callback's code is longer than 2048 bytes\"}\n"
+  },
+  "auth-params-issuer-error": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback was refused by the sign-in issuer\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "auth-params-missing-code": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"missing code or state in callback\"}\n"
+  },
+  "auth-session-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SESSION_FAILED\",\"error\":\"session generation\"}\n"
+  },
+  "auth-signin-confirm-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_RECORD_FAILED\",\"error\":\"record sign-in\"}\n"
+  },
+  "auth-signin-exchange-failed": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: the sign-in issuer's answer could not be used\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "auth-signin-record-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_RECORD_FAILED\",\"error\":\"record sign-in\"}\n"
+  },
+  "auth-signin-start-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_START_FAILED\",\"error\":\"state\"}\n",
+    "rendering_only": true
+  },
+  "auth-signin-superseded": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_SUPERSEDED\",\"error\":\"another Google account signed in to this address meanwhile; start over at /auth/start\"}\n"
+  },
+  "auth-signin-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_UNAVAILABLE\",\"error\":\"the sign-in issuer cannot be reached; try again in a minute\"}\n"
+  },
+  "auth-start-unconfigured": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_UNCONFIGURED\",\"error\":\"Google sign-in is not configured on this server (DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET, one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN)\"}\n"
+  },
+  "auth-state-bad-cookie": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_STATE_INVALID\",\"error\":\"invalid or expired state — start over at /auth/start\"}\n"
+  },
+  "auth-state-no-cookie": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_STATE_INVALID\",\"error\":\"invalid or expired state — start over at /auth/start\"}\n"
+  },
+  "csp-report-invalid": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_INVALID\",\"error\":\"the body holds no CSP report\"}\n"
+  },
+  "csp-report-too-large": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_TOO_LARGE\",\"error\":\"a CSP report body is at most 64 KiB\"}\n"
+  },
+  "csp-report-too-many": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_TOO_LARGE\",\"error\":\"a CSP report body holds at most 100 reports\"}\n"
+  },
+  "csp-report-type-unsupported": {
+    "status": 415,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_TYPE_UNSUPPORTED\",\"error\":\"a CSP report is application/csp-report, application/json or application/reports+json\"}\n"
+  },
+  "csp-report-unreadable": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_INVALID\",\"error\":\"the CSP report body could not be read\"}\n"
+  },
+  "csp-reports-rate-limited": {
+    "status": 429,
+    "content_type": "application/json",
+    "headers": {
+      "Retry-After": [
+        "1"
+      ]
+    },
+    "body": "{\"code\":\"CSP_REPORTS_RATE_LIMITED\",\"error\":\"too many CSP reports; retry later\"}\n"
+  },
+  "dashboard-asset-copy-unreadable": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATIC_READ_FAILED\",\"error\":\"read failed\"}\n"
+  },
+  "dashboard-asset-store-busy": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Retry-After": [
+        "1"
+      ]
+    },
+    "body": "{\"code\":\"ASSET_STORE_BUSY\",\"error\":\"retained assets are at their memory cap; retry\"}\n"
+  },
+  "dashboard-asset-store-unavailable": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ASSET_STORE_UNAVAILABLE\",\"error\":\"retained asset store unavailable\"}\n"
+  },
+  "dashboard-index-missing": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DASHBOARD_NOT_BUILT\",\"error\":\"dashboard build not found\"}\n"
+  },
+  "dashboard-index-unreadable": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATIC_READ_FAILED\",\"error\":\"read failed\"}\n"
+  },
+  "dashboard-not-built": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DASHBOARD_NOT_BUILT\",\"error\":\"dashboard build not found\"}\n"
+  },
+  "dashboard-retained-asset-not-found": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+  },
+  "dashboard-source-map-refused": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+  },
+  "dashboard-static-not-found": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+  },
+  "dashboard-static-read-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATIC_READ_FAILED\",\"error\":\"stat failed\"}\n"
+  },
+  "dev-signin-forbidden": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DEV_SIGNIN_FORBIDDEN\",\"error\":\"dev sign-in serves loopback peers only, not 192.0.2.1:40000\"}\n"
+  },
+  "dev-signin-forwarded": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DEV_SIGNIN_FORBIDDEN\",\"error\":\"dev sign-in refuses a forwarded request: Forwarded is set\"}\n"
+  },
+  "dev-signin-input": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DEV_SIGNIN_INPUT\",\"error\":\"login query parameter required\"}\n"
+  },
+  "dev-signin-next-off-origin": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DEV_SIGNIN_INPUT\",\"error\":\"next must name a page of the dashboard origin http://127.0.0.1:8777\"}\n"
+  },
+  "dev-signin-record-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_RECORD_FAILED\",\"error\":\"record person\"}\n"
+  },
+  "dev-signin-session-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SESSION_FAILED\",\"error\":\"session generation\"}\n"
+  },
+  "document-socket-signin-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_UNAVAILABLE\",\"error\":\"the sign-in issuer cannot be reached; try again in a minute\"}\n"
+  },
+  "forwarded-for-invalid": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"FORWARDED_FOR_INVALID\",\"error\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\"}\n"
+  },
+  "forwarded-for-invalid/api/v2/issues": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#forwarded_for_invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\",\"code\":\"FORWARDED_FOR_INVALID\",\"error\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\"}\n"
+  },
+  "github-app-installation-suspended": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_APP_NOT_INSTALLED\",\"error\":\"the GitHub App installation on a/frozen is suspended\"}\n"
+  },
+  "github-app-not-installed": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_APP_NOT_INSTALLED\",\"error\":\"the GitHub App is not installed on a/none\"}\n"
+  },
+  "github-app-not-installed-kept": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_APP_NOT_INSTALLED\",\"error\":\"the GitHub App is not installed on a/none\"}\n"
+  },
+  "github-link-callback-code-too-long": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PARAMS_INVALID\",\"error\":\"GitHub link callback: the callback's code is longer than 2048 bytes\"}\n"
+  },
+  "github-link-callback-github-error": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PARAMS_INVALID\",\"error\":\"GitHub did not authorize the link; start again in Settings\"}\n"
+  },
+  "github-link-callback-missing-code": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PARAMS_INVALID\",\"error\":\"GitHub link callback: missing code or state in callback\"}\n"
+  },
+  "github-link-callback-state-invalid": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_STATE_INVALID\",\"error\":\"invalid or expired GitHub link state; start again in Settings\"}\n"
+  },
+  "github-link-complete-claim-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_FAILED\",\"error\":\"the pending link could not be read\"}\n"
+  },
+  "github-link-complete-ended": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_ENDED\",\"error\":\"the GitHub link was ended while it completed; start again in Settings\"}\n"
+  },
+  "github-link-complete-exchange-unanswered": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_FAILED\",\"error\":\"GitHub could not exchange the code; start again in Settings\"}\n"
+  },
+  "github-link-complete-form-too-large": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PARAMS_INVALID\",\"error\":\"the completion's form could not be read\"}\n"
+  },
+  "github-link-complete-no-code": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PARAMS_INVALID\",\"error\":\"the completion needs the code and the state GitHub's callback carried\"}\n"
+  },
+  "github-link-complete-no-flow": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_STATE_INVALID\",\"error\":\"no GitHub link this browser started at this address matches the completion; start again in Settings\"}\n"
+  },
+  "github-link-complete-not-pending": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_STATE_INVALID\",\"error\":\"this GitHub link has expired, was completed already or was ended; start again in Settings\"}\n"
+  },
+  "github-link-complete-not-recorded": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_FAILED\",\"error\":\"the link could not be recorded\"}\n"
+  },
+  "github-link-complete-outcome-unknown": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_OUTCOME_UNKNOWN\",\"error\":\"GitHub may have been linked. Open Settings to see whether it is connected.\"}\n"
+  },
+  "github-link-complete-person-changed": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PERSON_CHANGED\",\"error\":\"this GitHub link was started by another person or session; start again in Settings\"}\n"
+  },
+  "github-link-complete-refused": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_REFUSED\",\"error\":\"GitHub refused to exchange the code; start again in Settings\"}\n"
+  },
+  "github-link-complete-unconfigured": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_UNCONFIGURED\",\"error\":\"GitHub account linking is not configured on this server\"}\n"
+  },
+  "github-link-complete-user-refused": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_REFUSED\",\"error\":\"GitHub refused to read the account at /user; start again in Settings\"}\n"
+  },
+  "github-link-complete-user-unanswered": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_FAILED\",\"error\":\"GitHub could not read the account at /user; start again in Settings\"}\n"
+  },
+  "github-link-start-machine-credential": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"BROWSER_SIGN_IN_REQUIRED\",\"error\":\"a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential\"}\n"
+  },
+  "github-link-start-not-recorded": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_START_FAILED\",\"error\":\"pending link\"}\n"
+  },
+  "github-link-start-unconfigured": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_UNCONFIGURED\",\"error\":\"GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)\"}\n"
+  },
+  "github-member-kind-unread": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"INTERNAL\",\"error\":\"the GitHub proxy could not read what kind of member its caller is\"}\n"
+  },
+  "github-method-not-allowed": {
+    "status": 405,
+    "content_type": "application/json",
+    "headers": {
+      "Allow": [
+        "GET"
+      ]
+    },
+    "body": "{\"code\":\"METHOD_NOT_ALLOWED\",\"error\":\"the GitHub proxy reads only: use GET\"}\n"
+  },
+  "github-no-identity": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+  },
+  "github-path-refused": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_PATH_REFUSED\",\"error\":\"the GitHub proxy reads a pull request, an issue, a commit's check runs or a commit's workflow runs only\"}\n"
+  },
+  "github-path-refused-query": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_PATH_REFUSED\",\"error\":\"the GitHub proxy reads a pull request, an issue, a commit's check runs or a commit's workflow runs only\"}\n"
+  },
+  "github-rate-limited": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Retry-After": [
+        "7"
+      ]
+    },
+    "body": "{\"code\":\"GITHUB_RATE_LIMITED\",\"error\":\"GitHub rate-limited the App; retry after 7s\"}\n"
+  },
+  "github-rate-limited-token": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Retry-After": [
+        "45"
+      ]
+    },
+    "body": "{\"code\":\"GITHUB_RATE_LIMITED\",\"error\":\"GitHub rate-limited the App; retry after 45s\"}\n"
+  },
+  "github-restricted-member": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"RESTRICTED_MEMBER\",\"error\":\"the GitHub proxy is served to no restricted member\"}\n"
+  },
+  "github-token-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_TOKEN_UNAVAILABLE\",\"error\":\"the GitHub App is not configured\"}\n"
+  },
+  "github-upstream-read-failed": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub read failed\"}\n"
+  },
+  "github-upstream-status": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub answered 502\"}\n"
+  },
+  "github-upstream-token-mint": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub installation token could not be minted\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "github-upstream-too-large": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub response body exceeds the 1048576-byte limit\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "github-upstream-undecodable": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub answered the check runs with a body that does not decode\"}\n"
+  },
+  "host-mismatch": {
+    "status": 421,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"HOST_MISMATCH\",\"error\":\"request Host \\\"other.example.test\\\" is not the dashboard origin \\\"127.0.0.1:8777\\\"\"}\n"
+  },
+  "no-route/api/v1/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {
+      "Deprecation": [
+        "@1795824000"
+      ],
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ],
+      "Sunset": [
+        "Fri, 01 Jan 2027 00:00:00 GMT"
+      ]
+    },
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/v1/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/api/v2/x": {
+    "status": 404,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"no route for GET /api/v2/x\",\"code\":\"NO_ROUTE\",\"error\":\"no route for GET /api/v2/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
+  },
+  "no-route/api/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/auth/start-former-host": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /auth/start\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/healthz/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /healthz/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/v1/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /v1/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/ws/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /ws/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "not-ready/api/v1/issues": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_READY\",\"error\":\"Dispatch is not ready to serve requests\"}\n"
+  },
+  "not-ready/api/v2/issues": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_ready\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"Dispatch is not ready to serve requests\",\"code\":\"NOT_READY\",\"error\":\"Dispatch is not ready to serve requests\"}\n"
+  },
+  "not-ready/settings": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_READY\",\"error\":\"Dispatch is not ready to serve requests\"}\n"
+  },
+  "origin-refused-former-host": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/github/rest/repos/a/b/pulls/1": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/v1/issues": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Deprecation": [
+        "@1795824000"
+      ],
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/v2/_test/live/disconnect": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/v2/delivery/measures": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/v2/issues": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/auth/logout": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "rum-disabled/api/v2/rum/forward": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rum_disabled\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"RUM is not configured\",\"code\":\"RUM_DISABLED\",\"error\":\"RUM is not configured\"}\n"
+  },
+  "rum-no-identity/api/v2/rum/forward": {
+    "status": 401,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_identity\",\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"unauthorized\",\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+  },
+  "whoami-event-head-read-failed": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"EVENT_HEAD_READ_FAILED\",\"error\":\"the event log's head could not be read\"}\n"
+  },
+  "whoami-event-head-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"EVENT_HEAD_UNAVAILABLE\",\"error\":\"no event id is proven final yet; ask again\"}\n"
+  },
+  "whoami-no-identity": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+  }
+}

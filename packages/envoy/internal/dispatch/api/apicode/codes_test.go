@@ -6,6 +6,55 @@ import (
 	"testing"
 )
 
+func TestAllIsSortedByCode(t *testing.T) {
+	t.Parallel()
+	codes := All()
+	for i := 1; i < len(codes); i++ {
+		if codes[i-1].String() >= codes[i].String() {
+			t.Errorf("All() lists %s before %s", codes[i-1], codes[i])
+		}
+	}
+	codes[0] = Code{}
+	if All()[0].IsZero() {
+		t.Error("All() handed out its own slice: a caller's write changed the codes the next caller reads")
+	}
+}
+
+func TestAProblemsTitleDoesNotChangeWithTheCallsStatus(t *testing.T) {
+	title := AnswerNotKept.Title()
+	if title == "" {
+		t.Fatal("ANSWER_NOT_KEPT has no title of its own")
+	}
+	for _, status := range []int{http.StatusOK, http.StatusConflict} {
+		if title == http.StatusText(status) {
+			t.Errorf("ANSWER_NOT_KEPT's title %q is the text of the call's status %d", title, status)
+		}
+	}
+	if got, want := ParentCycle.Title(), http.StatusText(ParentCycle.Status()); got != want {
+		t.Errorf("ISSUE_CYCLE's title = %q, want its status's text %q", got, want)
+	}
+	if got := APIV1Ended.Title(); got != "" {
+		t.Errorf("API_V1_ENDED, which /api/v2 does not answer, has the title %q", got)
+	}
+}
+
+func TestEachV2NameNamesItsCode(t *testing.T) {
+	for _, code := range All() {
+		if !code.InV2() {
+			continue
+		}
+		named, found := ByName(code.Name())
+		if !found || named.Name() != code.Name() || named.Status() != code.Status() || named.Title() != code.Title() {
+			t.Errorf("ByName(%q) = %s, %t, want a code of that name, status and title", code.Name(), named, found)
+		}
+	}
+	for _, name := range []string{"", "NOT_A_CODE", APIV1Ended.V1Name(), SigninFailed.ServerName()} {
+		if named, found := ByName(name); found {
+			t.Errorf("ByName(%q) = %s, want no code: /api/v2 answers none under that name", name, named)
+		}
+	}
+}
+
 func v2NameClashes(codes []Code) []string {
 	var clashes []string
 	first := map[string]Code{}

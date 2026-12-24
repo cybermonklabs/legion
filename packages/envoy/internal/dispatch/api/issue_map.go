@@ -63,10 +63,12 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(rows.nodes) > s.issueMapWalkLimit {
-		code, status := refusalPair(r, apicode.MapTooLarge)
-		WriteJSON(w, status, issueMapTooLarge{Code: code,
-			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(rows.nodes), s.issueMapWalkLimit),
-			Found: len(rows.nodes), Limit: s.issueMapWalkLimit})
+		found, limit := len(rows.nodes), s.issueMapWalkLimit
+		writeBody(w, r, apicode.MapTooLarge, 0, func(name string) any {
+			return issueMapTooLarge{Code: name,
+				Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", found, limit),
+				Found: found, Limit: limit}
+		})
 		return
 	}
 	WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))

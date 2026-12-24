@@ -3,7 +3,9 @@ served it, formatted by the repository's Biome (biome.json), which changes the w
 no JSON value. TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt (internal/dispatch's
 client_test.go) serves them to the client, which decodes them and reads no raw byte of them.
 TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute (marked_status_write_test.go) reads
-no-route-status-writes-v2.json, issue-not-found.json and not-found-v1.json the same way.
+no-route-status-writes-v2.json, no-route-v2-problem.json, issue-not-found.json and
+not-found-v1.json the same way. Each test serves a *-problem.json fixture under
+application/problem+json and every other under application/json, as Dispatch served each.
 
 Captured on 2026-12-01 at 06:27Z from a deployed Dispatch whose healthz named commit 36267ca7,
 a build from before the `exclude` key of GET /api/v2/issues/{key}, with a Legion pod's Dispatch
@@ -53,3 +55,21 @@ curl -sS -H 'X-Dispatch-User: alice' -H 'Accept: application/json':
   detail-v1.json  200  GET /api/v1/issues/ACME-1
 
 The three answer the same value for each field the client decodes (issueResponse in wire.go).
+
+Captured on 2026-12-21 at 17:27Z from a Dispatch built from commit
+2e1b75179f6fa6cc299e2c0589c8bc9837ad69b2 (packages/envoy, `go build ./cmd/dispatch`), which
+answers a refusal of a /api/v2 route as an RFC 9457 problem, run with the settings of "Running it
+on your machine" (docs/site/src/content/docs/dispatch/running-dispatch.md) on an empty database
+of its own, DISPATCH_AGENT_TOKEN being the token DISPATCH_TOKEN_FILE holds:
+
+  issue-not-found-problem.json  404  GET /api/v2/issues/ACME-1
+  no-route-v2-problem.json      404  GET /api/v2/issues/ACME-1/row, the /api/v2 router's answer
+                                     for a path it does not serve
+
+each read with its own command:
+
+  printf 'Authorization: Bearer %s' "$(tr -d '\n' < "$DISPATCH_TOKEN_FILE")" |
+    curl -sS -H @- -H 'Accept: application/json' "$DISPATCH_URL/api/v2/issues/ACME-1"
+
+  printf 'Authorization: Bearer %s' "$(tr -d '\n' < "$DISPATCH_TOKEN_FILE")" |
+    curl -sS -H @- -H 'Accept: application/json' "$DISPATCH_URL/api/v2/issues/ACME-1/row"

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
@@ -197,8 +198,6 @@ func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 // body too, by the same handler: an issue PATCH answers 409 ISSUE_CHANGED and ISSUE_CLOSED beside
 // 409 FOREIGN_CHILD_OPEN. The default answer covers only the statuses the document does not name,
 // so such a status must name the plain body itself, beside the rich one, and must not require a
-// body to match exactly one of them, since the rich body carries code and error as well.
-// If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	documents := map[apiVersion]map[string]any{}
@@ -206,18 +205,19 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
 	}
-	plain := openAPISchemaPrefix + "ErrorBody"
 	checked := 0
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
+		mediaType, plain := "application/json", openAPISchemaPrefix+"ErrorBody"
+		if route.v2Bound() {
+			mediaType, plain = apirefusal.ProblemContentType, openAPISchemaPrefix+"Problem"
+		}
 		for _, refusal := range shape.Refusals {
 			status := fmt.Sprint(refusal.Status)
-			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
-			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)
-			schema, _ := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+			schema := openAPIAt(paths, pattern, strings.ToLower(method), "responses", status, "content", mediaType, "schema")
 			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
-				t.Errorf("%s answers %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, schema, plain)
+				t.Errorf("%s answers %s under %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, mediaType, schema, plain)
 				continue
 			}
 			refs := openAPIAnyOfRefs(schema)
@@ -236,7 +236,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{openAPISchemaPrefix + "ForeignChildOpenError", plain} {
+	for _, want := range []string{openAPISchemaPrefix + "ForeignChildOpenError", openAPISchemaPrefix + "ErrorBody"} {
 		if !strings.Contains(string(encoded), `"`+want+`"`) {
 			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
 		}
@@ -248,11 +248,12 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // refusals at 400 too: the commits row's 400 STEP_INPUT and INVALID_JSON at both of its paths. The
 // default answer covers only the statuses the document does not name, so each operation whose 400
 // names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
-// code and error as well.
-// If this test fails because it is brittle, delete it.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	unknown, plain := openAPISchemaPrefix+"QueryKeyUnknownBody", openAPISchemaPrefix+"ErrorBody"
+	pairs := []struct{ mediaType, unknown, plain string }{
+		{"application/json", openAPISchemaPrefix + "QueryKeyUnknownBody", openAPISchemaPrefix + "ErrorBody"},
+		{apirefusal.ProblemContentType, openAPISchemaPrefix + "QueryKeyUnknownBodyProblem", openAPISchemaPrefix + "Problem"},
+	}
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
@@ -261,24 +262,26 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			item, _ := paths[pattern].(map[string]any)
 			for _, method := range slices.Sorted(maps.Keys(item)) {
 				operation, _ := item[method].(map[string]any)
-				schema := openAPIAt(operation, "responses", "400", "content", "application/json", "schema")
-				encoded, err := json.Marshal(schema)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(string(encoded), `"`+unknown+`"`) {
-					continue
-				}
-				checked++
-				refs := openAPIAnyOfRefs(schema)
-				if !slices.Contains(refs, unknown) || !slices.Contains(refs, plain) {
-					t.Errorf("%s %s answers 400 with %s, want an anyOf that holds %s beside %s",
-						strings.ToUpper(method), pattern, encoded, plain, unknown)
+				for _, pair := range pairs {
+					schema := openAPIAt(operation, "responses", "400", "content", pair.mediaType, "schema")
+					encoded, err := json.Marshal(schema)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !strings.Contains(string(encoded), `"`+pair.unknown+`"`) {
+						continue
+					}
+					checked++
+					refs := openAPIAnyOfRefs(schema)
+					if !slices.Contains(refs, pair.unknown) || !slices.Contains(refs, pair.plain) {
+						t.Errorf("%s %s answers 400 with %s, want an anyOf that holds %s beside %s",
+							strings.ToUpper(method), pattern, encoded, pair.plain, pair.unknown)
+					}
 				}
 			}
 		}
 		if checked == 0 {
-			t.Fatalf("no operation of the /api/v%d document answers 400 with %s, so this test read nothing", version, unknown)
+			t.Fatalf("no operation of the /api/v%d document answers 400 with a refusal of an undeclared query key, so this test read nothing", version)
 		}
 	})
 }

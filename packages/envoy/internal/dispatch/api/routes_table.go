@@ -408,6 +408,7 @@ func (s *server) routes() []apiRoute {
 			routes[index].Description += controllerRuleText
 		}
 	}
+	markBrokerRelays(routes)
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
@@ -415,6 +416,23 @@ func (s *server) routes() []apiRoute {
 		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
 	return routes
+}
+
+func markBrokerRelays(routes []apiRoute) {
+	relaying := map[string]bool{}
+	for index := range routes {
+		route := &routes[index]
+		if route.Version == apiV2 && slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
+			route.BrokerRelay = true
+			relaying[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] = true
+		}
+	}
+	for index := range routes {
+		route := &routes[index]
+		if route.Version == apiV1 && relaying[route.Successor.Method+" "+route.Successor.Pattern] {
+			route.BrokerRelay = true
+		}
+	}
 }
 
 func (s *server) routeRows() []routeRow {

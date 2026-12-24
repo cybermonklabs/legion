@@ -1,0 +1,2 @@
+v1 v2 ACCEPT_NOT_DIRECT 409, v1 ACCEPT_NOT_DIRECT 409	409	application/json	{}	{"code":"ACCEPT_NOT_DIRECT","error":"m"}
+v2 v2 ACCEPT_NOT_DIRECT 409, v1 ACCEPT_NOT_DIRECT 409	409	application/json	{}	{"code":"ACCEPT_NOT_DIRECT","error":"m"}

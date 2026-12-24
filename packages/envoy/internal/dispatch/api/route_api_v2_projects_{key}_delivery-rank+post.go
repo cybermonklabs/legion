@@ -33,6 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, valuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
+			{Condition: apicode.DeliveryRankOfAnotherProject, Code: apicode.ProjectScope},
 		},
 	}
 })
