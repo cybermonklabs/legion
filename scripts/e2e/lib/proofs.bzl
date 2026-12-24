@@ -43,7 +43,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, part = None, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -57,6 +57,8 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
       driver: the Go test binary that drives the proof.
+      part: one part of the script, its sole argument; the test, <its name less .sh>_<part>_test
+        with - as _, runs that part alone.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -74,10 +76,14 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         "//:go.work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
+    name = script[:-len(".sh")] + ("_" + part if part else "")
+    name = name.replace("-", "_") + "_test"
     if cli:
+        if part:
+            fail("%s: part runs the script through tool_harness_test, not the checkout's CLI" % name)
         script_path = "e2e/" + script
         with_tools_test(
-            name = script[:-len(".sh")].replace("-", "_") + "_test",
+            name = name,
             test = "//bazel/sh:checkout.sh",
             args = ["scripts/" + script_path],
             size = size,
@@ -95,7 +101,8 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         )
         return
     tool_harness_test(
-        name = script[:-len(".sh")].replace("-", "_") + "_test",
+        name = name,
+        args = [part] if part else [],
         src = "e2e/" + script,
         size = size,
         deadline = deadline,
@@ -122,6 +129,17 @@ DAEMON_PROOFS = {
 }
 
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}
+
+PARENT_WAITS_PARTS = [
+    "released-and-closed",
+    "testing-echoes",
+    "restart-histories",
+    "held-boot",
+    "held-retry",
+    "retry-person",
+    "retry-echo",
+    "mirror-reads",
+]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
     """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
@@ -152,14 +170,14 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
-    daemon_proof_test(
-        script = "parent-waits.sh",
-        size = "small",
-        deadline = 60,
-        parts = "--list-parts",
-        shard_count = 8,
-        tools = ["gh", "git", "tmux"],
-    )
+    for part in PARENT_WAITS_PARTS:
+        daemon_proof_test(
+            script = "parent-waits.sh",
+            size = "small",
+            deadline = 60,
+            part = part,
+            tools = ["gh", "git", "tmux"],
+        )
     composed_readers()
     daemon_proof_test(
         script = "composed-workflows.sh",
