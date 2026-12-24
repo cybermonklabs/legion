@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -58,6 +59,12 @@ func IsPopulationPR(pr RawPullRequest, settings DeliverySettings) (bool, error) 
 	return !isTask, nil
 }
 
+// errUnclassifiedPullRequest is IsTaskPR's refusal of a pull request of the deploy repository that
+// carries neither the task nor the non-task label. Only a label added at GitHub changes it, so the
+// intake saves such a merge for the reconcile at once rather than handing it back
+// (handBackOrOweDelivery).
+var errUnclassifiedPullRequest = errors.New("has neither task nor non-task label")
+
 func IsTaskPR(repo string, number int, labels []string, settings DeliverySettings) (bool, error) {
 	if !strings.EqualFold(repo, settings.DeployRepo) {
 		return false, nil
@@ -81,7 +88,7 @@ func IsTaskPR(repo string, number int, labels []string, settings DeliverySetting
 		return false, nil
 	}
 
-	return false, fmt.Errorf("delivery: unclassified pull request %s#%d has neither task nor non-task label", repo, number)
+	return false, fmt.Errorf("delivery: unclassified pull request %s#%d %w", repo, number, errUnclassifiedPullRequest)
 }
 
 func IsRework(title string) bool {
