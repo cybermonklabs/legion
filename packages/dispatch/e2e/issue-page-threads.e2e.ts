@@ -2161,8 +2161,8 @@ test("the default issue page opens Threads next to Conversation @phone", async (
       const tabs = page.getByRole("tablist", { name: "Issue detail" });
       const threads = tabs.getByRole("tab", { name: /^Threads(?: |$)/ });
       await expect(threads).toHaveAccessibleName(`Threads ${waiting.rows.length}`);
-      await expect(tabs.getByRole("tab").nth(5)).toHaveAccessibleName("Conversation");
-      await expect(tabs.getByRole("tab").nth(6)).toHaveAccessibleName(
+      await expect(tabs.getByRole("tab", { name: "Conversation", exact: true })).toHaveCount(0);
+      await expect(tabs.getByRole("tab").nth(5)).toHaveAccessibleName(
         `Threads ${waiting.rows.length}`
       );
       await threads.click();
@@ -2180,6 +2180,22 @@ test("the default issue page opens Threads next to Conversation @phone", async (
       await page.goto(threadsPath(seed.key, seed.messages.first));
       await expect(recordEntry(page, seed.messages.first)).toBeVisible();
       await expect(issuePage(page)).toHaveCount(0);
+      await page.goto(`/issues/${seed.key}/conversation`);
+      await expect(page).toHaveURL(endsWith(threadsPath(seed.key)));
+
+      for (const [kind, id] of [
+        ["ask", seed.asks.open],
+        ["comment", seed.asks.openReply],
+        ["comment", seed.comments.postReply],
+        ["comment", seed.comments.postQuote],
+        ["message", seed.messages.firstAgentReply],
+        ["message", seed.messages.daemon],
+      ] as const) {
+        await page.goto(buildIssuePath({ id, key: seed.key, kind }));
+        await expect(recordEntry(page, id)).toBeFocused();
+        await page.reload();
+        await expect(recordEntry(page, id)).toBeFocused();
+      }
     }
     if (test.info().project.name === "iphone") return;
 
