@@ -349,9 +349,9 @@ registry = document.get("registry") or ""
 def plain(field, value):
     text = "" if value is None else str(value)
     for name, shown in ((str(field), "name"), (text, "value")):
-        if any(character in name for character in "\t\n\r"):
+        if any(ord(character) < 0x20 or ord(character) == 0x7F for character in name):
             sys.stderr.write(
-                f"::error::ci-tools: {want}: the {shown} of the field {str(field)!r} in {path} holds a tab, line feed or carriage return, which no field may hold\n"
+                f"::error::ci-tools: {want}: the {shown} of the field {str(field)!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no field may hold\n"
             )
             raise SystemExit(1)
     return text
@@ -539,6 +539,11 @@ for row in document.get("tools") or []:
     name = row.get("name")
     if not name:
         continue
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in str(name)):
+        sys.stderr.write(
+            f"::error::ci-tools: the row name {str(name)!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no row name may hold\n"
+        )
+        raise SystemExit(1)
     if want and row.get("second_source") != want:
         continue
     print(name)

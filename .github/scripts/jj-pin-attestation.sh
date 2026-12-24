@@ -9,6 +9,7 @@ cd "$(dirname "$0")/../.."
 . .github/scripts/ci-tools.sh
 
 manifest=.github/ci-tools.yaml
+CI_TOOLS_MANIFEST=$manifest
 bundles=.github/ci-tools-attestations
 trusted_root=$bundles/trusted-root.jsonl
 rows=(jj jj-aarch64)
@@ -53,32 +54,26 @@ field_of() {
   ci_tools_field "$1" "$2" 2>/dev/null || true
 }
 
-# Every row is read with ci_tools_row in this shell, never first inside a command substitution,
-# whose read this shell never learns of. The head's rows are read from the manifest ci-tools.sh
-# reads by default, so the reads after the pins find them kept.
 declare -A row_names=()
 
-# pin_of <variable> <manifest> <row>: the pin that row of that manifest names, into <variable>,
-# or "" where the manifest holds no such row. An empty <manifest> is the head's.
 pin_of() {
-  local __variable=$1 file=$2 row=$3 key=${2:-head} repo version digest primary archive
-  [ -z "$file" ] || local -x CI_TOOLS_MANIFEST=$file
+  local __variable=$1 file=$2 row=$3 repo version digest primary archive
   printf -v "$__variable" '%s' ''
-  [ -n "${row_names[$key]+held}" ] || row_names[$key]=$(ci_tools_rows)
-  grep -qxF -- "$row" <<<"${row_names[$key]}" || return 0
-  ci_tools_row "$row"
-  repo=$(github_repo "$row")
-  version=$(ci_tools_field "$row" version)
-  digest=$(ci_tools_digest "$row")
-  primary=$(field_of "$row" primary)
-  archive=$(field_of "$row" primary_digest)
+  [ -n "${row_names[$file]+held}" ] || row_names[$file]=$(CI_TOOLS_MANIFEST=$file ci_tools_rows)
+  grep -qxF -- "$row" <<<"${row_names[$file]}" || return 0
+  CI_TOOLS_MANIFEST=$file ci_tools_row "$row"
+  repo=$(CI_TOOLS_MANIFEST=$file github_repo "$row")
+  version=$(CI_TOOLS_MANIFEST=$file ci_tools_field "$row" version)
+  digest=$(CI_TOOLS_MANIFEST=$file ci_tools_digest "$row")
+  primary=$(CI_TOOLS_MANIFEST=$file field_of "$row" primary)
+  archive=$(CI_TOOLS_MANIFEST=$file field_of "$row" primary_digest)
   printf -v "$__variable" 'github:%s@%s, binary sha256 %s, archive %s sha256 %s' "$repo" "$version" "$digest" "$primary" "$archive"
 }
 
 changed=()
 pins=()
 for row in "${rows[@]}"; do
-  pin_of head_pin '' "$row"
+  pin_of head_pin "$manifest" "$row"
   [ -n "$head_pin" ] || {
     echo "::error::jj-pin-attestation: $manifest holds no $row row, which .github/actions/install-jj installs" >&2
     exit 1
@@ -96,7 +91,6 @@ fi
 
 missing=0
 for row in "${changed[@]}"; do
-  ci_tools_row "$row"
   signer=$(field_of "$row" signer_workflow)
   from=$(field_of "$row" source_ref)
   if [[ ! $signer =~ ^\.github/workflows/[A-Za-z0-9._-]+$ ]]; then

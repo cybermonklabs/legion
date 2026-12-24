@@ -15,8 +15,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# Each part is a Bazel target of its own (.github/scripts/families/images.bzl): all the cases in
-# one run pass a small target's 60 s on a loaded arm64 runner. With no part, every case runs.
 part=${1:-}
 case $part in
   '' | attestations | inputs) ;;
@@ -103,8 +101,6 @@ exec "$real_curl" "\$@"
 CURL
 chmod +x "$work/bin/gh" "$work/bin/curl"
 
-# release keeps each release's two digests beside its build: every case asks for them several
-# times, and each digest is a process of its own.
 release() {
   local repo=$1 version=$2 arch=$3 build asset dir sums
   asset="jj-v$version-$arch-unknown-linux-musl.tar.gz"
@@ -181,6 +177,10 @@ run_case() {
   rows "$6" "$7" "$8" "$9" "${10}" > "$work/$name/author/.github/ci-tools.yaml"
   if [ "${forged:-0}" = 1 ]; then
     sed -i 's|^    primary: \(.*\)$|    primary: "\1\\nsigner_workflow\\t.github/workflows/evil.yml\\nsource_ref\\trefs/heads/evil"|' \
+      "$work/$name/author/.github/ci-tools.yaml"
+  fi
+  if [ "${nul_key:-0}" = 1 ]; then
+    sed -i 's|^    primary_digest: |    "primary_dig\\0est": "0000000000000000000000000000000000000000000000000000000000000000"\n&|' \
       "$work/$name/author/.github/ci-tools.yaml"
   fi
   if [ -n "${head_root:-}" ]; then
@@ -307,7 +307,15 @@ if in_part inputs; then
   forged=1 run_case forged genuine "${old[@]}" cli/cli 2.98.0 address - -
   check "exits 1" "$(is "$status" 1)"
   check "and names the row and the field whose value holds it" \
-    "$(contains "$out" "^::error::ci-tools: jj: the value of the field 'primary' in .* holds a tab, line feed or carriage return, which no field may hold$")"
+    "$(contains "$out" "^::error::ci-tools: jj: the value of the field 'primary' in .* holds a control character (U+0000 to U+001F, or U+007F), which no field may hold$")"
+  check "before any read: no archive fetched" "$(is "$curl_calls" "")"
+  check "and gh asked nothing" "$(is "$gh_calls" "")"
+
+  echo "case: a row whose field name holds a NUL fails before any read, so no field the reader does not see can stand in for one it does"
+  nul_key=1 run_case nul-key genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
+  check "exits 1" "$(is "$status" 1)"
+  check "and names the row and the field whose name holds it" \
+    "$(contains "$out" "^::error::ci-tools: jj: the name of the field 'primary_dig\\\\x00est' in .* holds a control character (U+0000 to U+001F, or U+007F), which no field may hold$")"
   check "before any read: no archive fetched" "$(is "$curl_calls" "")"
   check "and gh asked nothing" "$(is "$gh_calls" "")"
 fi
@@ -367,4 +375,10 @@ if in_part inputs; then
   check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 fi
 
-summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, verifies a replaced archive of the same release, holds every attestation to the base's trusted root and not a root the change commits, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, on a row whose value holds a line break or a tab, on an archive with no bundle committed and on a base with no trusted root, quoting gh's words on its own line"
+attestations="jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on one that does not verify and on another workflow or ref, quoting gh's words on its own line"
+inputs="jj-pin-attestation.sh reads nothing for an unchanged jj pin, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref and on a row whose field name or value holds a control character, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+case $part in
+  attestations) summary "$attestations" ;;
+  inputs) summary "$inputs" ;;
+  *) summary "$attestations; $inputs" ;;
+esac

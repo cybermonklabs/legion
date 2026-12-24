@@ -209,8 +209,6 @@ def images_targets():
         tools = _PYYAML + ["tar"],
     )
 
-    # One small target a part of the harness: all its cases in one run pass 60 s on a loaded arm64
-    # runner.
     for part in ["attestations", "inputs"]:
         tool_harness_test(
             name = "jj_pin_attestation_%s_test" % part,
