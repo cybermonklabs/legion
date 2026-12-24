@@ -795,7 +795,8 @@ has its head at `H1` on a branch of the fork; the fork's commit read names that 
 (`commit_pulls: {H1: ["acme-upstream/widgets#7"]}`), as GitHub names a fork's parent's pull
 request. The setup makes the project `PPR`, the issue `PPR-1` resolving to `acme/fork`, its
 `verification.md` holding one `before_merge` check `c1`, and the tester role of `PPR-1` for the
-run's session. Each row runs whatever the rows before it showed:
+run's session. These are the rows of its `uninstalled` leg; each row runs whatever the rows before
+it showed:
 
 - `read-through-keys-parent`: `dispatch result` records a pass of `c1` at `H1`, and `psql` reads
   pull request 7 under `acme-upstream/widgets` alone, read via `acme/fork`, open and attributed to
@@ -821,19 +822,58 @@ run's session. Each row runs whatever the rows before it showed:
   is merged and read via `acme/fork`, and the server's log holds `a parent's pull request moved to
   its own repository` with `number=8`.
 
+Its `installed` leg drives a parent the App is installed on, whose own `pull_request` events reach
+Dispatch. It starts, besides the server and the two fakes, `natsd` and the GitHub webhook listener
+of this checkout (`start_nats`, `start_ci_listener` in `lib-processes.sh`), and the server with
+`DISPATCH_E2E_NATS_URLS`; the server's CI intake holds a position of the CI copy stream
+(`ci_event_positions` row `dispatch-ci-copies`) and the CI lane is active (`ci-check-feed.sh`'s
+`lane_active`). The fake GitHub serves `acme/fork` (installation 1, public, GitHub id 4242, holding
+`H2`) and `acme-upstream/widgets` (installation 2, public), whose pull request #9 has its head at
+`H2` on the fork's branch `PPR-1-widget`, head repository `acme/fork` with id 4242 (`head_repo_id`
+in the fake's pull, `head.repo.id` in its answer); the fork's commit read names it
+(`commit_pulls: {H2: ["acme-upstream/widgets#9"]}`).
+`PPR-1` and `PPR-2` both resolve to `acme/fork`; `PPR-1`'s `verification.md` holds `c1`, `c2`
+(`ci_check="build"`) and `c3` (`ci_check="build" ci_repo="acme/fork"`). Its rows, in this order:
+
+- `installed-read-through-keys-parent`: `dispatch result` records a pass of `c1` at `H2`, and
+  `psql` reads one row of pull request 9: under `acme-upstream/widgets`, `read_via` null,
+  `head_repo` `acme/fork`, `head_repo_id` 4242, open, `issue_key` `PPR-1`; no row under `acme/fork`.
+- `installed-pass-stands`: as `pass-stands-at-parent`, at `acme-upstream/widgets#9` and `H2`.
+- `installed-event-keeps-credit`: a signed `pull_request` delivery of `acme-upstream/widgets#9`
+  (`post_github_webhook`), action `edited`, title `Fix PPR-2` (another issue's key), head repository
+  `acme/fork` id 4242; `psql` reads the row still credited to `PPR-1`, `head_repo` `acme/fork`,
+  `head_repo_id` 4242, at the `attribution_rule` this checkout's `AttributionRuleVersion` names,
+  with the event's title.
+- `installed-ci-from-parent`: `ci-check-feed.sh`'s `feed` delivers a `build` run of
+  `acme-upstream/widgets` at `H2` that passed and one of `acme/fork` that failed; the results read
+  answers `c2`'s CI result `pass` and `c3`'s `fail`. It runs before the rename, since `c3` names
+  the fork by its first name.
+- `installed-renamed-fork-keeps-credit`: the fake renames `acme/fork` to `acme/fork-renamed`, id
+  still 4242, and a second delivery names the head repository `acme/fork-renamed`, id 4242; `psql`
+  reads the row still credited to `PPR-1`, `head_repo` `acme/fork-renamed`, `head_repo_id` 4242.
+
 Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
-drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
-`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
-`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
-server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
-it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
-`/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
-a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
-exits 1 after the last row where any failed. Its negative control is a server built from
+drop) and optionally `PARENT_PULL_REQUESTS_LEGS` (`uninstalled`, `installed`, or both, comma- or
+space-separated; default both, in that order: each leg is a run of the driver of its own, and the
+run empties the database, every schema in it, between two legs), `DISPATCH_E2E_SERVER_BIN` (the
+binary it serves, default `$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the
+project's owner, default `alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes
+its evidence to, in a subdirectory for each leg where it runs both: the server's log
+(`server.log`), the listener's and `natsd`'s (`listener.log`, `nats.log`, the installed leg), each
+answer of `GET /__fixture/requests` it read with the row that read it (`fixture-requests.jsonl`),
+each `psql` answer with its SQL (`psql-answers.txt`), the scrape of `/metrics` (`metrics.txt`) and
+each results read. The installed leg builds `natsd` and the listener with `go`. Each passing check
+prints `PASS: <row> <what>`; a row's first failing check prints `FAIL: <row> <what>: <observed>`
+and ends that row, and a leg exits 1 after the last row where any failed; with both legs the run
+exits 1 where either leg did. The uninstalled leg's negative control is a server built from
 `70d2847f`, which keys the parent's pull request under the fork it was read through and has no
 `read_via`, no timer and no move: there every row fails, `read-through-keys-parent` reading
 `acme/fork#7 read_via= state=open`, `pass-stands-at-parent` a head that names no repository and
-`no-read-after-close` no read that closed the row.
+`no-read-after-close` no read that closed the row. The installed leg's negative control is a server
+built from `ff315f4f` (dispatch://INFRA-3663, PR B's base), which keys an installed parent's pull
+request under the fork and credits nobody from the parent's own event of a fork's head:
+`installed-read-through-keys-parent` (the row is under the fork), `installed-event-keeps-credit`
+and `installed-renamed-fork-keeps-credit` fail there.
 
 ```bash
 createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests
@@ -855,9 +895,18 @@ build`. Row `control`: once the old server stops, the row moves to `acme-upstrea
 (`processes.EveryLiveServes`, `delivery.Reconcile.ServesBuild`), which no Go test of the delivery
 package can: its negative control, a new server built from this head with
 `cmd/dispatch/startup_delivery.go`'s `.ServesBuild(buildCommit)` dropped, compares an empty commit
-with its own stamped process, never moves the row, and fails row `control`. Its inputs are
-`DATABASE_URL`, `NEW_SERVER_BIN`,
-`OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
+with its own stamped process, never moves the row, and fails row `control`.
+
+Its installed-parent case then turns `acme-upstream/widgets` installed (installation 2) in the
+fake, starts `natsd` and the listener, and boots the old server again, the only process that reads
+the stack bus. The old server records a pass of `c2` at `H10`, and its read-through keys
+`acme-upstream/widgets#10` (head `acme/fork`, id 4242) under `acme/fork`; a signed `pull_request`
+delivery of the parent's #10, which only the old server takes, writes the parent's row credited to
+nobody. Once the old server stops, within 90 s one row of pull request 10 is left, under
+`acme-upstream/widgets`, `read_via` null, `head_repo` `acme/fork`, credited to the issue again by the
+rule term. Every row the driver reads prints `head_repo` beside `read_via`. Its inputs are
+`DATABASE_URL`, `NEW_SERVER_BIN`, `OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`; it builds
+`natsd` and the listener with `go`.
 
 ```bash
 (cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
