@@ -187,6 +187,15 @@ func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event
 	if err != nil {
 		return err
 	}
+	if event.ID != "" {
+		tag, err := tx.Exec(ctx, `insert into worker_event_ids (id) values ($1) on conflict (id) do nothing`, event.ID)
+		if err != nil {
+			return fmt.Errorf("record the id of worker event %s: %w", event.ID, err)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+	}
 	return w.records.Enqueue(ctx, tx, row)
 }
 

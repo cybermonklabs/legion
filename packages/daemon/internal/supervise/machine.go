@@ -659,7 +659,7 @@ type Machine struct {
 	waitedOut             waitedOut
 	shimCopy              shimCopy
 	sends                 []recordedSend
-	owedEvents            []workerevent.Event
+	owedEvents            []owedEvent
 	ranTask               string
 	completedTask         string
 	workAdvance           WorkAdvance
@@ -994,6 +994,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
+	m.decideOwedResult(ev)
 	defer m.writeOwedWorkerEventsAlone(ctx)
 	switch fact := ev.(type) {
 	case StreamLateRefusal:

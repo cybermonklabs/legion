@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -228,6 +229,63 @@ func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
 				t.Fatalf("after the joined write (error %v) the store holds %s, want %s", err, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAResultWhoseCommitReplyWasLostIsQueuedOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newStateRig(t)
+	proxied, fault := testdb.CommitFaults(t, r.pool.Config().ConnString())
+	st, err := store.Open(ctx, proxied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	w := &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	result := workerevent.Event{ID: "prompt_result:delivery-1.send-1", Kind: workerevent.PromptResult, Issue: "LEGION-1", Role: "implementer",
+		Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.send-1", Outcome: "sent"}
+	fired := fault.Cut("insert into outbox", testdb.CutAfterCommitRefusing)
+	err = w.enqueueWorkerEvent(ctx, result)
+	testdb.Met(t, fired)
+	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the first write = %v, want its commit's outcome unknown", err)
+	}
+	fault.Refuse(false)
+	if err := w.writeWithWorkerEvents(ctx, []workerevent.Event{result}, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.enqueueWorkerEvent(ctx, result); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	var ids string
+	if err := r.pool.QueryRow(ctx, `select count(*), coalesce(string_agg(id::text, ',' order by id), '') from outbox
+		where kind = 'worker_event' and payload->'events'->0->>'send' = $1`, result.Send).Scan(&rows, &ids); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Fatalf("the result is queued in outbox rows %s, want one row: its commit landed before its reply was lost", ids)
+	}
+}
+
+func TestTheWorkerLanesTickForgetsWorkerEventIDsAWeekOld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newStateRig(t)
+	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	if _, err := r.pool.Exec(ctx, `insert into worker_event_ids (id, written_at) values
+		('prompt_result:old', now() - interval '8 days'), ('prompt_result:recent', now() - interval '6 days')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.queueWorkerTick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var kept string
+	if err := r.pool.QueryRow(ctx, `select coalesce(string_agg(id, ',' order by id), '') from worker_event_ids`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != "prompt_result:recent" {
+		t.Fatalf("worker event ids kept after the tick = %q, want only the one under a week old", kept)
 	}
 }
 

@@ -170,6 +170,7 @@ type storedResult struct {
 	facts    []string
 	attempts int
 	joined   []string
+	ids      []string
 }
 
 func storedResults(t *testing.T, failures int, failure error, joins bool) (storedResult, *harness) {
@@ -183,6 +184,7 @@ func storedResults(t *testing.T, failures int, failure error, joins bool) (store
 		defer mu.Unlock()
 		if event.Kind == workerevent.PromptResult {
 			got.attempts++
+			got.ids = append(got.ids, event.ID)
 			if got.attempts <= failures {
 				return failure
 			}
@@ -199,6 +201,7 @@ func storedResults(t *testing.T, failures int, failure error, joins bool) (store
 			defer mu.Unlock()
 			marked := h.store.load(h.token).Pending.MarkedBy
 			for _, event := range events {
+				got.ids = append(got.ids, event.ID)
 				stored = append(stored, event)
 				got.joined = append(got.joined, event.Kind+" with the delivery marked by "+marked)
 			}
@@ -250,6 +253,9 @@ func TestAPromptResultTheStoreDidNotTakeIsStoredOnceItRecovers(t *testing.T) {
 			if !slices.Equal(got.joined, want) {
 				t.Fatalf("results written with a delivery write = %v, want %v", got.joined, want)
 			}
+			if id := workerevent.PromptResult + ":" + got.sent.SendID; slices.ContainsFunc(got.ids, func(carried string) bool { return carried != id }) {
+				t.Fatalf("the result's writes carried ids %v, want each to carry %s", got.ids, id)
+			}
 		})
 	}
 }
@@ -265,6 +271,82 @@ func TestAPromptResultTheStoreRefusedIsDroppedNamingItsSend(t *testing.T) {
 	}
 	if send, _ := lines[0].attr("send"); send.String() != got.sent.SendID || lines[0].level != slog.LevelError {
 		t.Fatalf("the drop is logged at %s naming send %s, want at %s naming %s", lines[0].level, send, slog.LevelError, got.sent.SendID)
+	}
+}
+
+func TestAnOwedResultIsStoredOnlyAfterItsOwnOutcome(t *testing.T) {
+	for _, joins := range []bool{false, true} {
+		t.Run(fmt.Sprintf("joined writes %t", joins), func(t *testing.T) {
+			h := newBareHarness(t)
+			var mu sync.Mutex
+			attempts := 0
+			var marks []string
+			h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+				if event.Kind != workerevent.PromptResult {
+					return nil
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				attempts++
+				if attempts == 1 {
+					return &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+				}
+				marked := ""
+				if p := h.store.load(h.token).Pending; p != nil {
+					marked = p.MarkedBy
+				}
+				marks = append(marks, marked)
+				return nil
+			}
+			if joins {
+				h.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+					if err := write(ctx); err != nil {
+						return err
+					}
+					for _, event := range events {
+						if err := h.deps.WorkerEvent(ctx, event); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+			}
+			c := queuedClaim()
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateReady)
+			kept, release := make(chan string, 1), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(unblock)
+			h.m.sendAsked = func() {
+				kept <- "kept"
+				<-release
+			}
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the failed result kept before its acknowledgement", kept)
+			if p := h.store.load(h.token).Pending; p == nil || p.MarkedBy != "" {
+				t.Fatalf("the delivery was marked before its acknowledgement: %+v", p)
+			}
+			if err := h.m.Handle(h.ctx, StreamAnswered{Claim: h.token, Model: "test/model", Generation: h.generation()}); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			early := slices.Clone(marks)
+			mu.Unlock()
+			unblock()
+			h.m.Wait()
+			sent := h.wantPrompts(1)[0]
+			mu.Lock()
+			defer mu.Unlock()
+			if len(early) != 0 || !slices.Equal(marks, []string{sent.SendID}) {
+				t.Fatalf("results stored before the acknowledgement with the delivery marked by %q, and after it by %q; want none before and one marked by %s",
+					early, marks, sent.SendID)
+			}
+		})
 	}
 }
 

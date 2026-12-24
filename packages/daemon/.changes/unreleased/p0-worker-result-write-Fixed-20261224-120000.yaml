@@ -1,11 +1,14 @@
 kind: Fixed
 body: >-
-  A prompt's result that the store did not take is no longer lost. The claim's machine keeps it and
-  writes it in the same transaction as its next delivery write, which records the prompt's outcome,
-  or alone at the end of a decision that makes no delivery write, so the worker lane holds it once.
-  A result the store refuses, one past the 32 a machine keeps, and one still owed when the machine
-  is evicted are logged as dropped, naming their kind, session, delivery and send. A daemon that
-  restarts before the store takes an owed result loses it, as it loses an owed claim write.
+  A prompt's result that the store did not take is no longer lost. The claim's machine keeps it and,
+  once the decision on that prompt's acknowledgement or refusal has run, writes it in the same
+  transaction as its next delivery write, which records the prompt's outcome, or alone at the end of
+  a decision that makes no delivery write. The result carries an id that each of its writes repeats,
+  and the daemon records the ids it queued in the new `worker_event_ids` table for a week, so a write
+  whose commit reply was lost and is made again queues no second outbox row. A result the store
+  refuses, one past the 32 a machine keeps, and one still owed when the machine is evicted are logged
+  as dropped, naming their kind, id, session, delivery and send. A daemon that restarts before the
+  store takes an owed result loses it, as it loses an owed claim write.
 time: 2026-12-24T12:00:00Z
 custom:
     Issue: INFRA-979

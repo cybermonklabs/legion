@@ -116,6 +116,7 @@ func promptUnansweredWritten(err error) bool {
 func (m *Machine) recordPromptResult(ctx context.Context, prompt workerevent.Event, err error) {
 	result := prompt
 	result.Kind, result.Reason, result.Outcome = workerevent.PromptResult, "", "sent"
+	result.ID = workerevent.PromptResult + ":" + prompt.Send
 	switch {
 	case errors.Is(err, runtime.ErrPromptRefused):
 		result.Outcome = "refused"
@@ -139,7 +140,12 @@ const (
 )
 
 func workerEventAttrs(event workerevent.Event) []any {
-	return []any{"kind", event.Kind, "session", event.Session, "delivery", event.Delivery, "send", event.Send}
+	return []any{"kind", event.Kind, "id", event.ID, "session", event.Session, "delivery", event.Delivery, "send", event.Send}
+}
+
+type owedEvent struct {
+	event   workerevent.Event
+	decided bool
 }
 
 func (m *Machine) oweWorkerEvent(event workerevent.Event, err error) {
@@ -147,27 +153,58 @@ func (m *Machine) oweWorkerEvent(event workerevent.Event, err error) {
 		m.dropWorkerEvent(event, err)
 		return
 	}
-	m.owedEvents = append(m.owedEvents, event)
+	m.owedEvents = append(m.owedEvents, owedEvent{event: event})
 	if over := len(m.owedEvents) - maxOwedWorkerEvents; over > 0 {
 		for _, dropped := range m.owedEvents[:over] {
-			m.dropWorkerEvent(dropped, errTooManyOwedWorkerEvents)
+			m.dropWorkerEvent(dropped.event, errTooManyOwedWorkerEvents)
 		}
 		m.owedEvents = slices.Delete(m.owedEvents, 0, over)
 	}
 }
 
+func (m *Machine) decideOwedResult(ev Event) {
+	var send string
+	switch outcome := ev.(type) {
+	case PromptAcked:
+		send = outcome.SendID
+	case PromptRefused:
+		send = outcome.SendID
+	default:
+		return
+	}
+	for i := range m.owedEvents {
+		if m.owedEvents[i].event.Send == send {
+			m.owedEvents[i].decided = true
+		}
+	}
+}
+
+func (m *Machine) decidedOwedEvents() []workerevent.Event {
+	var events []workerevent.Event
+	for _, owed := range m.owedEvents {
+		if owed.decided {
+			events = append(events, owed.event)
+		}
+	}
+	return events
+}
+
+func (m *Machine) forgetOwedEvent(event workerevent.Event) {
+	m.owedEvents = slices.DeleteFunc(m.owedEvents, func(owed owedEvent) bool { return owed.event.ID == event.ID })
+}
+
 func (m *Machine) withOwedEvents(write func(context.Context) error) func(context.Context) error {
-	if len(m.owedEvents) == 0 || m.deps.WorkerEventsWith == nil {
+	events := m.decidedOwedEvents()
+	if len(events) == 0 || m.deps.WorkerEventsWith == nil {
 		return write
 	}
-	events := slices.Clone(m.owedEvents)
 	return func(ctx context.Context) error {
 		err := m.deps.WorkerEventsWith(ctx, events, write)
 		if err != nil && writeFailureOf(err) == WriteOwed {
 			return err
 		}
-		m.owedEvents = slices.Delete(m.owedEvents, 0, len(events))
 		for _, event := range events {
+			m.forgetOwedEvent(event)
 			if err != nil {
 				m.dropWorkerEvent(event, err)
 				continue
@@ -185,13 +222,12 @@ func (m *Machine) writeOwedWorkerEventsAlone(ctx context.Context) {
 	if m.owedWrite != nil || m.unsaved || m.rereadOwed != "" || m.refusal != nil {
 		return
 	}
-	for len(m.owedEvents) > 0 {
-		event := m.owedEvents[0]
+	for _, event := range m.decidedOwedEvents() {
 		err := m.writeWorkerEvent(ctx, event)
 		if err != nil && writeFailureOf(err) == WriteOwed {
 			return
 		}
-		m.owedEvents = slices.Delete(m.owedEvents, 0, 1)
+		m.forgetOwedEvent(event)
 		if err != nil {
 			m.dropWorkerEvent(event, err)
 			continue
@@ -201,8 +237,8 @@ func (m *Machine) writeOwedWorkerEventsAlone(ctx context.Context) {
 }
 
 func (m *Machine) dropOwedWorkerEvents(err error) {
-	for _, event := range m.owedEvents {
-		m.dropWorkerEvent(event, err)
+	for _, owed := range m.owedEvents {
+		m.dropWorkerEvent(owed.event, err)
 	}
 	m.owedEvents = nil
 }
