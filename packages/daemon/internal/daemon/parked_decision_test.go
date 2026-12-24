@@ -320,7 +320,8 @@ func TestAPendingParkedDecisionFromAnOlderBuildFinishesUnsent(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			now := time.Now().UTC().Truncate(time.Microsecond)
-			runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+			var logged bytes.Buffer
+			runner, listener := routedOutbox(t, &logged, func() time.Time { return now })
 			noticeTree(t, runner.pool, runner.records, true)
 			issue := "LEGION-1"
 			decision := record.ParkedDecision{Issue: issue, Decision: kind, Actor: "user:alice", At: now.Add(-time.Minute)}
@@ -357,6 +358,11 @@ func TestAPendingParkedDecisionFromAnOlderBuildFinishesUnsent(t *testing.T) {
 			}
 			if got := outboxRows(t, runner.pool); got != 0 {
 				t.Errorf("outbox has %d rows; want the old copy finished with no replacement", got)
+			}
+			lines := loggedLines(t, logged.String(), "outbox controller notice finished without a publish")
+			if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["issue"] != issue ||
+				lines[0]["kind"] != "parked-decision" {
+				t.Errorf("settled-unsent log = %v; want one info entry for the parked decision of %s", lines, issue)
 			}
 			if kept := keptDecisions(t, runner.pool, runner.records, issue); len(kept) != 1 ||
 				kept[0].Ref != decision.Ref || kept[0].Decision != kind || !kept[0].At.Equal(decision.At) {

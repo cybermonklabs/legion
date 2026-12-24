@@ -1505,14 +1505,6 @@ func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
 	}
 }
 
-// A person's review of a design document travels as Dispatch recorded it, its mark and the
-// document reviewed, on the notices that carry one: the design-approved and
-// design-changes-requested notices that report it, the basis-changes-requested notice that reports
-// a changes request on an ancestor's document, which the outbox asks again as it asks a
-// design-changes-requested one (ChangesRequest), and the parked-decision controller notice that
-// relays either spec decision as the notice did, whose publish asks again whether the review stands
-// when it relays a changes request. Every other kind is refused them
-// (TestNewOutboxRowRefusesInvalidPayloads).
 func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
@@ -1548,9 +1540,6 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 	}
 }
 
-// SpecDecision names the three notice kinds a person's spec decision writes, and no other: the
-// three basis notices carry an actor and a ref too, and are no spec decision, so the backlog relay
-// passes none of them on.
 func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) {
 	t.Parallel()
 	for kind, want := range map[NoticeKind]DecisionKind{
