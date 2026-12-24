@@ -194,14 +194,14 @@ func lockProject(ctx context.Context, tx pgx.Tx, key string) error {
 // write answers with it inside the write, after the owner's check under the project's lock, so a
 // writer who gave the project away is still told what they wrote.
 func ReadProject(ctx context.Context, q store.Queryer, key string) (model.ProjectAccess, error) {
-	access, _, err := readProject(ctx, q, key, `'{"open": true}'::jsonb`, "", key)
+	access, _, err := readProject(ctx, q, key, `'{"open": true}'::jsonb`, "true", key)
 	return access, err
 }
 
 // ReadProjectForCredential is ReadProject for the credential CredentialArgument binds, whose sight
 // the statement resolves in its own snapshot (ResolveArgumentSQL), and answers whether that sight is
 // a restricted member's. admin is whether the caller is an administrator whose credential reaches the
-// project (api's adminReaches without its member-kind test): such a caller reads the project whatever
+// project (api's adminCredentialReaches): such a caller reads the project whatever
 // its sight, unless the statement finds them a restricted member. A wait before the read, such as on
 // the start raise, then answers what the credential sees at the read: a person taken off the
 // project's list during it is refused, and one narrowed to restricted, an administrator too, is
@@ -227,13 +227,8 @@ func CallerSight(ctx context.Context, q store.Queryer, key string, credential []
 
 // readProject reads the access of project key where reach passes, with the visibility argument
 // viewer computes as viewer.arg, and whether that argument is a restricted member's; or
-// ErrProjectNotFound, and ErrProjectVisibilityStateMissing where the project has no state row. An
-// empty reach reads the project whoever may see it.
+// ErrProjectNotFound, and ErrProjectVisibilityStateMissing where the project has no state row.
 func readProject(ctx context.Context, q store.Queryer, key, viewer, reach string, args ...any) (model.ProjectAccess, bool, error) {
-	where := `p.key = $1`
-	if reach != "" {
-		where += ` and ` + reach
-	}
 	var access model.ProjectAccess
 	var state visibilityStateColumns
 	var restricted bool
@@ -250,7 +245,7 @@ func readProject(ctx context.Context, q store.Queryer, key, viewer, reach string
 		from projects p
 		cross join (select `+viewer+` as arg) viewer
 		left join project_visibility_states s on s.project_key = p.key
-		where `+where, args...).Scan(append(append([]any{&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
+		where p.key = $1 and `+reach, args...).Scan(append(append([]any{&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
 		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn}, state.targets()...), &restricted)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, false, fmt.Errorf("%w: %s", ErrProjectNotFound, key)

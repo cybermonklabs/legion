@@ -176,19 +176,20 @@ func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
-	return by, s.mayChangeAccess(w, r, by, owner, err, callerSight{sees: true, restricted: viewer.Restricted})
+	key := r.PathValue("key")
+	owner, err := access.ReadOwner(r.Context(), pool, key)
+	if err != nil {
+		s.writeAccessError(w, r, err)
+		return model.Actor{}, false
+	}
+	return by, s.mayChangeAccess(w, r, by, owner, callerSight{sees: viewerReads(viewer, key), restricted: viewer.Restricted})
 }
 
 type callerSight struct {
 	sees, restricted bool
 }
 
-func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error, sight callerSight) bool {
-	if err != nil {
-		s.writeAccessError(w, r, err)
-		return false
-	}
+func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, sight callerSight) bool {
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -226,11 +227,16 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	}
 	defer tx.Rollback(ctx)
 	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
-	var sight callerSight
-	if err == nil {
-		sight.sees, sight.restricted, err = access.CallerSight(ctx, tx, key, credential)
+	if err != nil {
+		s.writeAccessError(w, r, err)
+		return
 	}
-	if !s.mayChangeAccess(w, r, by, owner, err, sight) {
+	var sight callerSight
+	if sight.sees, sight.restricted, err = access.CallerSight(ctx, tx, key, credential); err != nil {
+		s.writeAccessError(w, r, err)
+		return
+	}
+	if !s.mayChangeAccess(w, r, by, owner, sight) {
 		return
 	}
 	answer, appended, err := write(ctx, tx, key)
