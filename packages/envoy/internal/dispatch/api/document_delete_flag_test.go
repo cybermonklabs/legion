@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestTheDocumentDeleteFlagHookIsMountedOnlyUnderTestHooks(t *testing.T) {
@@ -29,7 +30,7 @@ func TestTheDocumentDeleteFlagHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 		mux := http.NewServeMux()
 		lifetime, stop := context.WithCancel(t.Context())
 		background := api.Register(mux, lifetime, deps)
-		t.Cleanup(func() { stop(); background.Wait() })
+		testcleanup.Add(t, func() { stop(); background.Wait() })
 		for _, route := range []string{"/api/v1/artifacts/_test/document-delete-flag", "/api/v2/_test/artifacts/document-delete-flag"} {
 			for _, tt := range []struct {
 				auth bool

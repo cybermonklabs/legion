@@ -53,7 +53,6 @@ func (s *server) setDocumentDeleteFlag(w http.ResponseWriter, r *http.Request) {
 }
 
 func replaceDocumentDeleteFlag(path, value string) error {
-	// A concurrent reader must not see a partially written flag.
 	file, err := os.CreateTemp(filepath.Dir(path), ".document-delete-*")
 	if err != nil {
 		return err
