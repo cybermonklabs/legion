@@ -112,7 +112,6 @@ func TestMigrateAppliesUnderAPathThatResolvesToPgCatalogThenPublic(t *testing.T)
 	t.Parallel()
 	for _, path := range []string{"public", `"$user", public`, "public,pg_temp"} {
 		t.Run(path, func(t *testing.T) {
-			t.Parallel()
 			ctx := context.Background()
 			store := openWithSearchPath(t, openEmptyTestStore(t), path)
 			var resolved []string

@@ -29,7 +29,6 @@ func TestARowJudgedAgainstTheSetReadOnceGetsTheWholeSetsVerdict(t *testing.T) {
 	}
 	for _, row := range laterRuleRows() {
 		t.Run("later migrations: "+row.name, func(t *testing.T) {
-			t.Parallel()
 			added := addedMigrations(t, row.files...)
 			whole := slices.Concat(set, added)
 			same(t, fmt.Sprintf("retired %q, no longer owed %q", row.retired, row.noLongerOwed), laterRuleVerdict(later.with(added), row.retired, row.noLongerOwed),
@@ -38,7 +37,6 @@ func TestARowJudgedAgainstTheSetReadOnceGetsTheWholeSetsVerdict(t *testing.T) {
 	}
 	for _, row := range releaseOrderRows() {
 		t.Run("release order: "+row.name, func(t *testing.T) {
-			t.Parallel()
 			added := addedMigrations(t, row.files...)
 			once, whole := release.with(added), readReleaseOrder(slices.Concat(set, added))
 			for _, released := range [][]string{nil, {row.index}} {

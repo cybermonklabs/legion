@@ -330,6 +330,19 @@ func runGuardRows(t *testing.T, rows []guardRow) {
 	rig := newGuardRig(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			// Not parallel: the case cap charges a test its parallel subtests' wait for a slot, and
+			// a row takes under a second.
+			rig.run(t, row).check(t, row)
+		})
+	}
+}
+
+// For a test whose rows take more than 15 s one after another.
+func runGuardRowsInParallel(t *testing.T, rows []guardRow) {
+	t.Helper()
+	rig := newGuardRig(t)
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig.run(t, row).check(t, row)
 		})
@@ -521,7 +534,7 @@ create index p2i1_id on p2i1 (id);`}, run: []string{"alter table p2i attach part
 		guardRow{name: "(g2) attach a small partition then change the parent's unindexed column binary-coercibly applies, since PostgreSQL rewrites and builds nothing", before: []string{guardPartitions},
 			pending: []string{"create table p2 (id integer not null, k varchar(40), c integer)", "alter table p attach partition p2 for values in (2); alter table p alter column c type oid"}, bound: guardEveryTable},
 	)
-	runGuardRows(t, rows)
+	runGuardRowsInParallel(t, rows)
 }
 
 func standing(names ...string) []string {
@@ -1085,7 +1098,6 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 	}
 	rig := newGuardRig(t)
 	t.Run("a build on text_trees after 20261221081300 to 20261221081302", func(t *testing.T) {
-		t.Parallel()
 		outcome := rig.run(t, guardRow{before: []string{textTrees}, landed: []string{check, validate, partitioned},
 			after: []string{"create index text_trees_x on text_trees (version)"}, bound: guardEveryTable})
 		outcome.requireRefusedAtTheStatement(t, 3, standing("text_trees_x"), "create index", "text_trees")
@@ -1171,7 +1183,6 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 		for name, text := range fills {
 			row := guardRow{name: "a listed text whose do body " + name + on, before: []string{guardFillT}, direct: []string{domainD}, pending: []string{fillsThings, text}, admitted: listedAt(201, text), bound: bound}
 			t.Run(row.name, func(t *testing.T) {
-				t.Parallel()
 				outcome := rig.run(t, row)
 				if crosses {
 					outcome.requireRefusedAtTheStatement(t, 1, standing("u"), "unique", "things", "inside its do body")
@@ -1190,7 +1201,6 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 	}
 	for _, row := range runs {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			rig.run(t, row).check(t, row)
 		})
 	}
@@ -1225,7 +1235,6 @@ func TestAMeasureInsideABodyFailsClosed(t *testing.T) {
 			want: []string{"alter table … add unique constraint, in a do body", "read no relation of the name the statement writes"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			ctx := context.Background()
 			store := openTemplateCopy(t, rig.admin, rig.template)
 			store.admitted = pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body), Reason: "a key whose run the review reads"}}
@@ -1376,7 +1385,6 @@ func TestTheGuardAdmitsOnlyTheAllowListOnALargeTable(t *testing.T) {
 	rig := newGuardRig(t)
 	for _, row := range admits {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			run := guardRow{before: row.before, pending: []string{row.statement}, bound: guardEveryTable}
 			outcome := rig.run(t, run)
 			outcome.check(t, run)
@@ -1387,7 +1395,6 @@ func TestTheGuardAdmitsOnlyTheAllowListOnALargeTable(t *testing.T) {
 	}
 	for _, row := range refuses {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			pending := []string{"create table marker_allow (x integer)", row.statement}
 			large := guardRow{before: row.before, direct: row.direct, pending: pending, bound: guardEveryTable, refused: row.want}
 			rig.run(t, large).check(t, large)
@@ -1450,7 +1457,6 @@ insert into p1 select 1, 'k ' || g from generate_series(1, 50) g;`}, "p1", "alte
 	rig := newGuardRig(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			outcome := rig.run(t, row)
 			outcome.check(t, row)
 			if row.refused == nil {
@@ -1690,7 +1696,7 @@ func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 		above.name, above.bound = row.name+", above the bound", guardEveryTable
 		rows = append(rows, row, above)
 	}
-	runGuardRows(t, rows)
+	runGuardRowsInParallel(t, rows)
 }
 
 // A migration that defines a function or a procedure whose body runs a statement other than a data
@@ -2098,7 +2104,6 @@ func TestAFormThatBuildsNothingAppliesOnALargeTable(t *testing.T) {
 	for _, row := range rows {
 		row.bound = guardEveryTable
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			outcome := rig.run(t, row)
 			outcome.check(t, row)
 			outcome.requireFilesKept(t)
@@ -2118,7 +2123,6 @@ func TestAVirtualGeneratedColumnAppliesOnALargeTable(t *testing.T) {
 	} {
 		row.bound = guardEveryTable
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			outcome := rig.run(t, row)
 			outcome.check(t, row)
 			outcome.requireFilesKept(t)
@@ -2293,7 +2297,6 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 	rig := newGuardRig(t)
 	for _, a := range admitted {
 		t.Run(a.row.name, func(t *testing.T) {
-			t.Parallel()
 			a.row.bound = guardEveryTable
 			outcome := rig.run(t, a.row)
 			outcome.check(t, a.row)
@@ -2321,7 +2324,6 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 	}
 	for _, row := range refusals {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			rig.run(t, row).check(t, row)
 		})
 	}

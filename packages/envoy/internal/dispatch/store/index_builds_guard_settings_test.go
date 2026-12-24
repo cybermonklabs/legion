@@ -39,7 +39,6 @@ func TestARoleChangeCannotMoveTheSchemasTheGuardResolves(t *testing.T) {
 		{name: "control: a listed do body's role with no schema", listed: true, statement: body},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			role, quoted := guardRole(t, rig)
 			sql := fmt.Sprintf(row.statement, quoted)
 			direct := []string{"create domain public.d_x as integer; grant usage, create on schema public to " + quoted +
@@ -134,7 +133,6 @@ func TestAListedBodysRoleChangeIsReadBeforeEachLiftedStatement(t *testing.T) {
 			pending: []string{"do $$ begin set local role {role}; alter table things2 drop column c; end $$"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			_, quoted := guardRole(t, rig)
 			direct := []string{"grant usage, create on schema public to " + quoted}
 			if row.owned {
@@ -195,7 +193,6 @@ func TestTheSettingsCheckReadsThePinnedPathWhateverTheStringsSetting(t *testing.
 		{name: "a temporary table of a name of its own", strings: "on", temporary: "ib_own"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			tx, err := store.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
