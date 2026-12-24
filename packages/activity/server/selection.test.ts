@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -5,8 +6,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { z } from "zod";
 import { pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel } from "./model";
+import { experimentMembershipMigrationSql } from "./model/experiments";
 import { withPage } from "./pages";
-import { type SelectionRead, scopeFilter, withSelection } from "./selection";
+import { experimentScopeSql, type SelectionRead, scopeFilter, withSelection } from "./selection";
 import { TimelineRead } from "./surfaces/timeline/read";
 
 // Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
@@ -21,8 +23,8 @@ const selection: Selection = {
 const url = new URL("http://localhost/api/timeline");
 const position = z.string();
 
-async function fixture() {
-  const path = join(await temp(), "activity.sqlite");
+async function fixture(fileBacked = false) {
+  const path = fileBacked ? join(await temp(), "activity.sqlite") : ":memory:";
   const writer = openModel(path);
   writer.db.exec(`
     UPDATE generation SET id = 'first', start_at = 0, end_at = 100, observed_at = 100, published_at = 100;
@@ -36,12 +38,12 @@ async function fixture() {
     INSERT INTO classifier_coverage VALUES ('later-worker', 'v4');
     INSERT INTO memberships VALUES ('DEMO-3', 'later-worker', 's', NULL, NULL, 0, 100, '["title"]');
   `);
-  const reader = openReadModel(path);
+  const reader = fileBacked ? openReadModel(path) : writer;
   return {
     writer,
     reader,
     close() {
-      reader.close();
+      if (reader !== writer) reader.close();
       writer.close();
     },
   };
@@ -49,7 +51,7 @@ async function fixture() {
 
 for (const kind of ["selection", "page"]) {
   test(`${kind} reads one scoped snapshot despite a publication after current()`, async () => {
-    const { writer, reader, close } = await fixture();
+    const { writer, reader, close } = await fixture(true);
     try {
       expect(reader.db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
       const racingReader = {
@@ -76,7 +78,7 @@ for (const kind of ["selection", "page"]) {
           .all({ roots: String(bindings.roots) });
       }
       function response(read: SelectionRead) {
-        return { receipt: new TimelineRead(reader.db, read).coverage(), issues: readIssues(read) };
+        return { receipt: new TimelineRead(reader, read).coverage(), issues: readIssues(read) };
       }
       const result =
         kind === "selection"
@@ -111,8 +113,11 @@ for (const kind of ["selection", "page"]) {
         { issue_key: "DEMO-1", title: "Root" },
         { issue_key: "DEMO-2", title: "Before publish" },
       ]);
-      const latest = withSelection(reader, selection, response);
-      expect(latest.receipt.coverage.find((row) => row.source === "intervals")).toEqual({
+      expect(
+        withSelection(reader, selection, response).receipt.coverage.find(
+          (row) => row.source === "intervals"
+        )
+      ).toEqual({
         source: "intervals",
         host: "later-worker",
         through: null,
@@ -182,6 +187,83 @@ test("a selection callback cannot hand back a promise", async () => {
   }
 });
 
+const experimentScope = { kind: "experiments" as const, ids: ["trial-a", "trial-b"] };
+
+test("experiment scope selects exact members in the window", () => {
+  using db = new Database(":memory:");
+  db.run(experimentMembershipMigrationSql);
+  db.run(`INSERT INTO experiment_memberships
+    (experiment_id, host, session_id, started_at, ended_at, evidence) VALUES
+    ('trial-a', 'modern', 'ends-at-from', 5, 10, 'experiment_path'),
+    ('trial-b', 'legacy', 'starts-at-from', 10, NULL, 'legacy_trial_path'),
+    ('trial-a', 'modern', 'starts-at-to', 20, NULL, 'experiment_path'),
+    ('trial-b', 'legacy', 'before-without-end', 9, NULL, 'legacy_trial_path'),
+    ('unrelated', 'modern', 'overlaps', 10, 15, 'experiment_path')`);
+
+  const { members, bindings } = experimentScopeSql(experimentScope, 10, 20);
+  expect(
+    db
+      .query(`WITH ${members}
+      SELECT experiment_id, host, session_id FROM scoped_experiment_members ORDER BY experiment_id`)
+      .all(bindings)
+  ).toEqual([
+    { experiment_id: "trial-a", host: "modern", session_id: "ends-at-from" },
+    { experiment_id: "trial-b", host: "legacy", session_id: "starts-at-from" },
+  ]);
+});
+
+test("issue scope SQL does not widen an experiment scope to all issues", async () => {
+  const { reader, close } = await fixture();
+  try {
+    const readIssues = ({ scoped }: SelectionRead) =>
+      reader.db.query(`WITH ${scoped} SELECT issue_key FROM scoped ORDER BY issue_key`).all();
+    expect(withSelection(reader, { ...selection, scope: { kind: "all" } }, readIssues)).toEqual([
+      { issue_key: "DEMO-1" },
+      { issue_key: "DEMO-2" },
+      { issue_key: "DEMO-3" },
+    ]);
+    expect(withSelection(reader, { ...selection, scope: experimentScope }, readIssues)).toEqual([]);
+  } finally {
+    close();
+  }
+});
+
+test("scope-wide receipts keep only relevant issue and experiment coverage", async () => {
+  const { writer, reader, close } = await fixture();
+  try {
+    writer.db.run(`INSERT INTO coverage VALUES
+      ('dispatch', NULL, NULL, 'unknown', NULL, NULL),
+      ('memberships', NULL, NULL, 'unknown', NULL, NULL),
+      ('issue links', NULL, NULL, 'unknown', NULL, NULL),
+      ('issue snapshots', NULL, NULL, 'partial', NULL, NULL),
+      ('stage_visits', NULL, NULL, 'unknown', NULL, NULL),
+      ('pull_requests', NULL, NULL, 'unknown', NULL, NULL),
+      ('experiment membership', 'modern', NULL, 'unknown', NULL, NULL),
+      ('legacy trial membership', NULL, NULL, 'unknown', NULL, NULL),
+      ('shared source', NULL, NULL, 'unknown', NULL, NULL)`);
+    const coverage = ({ receipt }: SelectionRead) =>
+      receipt.coverage.map(({ source, host }) => [source, host]);
+    expect(withSelection(reader, selection, coverage)).toEqual([
+      ["dispatch", null],
+      ["issue links", null],
+      ["issue snapshots", null],
+      ["memberships", null],
+      ["pull_requests", null],
+      ["shared source", null],
+      ["stage_visits", null],
+      ["read model", null],
+    ]);
+    expect(withSelection(reader, { ...selection, scope: experimentScope }, coverage)).toEqual([
+      ["experiment membership", "modern"],
+      ["legacy trial membership", null],
+      ["shared source", null],
+      ["read model", null],
+    ]);
+  } finally {
+    close();
+  }
+});
+
 test("an explicit current generation does not make an older cursor valid", async () => {
   const { writer, reader, close } = await fixture();
   try {
@@ -205,6 +287,7 @@ test("an explicit current generation does not make an older cursor valid", async
     expect(
       withPage(reader, { url: nextUrl, selection }, position, [], ({ after }) => after, "first")
     ).toBe(String(pageSize - 1));
+
     writer.db.run("UPDATE generation SET id = 'second'");
     expect(() =>
       withPage(reader, { url: nextUrl, selection }, position, [], () => null, "second")

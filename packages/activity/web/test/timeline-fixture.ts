@@ -38,21 +38,21 @@ const server = Bun.serve({
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
       return invalid("Supply a valid selected window.");
     const bucketMs = Math.ceil((end - start) / buckets.length);
+    const experimentIds = params.getAll("experiment");
+    if (experimentIds.length)
+      return experimentResponse(pathname, params, experimentIds, { from, to }, bucketMs);
     const root = params.get("root");
     const large = root === "TEST-500";
-    // A pair with production-length keys gives a labelled, empty result for layout checks.
-    const pairs: Record<string, string> = { [issue]: "TEST-2", "TEST-50030": "TEST-50110" };
-    const related = root === null ? undefined : pairs[root];
-    if (related === undefined && root !== "TEST-999" && !large)
-      return invalid("Supply a fixture root.");
-    if (related !== undefined && params.getAll("related").join() !== related)
-      return invalid("Supply the related root.");
+    if (root !== issue && root !== "TEST-999" && !large) return invalid("Supply a fixture root.");
+    const related = params.getAll("related");
+    if (root === issue && related[0] !== "TEST-2") return invalid("Supply the related root.");
+    const roots = [root, ...related];
     const activityThrough = new Date(start + Math.floor((end - start) / 2)).toISOString();
     const measures = { timeByState, timeByPart, activityThrough, partialWorkSessions: 1 };
     const receipt = {
-      scope: { kind: "roots", roots: related === undefined ? [root] : [root, related] },
+      scope: { kind: "roots", roots },
       window: { from, to },
-      label: related === undefined ? root : `${root} + ${related}`,
+      label: roots.join(" + "),
       generation,
       publishedAt: "2026-01-02T03:04:00.000Z",
       coverage: [
@@ -177,6 +177,99 @@ const server = Bun.serve({
   },
 });
 console.log(`Fixture API at ${server.url}`);
+
+function experimentResponse(
+  pathname: string,
+  params: URLSearchParams,
+  ids: string[],
+  window: { from: string; to: string },
+  bucketMs: number
+) {
+  const id = "Trial-A";
+  const role = "worker";
+  const host = "experiment-fixture-host";
+  const sessionId = "experiment-fixture-session";
+  const generation = "fixture-experiment-generation";
+  if (
+    ids.length !== 1 ||
+    ["root", "related", "project", "scope", "issue"].some((key) => params.has(key))
+  )
+    return invalid("Use only the selected experiment scope.");
+  const matches = ids[0] === id;
+  const receipt = {
+    scope: { kind: "experiments", ids },
+    window,
+    label: `Experiments: ${ids[0]}`,
+    generation,
+    publishedAt: "2026-01-02T03:04:00.000Z",
+    coverage: [
+      { source: "intervals", host, through: window.to, state: "complete", detail: null },
+      { source: "experiment membership", host, through: null, state: "unknown", detail: null },
+    ],
+    refreshError: null,
+  };
+  const measures = {
+    timeByState: matches ? timeByState : null,
+    timeByPart: matches ? timeByPart : null,
+    activityThrough: window.to,
+    partialWorkSessions: 0,
+  };
+  if (pathname === "/api/timeline")
+    return Response.json({
+      receipt,
+      totals: { issues: 0, experiments: Number(matches), sessions: Number(matches), ...measures },
+      bucketMs,
+      density: matches ? buckets : buckets.map(() => 0),
+      issues: { rows: [], next: null },
+      experiments: {
+        rows: matches ? [{ id, sessions: 1, buckets, ...measures, marks: [] }] : [],
+        next: null,
+      },
+    });
+  if (!matches || params.get("experimentId") !== id || params.get("generation") !== generation)
+    return invalid("Use the selected experiment and its generation.");
+  if (pathname === "/api/timeline/roles")
+    return Response.json({ receipt, roles: [{ role, sessions: 1, buckets, ...measures }] });
+  if (pathname === "/api/timeline/sessions" && params.get("role") === role)
+    return Response.json({
+      receipt,
+      sessions: {
+        rows: [
+          {
+            host,
+            sessionId,
+            title: "Review experiment evidence",
+            startedAt: window.from,
+            endedAt: null,
+            evidence: ["trial_folder"],
+            buckets,
+            ...measures,
+          },
+        ],
+        next: null,
+      },
+    });
+  if (
+    pathname === "/api/timeline/transcript" &&
+    params.get("host") === host &&
+    params.get("session") === sessionId
+  )
+    return Response.json({
+      receipt,
+      entries: {
+        rows: [
+          {
+            id: "t2",
+            kind: "assistant",
+            at: window.from,
+            text: "A transcript entry from Trial-A.",
+          },
+        ],
+        next: null,
+      },
+    });
+  return invalid("Unknown experiment fixture request.");
+}
 
 function invalid(message: string) {
   return Response.json({ error: { code: "fixture_request", message } }, { status: 400 });

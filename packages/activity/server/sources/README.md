@@ -12,16 +12,23 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 - Membership uses the latest live issue/session index row for each issue, host and session.
   Title, folder, parent and dated claim evidence can coexist on that row.
   Memberships with no recorded end are open, including when they started before the window.
-  Activity rejects membership rows whose issue key does not match the issue contract and counts them in issue-link coverage.
-  A dated claim adds evidence to an existing link; the store does not create links from claims or inherit them from claimed parents.
+  Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
+  A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
   A date on a claim does not turn folder or parent evidence into a time allocation.
+- Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
+  Both sources select each session's newest retained metadata row from batches committed before the observation, then apply path and window rules.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.
   It does not estimate activity from a session's lifetime.
 - Interval reads preserve the original states and classifier labels.
   They read whole-clock intervals only when the latest classifier outcome is successful.
-  Transcript spans come from native start and end records, not from membership lifetimes.
+  They count stored interval tuples from the size subcolumn before loading full arrays.
+  Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
+  The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
+  If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
+  A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
+  Transcript spans use the newest retained metadata from a committed batch, not membership lifetimes.
 - Markers use Dispatch receipts, recorded stage visits, pull request milestones and native compactions.
   If Dispatch repeats an event identity, the marker uses the latest receipt within the observation cut.
   Only transcript compactions carry a host and session; issue-level markers make no session attribution.
@@ -34,17 +41,20 @@ The writer replaces affected session rows rather than adding counts to the prior
 It compares interval revisions separately because the classifier can finish after the import checkpoint advances.
 A transcript host without a held load certifies imports through its last committed load, even if the selected window ends later.
 The host interval receipt reports the earlier of its last observed load and the published classifier cut.
-That host boundary is complete only without held loads, pending or refused sessions, and inputs above the cut.
+The source reads held loads and imports and invalidations above the published global cuts per host.
+It does not read the store's lag view, whose global aggregation exceeds the per-query memory cap.
+The writer adds the host's member sessions with activity whose work it could not count, with refused results counted apart.
+That host boundary is complete only without held loads, such sessions, and inputs above the cut.
 Work time uses per-session interval certification, not the host interval receipt.
 At least one committed load for the session must predate the generation observation. Block zero is valid.
 Its newest classifier revision must be successful, use the active epoch, and cover its latest committed load block and any invalidation block.
-The published lag view counts pending sessions only for inputs at or below the published global cuts (or all inputs when no cut exists).
-An input above a published cut can invalidate a session's certificate without increasing the pending count.
-Raw interval rows identify the exact classifier revision they came from; a certificate for a different revision cannot cover those rows.
+An input above a published cut can invalidate a session's certificate before the classifier reads it.
+Each interval identifies the exact classifier revision it came from; a certificate for a different revision cannot cover that session.
 An uncertified part of the window is unknown, not zero work or activity.
 These frontiers certify the imports the store knows about, not that every native transcript has arrived.
 The generation observation bounds committed transcript imports and public Dispatch receipts.
-Memberships, session metadata, classifier rows and lag, stage visits, and pull request milestones reflect current rows at refresh time, even for an earlier observation.
+The transcript session table can discard older revisions during merges. Experiment memberships and spans cannot recover a row that is no longer retained.
+Issue memberships and their transcript titles and folders, classifier rows and lag, stage visits, and pull request milestones reflect current rows at refresh time.
 Dispatch, membership, stage and pull request receipts report the observation without claiming completeness.
 
 Transcript pages bind `(host, sessionId)`, the event window, the generation observation and the `(time, id)` cursor.
@@ -54,6 +64,7 @@ A later message append does not invalidate an older page; the new batch is outsi
 The reader rejects a page after a transcript reset or invalidation, or while the host has a held load.
 The store exposes only current tool-call versions, so an in-window call from a later batch also prevents the reader from certifying the older page.
 The caller signal cancels the HTTP read and row iteration.
+The reader caps each live query at the whole seconds left in its request deadline.
 The store may continue an aborted query until its execution limit if the deployed profile does not cancel on disconnect.
 
 Run the focused transport controls from the repository root:

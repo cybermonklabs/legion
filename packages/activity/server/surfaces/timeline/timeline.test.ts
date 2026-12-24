@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Receipt } from "../../../shared/contract";
 import {
   markersSchema,
   rolesSchema,
   sessionsSchema,
   summarySchema,
+  type TimeParts,
   timelineSchema,
   transcriptSchema,
   workTimeClassification,
@@ -13,7 +13,9 @@ import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import { TranscriptObservationError } from "../../sources";
 import type { Sources } from "../../sources/types";
-import { migrations, refresh, routes } from "./index";
+import { migrations, routes, refresh as timelineRefresh } from "./index";
+
+const refresh = timelineRefresh();
 
 const t = Date.parse("2025-01-01T00:00:00Z");
 const minute = 60_000;
@@ -21,7 +23,7 @@ const span = { from: t, to: t + 4 * minute, observedAt: t + 4 * minute + 1_000 }
 const header = { "Tailscale-User-Login": "operator@example.com" };
 const window = "from=2025-01-01T00:01:00.000Z&to=2025-01-01T00:03:00.000Z";
 const { classifierVersion } = workTimeClassification;
-const classifiedParts = {
+const classifiedParts: TimeParts = {
   work: 60_017,
   waiting: 0,
   stalled: 59_983,
@@ -149,29 +151,37 @@ function fixture(): Sources {
       yield {
         host: "good",
         sessionId: "same",
-        from: t + 1,
-        to: t + 2 * minute + 17,
-        state: "model",
-        classifier: classifierVersion,
-        revision: "1",
-      };
-      yield {
-        host: "good",
-        sessionId: "same",
-        from: t + 2 * minute + 17,
-        to: t + 4 * minute,
-        state: "stalled",
-        classifier: classifierVersion,
-        revision: "1",
+        classified: { from: t + 1, to: t + 4 * minute },
+        intervals: [
+          {
+            from: t + 1,
+            to: t + 2 * minute + 17,
+            state: "model",
+            classifier: classifierVersion,
+            revision: "1",
+          },
+          {
+            from: t + 2 * minute + 17,
+            to: t + 4 * minute,
+            state: "stalled",
+            classifier: classifierVersion,
+            revision: "1",
+          },
+        ],
       };
       yield {
         host: "lag",
         sessionId: "same",
-        from: t,
-        to: t + 4 * minute,
-        state: "tool",
-        classifier: classifierVersion,
-        revision: "1",
+        classified: { from: t, to: t + 4 * minute },
+        intervals: [
+          {
+            from: t,
+            to: t + 4 * minute,
+            state: "tool",
+            classifier: classifierVersion,
+            revision: "1",
+          },
+        ],
       };
     },
     async *markers() {
@@ -241,156 +251,11 @@ function fixture(): Sources {
   };
 }
 
-test("scopes Timeline and detail coverage to complete overlapping membership populations", async () => {
-  const model = openModel(":memory:", migrations);
-  const sources = fixture();
-  const baseMemberships = sources.memberships;
-  sources.memberships = async function* (cut, signal) {
-    yield* baseMemberships(cut, signal);
-    for (let i = 100; i < 160; i++) {
-      yield {
-        issueKey: `DEMO-${i}`,
-        host: i === 159 ? "late-page" : "good",
-        sessionId: `no-events-${i}`,
-        role: "late",
-        title: null,
-        startedAt: t,
-        endedAt: null,
-        evidence: ["title"],
-      };
-    }
-    yield {
-      issueKey: "DEMO-2",
-      host: "late-session",
-      sessionId: "late-worker",
-      role: "worker",
-      title: null,
-      startedAt: t + 2 * minute + 1,
-      endedAt: null,
-      evidence: ["title"],
-    };
-    for (const [issueKey, host, startedAt, endedAt] of [
-      ["ELSE-1", "other-project", t, null],
-      ["DEMO-2", "ends-at-from", t, t + minute],
-      ["DEMO-2", "starts-at-to", t + 3 * minute, null],
-    ] as const) {
-      yield {
-        issueKey,
-        host,
-        startedAt,
-        endedAt,
-        sessionId: "s",
-        title: null,
-        role: null,
-        evidence: ["title"],
-      };
-    }
-  };
-  const baseCoverage = sources.coverage;
-  sources.coverage = async (cut, signal) => [
-    ...(await baseCoverage(cut, signal)),
-    ...["other-project", "ends-at-from", "starts-at-to", "not-in-memberships"].map((host) => ({
-      source: "transcripts",
-      host,
-      through: span.to,
-      state: "complete" as const,
-      detail: null,
-    })),
-    { source: "markers", host: null, through: span.to, state: "complete", detail: null },
-    { source: "markers", host: "good", through: span.to, state: "complete", detail: null },
-  ];
-  try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
-    const handle = createHandler(routes({ model, sources }));
-    const get = (path: string, query = "root=DEMO-1") =>
-      handle(new Request(`http://localhost/api/${path}?${window}&${query}`, { headers: header }));
-    const hostFacts = ({ coverage }: Receipt) =>
-      coverage
-        .flatMap(({ source, host, state }) => (host === null ? [] : [`${source}/${host}/${state}`]))
-        .sort();
-    const selected = [
-      "intervals/good/complete",
-      "intervals/lag/partial",
-      "intervals/late-page/unknown",
-      "intervals/late-session/unknown",
-      "transcripts/good/complete",
-      "transcripts/lag/unknown",
-      "transcripts/late-page/unknown",
-      "transcripts/late-session/unknown",
-    ];
-    const first = timelineSchema.parse(await (await get("timeline")).json());
-    expect(first.issues.rows).toHaveLength(50);
-    expect(first.issues.rows.some(({ key }) => key === "DEMO-159")).toBe(false);
-    expect(hostFacts(first.receipt)).toEqual(selected);
-    expect(first.receipt.coverage).toContainEqual({
-      source: "markers",
-      host: null,
-      through: "2025-01-01T00:04:00.000Z",
-      state: "complete",
-      detail: null,
-    });
-    const second = timelineSchema.parse(
-      await (await get("timeline", `root=DEMO-1&cursor=${first.issues.next}`)).json()
-    );
-    expect(second.issues.rows.some(({ key }) => key === "DEMO-159")).toBe(true);
-    expect(second.receipt).toEqual(first.receipt);
-    const summary = summarySchema.parse(await (await get("timeline/summary")).json());
-    expect(summary.receipt).toEqual(first.receipt);
-    const all = timelineSchema.parse(await (await get("timeline", "scope=all")).json());
-    expect(hostFacts(all.receipt)).toEqual(
-      [...selected, "intervals/other-project/unknown", "transcripts/other-project/complete"].sort()
-    );
-    const project = timelineSchema.parse(await (await get("timeline", "project=DEMO")).json());
-    expect(hostFacts(project.receipt)).toEqual(selected);
-    const wrong = timelineSchema.parse(await (await get("timeline", "root=DEMO-999")).json());
-    expect(hostFacts(wrong.receipt)).toEqual([]);
-    expect(wrong.receipt.coverage.map(({ source }) => source)).toEqual(["markers", "read model"]);
-
-    const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}`;
-    const issueFacts = [
-      "intervals/good/complete",
-      "intervals/lag/partial",
-      "intervals/late-session/unknown",
-      "transcripts/good/complete",
-      "transcripts/lag/unknown",
-      "transcripts/late-session/unknown",
-    ];
-    const goodFacts = ["intervals/good/complete", "transcripts/good/complete"];
-    const roles = rolesSchema.parse(await (await get("timeline/roles", detail)).json());
-    expect(hostFacts(roles.receipt)).toEqual(issueFacts);
-    const sessions = sessionsSchema.parse(
-      await (await get("timeline/sessions", `${detail}&role=lead`)).json()
-    );
-    expect(hostFacts(sessions.receipt)).toEqual(goodFacts);
-    const workers = sessionsSchema.parse(
-      await (await get("timeline/sessions", `${detail}&role=worker`)).json()
-    );
-    expect(workers.sessions.rows.some(({ host }) => host === "late-session")).toBe(false);
-    expect(hostFacts(workers.receipt)).toEqual(issueFacts);
-    const issueMarkers = markersSchema.parse(await (await get("timeline/markers", detail)).json());
-    expect(hostFacts(issueMarkers.receipt)).toEqual(issueFacts);
-    const target = `${detail}&host=good&session=same`;
-    const sessionMarkers = markersSchema.parse(
-      await (await get("timeline/markers", target)).json()
-    );
-    expect(hostFacts(sessionMarkers.receipt)).toEqual(goodFacts);
-    const transcript = transcriptSchema.parse(
-      await (await get("timeline/transcript", target)).json()
-    );
-    expect(hostFacts(transcript.receipt)).toEqual(goodFacts);
-    expect(
-      (await get("timeline/transcript", `${detail}&host=other-project&session=s`)).status
-    ).toBe(404);
-  } finally {
-    model.close();
-  }
-});
-
 test("serves SQLite-backed pages, exact measured time, and scoped expansion through checked HTTP routes", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   try {
-    const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const generation = await model.refresh(sources, span, new AbortController().signal, refresh);
     let sourceReads = 0;
     const onDemand = new Proxy(sources, {
       get(target, field) {
@@ -432,8 +297,8 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       62
     );
     expect((await get("timeline", `cursor=${next}`, "DEMO-2")).status).toBe(400);
-    const summary = summarySchema.parse(await (await get("timeline/summary")).json());
-    expect(summary.totals).toEqual(first.totals);
+    const overview = summarySchema.parse(await (await get("timeline/summary")).json());
+    expect(overview.totals).toEqual(first.totals);
     expect(sourceReads).toBe(0);
     const wrong = timelineSchema.parse(await (await get("timeline", "", "DEMO-999")).json());
     expect(wrong).toMatchObject({
@@ -542,7 +407,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     expect((await get("timeline/roles", `issue=ELSE-1&generation=${generation.id}`)).status).toBe(
       404
     );
-    await model.refresh(sources, span, new AbortController().signal, refresh());
+    await model.refresh(sources, span, new AbortController().signal, refresh);
     expect((await get("timeline", `cursor=${next}`)).status).toBe(409);
     expect((await get("timeline/roles", detail)).status).toBe(409);
   } finally {
@@ -564,12 +429,12 @@ test("reports missing model coverage, clips partial windows, and serves the last
     const from = "2024-12-31T23:59:00.000Z";
     const to = "2025-01-01T00:03:00.000Z";
     expect((await get(from, to)).status).toBe(503);
-    const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const generation = await model.refresh(sources, span, new AbortController().signal, refresh);
     sources.coverage = async () => {
       throw new Error("token=fixture-secret; path=/private/fixture.txt");
     };
     await expect(
-      model.refresh(sources, span, new AbortController().signal, refresh())
+      model.refresh(sources, span, new AbortController().signal, refresh)
     ).rejects.toThrow("reading coverage");
     expect((await get(from, "2024-12-31T23:59:30.000Z")).status).toBe(416);
     const data = timelineSchema.parse(await (await get(from, to)).json());
@@ -590,6 +455,13 @@ test("reports missing model coverage, clips partial windows, and serves the last
 test("clips work to the verified session frontier rather than the host interval frontier", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
+  // Host "good" has a member session with activity but no classified interval, so its work is
+  // not counted and the host stays partial; the certified session's work is still measured.
+  sources.intervalRevisions = async function* () {
+    yield { host: "good", sessionId: "same", revision: "1", certified: true };
+    yield { host: "good", sessionId: "exclusive", revision: "1", certified: true };
+    yield { host: "lag", sessionId: "same", revision: "1", certified: false };
+  };
   sources.coverage = async () => [
     {
       source: "intervals",
@@ -616,7 +488,7 @@ test("clips work to the verified session frontier rather than the host interval 
     },
   ];
   try {
-    await model.refresh(sources, span, new AbortController().signal, refresh());
+    await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const earlier = await handle(
       new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
@@ -627,7 +499,14 @@ test("clips work to the verified session frontier rather than the host interval 
     expect(historical.totals.timeByState).toEqual({ model: 60017, stalled: 59983 });
     expect(historical.receipt.coverage).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ source: "intervals", host: "good", state: "complete" }),
+        expect.objectContaining({
+          source: "intervals",
+          host: "good",
+          state: "partial",
+          detail: expect.stringMatching(
+            /^Member sessions whose work is not counted: 1 pending, 0 refused\./
+          ),
+        }),
         expect.objectContaining({ source: "intervals", host: "lag", state: "partial" }),
       ])
     );
@@ -676,7 +555,12 @@ test("measures certified sessions on a pending host without counting stale inter
   };
   sources.intervals = async function* () {
     for (const [host, sessionId, state, to] of sessions) {
-      yield { host, sessionId, from: t, to, state, classifier: classifierVersion, revision: "1" };
+      yield {
+        host,
+        sessionId,
+        classified: { from: t, to },
+        intervals: [{ from: t, to, state, classifier: classifierVersion, revision: "1" }],
+      };
     }
   };
   sources.transcriptSpans = async function* () {
@@ -689,12 +573,13 @@ test("measures certified sessions on a pending host without counting stale inter
     { source: "transcripts", host: "good", through: span.to, state: "complete", detail: null },
   ];
   try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
-    expect(
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const states = (session: string) =>
       model.db
-        .query("SELECT state FROM intervals WHERE host = 'lag' AND session_id = 'stale'")
-        .get()
-    ).toEqual({ state: "stalled" });
+        .query("SELECT DISTINCT state FROM work_hours WHERE host = 'lag' AND session_id = ?")
+        .all(session);
+    expect(states("stale")).toEqual([]);
+    expect(states("certified")).toEqual([{ state: "model" }, { state: "outside_classifier" }]);
 
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string) =>
@@ -816,21 +701,25 @@ test("reports partial live work past the proven frontier even with an observed s
     yield {
       host: "good",
       sessionId: "same",
-      from: t,
-      to: t + 210_000,
-      state: "model",
-      classifier: classifierVersion,
-      revision: "1",
+      classified: { from: t, to: t + 210_000 },
+      intervals: [
+        { from: t, to: t + 210_000, state: "model", classifier: classifierVersion, revision: "1" },
+      ],
     };
     for (const host of ["lag", "unknown"]) {
       yield {
         host,
         sessionId: "same",
-        from: t,
-        to: span.to,
-        state: host === "unknown" ? "tool_work" : "tool",
-        classifier: classifierVersion,
-        revision: "1",
+        classified: { from: t, to: span.to },
+        intervals: [
+          {
+            from: t,
+            to: span.to,
+            state: host === "unknown" ? "tool_work" : "tool",
+            classifier: classifierVersion,
+            revision: "1",
+          },
+        ],
       };
     }
   };
@@ -881,7 +770,7 @@ test("reports partial live work past the proven frontier even with an observed s
     yield { host: "unknown", sessionId: "same", at: t + 225_000, count: 5 };
   };
   try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const get = async (path: string, query: string, time = "hours=24") => {
       const response = await handle(
@@ -1003,29 +892,30 @@ test("sums mixed classifiers by raw state but only interprets supported labels",
     yield {
       host: "good",
       sessionId: "same",
-      from: t + minute - 9,
-      to: t + minute + 20_000,
-      state: "model",
-      classifier: classifierVersion,
-      revision: "1",
-    };
-    yield {
-      host: "good",
-      sessionId: "same",
-      from: t + minute + 20_000,
-      to: t + minute + 30_000,
-      state: "model",
-      classifier: "r7",
-      revision: "1",
-    };
-    yield {
-      host: "good",
-      sessionId: "same",
-      from: t + 2 * minute,
-      to: t + 2 * minute + 10_000,
-      state: "stalled",
-      classifier: "r7",
-      revision: "1",
+      classified: { from: t + minute - 9, to: t + 2 * minute + 10_000 },
+      intervals: [
+        {
+          from: t + minute - 9,
+          to: t + minute + 20_000,
+          state: "model",
+          classifier: classifierVersion,
+          revision: "1",
+        },
+        {
+          from: t + minute + 20_000,
+          to: t + minute + 30_000,
+          state: "model",
+          classifier: "r7",
+          revision: "1",
+        },
+        {
+          from: t + 2 * minute,
+          to: t + 2 * minute + 10_000,
+          state: "stalled",
+          classifier: "r7",
+          revision: "1",
+        },
+      ],
     };
   };
   sources.transcriptSpans = async function* () {
@@ -1033,13 +923,11 @@ test("sums mixed classifiers by raw state but only interprets supported labels",
     yield { host: "lag", sessionId: "same", from: t, to: span.to };
   };
   try {
-    await model.refresh(sources, span, new AbortController().signal, refresh());
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
-    const response = await handle(
-      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
-        headers: header,
-      })
-    );
+    const path = `http://localhost/api/timeline/summary?root=DEMO-1&${window}`;
+    expect(model.hasTimelineIndexes(id)).toBe(true);
+    const response = await handle(new Request(path, { headers: header }));
     expect(response.status).toBe(200);
     const data = summarySchema.parse(await response.json());
     expect(data.totals.timeByState).toEqual({
@@ -1066,6 +954,11 @@ test("sums mixed classifiers by raw state but only interprets supported labels",
         }),
       ])
     );
+    model.db.run("DELETE FROM timeline_index_generation");
+    expect(model.hasTimelineIndexes(id)).toBe(false);
+    const fallback = await handle(new Request(path, { headers: header }));
+    expect(fallback.status).toBe(200);
+    expect(summarySchema.parse(await fallback.json())).toEqual(data);
   } finally {
     model.close();
   }
@@ -1075,7 +968,7 @@ test("discloses minute resolution in a short window and preserves exact markers"
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   try {
-    await model.refresh(sources, span, new AbortController().signal, refresh());
+    await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const path =
       "http://localhost/api/timeline?root=DEMO-1&from=2025-01-01T00:00:59.950Z&to=2025-01-01T00:01:00.050Z";
@@ -1114,7 +1007,7 @@ test.each([
         sources,
         { ...span, from: t + minute, to: t + 3 * minute },
         new AbortController().signal,
-        refresh()
+        refresh
       );
       const handle = createHandler(routes({ model, sources }));
       const get = (time: string, cursor = "") =>
@@ -1159,7 +1052,7 @@ test("a rolling window ends at the published cut, not at the caller's clock", as
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   try {
-    await model.refresh(sources, span, new AbortController().signal, refresh());
+    await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const now = spyOn(Date, "now").mockReturnValue(span.to + 25 * 60 * minute);
     try {
@@ -1192,7 +1085,7 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
     yield { key: "DEMO-2", project: "DEMO", title: "Child", status: null, ancestors: ["DEMO-9"] };
   };
   try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string, root: string, query = "") =>
       handle(
@@ -1248,7 +1141,7 @@ test("includes membership-only issues in Timeline and allows reading their sessi
   };
   sources.markers = async function* () {};
   try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string, query: string) =>
       handle(new Request(`http://localhost/api/${path}?${window}&${query}`, { headers: header }));
@@ -1272,6 +1165,55 @@ test("includes membership-only issues in Timeline and allows reading their sessi
     );
     const sessions = sessionsSchema.parse(await detail.json());
     expect(sessions.sessions.rows.map(({ sessionId }) => sessionId)).toEqual(["same", "second"]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a rollback writer cannot leave stale Timeline indexes active", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  try {
+    const before = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const path = `http://localhost/api/timeline?root=DEMO-1&${window}`;
+    const get = async () =>
+      timelineSchema.parse(await (await handle(new Request(path, { headers: header }))).json());
+    expect(model.hasTimelineIndexes(before.id)).toBe(true);
+    const indexed = await get();
+    expect(indexed.density).toEqual([2, 1]);
+    expect(indexed.totals.timeByState?.model).toBe(60_017);
+    model.db.run("DELETE FROM timeline_index_generation");
+    expect(await get()).toEqual(indexed);
+    expect(model.ensureTimelineIndexes()).toBe(true);
+
+    model.db.transaction(() => {
+      const removed = model.db.run(
+        "DELETE FROM activity WHERE host = 'good' AND session_id = 'same' AND at >= ? AND at < ?",
+        [t + minute, t + 2 * minute]
+      );
+      expect(removed.changes).toBe(2);
+      // An older artifact writes raw intervals and certifies them with its own column.
+      model.db.run("INSERT INTO intervals VALUES ('good', 'same', ?, ?, 'model', ?)", [
+        t,
+        t + minute,
+        classifierVersion,
+      ]);
+      model.db.run(
+        "UPDATE generation SET id = 'from-older-artifact', certified_generation_id = 'from-older-artifact'"
+      );
+    })();
+    expect(model.hasTimelineIndexes("from-older-artifact")).toBe(false);
+    const fallback = await get();
+    expect(fallback.density).toEqual([1, 1]);
+    expect(fallback.totals).toMatchObject({
+      timeByState: null,
+      timeByPart: null,
+      partialWorkSessions: fallback.totals.sessions,
+    });
+    expect(model.ensureTimelineIndexes()).toBe(true);
+    expect(await get()).toEqual(fallback);
+    expect(model.ensureTimelineIndexes()).toBe(false);
   } finally {
     model.close();
   }

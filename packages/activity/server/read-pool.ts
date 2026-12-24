@@ -1,0 +1,273 @@
+import {
+  abortedResult,
+  errorResult,
+  type Route,
+  type RouteOperation,
+  type RouteResult,
+  type RouteRunner,
+  requestDeadline,
+  routeRunner,
+  withRequestDeadline,
+} from "./http";
+
+type ReadRequest = {
+  type: "request";
+  id: number;
+  method: string;
+  url: string;
+  headers: [string, string][];
+  body: Uint8Array<ArrayBuffer> | null;
+  caller: string;
+  deadline: number;
+};
+type ToReader = ReadRequest | { type: "cancel"; id: number };
+type FromReader =
+  | { type: "ready"; operations: readonly RouteOperation[] }
+  | { type: "result"; id: number; result: RouteResult };
+
+/** A read worker process with an IPC channel that uses structured clone serialization. */
+export interface ReadProcess {
+  readonly pid: number;
+  readonly exited: Promise<number>;
+  send(message: ToReader): void;
+  kill(signal: NodeJS.Signals): void;
+}
+export type ReadPoolOptions = {
+  /** How many reads run at the same time. */
+  size: number;
+  spawn(receive: (message: unknown) => void): ReadProcess;
+};
+export interface ReadPool extends RouteRunner {
+  close(): Promise<void>;
+}
+
+type Job = {
+  message: ReadRequest;
+  finish(result: RouteResult): void;
+  reader?: Reader;
+  kill?: Timer;
+};
+type Reader = { process: ReadProcess; ready: boolean; stopping: boolean; job?: Job };
+
+const respawnDelayMs = 1_000;
+// A worker aborts its own request at the deadline and answers within this time unless a
+// synchronous read blocks it.
+const killGraceMs = 100;
+
+/**
+ * Starts `size + 1` read workers and resolves when all of them have loaded the read model.
+ * At most `size` workers hold a request, so a loaded worker is idle when another is killed.
+ */
+export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<ReadPool> {
+  const readers = new Set<Reader>();
+  const queue: Job[] = [];
+  const respawns = new Set<Timer>();
+  const started = Promise.withResolvers<void>();
+  let starting = size + 1;
+  let closing = false;
+  let operations: readonly RouteOperation[] = [];
+  let nextId = 0;
+
+  function launch() {
+    const reader: Reader = {
+      process: spawn((message) => receive(reader, message as FromReader)),
+      ready: false,
+      stopping: false,
+    };
+    readers.add(reader);
+    void reader.process.exited.then((code) => exited(reader, code));
+  }
+
+  function receive(reader: Reader, message: FromReader) {
+    if (message.type === "ready") {
+      if (reader.ready) return;
+      reader.ready = true;
+      if (starting > 0) {
+        operations = message.operations;
+        if (--starting === 0) started.resolve();
+      }
+      dispatch();
+      return;
+    }
+    const job = reader.job;
+    if (job?.message.id !== message.id) return;
+    clearTimeout(job.kill);
+    reader.job = undefined;
+    job.finish(message.result);
+    dispatch();
+  }
+
+  function dispatch() {
+    const serving = [...readers].filter(({ stopping }) => !stopping);
+    let busy = serving.filter(({ job }) => job).length;
+    for (const reader of serving) {
+      if (busy >= size || queue.length === 0) return;
+      if (!reader.ready || reader.job) continue;
+      const job = queue.shift() as Job;
+      reader.job = job;
+      job.reader = reader;
+      busy++;
+      job.kill = setTimeout(
+        () => retire(reader),
+        Math.max(0, job.message.deadline + killGraceMs - performance.timeOrigin - performance.now())
+      );
+      try {
+        reader.process.send(job.message);
+      } catch {
+        retire(reader);
+        return;
+      }
+    }
+  }
+
+  // SIGKILL also stops a synchronous SQLite statement, which no message can interrupt.
+  function retire(reader: Reader) {
+    if (reader.stopping) return;
+    reader.stopping = true;
+    reader.process.kill("SIGKILL");
+    if (!closing) launch();
+    dispatch();
+  }
+
+  function exited(reader: Reader, code: number) {
+    readers.delete(reader);
+    if (reader.job) {
+      clearTimeout(reader.job.kill);
+      reader.job.finish(
+        errorResult(500, "internal_error", "The service could not complete the request.")
+      );
+    }
+    if (!reader.stopping && !closing) {
+      console.error("An Activity read worker stopped.", code);
+      if (starting > 0) {
+        started.reject(
+          new Error("An Activity read worker stopped before it loaded the read model.")
+        );
+      } else if (reader.ready) {
+        launch();
+      } else {
+        const respawn = setTimeout(() => {
+          respawns.delete(respawn);
+          launch();
+        }, respawnDelayMs);
+        respawns.add(respawn);
+      }
+    }
+    dispatch();
+  }
+
+  async function close() {
+    closing = true;
+    for (const timer of respawns) clearTimeout(timer);
+    for (const job of queue.splice(0)) {
+      job.finish(errorResult(503, "stopping", "The activity service is stopping."));
+    }
+    const exits = [...readers].map(({ process }) => {
+      process.kill("SIGKILL");
+      return process.exited;
+    });
+    await Promise.all(exits);
+  }
+
+  for (let index = 0; index <= size; index++) launch();
+  try {
+    await started.promise;
+  } catch (cause) {
+    await close();
+    throw cause;
+  }
+
+  return {
+    operations,
+    close,
+    async run(request, caller, signal) {
+      const deadline = requestDeadline(signal);
+      if (deadline === undefined) throw new Error("A pooled read needs a request deadline.");
+      if (signal.aborted) return abortedResult(signal);
+      const outcome = Promise.withResolvers<RouteResult>();
+      let job: Job | undefined;
+      const abort = () => {
+        outcome.resolve(abortedResult(signal));
+        const queued = job ? queue.indexOf(job) : -1;
+        if (queued >= 0) queue.splice(queued, 1);
+        const reader = job?.reader;
+        if (job && reader?.job === job && !reader.stopping) {
+          try {
+            reader.process.send({ type: "cancel", id: job.message.id });
+          } catch {
+            retire(reader);
+          }
+        }
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        const body = request.body
+          ? await Promise.race([request.bytes(), outcome.promise.then(() => null)])
+          : null;
+        if (signal.aborted) return await outcome.promise;
+        job = {
+          message: {
+            type: "request",
+            id: nextId++,
+            method: request.method,
+            url: request.url,
+            headers: [...request.headers],
+            body,
+            caller,
+            deadline,
+          },
+          finish: outcome.resolve,
+        };
+        queue.push(job);
+        dispatch();
+        return await outcome.promise;
+      } catch (cause) {
+        if (signal.aborted) return abortedResult(signal);
+        console.error(
+          "Activity request failed",
+          new URL(request.url).pathname,
+          cause instanceof Error ? cause.name : "unknown error"
+        );
+        return errorResult(500, "internal_error", "The service could not complete the request.");
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    },
+  };
+}
+
+/** Serves pooled reads in a worker process until the pool closes the IPC channel. */
+export function serveReads(routes: readonly Route[]): void {
+  const send = process.send?.bind(process);
+  if (!send) throw new Error("Start the Activity read worker from the read pool.");
+  const runner = routeRunner(routes);
+  const cancels = new Map<number, AbortController>();
+  process.on("message", async (received: unknown) => {
+    const message = received as ToReader;
+    if (message.type === "cancel") {
+      cancels.get(message.id)?.abort();
+      return;
+    }
+    const cancel = new AbortController();
+    cancels.set(message.id, cancel);
+    using deadline = withRequestDeadline(message.deadline, cancel.signal);
+    try {
+      const request = new Request(message.url, {
+        method: message.method,
+        headers: message.headers,
+        body: message.body,
+        signal: cancel.signal,
+      });
+      const result = await runner.run(request, message.caller, deadline.signal);
+      send({ type: "result", id: message.id, result } satisfies FromReader);
+    } finally {
+      cancels.delete(message.id);
+    }
+  });
+  // The pool owns this process: it exits when the pool kills it or the IPC channel closes,
+  // not when a terminal or service manager signals the whole process group.
+  process.on("SIGINT", () => undefined);
+  process.on("SIGTERM", () => undefined);
+  process.on("disconnect", () => process.exit(0));
+  send({ type: "ready", operations: runner.operations } satisfies FromReader);
+}

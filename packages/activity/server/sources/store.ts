@@ -1,3 +1,5 @@
+import { remainingRequestSeconds } from "../http";
+
 export type Param = string | number | readonly Param[];
 export type Params = Readonly<Record<string, Param>>;
 export type StoreReader = <T>(
@@ -7,6 +9,22 @@ export type StoreReader = <T>(
   signal: AbortSignal,
   executionSeconds?: number
 ) => AsyncIterable<T>;
+
+export class StoreResponseError extends Error {
+  constructor(
+    status: number,
+    readonly clickHouseCode?: number
+  ) {
+    super(
+      clickHouseCode === undefined
+        ? `The activity store read failed (HTTP ${status}).`
+        : `The activity store read failed (ClickHouse ${clickHouseCode}).`
+    );
+  }
+}
+
+const defaultExecutionSeconds = 30;
+const transportMarginMs = 10;
 
 function escapeParam(value: string) {
   return value
@@ -37,16 +55,18 @@ export function createReader(env: NodeJS.ProcessEnv): StoreReader {
   url.searchParams.set("readonly", "1");
   url.searchParams.set("wait_end_of_query", "1");
   url.searchParams.set("max_memory_usage", "1500000000");
-  url.searchParams.set("max_execution_time", "30");
+  url.searchParams.set("max_execution_time", String(defaultExecutionSeconds));
 
   return async function* read<T>(
     sql: string,
     params: Params,
     decode: (raw: unknown) => T,
     signal: AbortSignal,
-    executionSeconds = 30
+    executionSeconds = defaultExecutionSeconds
   ): AsyncIterable<T> {
     signal.throwIfAborted();
+    if (!Number.isFinite(executionSeconds) || executionSeconds < 1)
+      throw new RangeError("Use a finite store execution limit of at least one second.");
     const body = new FormData();
     body.set("query", sql);
     for (const [key, value] of Object.entries(params)) body.set(`param_${key}`, format(value));
@@ -67,9 +87,11 @@ export function createReader(env: NodeJS.ProcessEnv): StoreReader {
         if (!token.trim()) throw new Error("The activity store identity is empty.");
         headers.set("Authorization", `Bearer ${token.trim()}`);
       }
-      const endpoint = executionSeconds === 30 ? url : new URL(url);
-      if (endpoint !== url)
-        endpoint.searchParams.set("max_execution_time", String(executionSeconds));
+      // Credential retrieval also uses the request budget. ClickHouse treats zero as unlimited.
+      const remainingSeconds = remainingRequestSeconds(signal, transportMarginMs);
+      const cap = Math.min(defaultExecutionSeconds, Math.floor(executionSeconds), remainingSeconds);
+      const endpoint = cap === defaultExecutionSeconds ? url : new URL(url);
+      if (endpoint !== url) endpoint.searchParams.set("max_execution_time", String(cap));
       const response = await fetch(endpoint, {
         method: "POST",
         body,
@@ -80,10 +102,9 @@ export function createReader(env: NodeJS.ProcessEnv): StoreReader {
       if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code") || !response.body) {
         await response.body?.cancel();
         const code = response.headers.get("X-ClickHouse-Exception-Code");
-        throw new Error(
-          code && /^\d+$/.test(code)
-            ? `The activity store read failed (ClickHouse ${code}).`
-            : `The activity store read failed (HTTP ${response.status}).`
+        throw new StoreResponseError(
+          response.status,
+          code && /^\d+$/.test(code) ? Number(code) : undefined
         );
       }
       const reader = response.body.getReader();

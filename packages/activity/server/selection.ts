@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
 import { HttpError } from "./http";
 import type { ReadModel } from "./model";
+import { experimentOverlap } from "./model/experiments";
 
 export type Bindings = Record<string, number | string | null>;
 
@@ -40,19 +41,18 @@ function coverageAt(
   };
 }
 
-// The caller selects participating hosts inside its selection transaction.
 export function readHostCoverage(db: Database, to: number, hosts: readonly string[]): Coverage[] {
   if (hosts.length === 0) return [];
   return db
     .query<CoverageRow, [string]>(`
-      WITH host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
-      SELECT s.source, h.value AS host, c.through,
-        coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions
-      FROM json_each(?) h CROSS JOIN host_sources s
-      LEFT JOIN coverage c ON c.source = s.source AND c.host = h.value
-      LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
-      ORDER BY s.source, h.value
-    `)
+    WITH host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
+    SELECT s.source, h.value AS host, c.through,
+      coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions
+    FROM json_each(?) h CROSS JOIN host_sources s
+    LEFT JOIN coverage c ON c.source = s.source AND c.host = h.value
+    LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
+    ORDER BY s.source, h.value
+  `)
     .all(JSON.stringify(hosts))
     .map((row) => coverageAt(row, to));
 }
@@ -89,6 +89,8 @@ export function scopeFilter(
       bindings: { roots: JSON.stringify(scope.roots) },
     };
   }
+  // An issue-only read must not widen an experiment selection to all issues.
+  if (scope.kind === "experiments") return { sql: "0", bindings: {} };
   return { sql: "1", bindings: {} };
 }
 
@@ -97,6 +99,19 @@ function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
   return {
     scoped: `scoped AS (SELECT issue_key, title, status FROM issues WHERE ${sql})`,
     bindings,
+  };
+}
+
+/** Defines `scoped_experiment_members` with the same columns as `experiment_memberships`. */
+export function experimentScopeSql(
+  scope: Extract<Scope, { kind: "experiments" }>,
+  from: number,
+  to: number
+): { members: string; bindings: Bindings } {
+  return {
+    members: `scoped_experiment_members AS (SELECT * FROM experiment_memberships
+      WHERE experiment_id IN (SELECT value FROM json_each($experiments)) AND ${experimentOverlap})`,
+    bindings: { experiments: JSON.stringify(scope.ids), from, to },
   };
 }
 
@@ -152,10 +167,17 @@ function resolveSelection(
     );
   }
   const coverage = model.db
-    .query<CoverageRow, []>(
-      `SELECT *, NULL AS versions FROM coverage WHERE host IS NULL ORDER BY source`
-    )
-    .all()
+    .query<CoverageRow, [number]>(`
+    SELECT *, NULL AS versions FROM coverage
+    WHERE CASE
+      WHEN source IN ('experiment membership', 'legacy trial membership') THEN ?1
+      WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'stage_visits', 'pull_requests')
+        THEN NOT ?1 AND host IS NULL
+      ELSE host IS NULL
+    END
+    ORDER BY source, host
+  `)
+    .all(scope.kind === "experiments" ? 1 : 0)
     .map((row) => coverageAt(row, to));
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
@@ -176,7 +198,9 @@ function resolveSelection(
           ? scope.roots.join(" + ")
           : scope.kind === "project"
             ? scope.project
-            : "All projects",
+            : scope.kind === "experiments"
+              ? `Experiments: ${scope.ids.join(" + ")}`
+              : "All projects",
       generation: generation.id,
       publishedAt: iso(generation.publishedAt),
       refreshError: generation.refreshError,

@@ -7,18 +7,38 @@ const pairs = "(SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array
 const memberBounds = `started_at < ${upper} AND (ended_at IS NULL OR ended_at > ${lower})`;
 const canonicalIssue = "match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]*$')";
 const liveMembers = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${memberBounds} AND ${issueFilter}`;
-const memberRows = `${liveMembers} AND ${canonicalIssue}`;
+const memberRows = `${liveMembers} AND ${canonicalIssue} AND host != ''`;
 const memberPairs = `(SELECT host, session_id ${memberRows})`;
 const snapshotType = "type IN ('issue.created', 'issue.updated', 'issue.closed')";
+const countedInterval = `tupleElement(x, 'clock') = 'whole' AND tupleElement(x, 'counted') = 1
+  AND tupleElement(x, 'ended_at') > tupleElement(x, 'started_at')`;
+const latestTime = "toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC')";
+const earliestTime = "toDateTime64('1900-01-01 00:00:00', 3, 'UTC')";
+
+export function latestVisibleSessions(
+  fields: readonly string[],
+  sessionFilter: string,
+  loadFilter?: string
+) {
+  // Apply the load cut before choosing a row. The raw table can only supply revisions it retains.
+  const columns = fields.map((field, i) => `snapshot.${i + 1} AS ${field}`).join(", ");
+  return `SELECT host, session_id, ${columns}
+  FROM (
+    SELECT host, session_id, argMax(tuple(${fields.join(", ")}), batch) AS snapshot
+    FROM transcripts.sessions
+    WHERE ${sessionFilter} AND (host, batch) IN (
+      SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed}${loadFilter ? ` AND ${loadFilter}` : ""}
+    )
+    GROUP BY host, session_id
+  )`;
+}
 
 function transcriptSpans(selected: string) {
   return `SELECT toString(host) AS host, session_id AS sessionId,
     toUnixTimestamp64Milli(assumeNotNull(started_at)) AS \`from\`,
     toUnixTimestamp64Milli(assumeNotNull(ended_at)) AS \`to\`
-  FROM transcripts.sessions_latest
-  WHERE (host, session_id) IN ${selected} AND started_at < ${upper} AND ended_at > ${lower}
-    AND ended_at > started_at
-    AND (host, batch) IN (SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed})
+  FROM (${latestVisibleSessions(["started_at", "ended_at"], `(host, session_id) IN ${selected}`)})
+  WHERE started_at < ${upper} AND ended_at > ${lower} AND ended_at > started_at
   ORDER BY host, sessionId`;
 }
 
@@ -37,6 +57,47 @@ function compactions(selected: string) {
     CAST(NULL, 'Nullable(String)') AS href, toString(n.host) AS host, n.session_id AS sessionId
   FROM native AS n INNER JOIN members AS m ON (n.host, n.session_id) = (m.host, m.session_id)
   ORDER BY at, issueKey, id`;
+}
+
+// The classifier's cuts select candidates, not the live input rows it reads. A
+// later or unproven write means the retained result cannot certify this observation.
+function intervalRevisions(selected: string) {
+  return `WITH
+    (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
+    member_batches AS (
+      SELECT host, batch, session_id FROM events.session_batches
+      WHERE (host, session_id) IN ${selected}
+    ), committed AS (
+      SELECT host, batch, toInt64(_block_number) AS block, toNullable(loaded_at) AS loaded_at
+      FROM transcripts.loads
+      WHERE (host, batch) IN (SELECT host, batch FROM member_batches)
+    ), latest_load AS (
+      SELECT b.host AS host, b.session_id AS session_id, max(l.block) AS latest_block,
+        count() AS batch_count,
+        countIf(isNull(l.loaded_at) OR l.loaded_at >= ${observed}) AS unproven_batches
+      FROM member_batches AS b LEFT JOIN committed AS l ON (b.host, b.batch) = (l.host, l.batch)
+      GROUP BY b.host, b.session_id
+    ), latest_invalidation AS (
+      SELECT host, session_id, maxOrNull(toInt64(_block_number)) AS latest_block,
+        countIf(at >= ${observed}) AS future_invalidations
+      FROM events.session_invalidations WHERE (host, session_id) IN ${selected}
+      GROUP BY host, session_id
+    ), latest_state AS (
+      SELECT host, session_id, max(version) AS latest_version,
+        argMax(tuple(toString(outcome), cut_loads, cut_inval, epoch), version) AS proof
+      FROM events.session_state_sets FINAL WHERE (host, session_id) IN ${selected}
+      GROUP BY host, session_id
+    )
+    SELECT toString(s.host) AS host, s.session_id AS sessionId, toString(s.latest_version) AS revision,
+      toUInt8(ifNull(s.proof.1 = 'ok' AND s.proof.4 = active_epoch
+        AND l.batch_count > 0 AND l.unproven_batches = 0 AND s.proof.2 >= l.latest_block
+        AND ifNull(v.future_invalidations, 0) = 0
+        AND (isNull(v.latest_block) OR s.proof.3 >= v.latest_block), 0)) AS certified,
+      toUInt8(s.proof.1 = 'refused') AS refused
+    FROM latest_state AS s
+    LEFT JOIN latest_load AS l ON (s.host, s.session_id) = (l.host, l.session_id)
+    LEFT JOIN latest_invalidation AS v ON (s.host, s.session_id) = (v.host, v.session_id)
+    ORDER BY host, sessionId`;
 }
 
 export const queries = {
@@ -89,7 +150,7 @@ export const queries = {
         '^/legion/workspaces/[^/]+/[^/]+/([a-z][a-z0-9]*-[0-9]+)(?:/|$)')) = m.issue_key
         OR upper(extract(ifNull(s.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
       if(m.found_by = 'parent', 'parent', ''),
-      if(arrayExists(t -> t >= m.started_at AND (isNull(m.ended_at) OR t < m.ended_at), c.claim_times), 'claim', '')
+      if(m.found_by = 'claim' OR arrayExists(t -> t >= m.started_at AND (isNull(m.ended_at) OR t < m.ended_at), c.claim_times), 'claim', '')
     ]) AS evidence
   FROM members AS m
   LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)
@@ -111,12 +172,12 @@ export const queries = {
     UNION ALL
     SELECT host, session_id FROM events.issue_sessions FINAL
     WHERE version >= toUInt64({previous:Int64}) * 1000 AND version < toUInt64({observedAt:Int64}) * 1000
-      AND ${memberBounds} AND ${issueFilter} AND ${canonicalIssue}
+      AND ${memberBounds} AND ${issueFilter} AND ${canonicalIssue} AND host != ''
     UNION ALL
     SELECT host, session_id ${memberRows} AND {previousTo:Int64} < {to:Int64}
       AND (ended_at IS NULL OR ended_at > fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
   )
-  SELECT DISTINCT toString(host) AS host, session_id AS sessionId FROM changed
+  SELECT DISTINCT toString(host) AS host, session_id AS sessionId FROM changed WHERE host != ''
   ORDER BY host, sessionId`,
 
   activity: `WITH committed AS (
@@ -142,50 +203,29 @@ export const queries = {
   ARRAY JOIN if(firstAt = lastAt, [(firstAt, n)], [(firstAt, toUInt64(n - 1)), (lastAt, toUInt64(1))]) AS point
   ORDER BY host, sessionId, at`,
 
-  // Unlike the published pending count, certification must include inputs above the published cuts.
-  intervalRevisions: `WITH
-    (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
-    member_batches AS (
-      SELECT host, batch, session_id FROM events.session_batches
-      WHERE (host, session_id) IN ${memberPairs}
-    ), committed AS (
-      SELECT host, batch, toInt64(_block_number) AS block, loaded_at FROM transcripts.loads
-      WHERE (host, batch) IN (SELECT host, batch FROM member_batches)
-    ), latest_load AS (
-      SELECT b.host AS host, b.session_id AS session_id, max(l.block) AS latest_block,
-        countIf(l.loaded_at < ${observed}) AS observed_load_count
-      FROM member_batches AS b INNER JOIN committed AS l ON (b.host, b.batch) = (l.host, l.batch)
-      GROUP BY b.host, b.session_id
-    ), latest_invalidation AS (
-      SELECT host, session_id, maxOrNull(toInt64(_block_number)) AS latest_block
-      FROM events.session_invalidations WHERE (host, session_id) IN ${memberPairs}
-      GROUP BY host, session_id
-    ), latest_state AS (
-      SELECT host, session_id, max(version) AS latest_version,
-        argMax(tuple(toString(outcome), cut_loads, cut_inval, epoch), version) AS proof
-      FROM events.session_state_sets FINAL WHERE (host, session_id) IN ${memberPairs}
-      GROUP BY host, session_id
-    )
-    SELECT toString(s.host) AS host, s.session_id AS sessionId, toString(s.latest_version) AS revision,
-      toUInt8(ifNull(s.proof.1 = 'ok' AND s.proof.4 = active_epoch
-        AND l.observed_load_count > 0 AND s.proof.2 >= l.latest_block
-        AND (isNull(v.latest_block) OR s.proof.3 >= v.latest_block), 0)) AS certified
-    FROM latest_state AS s
-    LEFT JOIN latest_load AS l ON (s.host, s.session_id) = (l.host, l.session_id)
-    LEFT JOIN latest_invalidation AS v ON (s.host, s.session_id) = (v.host, v.session_id)
-    ORDER BY host, sessionId`,
+  intervalRevisions: intervalRevisions(memberPairs),
+  selectedIntervalRevisions: intervalRevisions(pairs),
+  intervalSizes: `SELECT toString(host) AS host, session_id AS sessionId, sum(intervals.size0) AS intervals
+  FROM events.session_state_sets
+  PREWHERE (host, session_id) IN ${pairs}
+  GROUP BY host, session_id`,
 
+  // Filter on the sort key before decoding interval arrays. SQLite does not need rows in input order.
+  // The session's first and last classified times come from the whole array, so a gap at a window
+  // edge is residual when the classifier covered time beyond that edge.
   intervals: `SELECT toString(host) AS host, session_id AS sessionId,
     toUnixTimestamp64Milli(i.started_at) AS \`from\`, toUnixTimestamp64Milli(i.ended_at) AS \`to\`,
-    toString(i.state) AS state, toString(classifier) AS classifier, toString(version) AS revision
+    toString(i.state) AS state, toString(classifier) AS classifier, toString(version) AS revision,
+    toUnixTimestamp64Milli(classified_from) AS classifiedFrom, toUnixTimestamp64Milli(classified_to) AS classifiedTo
   FROM (
-    SELECT host, session_id, classifier, intervals, outcome, version
-    FROM events.session_state_sets FINAL WHERE (host, session_id) IN ${pairs}
+    SELECT host, session_id, classifier, intervals, outcome, version,
+      arrayMin(x -> if(${countedInterval}, tupleElement(x, 'started_at'), ${latestTime}), intervals) AS classified_from,
+      arrayMax(x -> if(${countedInterval}, tupleElement(x, 'ended_at'), ${earliestTime}), intervals) AS classified_to
+    FROM events.session_state_sets FINAL PREWHERE (host, session_id) IN ${pairs}
     QUALIFY version = max(version) OVER (PARTITION BY host, session_id)
   ) ARRAY JOIN intervals AS i
   WHERE outcome = 'ok' AND i.clock = 'whole' AND i.counted = 1 AND i.ended_at > i.started_at
-    AND i.started_at < ${upper} AND i.ended_at > ${lower}
-  ORDER BY host, sessionId, \`from\`, \`to\``,
+    AND i.started_at < ${upper} AND i.ended_at > ${lower}`,
 
   transcriptSpans: transcriptSpans(pairs),
   allTranscriptSpans: transcriptSpans(memberPairs),
@@ -205,9 +245,9 @@ export const queries = {
     FROM events.dispatch_events_public
     WHERE issued_at >= ${lower} AND issued_at < ${upper} AND written_at < ${observed}
       AND ${issueFilter} AND issue_key != ''
-      AND (type IN ('issue.created', 'issue.closed', 'issue.claimed', 'issue.released', 'issue.unclaimed', 'comment.created',
-                    'artifact.created', 'ask.opened', 'ask.answered', 'ask.resolved')
-        OR (type = 'issue.updated' AND has(JSONExtract(payload, 'changed', 'Array(String)'), 'status')))
+      AND type IN ('issue.created', 'issue.closed', 'issue.claimed', 'issue.released', 'issue.unclaimed', 'comment.created',
+                   'artifact.created', 'ask.opened', 'ask.answered', 'ask.resolved', 'issue.updated')
+      AND (type != 'issue.updated' OR has(JSONExtract(payload, 'changed', 'Array(String)'), 'status'))
     UNION ALL
     SELECT issue_key, concat('stage-', vid), assumeNotNull(started_at), concat('stage.', stage),
       coalesce(nullIf(result, ''), stage), CAST(NULL, 'Nullable(String)'), assumeNotNull(started_at)
@@ -227,25 +267,42 @@ export const queries = {
     FROM markers GROUP BY issueKey, id
   ) ORDER BY at, issueKey, id`,
 
-  coverage: `WITH loads AS (
-    SELECT host, maxOrNull(loaded_at) AS loaded
-    FROM transcripts.loads FINAL WHERE loaded_at < ${observed} GROUP BY host
-  ), lag AS (
-    SELECT host, cut_taken_at, held_since, pending_sessions, refused_sessions, commits_above_cut, invalidations_above_cut
-    FROM events.session_intervals_lag
-  ), hosts AS (
-    SELECT host, sum(unverifiedIssueLinks) AS unverifiedIssueLinks FROM (
-      SELECT host, countIf(NOT ${canonicalIssue}) AS unverifiedIssueLinks ${liveMembers} GROUP BY host
-      UNION ALL SELECT host, toUInt64(0) FROM loads
-      UNION ALL SELECT host, toUInt64(0) FROM lag
-    ) GROUP BY host
-  )
+  // The lag view aggregates every stored classifier result for all hosts and exceeds the
+  // per-query memory cap, so read its cheap per-host parts here. The writer counts the
+  // uncertified member sessions per host from its own per-session certification.
+  coverage: `WITH
+    (SELECT maxOrNull(taken_at) FROM events.session_intervals_cuts) AS cut_at,
+    (SELECT argMaxOrNull(cut_loads, taken_at) FROM events.session_intervals_cuts) AS cut_loads,
+    (SELECT argMaxOrNull(cut_inval, taken_at) FROM events.session_intervals_cuts) AS cut_inval,
+    loads AS (
+      SELECT host, maxOrNull(loaded_at) AS loaded
+      FROM transcripts.loads FINAL WHERE loaded_at < ${observed} GROUP BY host
+    ), above_cut AS (
+      SELECT host, count() AS imports FROM transcripts.loads
+      WHERE isNull(cut_loads) OR toInt64(_block_number) > cut_loads GROUP BY host
+    ), invalidated AS (
+      SELECT host, count() AS invalidations FROM events.session_invalidations
+      WHERE isNull(cut_inval) OR toInt64(_block_number) > cut_inval GROUP BY host
+    ), held AS (
+      SELECT host, minOrNull(started_at) AS since FROM transcripts.load_starts
+      WHERE (host, batch) NOT IN (SELECT host, batch FROM transcripts.loads) GROUP BY host
+    ), hosts AS (
+      SELECT host, sum(unverifiedIssueLinks) AS unverifiedIssueLinks, sum(hostlessIssueLinks) AS hostlessIssueLinks FROM (
+        SELECT host, countIf(NOT ${canonicalIssue}) AS unverifiedIssueLinks,
+          countIf(host = '') AS hostlessIssueLinks ${liveMembers} GROUP BY host
+        UNION ALL SELECT host, toUInt64(0), toUInt64(0) FROM loads
+        UNION ALL SELECT host, toUInt64(0), toUInt64(0) FROM above_cut
+        UNION ALL SELECT host, toUInt64(0), toUInt64(0) FROM invalidated
+        UNION ALL SELECT host, toUInt64(0), toUInt64(0) FROM held
+      ) GROUP BY host
+    )
   SELECT toString(h.host) AS host, toUnixTimestamp64Milli(l.loaded) AS loaded,
-    toUnixTimestamp64Milli(g.cut_taken_at) AS classified, toUnixTimestamp64Milli(g.held_since) AS heldSince,
-    g.pending_sessions AS pending, g.refused_sessions AS refused,
-    g.commits_above_cut AS aboveCut, g.invalidations_above_cut AS invalidations,
-    h.unverifiedIssueLinks AS unverifiedIssueLinks
-  FROM hosts AS h LEFT JOIN loads AS l ON h.host = l.host LEFT JOIN lag AS g ON h.host = g.host
+    toUnixTimestamp64Milli(cut_at) AS classified, toUnixTimestamp64Milli(d.since) AS heldSince,
+    ifNull(a.imports, 0) AS aboveCut, ifNull(v.invalidations, 0) AS invalidations,
+    h.unverifiedIssueLinks AS unverifiedIssueLinks, h.hostlessIssueLinks AS hostlessIssueLinks
+  FROM hosts AS h LEFT JOIN loads AS l ON h.host = l.host
+    LEFT JOIN above_cut AS a ON h.host = a.host LEFT JOIN invalidated AS v ON h.host = v.host
+    LEFT JOIN held AS d ON h.host = d.host
   ORDER BY host`,
 
   transcript: `WITH loads AS (

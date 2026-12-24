@@ -1,4 +1,7 @@
 import type { Database } from "bun:sqlite";
+import { activityIndexMigrationSql } from "./activity-index";
+import { experimentMembershipColumns, experimentMembershipMigrationSql } from "./experiments";
+import { workSumsMigrationSql } from "./work-sums";
 
 export interface Migration {
   id: string;
@@ -23,10 +26,14 @@ const tablesAtCore001 = {
 } as const;
 
 export const tables = {
-  ...tablesAtCore001,
-  outside_intervals: `host TEXT NOT NULL, session_id TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
-    state TEXT NOT NULL,
-    PRIMARY KEY (host, session_id, start_at)`,
+  issues: tablesAtCore001.issues,
+  issue_ancestors: tablesAtCore001.issue_ancestors,
+  memberships: tablesAtCore001.memberships,
+  activity: tablesAtCore001.activity,
+  interval_revisions: tablesAtCore001.interval_revisions,
+  markers: tablesAtCore001.markers,
+  coverage: tablesAtCore001.coverage,
+  experiment_memberships: experimentMembershipColumns,
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
     PRIMARY KEY (host, session_id)`,
 } as const;
@@ -35,14 +42,23 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   issues: "issue_key, project, title, status",
   issue_ancestors: "ancestor, issue_key",
   memberships: "issue_key, host, session_id, title, role, started_at, ended_at, evidence",
+  experiment_memberships:
+    "experiment_id, host, session_id, title, role, started_at, ended_at, evidence",
   activity: "host, session_id, at, count",
-  intervals: "host, session_id, start_at, end_at, state, classifier",
   interval_revisions: "host, session_id, revision",
   markers: "issue_key, id, at, kind, label, href, host, session_id",
   coverage: "source, host, through, state, detail, complete_through",
-  outside_intervals: "host, session_id, start_at, end_at, state",
   session_work_coverage: "host, session_id, complete_through",
 };
+
+// An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
+// writer can refill them; this writer keeps them empty.
+export const rawWorkTables = [
+  "intervals",
+  "outside_intervals",
+  "work_index_prefix",
+  "work_index_states",
+] as const;
 
 const core: Migration = {
   id: "core.001",
@@ -78,6 +94,19 @@ const transcriptCoverage: Migration = {
   `,
 };
 
+const timelineIndexes: Migration = {
+  id: "core.004",
+  sql: `
+    CREATE TABLE timeline_index_generation (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      generation_id TEXT NOT NULL
+    ) STRICT;
+    ${activityIndexMigrationSql}
+  `,
+};
+
+const experiments: Migration = { id: "core.005", sql: experimentMembershipMigrationSql };
+
 const sessionWorkCoverage: Migration = {
   id: "core.006",
   sql: `CREATE TABLE session_work_coverage (
@@ -96,14 +125,55 @@ const residualGaps: Migration = {
     UPDATE generation SET certified_generation_id = NULL;
   `,
 };
+const versionedWorkIndexes: Migration = {
+  id: "core.010",
+  sql: `
+    DROP TABLE IF EXISTS work_index_prefix;
+    DROP TABLE IF EXISTS work_index_states;
+    CREATE TABLE work_index_prefix (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, state TEXT NOT NULL, classifier_tag TEXT NOT NULL,
+      at INTEGER NOT NULL, slope INTEGER NOT NULL, elapsed INTEGER NOT NULL,
+      PRIMARY KEY (host, session_id, state, classifier_tag, at)
+    ) WITHOUT ROWID, STRICT;
+    CREATE INDEX work_index_prefix_at ON work_index_prefix (at);
+    CREATE TABLE work_index_states (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, state TEXT NOT NULL, classifier_tag TEXT NOT NULL,
+      first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+      PRIMARY KEY (host, session_id, state, classifier_tag)
+    ) WITHOUT ROWID, STRICT;
+    CREATE INDEX work_index_states_last ON work_index_states (last_at);
+    DELETE FROM timeline_index_generation;
+  `,
+};
+const terminalWorkIndexes: Migration = {
+  id: "core.011",
+  sql: `ALTER TABLE work_index_states ADD COLUMN last_elapsed INTEGER NOT NULL DEFAULT 0;
+    DELETE FROM timeline_index_generation;`,
+};
+// An earlier reader counts work only when `certified_generation_id` names the generation.
+// Clearing it makes that reader report unmeasured work, not zero, over the emptied tables.
+const workSums: Migration = {
+  id: "core.012",
+  sql: `
+    ${workSumsMigrationSql}
+    ALTER TABLE generation ADD COLUMN work_sums_generation_id TEXT;
+    UPDATE generation SET certified_generation_id = NULL;
+    ${rawWorkTables.map((table) => `DELETE FROM ${table};`).join("\n")}
+  `,
+};
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
     transcriptCoverage,
+    timelineIndexes,
+    experiments,
     sessionWorkCoverage,
     certifiedGeneration,
     residualGaps,
+    versionedWorkIndexes,
+    terminalWorkIndexes,
+    workSums,
     ...migrations,
   ];
   const ids = new Set<string>();

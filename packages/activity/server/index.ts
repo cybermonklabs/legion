@@ -3,11 +3,12 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
-import { createHandler } from "./http";
+import { createHandler, routeRunner } from "./http";
 import { openReadModel } from "./model";
+import { serveReads, startReadPool } from "./read-pool";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
-import { loadSurfaceModules } from "./surface-modules";
+import { loadSurfaceModules, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 import { superviseWriter } from "./writer-process";
 
@@ -24,7 +25,32 @@ const config = z.object({
   ACTIVITY_REFRESH_HOURS: positiveInteger.default(192),
   ACTIVITY_REFRESH_SECONDS: positiveInteger.default(300),
   ACTIVITY_REFRESH_TO: z.iso.datetime().optional(),
+  ACTIVITY_READ_WORKERS: positiveInteger.default(2),
 });
+
+// Any use throws, including a call or a property read.
+function unavailable<T>(name: string): T {
+  const refuse = () => {
+    throw new Error(
+      `A main-process route cannot use the ${name}; read it in a worker or a child process.`
+    );
+  };
+  return new Proxy(refuse, { get: refuse, apply: refuse, has: refuse }) as T;
+}
+
+/** Routes that keep state between requests run on the event loop every request shares, so they
+ * get no read model or store: their reads belong in a worker or a child process. */
+export function mainProcessRoutes(surfaces: readonly SurfaceModule[], dispatchOrigin?: string) {
+  return routeRunner(
+    registerSurfaces(surfaces, unavailable("transcript store"))
+      .routes({
+        model: unavailable("read model"),
+        sources: unavailable("transcript store"),
+        dispatchOrigin,
+      })
+      .filter((route) => route.process === "main")
+  );
+}
 
 export async function start(env: NodeJS.ProcessEnv = process.env) {
   const settings = config.parse(env);
@@ -33,32 +59,40 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
     throw new Error("Build the Activity web app before starting the service.");
   const dbPath = resolve(settings.ACTIVITY_DB_PATH);
   await mkdir(dirname(dbPath), { recursive: true, mode: 0o700 });
-  const store = createReader(env);
-  const sources = createSources(env, store);
-  const registry = registerSurfaces(await loadSurfaceModules(), store);
+  const surfaces = await loadSurfaceModules();
+  const registry = registerSurfaces(surfaces, createReader(env));
   try {
     await (await open(dbPath, "wx", 0o600)).close();
   } catch (cause) {
     if (!(cause instanceof Error && "code" in cause && cause.code === "EEXIST")) throw cause;
   }
   registry.openWriter(dbPath).close();
-  const model = openReadModel(dbPath);
-  const routes = registry.routes({
-    model,
-    sources,
-    dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
-  });
 
+  // A synchronous SQLite read in a worker process cannot block the HTTP event loop.
+  const reads = await startReadPool({
+    size: settings.ACTIVITY_READ_WORKERS,
+    spawn: (receive) =>
+      Bun.spawn({
+        cmd: [process.execPath, import.meta.path, "--read"],
+        env,
+        serialization: "advanced",
+        stdio: ["ignore", "inherit", "inherit"],
+        ipc: (message) => receive(message),
+      }),
+  });
+  const main = mainProcessRoutes(surfaces, settings.ACTIVITY_DISPATCH_URL);
   const assets = serveAssets(web);
-  const fetch = createHandler(routes, {
+  const fetch = createHandler([main, reads], {
     revision: settings.ACTIVITY_REVISION,
     asset: (_request, path) => assets(path),
   });
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: settings.ACTIVITY_PORT,
-    fetch,
-  });
+  let server: Bun.Server<undefined>;
+  try {
+    server = Bun.serve({ hostname: "127.0.0.1", port: settings.ACTIVITY_PORT, fetch });
+  } catch (cause) {
+    await reads.close();
+    throw cause;
+  }
 
   // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event loop.
   const lifetime = new AbortController();
@@ -70,8 +104,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
         Bun.spawn({
           cmd: [process.execPath, import.meta.path, "--refresh"],
           env,
-          stdout: "inherit",
-          stderr: "inherit",
+          stdio: ["ignore", "inherit", "inherit"],
+          // The channel closes when the service exits, even by SIGKILL, so the writer stops too.
+          ipc: () => undefined,
         }),
     },
     lifetime.signal
@@ -81,7 +116,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
     lifetime.abort();
     await server.stop(true);
     await writer;
-    model.close();
+    await reads.close();
   }
   return { server, stop: () => (closing ??= close()) };
 }
@@ -96,6 +131,7 @@ async function refresh(env: NodeJS.ProcessEnv) {
   const stop = () => lifetime.abort();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  process.once("disconnect", stop);
   const fixedEnd =
     settings.ACTIVITY_REFRESH_TO === undefined
       ? undefined
@@ -103,9 +139,21 @@ async function refresh(env: NodeJS.ProcessEnv) {
   const retainedMs = settings.ACTIVITY_REFRESH_HOURS * 3_600_000;
   const refreshMs = settings.ACTIVITY_REFRESH_SECONDS * 1_000;
   const saved = model.current();
+  if (saved && !model.hasTimelineIndexes(saved.id)) {
+    try {
+      if (model.ensureTimelineIndexes())
+        console.info("Activity initialized saved Timeline indexes", saved.id);
+    } catch (cause) {
+      console.error("Activity could not initialize saved Timeline indexes", cause);
+    }
+  }
   const sameWindow =
     saved &&
     saved.refreshError === null &&
+    model.hasTimelineIndexes(saved.id) &&
+    model.db
+      .query("SELECT 1 FROM coverage WHERE source = 'legacy trial membership' AND host IS ?")
+      .get(sources.experimentHosts?.legacy ?? null) !== null &&
     model.hasCertifiedGeneration() &&
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);
@@ -137,12 +185,31 @@ async function refresh(env: NodeJS.ProcessEnv) {
     if (!lifetime.signal.aborted) throw cause;
   } finally {
     model.close();
+    // An open IPC channel keeps this process alive after its work ends.
+    process.disconnect?.();
   }
+}
+
+async function read(env: NodeJS.ProcessEnv) {
+  const settings = config.parse(env);
+  const store = createReader(env);
+  const registry = registerSurfaces(await loadSurfaceModules(), store);
+  serveReads(
+    registry
+      .routes({
+        model: openReadModel(resolve(settings.ACTIVITY_DB_PATH)),
+        sources: createSources(env, store),
+        dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+      })
+      .filter((route) => route.process !== "main")
+  );
 }
 
 if (import.meta.main) {
   if (process.argv[2] === "--refresh") {
     await refresh(process.env);
+  } else if (process.argv[2] === "--read") {
+    await read(process.env);
   } else {
     const { server, stop } = await start();
     const onSignal = () => {

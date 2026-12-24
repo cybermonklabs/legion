@@ -27,6 +27,8 @@ Run `bun ./dist/server/activity-server.js` with the following environment:
 - `ACTIVITY_REFRESH_HOURS`: number of hours retained in the read model. The default is 192.
 - `ACTIVITY_REFRESH_SECONDS`: delay between refreshes. The default is 300.
 - `ACTIVITY_REFRESH_TO`: fixed UTC end time for a replay. Leave it unset for normal operation.
+- `ACTIVITY_READ_WORKERS`: number of surface reads that run at the same time. Each read runs in its own worker process. The default is 2. The service starts one more worker, so a worker that it stops at a request deadline has a loaded replacement. Each worker loads the saved generation's activity timestamps, so memory increases with this number.
+- `ACTIVITY_LEGACY_EXPERIMENT_HOST` and `ACTIVITY_LEGACY_EXPERIMENT_ROOT`: optional host and absolute trials directory without a trailing slash. Set both or neither.
 
 Set `ACTIVITY_DISPATCH_URL` in a browser deployment so issue links open Dispatch on the web.
 
@@ -50,17 +52,23 @@ To use real data in a browser, run the built service behind the authenticated ed
 
 Get `/api/openapi.json` from the authenticated preview for request and response shapes.
 A root and any `related` keys select the named issues and their descendants.
-Do not combine roots with a project or with `scope=all`.
+Do not combine roots with a project, `scope=all`, or experiments.
 
 For example, use `/api/timeline?root=DEMO-17&related=DEMO-25&hours=24` to read one day for two roots.
 `hours=24` (the default) or `hours=168` ends at the current generation's data cut, not at the caller's clock.
 Use explicit UTC `from` (inclusive) and `to` (exclusive) to request a fixed historical window.
 `receipt.window` reports the bounds actually read. If retention covers only part of the requested window, the receipt reports partial read-model coverage.
 
+Use `experiment=trial-one&experiment=trial-two` to select experiments instead of issues.
+The Timeline response has an `experiments` page for this selection. For role, session, and transcript detail, pass `experimentId` instead of `issue`.
+Experiments have transcript evidence, not Dispatch issue events.
+
 1. Read `/api/timeline/summary` for totals or `/api/timeline` for buckets and the first issue page.
 2. Read `receipt.coverage` before interpreting a zero or an empty list.
 3. Use the returned continuation as `cursor`. Repeat the same scope and window selector.
-4. For detail, repeat the same selection and pass `receipt.generation` as `generation`. On a conflict, reload the overview before you continue.
+4. For detail, repeat the same selection and pass `receipt.generation` as `generation`. On a conflict, reload Timeline before you continue.
+
+The service returns HTTP 400 and names the field in `error.field` when it rejects an undeclared query parameter.
 
 Session identity includes the host and session ID.
 A membership link alone does not prove activity on that issue at a given time.
@@ -68,7 +76,7 @@ Use classified work time only where interval coverage supports it.
 `timeByState` gives milliseconds for each classifier state, not total active work.
 `timeByPart` groups measured milliseconds into work, waiting, stalled, interrupted, residual gaps, outside the classifier, and unknown.
 Work includes model and tool time only. Both fields are `null` if no time is measured.
-The receipt lists the classifier versions found in the saved generation.
+The receipt lists the classifier versions for hosts in the selected population.
 `partialWorkSessions` counts sessions without certified coverage through the window end.
 A transcript's last recorded timestamp does not establish when the session stopped.
 `activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.

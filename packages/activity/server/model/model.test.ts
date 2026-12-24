@@ -187,7 +187,113 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
   }
 });
 
-test("replaces interval rows for changed classifier revisions even with no new activity", async () => {
+test.each(["Foundation", "Timeline"] as const)(
+  "keeps experiment activity and coverage correct after a %s publish",
+  async (writer) => {
+    const model = openModel(":memory:");
+    const session = { host: "linux-experiments", sessionId: "experiment-session" };
+    const third = { from: 30, to: 130, observedAt: 400 };
+    const changeCuts: (number | null)[] = [];
+    const data: Sources = {
+      ...source(),
+      experimentHosts: { modern: session.host, legacy: null },
+      async *experiments(cut) {
+        yield {
+          ...session,
+          experimentId: "test-experiment",
+          title: null,
+          role: null,
+          startedAt: 35,
+          endedAt: cut.to === first.to ? 90 : 110,
+          evidence: "experiment_path",
+        };
+      },
+      async *changedSessions(cut) {
+        changeCuts.push(cut.previous);
+        // The new batch was observed by generation two, not generation three.
+        if (cut.previous === first.observedAt) yield session;
+      },
+      async *activity(cut) {
+        const selected = cut.sessions?.some(
+          ({ host, sessionId }) => host === session.host && sessionId === session.sessionId
+        );
+        if (!selected) return;
+        yield { ...session, at: 40, count: 2 };
+        if (cut.to > 110) yield { ...session, at: 110, count: 3 };
+      },
+      async coverage(cut) {
+        return [
+          {
+            source: "transcripts",
+            host: session.host,
+            through: cut.to,
+            state: "complete",
+            detail: null,
+          },
+        ];
+      },
+    };
+    const activity = model.db.query("SELECT at, count FROM activity ORDER BY at");
+    try {
+      await model.refresh(data, first, signal());
+      expect(activity.all()).toEqual([{ at: 40, count: 2 }]);
+      if (writer === "Foundation") {
+        // The old writer dropped the changed session's activity and replaced coverage,
+        // but did not maintain experiment membership or stamp the Timeline indexes.
+        model.db.transaction(() => {
+          model.db.run("DELETE FROM activity WHERE host = ? AND session_id = ?", [
+            session.host,
+            session.sessionId,
+          ]);
+          model.db.run(
+            "DELETE FROM coverage WHERE source IN ('experiment membership', 'legacy trial membership')"
+          );
+          model.db.run(
+            "UPDATE coverage SET through = ?1, complete_through = ?1 WHERE source = 'transcripts'",
+            [second.to]
+          );
+          model.db.run(
+            `UPDATE generation SET id = ?1, certified_generation_id = ?1,
+              start_at = ?2, end_at = ?3, observed_at = ?4`,
+            ["foundation", second.from, second.to, second.observedAt]
+          );
+        })();
+        expect(activity.all()).toEqual([]);
+        // A Foundation generation holds no work sums, so the next refresh rebuilds them.
+        expect(model.hasCertifiedGeneration()).toBe(false);
+        expect(model.ensureTimelineIndexes()).toBe(true);
+        expect(model.hasTimelineIndexes("foundation")).toBe(true);
+      } else {
+        await model.refresh(data, second, signal());
+      }
+
+      await model.refresh(data, third, signal());
+      expect(activity.all()).toEqual([
+        { at: 40, count: 2 },
+        { at: 110, count: 3 },
+      ]);
+      expect(
+        model.db
+          .query(`SELECT source, state, through, complete_through FROM coverage
+            WHERE host = ? ORDER BY source`)
+          .all(session.host)
+      ).toEqual([
+        {
+          source: "experiment membership",
+          state: "unknown",
+          through: null,
+          complete_through: null,
+        },
+        { source: "transcripts", state: "complete", through: 130, complete_through: 130 },
+      ]);
+      expect(changeCuts).toEqual(writer === "Foundation" ? [] : [200, 300]);
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("replaces work sums for changed classifier revisions even with no new activity", async () => {
   const model = openModel(":memory:");
   const input = source();
   input.memberships = async function* () {
@@ -205,8 +311,9 @@ test("replaces interval rows for changed classifier revisions even with no new a
   };
   input.changedSessions = async function* () {};
   input.intervalRevisions = async function* (cut) {
-    yield { host: "a", sessionId: "same", revision: cut.to === first.to ? "7" : "8" };
-    if (cut.to === first.to) yield { host: "b", sessionId: "same", revision: "4" };
+    const revision = cut.to === first.to ? "7" : "8";
+    yield { host: "a", sessionId: "same", revision, certified: true };
+    if (cut.to === first.to) yield { host: "b", sessionId: "same", revision: "4", certified: true };
   };
   input.intervals = async function* (cut) {
     if (cut.sessions)
@@ -214,22 +321,26 @@ test("replaces interval rows for changed classifier revisions even with no new a
         { host: "a", sessionId: "same" },
         { host: "b", sessionId: "same" },
       ]);
+    const state = cut.to === first.to ? "waiting" : "interrupted";
     yield {
       host: "a",
       sessionId: "same",
-      from: 20,
-      to: 40,
-      state: cut.to === first.to ? "waiting" : "interrupted",
-      classifier: "v1",
+      classified: { from: 20, to: 40 },
+      intervals: [{ from: 20, to: 40, state, classifier: "v1" }],
     };
     if (cut.to === first.to)
-      yield { host: "b", sessionId: "same", from: 20, to: 40, state: "tool", classifier: "v1" };
+      yield {
+        host: "b",
+        sessionId: "same",
+        classified: { from: 20, to: 40 },
+        intervals: [{ from: 20, to: 40, state: "tool", classifier: "v1" }],
+      };
   };
   try {
     await model.refresh(input, first, signal());
     await model.refresh(input, second, signal());
-    expect(model.db.query("SELECT host, state FROM intervals ORDER BY host").all()).toEqual([
-      { host: "a", state: "interrupted" },
+    expect(model.db.query("SELECT host, state, ms FROM work_hours ORDER BY host").all()).toEqual([
+      { host: "a", state: "interrupted", ms: 20 },
     ]);
   } finally {
     model.close();
@@ -281,31 +392,43 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
       expect(reader.db.query("SELECT name FROM sqlite_temp_schema").all()).toEqual([]);
       expect(() => reader.db.run("DELETE FROM issues")).toThrow(/readonly/i);
       expect(reader.current()).toBeNull();
-      const before = await model.refresh(source(), first, signal());
-      const replacement = source();
-      replacement.issues = async function* () {
-        yield { key: "DEMO-2", project: "DEMO", title: null, status: null, ancestors: [] };
+      const original = source();
+      original.activity = async function* () {
+        yield { host: "good", sessionId: "old", at: 10, count: 1 };
       };
-      const whilePublishing: RefreshStep = {
-        async prepare() {
-          return (db) => {
-            expect(db.inTransaction).toBe(true);
-            expect(db.query("SELECT issue_key FROM issues").get()).toEqual({
-              issue_key: "DEMO-2",
-            });
-            expect(reader.current()).toEqual(before);
-            expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
-              issue_key: "DEMO-1",
-            });
-            return undefined;
-          };
-        },
-      };
-      const after = await model.refresh(replacement, second, signal(), [whilePublishing]);
-      expect(reader.current()).toEqual(after);
-      expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
-        issue_key: "DEMO-2",
-      });
+      const before = await model.refresh(original, first, signal());
+      const warmReader = openReadModel(path);
+      try {
+        expect(warmReader.activityPointsFor(before.id)?.get("good")?.has("old")).toBe(true);
+        const replacement = source();
+        replacement.issues = async function* () {
+          yield { key: "DEMO-2", project: "DEMO", title: null, status: null, ancestors: [] };
+        };
+        const whilePublishing: RefreshStep = {
+          async prepare() {
+            return (db) => {
+              expect(db.inTransaction).toBe(true);
+              expect(db.query("SELECT issue_key FROM issues").get()).toEqual({
+                issue_key: "DEMO-2",
+              });
+              expect(reader.current()).toEqual(before);
+              expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
+                issue_key: "DEMO-1",
+              });
+              return undefined;
+            };
+          },
+        };
+        const after = await model.refresh(replacement, second, signal(), [whilePublishing]);
+        expect(reader.current()).toEqual(after);
+        expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
+          issue_key: "DEMO-2",
+        });
+        expect(warmReader.activityPointsFor(after.id)).toBeUndefined();
+        expect(warmReader.activityPointsFor(before.id)).toBeUndefined();
+      } finally {
+        warmReader.close();
+      }
     } finally {
       reader.close();
     }
@@ -331,7 +454,12 @@ test("records each host-qualified interval proof only if that version was read",
         ["lagging", "raced", "13"],
         ["unknown", "valid", "11"],
       ] as const)
-        yield { host, sessionId, from: 10, to: 30, state: "model", classifier: "r1", revision };
+        yield {
+          host,
+          sessionId,
+          classified: { from: 10, to: 30 },
+          intervals: [{ from: 10, to: 30, state: "model", classifier: "r1", revision }],
+        };
     },
     async coverage() {
       return [
@@ -351,17 +479,21 @@ test("records each host-qualified interval proof only if that version was read",
     expect(
       model.db.query("SELECT host, session_id, complete_through FROM session_work_coverage").all()
     ).toEqual([{ host: "lagging", session_id: "valid", complete_through: 95 }]);
-    expect(model.db.query("SELECT certified_generation_id AS id FROM generation").get()).toEqual({
-      id: model.current()?.id,
-    });
+    expect(
+      model.db
+        .query(
+          "SELECT work_sums_generation_id AS id, certified_generation_id AS old FROM generation"
+        )
+        .get()
+    ).toEqual({ id: model.current()?.id, old: null });
   } finally {
     model.close();
   }
 });
 
-test("an incremental publish retains only unchanged interval proofs", async () => {
+test("an incremental publish rechecks changed sessions and drops a withdrawn proof", async () => {
   const model = openModel(":memory:");
-  const keys = ["stable", "changed"];
+  const keys = ["stable", "changed", "newly-certified", "no-longer-certified"];
   const data: Sources = {
     ...source(),
     async *memberships() {
@@ -378,27 +510,40 @@ test("an incremental publish retains only unchanged interval proofs", async () =
         };
     },
     async *intervals(cut) {
+      const interval = { from: 0, to: 100, state: "model", classifier: "v1", revision: "10" };
+      const classified = { from: 0, to: 100 };
       if (cut.sessions !== undefined) {
-        expect(cut.sessions).toEqual([{ host: "same-host", sessionId: "changed" }]);
+        expect(cut.sessions).toEqual(
+          ["changed", "newly-certified"].map((sessionId) => ({
+            host: "same-host",
+            sessionId,
+          }))
+        );
+        yield {
+          host: "same-host",
+          sessionId: "newly-certified",
+          classified,
+          intervals: [interval],
+        };
         return;
       }
+      for (const sessionId of keys)
+        yield { host: "same-host", sessionId, classified, intervals: [interval] };
+    },
+    async *intervalRevisions(cut) {
       for (const sessionId of keys)
         yield {
           host: "same-host",
           sessionId,
-          from: 0,
-          to: 100,
-          state: "model",
-          classifier: "v1",
           revision: "10",
+          certified:
+            (sessionId !== "newly-certified" || cut.observedAt === second.observedAt) &&
+            (sessionId !== "no-longer-certified" || cut.observedAt === first.observedAt),
         };
-    },
-    async *intervalRevisions() {
-      for (const sessionId of keys)
-        yield { host: "same-host", sessionId, revision: "10", certified: true };
     },
     async *changedSessions() {
       yield { host: "same-host", sessionId: "changed" };
+      yield { host: "same-host", sessionId: "newly-certified" };
     },
     async coverage(cut) {
       return [
@@ -416,37 +561,13 @@ test("an incremental publish retains only unchanged interval proofs", async () =
     await model.refresh(data, first, signal());
     const certificates = () =>
       model.db.query("SELECT session_id FROM session_work_coverage ORDER BY session_id").all();
-    expect(certificates()).toEqual([{ session_id: "changed" }, { session_id: "stable" }]);
-    await model.refresh(data, second, signal());
-    expect(certificates()).toEqual([{ session_id: "stable" }]);
-  } finally {
-    model.close();
-  }
-});
-
-test("retains separate interval gaps inside and outside the classifier's span", async () => {
-  const model = openModel(":memory:");
-  const data = source();
-  data.transcriptSpans = async function* () {
-    yield { host: "sample", sessionId: "one", from: 0, to: 100 };
-  };
-  data.intervals = async function* () {
-    yield { host: "sample", sessionId: "one", from: 10, to: 20, state: "model", classifier: "v1" };
-    yield { host: "sample", sessionId: "one", from: 40, to: 80, state: "model", classifier: "v1" };
-  };
-  try {
-    await model.refresh(data, first, signal());
-    expect(
-      model.db
-        .query(
-          "SELECT start_at AS lo, end_at AS hi, state FROM outside_intervals ORDER BY start_at"
-        )
-        .all()
-    ).toEqual([
-      { lo: 0, hi: 10, state: "outside_classifier" },
-      { lo: 20, hi: 40, state: "residual_gap" },
-      { lo: 80, hi: 100, state: "outside_classifier" },
+    expect(certificates()).toEqual([
+      { session_id: "changed" },
+      { session_id: "no-longer-certified" },
+      { session_id: "stable" },
     ]);
+    await model.refresh(data, second, signal());
+    expect(certificates()).toEqual([{ session_id: "newly-certified" }, { session_id: "stable" }]);
   } finally {
     model.close();
   }

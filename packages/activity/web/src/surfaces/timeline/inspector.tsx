@@ -1,8 +1,9 @@
 import { CardHeader, EmptyState, Row } from "@legion/design/compositions";
-import { Button, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
-import type { Ref } from "react";
-import type { Receipt, Selection } from "../../../../shared/contract";
+import { Button, DialogClose, DialogTitle, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
+import { type Ref, useState } from "react";
+import type { Receipt, Selection, Window } from "../../../../shared/contract";
 import {
+  type ExperimentRow,
   type IssueRow,
   markersSchema,
   type RoleRow,
@@ -24,10 +25,27 @@ import {
   workCoverageLabel,
 } from "./present";
 
-export type Target =
-  | { kind: "issue"; issue: IssueRow }
-  | { kind: "role"; issue: IssueRow; role: RoleRow }
-  | { kind: "session"; issue: IssueRow; role: RoleRow; session: SessionRow };
+type IssueGroup = { kind: "issue"; key: string; row: IssueRow };
+export type Group = IssueGroup | { kind: "experiment"; key: string; row: ExperimentRow };
+
+type Branch =
+  | { kind: "group" }
+  | { kind: "role"; role: RoleRow }
+  | { kind: "session"; role: RoleRow; session: SessionRow };
+
+export type Target = Branch & { group: Group };
+
+export function groupParam(group: Group) {
+  return group.kind === "issue" ? "issue" : "experimentId";
+}
+
+export function targetData(target: Target) {
+  return target.kind === "group"
+    ? target.group.row
+    : target.kind === "role"
+      ? target.role
+      : target.session;
+}
 
 export function sessionName(session: SessionRow) {
   return session.title || `Session …${session.sessionId.slice(-6)}`;
@@ -40,7 +58,7 @@ function TimeSplit({
   unknown,
 }: {
   target: Target;
-  timeByState: IssueRow["timeByState"];
+  timeByState: RoleRow["timeByState"];
   coverage: string | null;
   unknown: string | null;
 }) {
@@ -74,35 +92,43 @@ function TimeSplit({
       <p>
         {target.kind === "session"
           ? "Unclassified time appears only when both transcript bounds are known."
-          : "These totals describe linked sessions. They do not allocate time to this issue."}
+          : target.group.kind === "experiment"
+            ? "These totals describe sessions in this experiment."
+            : "These totals describe linked sessions. They do not allocate time to this issue."}
       </p>
     </div>
   );
 }
 
 function Events({
-  target,
+  issue,
+  branch,
   selection,
   receipt,
+  markerWindow,
   reload,
 }: {
-  target: Target;
+  issue: IssueGroup;
+  branch: Branch;
   selection: Selection;
   receipt: Receipt;
+  markerWindow?: Window;
   reload: () => void;
 }) {
   const params = {
-    issue: target.issue.key,
+    issue: issue.key,
     generation: receipt.generation,
-    ...(target.kind === "session" && {
-      host: target.session.host,
-      session: target.session.sessionId,
+    ...(branch.kind === "session" && {
+      host: branch.session.host,
+      session: branch.session.sessionId,
     }),
   };
+  const [showAll, setShowAll] = useState(false);
+  const window = showAll ? undefined : markerWindow;
   const query = useActivityPages(
     "/api/timeline/markers",
     markersSchema,
-    selection,
+    window ? { scope: selection.scope, window } : selection,
     params,
     (page) => page.markers
   );
@@ -110,7 +136,15 @@ function Events({
   const rows = query.data?.pages.flatMap((page) => page.markers.rows) ?? [];
   return (
     <>
-      {target.kind === "role" && (
+      {window && (
+        <p className="ins-note">
+          {stamp(window.from)} – {stamp(window.to)} UTC.{" "}
+          <Button variant="secondary-compact" onClick={() => setShowAll(true)}>
+            Show full window
+          </Button>
+        </p>
+      )}
+      {branch.kind === "role" && (
         <p className="ins-note">
           Events are for the issue. The source does not group events by role.
         </p>
@@ -177,7 +211,7 @@ function Transcript({
     transcriptSchema,
     selection,
     {
-      issue: target.issue.key,
+      [groupParam(target.group)]: target.group.key,
       host,
       session: sessionId,
       generation: receipt.generation,
@@ -231,27 +265,34 @@ export function Inspector({
   selection,
   receipt,
   initialTab,
+  markerWindow,
   close,
   headingRef,
+  phone,
   reload,
 }: {
   target: Target;
   selection: Selection;
   receipt: Receipt;
   initialTab: "summary" | "time" | "events";
+  markerWindow?: Window;
   close: () => void;
   headingRef: Ref<HTMLHeadingElement>;
+  phone: boolean;
   reload: () => void;
 }) {
-  const dispatchHref = target.issue.href ?? `dispatch://${target.issue.key}`;
+  const { group } = target;
+  const issue = group.kind === "issue" ? group.row : null;
+  const dispatchHref = issue ? (issue.href ?? `dispatch://${group.key}`) : null;
   const title =
-    target.kind === "issue"
-      ? target.issue.title || "Issue"
+    target.kind === "group"
+      ? group.kind === "experiment"
+        ? group.key
+        : group.row.title || "Issue"
       : target.kind === "role"
         ? words(target.role.role)
         : sessionName(target.session);
-  const data =
-    target.kind === "issue" ? target.issue : target.kind === "role" ? target.role : target.session;
+  const data = targetData(target);
   const sessions = "sessions" in data ? data.sessions : undefined;
   const coverage = workCoverageLabel(data.partialWorkSessions, sessions, data.activityThrough);
   const unknown = unknownTimeLabel(data.timeByPart);
@@ -259,31 +300,49 @@ export function Inspector({
     <aside className="inspector" aria-labelledby="inspector-title">
       <header className="ins-heading">
         <div className="ins-top">
-          <h2 id="inspector-title" ref={headingRef} tabIndex={-1}>
-            Inspector
-          </h2>
-          <button type="button" aria-label="Close inspector" onClick={close}>
-            ×
-          </button>
+          {phone ? (
+            <DialogTitle id="inspector-title" ref={headingRef} tabIndex={-1}>
+              Inspector
+            </DialogTitle>
+          ) : (
+            <h2 id="inspector-title" ref={headingRef} tabIndex={-1}>
+              Inspector
+            </h2>
+          )}
+          {phone ? (
+            <DialogClose
+              render={
+                <button type="button" aria-label="Close inspector">
+                  ×
+                </button>
+              }
+            />
+          ) : (
+            <button type="button" aria-label="Close inspector" onClick={close}>
+              ×
+            </button>
+          )}
         </div>
         <CardHeader
           issue={
-            target.kind === "issue"
-              ? { kind: "issue", issueKey: target.issue.key, title, href: dispatchHref }
+            target.kind === "group" && dispatchHref !== null
+              ? { kind: "issue", issueKey: group.key, title, href: dispatchHref }
               : { kind: "item", title }
           }
         />
         <span className="ins-context">
-          {target.kind === "issue"
-            ? words(target.issue.status ?? "Unknown status")
-            : target.issue.key}
+          {target.kind === "group"
+            ? issue
+              ? words(issue.status ?? "Unknown status")
+              : "Experiment"
+            : group.key}
         </span>
       </header>
       <Tabs defaultValue={initialTab}>
         <TabList aria-label="Inspector view" activateOnFocus={false} className="ins-tabs">
           <Tab value="summary">Summary</Tab>
           <Tab value="time">Time split</Tab>
-          <Tab value="events">Events</Tab>
+          {group.kind === "issue" && <Tab value="events">Events</Tab>}
           {target.kind === "session" && <Tab value="transcript">Transcript</Tab>}
         </TabList>
         <TabPanel value="summary" className="ins-body">
@@ -294,15 +353,10 @@ export function Inspector({
               {coverage && <dd className="work-coverage-note">{coverage}</dd>}
               {unknown && <dd className="work-coverage-note">{unknown}</dd>}
             </div>
-            {target.kind !== "session" && (
+            {sessions !== undefined && (
               <div>
                 <dt>Linked sessions</dt>
-                <dd>
-                  {countLabel(
-                    target.kind === "role" ? target.role.sessions : target.issue.sessions,
-                    "session"
-                  )}
-                </dd>
+                <dd>{countLabel(sessions, "session")}</dd>
               </div>
             )}
             {target.kind === "session" && (
@@ -346,20 +400,31 @@ export function Inspector({
             unknown={unknown}
           />
         </TabPanel>
-        <TabPanel value="events" className="ins-body">
-          <Events target={target} selection={selection} receipt={receipt} reload={reload} />
-        </TabPanel>
+        {group.kind === "issue" && (
+          <TabPanel value="events" className="ins-body">
+            <Events
+              issue={group}
+              branch={target}
+              selection={selection}
+              receipt={receipt}
+              markerWindow={markerWindow}
+              reload={reload}
+            />
+          </TabPanel>
+        )}
         {target.kind === "session" && (
           <TabPanel value="transcript" className="ins-body">
             <Transcript target={target} selection={selection} receipt={receipt} reload={reload} />
           </TabPanel>
         )}
       </Tabs>
-      <footer>
-        <a href={dispatchHref} className="text-link">
-          Open {target.issue.key} in Dispatch ↗
-        </a>
-      </footer>
+      {dispatchHref !== null && (
+        <footer>
+          <a href={dispatchHref} className="text-link">
+            Open {group.key} in Dispatch ↗
+          </a>
+        </footer>
+      )}
     </aside>
   );
 }

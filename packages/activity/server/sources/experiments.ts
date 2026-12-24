@@ -1,0 +1,122 @@
+import { z } from "zod";
+import { latestVisibleSessions } from "./queries";
+import type { Params, StoreReader } from "./store";
+import type { ReadCut, SessionKey } from "./types";
+
+export interface ExperimentMembership extends SessionKey {
+  experimentId: string;
+  title: string | null;
+  role: string | null;
+  startedAt: number;
+  endedAt: number | null;
+  evidence: "experiment_path" | "trial_folder";
+}
+
+export interface LegacyExperimentConfig {
+  host: string;
+  root: string;
+}
+
+export function parseLegacyExperimentConfig(
+  env: NodeJS.ProcessEnv
+): LegacyExperimentConfig | undefined {
+  const host = env.ACTIVITY_LEGACY_EXPERIMENT_HOST;
+  const root = env.ACTIVITY_LEGACY_EXPERIMENT_ROOT;
+  if (host === undefined && root === undefined) return undefined;
+  if (!host?.trim() || !root?.startsWith("/") || root.endsWith("/")) {
+    throw new Error(
+      "Set both ACTIVITY_LEGACY_EXPERIMENT_HOST and ACTIVITY_LEGACY_EXPERIMENT_ROOT, with an absolute root and no trailing slash."
+    );
+  }
+  return { host, root };
+}
+
+const lower = "fromUnixTimestamp64Milli({from:Int64}, 'UTC')";
+const upper = "fromUnixTimestamp64Milli({to:Int64}, 'UTC')";
+const modernHost = "host = 'linux-experiments'";
+const legacyHost = "host = {legacyHost:String}";
+const legacyPrefix = "concat({legacyRoot:String}, '/')";
+const modernPath =
+  "^/linux-experiments/linux-experiments/([a-z][a-z0-9-]{0,28}[a-z0-9])/(codex|claude|omp)/";
+const legacyTrial = "^[A-Za-z0-9][A-Za-z0-9-]*$";
+
+// Without an end timestamp, the fixed experiment population uses the recorded start as its only time evidence.
+const overlap = `started_at < ${upper} AND coalesce(ended_at, started_at) >= ${lower}`;
+
+export function experimentMembershipQuery(
+  cut: ReadCut,
+  legacy: LegacyExperimentConfig | undefined
+) {
+  const { from, to, observedAt = to } = cut;
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) {
+    throw new RangeError("Use a nonempty source window with integer UTC milliseconds.");
+  }
+  if (!Number.isSafeInteger(observedAt))
+    throw new RangeError("Use an integer source observation time.");
+
+  const sql = `WITH candidates AS (
+    SELECT host, session_id, title, role, started_at, ended_at,
+      extract(ifNull(path, ''), '${modernPath}') AS experiment_id, 'experiment_path' AS evidence
+    FROM (${latestVisibleSessions(["title", "role", "path", "started_at", "ended_at"], modernHost, modernHost)})
+    WHERE ${overlap}
+    ${
+      legacy === undefined
+        ? ""
+        : `UNION ALL
+    SELECT host, session_id, title, role, started_at, ended_at,
+      extract(substring(ifNull(cwd, ''), length(${legacyPrefix}) + 1), '${legacyTrial}') AS experiment_id,
+      'trial_folder' AS evidence
+    FROM (${latestVisibleSessions(["title", "role", "cwd", "started_at", "ended_at"], legacyHost, legacyHost)})
+    WHERE ${overlap} AND startsWith(ifNull(cwd, ''), ${legacyPrefix})
+      AND experiment_id != 'trials'`
+    }
+  )
+  SELECT experiment_id AS experimentId, toString(host) AS host, session_id AS sessionId,
+    nullIf(title, '') AS title, nullIf(toString(role), '') AS role,
+    toUnixTimestamp64Milli(assumeNotNull(started_at)) AS startedAt,
+    toUnixTimestamp64Milli(ended_at) AS endedAt, evidence
+  FROM candidates
+  WHERE experiment_id != ''`;
+  const params: Params =
+    legacy === undefined
+      ? { from, to, observedAt }
+      : { from, to, observedAt, legacyHost: legacy.host, legacyRoot: legacy.root };
+  return { sql, params };
+}
+
+const integer = z
+  .union([
+    z.number(),
+    z
+      .string()
+      .regex(/^-?\d+$/)
+      .transform(Number),
+  ])
+  .pipe(z.number().int());
+const membership = z.object({
+  experimentId: z.string().min(1),
+  host: z.string().min(1),
+  sessionId: z.string().min(1),
+  title: z.string().nullable(),
+  role: z.string().nullable(),
+  startedAt: integer,
+  endedAt: integer.nullable(),
+  evidence: z.enum(["experiment_path", "trial_folder"]),
+});
+
+function decodeMembership(raw: unknown): ExperimentMembership {
+  const decoded = membership.safeParse(raw);
+  if (!decoded.success)
+    throw new Error("The activity store returned an invalid experiment membership row.");
+  return decoded.data;
+}
+
+export function readExperimentMemberships(
+  store: StoreReader,
+  cut: ReadCut,
+  legacy: LegacyExperimentConfig | undefined,
+  signal: AbortSignal
+): AsyncIterable<ExperimentMembership> {
+  const { sql, params } = experimentMembershipQuery(cut, legacy);
+  return store(sql, params, decodeMembership, signal);
+}

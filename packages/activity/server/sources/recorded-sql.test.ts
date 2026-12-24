@@ -11,7 +11,7 @@ async function recordings(): Promise<Recording[]> {
   return file.json();
 }
 
-test("publishes and reads the synthetic workload through the exact ClickHouse recordings", async () => {
+test("replays exact ClickHouse responses without widening issue or experiment scopes", async () => {
   const replay = replaySql(await recordings());
   await runSqlWorkload(replay.read);
   replay.assertUsed();
@@ -49,4 +49,29 @@ test("the recorder's adapter refuses reads outside the inline synthetic relation
     "fixture"
   );
   expect(() => fixtureQuery("SELECT 1 IN private_sessions", [])).toThrow("fixture");
+});
+
+test("the recorder binds only the fixed legacy host and root", () => {
+  const sql = "SELECT {legacyHost:String}, {legacyRoot:String}";
+  expect(
+    fixtureQuery(sql, [
+      ["legacyHost", "fixture-legacy"],
+      ["legacyRoot", "/fixture/legacy-trials"],
+    ])
+  ).toBe("SELECT CAST('fixture-legacy', 'String'), CAST('/fixture/legacy-trials', 'String')");
+  expect(() =>
+    fixtureQuery(sql, [
+      ["legacyHost", "other-host"],
+      ["legacyRoot", "/fixture/legacy-trials"],
+    ])
+  ).toThrow("fixture");
+  expect(() =>
+    fixtureQuery(sql, [
+      ["legacyHost", "fixture-legacy"],
+      ["legacyRoot", "/fixture/other-root"],
+    ])
+  ).toThrow("fixture");
+  expect(() =>
+    fixtureQuery("SELECT {other:String}", [["other", "/fixture/legacy-trials"]])
+  ).toThrow("fixture");
 });

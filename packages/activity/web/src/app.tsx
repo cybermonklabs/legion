@@ -33,14 +33,18 @@ function ScopePicker({
       ? scope.roots.join(" + ")
       : scope.kind === "project"
         ? `${scope.project} project`
-        : "All projects";
+        : scope.kind === "experiments"
+          ? scope.ids.join(" + ")
+          : "All projects";
 
   function submit(event: FormEvent) {
     event.preventDefault();
     const params = new URLSearchParams();
     if (kind === "all") params.set("scope", "all");
     else if (kind === "project") params.set("project", value.trim().toUpperCase());
-    else {
+    else if (kind === "experiments") {
+      for (const id of value.trim().split(/[\s,]+/)) params.append("experiment", id);
+    } else {
       const [root, ...related] = value
         .trim()
         .toUpperCase()
@@ -68,7 +72,9 @@ function ScopePicker({
               ? scope.roots.join(", ")
               : scope.kind === "project"
                 ? scope.project
-                : ""
+                : scope.kind === "experiments"
+                  ? scope.ids.join(", ")
+                  : ""
           );
           setError("");
         }
@@ -94,16 +100,27 @@ function ScopePicker({
               <option value="all">All projects</option>
               <option value="project">One project</option>
               <option value="roots">Issue trees</option>
+              <option value="experiments">Experiments</option>
             </select>
           </label>
           {kind !== "all" && (
             <label>
-              {kind === "project" ? "Project key" : "Root issue keys"}
+              {kind === "project"
+                ? "Project key"
+                : kind === "experiments"
+                  ? "Experiment IDs"
+                  : "Root issue keys"}
               <input
                 value={value}
                 onChange={(event) => setValue(event.target.value)}
                 autoComplete="off"
-                placeholder={kind === "project" ? "CORE" : "CORE-12, CORE-18"}
+                placeholder={
+                  kind === "project"
+                    ? "CORE"
+                    : kind === "experiments"
+                      ? "trial-one, trial-two"
+                      : "CORE-12, CORE-18"
+                }
               />
             </label>
           )}
@@ -217,7 +234,7 @@ function WindowPicker({
   );
 }
 
-const scopeKeys = ["scope", "project", "root", "related"];
+const scopeKeys = ["scope", "project", "root", "related", "experiment"];
 const windowKeys = ["hours", "from", "to"];
 
 export function App() {

@@ -25,11 +25,29 @@ const lane = {
 
 test("a lane shades an incomplete tail without erasing recorded activity there", () => {
   const html = renderToStaticMarkup(
-    createElement(Lane, { ...lane, activityFrom: window.from, activityThrough: frontier })
+    createElement(Lane, {
+      ...lane,
+      marks: [
+        { bucket: 1, kind: "pull.opened" },
+        { bucket: 1, kind: "pull.merged" },
+        { bucket: 0, kind: "issue.claimed" },
+      ],
+      activityFrom: window.from,
+      activityThrough: frontier,
+    })
   );
-  expect(html).toContain("inset-inline-start:75%");
-  expect(html).toContain("Peak 2 sessions with recorded activity");
-  expect(html).toContain("Activity coverage incomplete");
+  expect(html.match(/<button\b/g)).toHaveLength(1);
+  expect(html).toMatch(
+    /^<button\b[^>]*aria-label="Inspect events for TEST-1"[^>]*aria-description="Peak 2 sessions with recorded activity per bucket\. Activity coverage incomplete in the shaded area\."[^>]*>/
+  );
+  expect(html).toContain("var(--activity-high) 50% 100%");
+  expect(html).toContain(
+    '<span class="activity-coverage-tail" aria-hidden="true" style="inset-inline-start:75%"></span>'
+  );
+  expect(html.match(/class="marker-tick"/g)).toHaveLength(1);
+  expect(html).toMatch(
+    /<span class="marker-tick" aria-hidden="true" data-tone="delivery" style="--marker-x:75%"><\/span><\/button>$/
+  );
 });
 
 test("an unknown frontier shades the whole lane without reporting a zero peak", () => {

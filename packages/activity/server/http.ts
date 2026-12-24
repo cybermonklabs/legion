@@ -9,6 +9,35 @@ import {
 
 export const callerHeader = "Tailscale-User-Login";
 const jsonHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+const requestDeadlines = new WeakMap<AbortSignal, { at: number; controller: AbortController }>();
+
+export function remainingRequestSeconds(signal: AbortSignal, reserveMs: number): number {
+  signal.throwIfAborted();
+  const deadline = requestDeadlines.get(signal);
+  if (!deadline) return Infinity;
+  const remaining = Math.floor((deadline.at - performance.now() - reserveMs) / 1_000);
+  // The store accepts a minimum execution limit of one second.
+  if (remaining < 1) {
+    deadline.controller.abort();
+    signal.throwIfAborted();
+  }
+  return remaining;
+}
+
+/** The request deadline as epoch milliseconds, which another process can compare with its own clock. */
+export function requestDeadline(signal: AbortSignal): number | undefined {
+  const deadline = requestDeadlines.get(signal);
+  return deadline && performance.timeOrigin + deadline.at;
+}
+
+export function withRequestDeadline(epochMs: number, parent: AbortSignal) {
+  const timer = new AbortController();
+  const at = epochMs - performance.timeOrigin;
+  const timeout = setTimeout(() => timer.abort(), at - performance.now());
+  const signal = AbortSignal.any([timer.signal, parent]);
+  requestDeadlines.set(signal, { at, controller: timer });
+  return { signal, [Symbol.dispose]: () => clearTimeout(timeout) };
+}
 
 export type RouteContext = {
   request: Request;
@@ -25,7 +54,11 @@ export type Route<T = unknown> = {
   requestSchema?: z.ZodType;
   handle: (context: RouteContext) => T | Promise<T>;
   summary?: string;
+  experiments?: true;
   parameters?: readonly Parameter[];
+  // A route that keeps state between requests runs in the service's main process, which has one
+  // memory. There its read model and store throw on use: a read on that event loop blocks every request.
+  process?: "main";
 };
 
 export function defineRoute<T>(route: Route<T>): Route<T> {
@@ -42,45 +75,77 @@ export class HttpError extends Error {
   }
 }
 
-function error(status: number, code: string, message: string, field?: string): Response {
-  return Response.json(errorSchema.parse({ error: { code, message, field } }), {
+export type RouteResult = { status: number; body: string };
+export type RouteOperation = {
+  method: "GET" | "POST";
+  path: string;
+  operation: Record<string, unknown>;
+};
+/** Runs routes for `createHandler`, which keeps caller identity, the deadline, and the response. */
+export interface RouteRunner {
+  readonly operations: readonly RouteOperation[];
+  run(request: Request, caller: string, signal: AbortSignal): Promise<RouteResult>;
+}
+
+export function errorResult(
+  status: number,
+  code: string,
+  message: string,
+  field?: string
+): RouteResult {
+  return { status, body: JSON.stringify(errorSchema.parse({ error: { code, message, field } })) };
+}
+
+export function abortedResult(signal: AbortSignal): RouteResult {
+  return requestDeadlines.get(signal)?.controller.signal.aborted
+    ? errorResult(504, "deadline", "The activity request took too long.")
+    : errorResult(499, "cancelled", "The caller cancelled the request.");
+}
+
+function respond({ status, body }: RouteResult): Response {
+  return new Response(body, {
     status,
-    headers: jsonHeaders,
+    headers: { ...jsonHeaders, "Content-Type": "application/json;charset=utf-8" },
   });
 }
 
-function openApi(routes: readonly Route[]) {
-  const content = (schema: z.ZodType) => ({
-    "application/json": { schema: z.toJSONSchema(schema, { target: "draft-2020-12" }) },
-  });
-  const failure = (description: string) => ({ description, content: content(errorSchema) });
-  const genericFailures = {
-    400: failure("Invalid input"),
-    401: failure("No caller identity"),
-    404: failure("Not found"),
-    409: failure("The selected generation changed"),
-    416: failure("Window unavailable"),
-    500: failure("Internal error"),
-    503: failure("No usable data"),
-    504: failure("Request deadline reached"),
-  };
-  const paths: Record<string, Record<string, unknown>> = {};
-  for (const route of routes) {
-    const operations = paths[route.path] ?? {};
-    paths[route.path] = operations;
-    operations[(route.method ?? "GET").toLowerCase()] = {
+function content(schema: z.ZodType) {
+  return { "application/json": { schema: z.toJSONSchema(schema, { target: "draft-2020-12" }) } };
+}
+
+const errorContent = content(errorSchema);
+const genericFailures = {
+  400: { description: "Invalid input", content: errorContent },
+  401: { description: "No caller identity", content: errorContent },
+  404: { description: "Not found", content: errorContent },
+  409: { description: "The selected generation changed", content: errorContent },
+  416: { description: "Window unavailable", content: errorContent },
+  500: { description: "Internal error", content: errorContent },
+  503: { description: "No usable data", content: errorContent },
+  504: { description: "Request deadline reached", content: errorContent },
+};
+
+function routeOperation(route: Route): RouteOperation {
+  return {
+    method: route.method ?? "GET",
+    path: route.path,
+    operation: {
       ...(route.summary ? { summary: route.summary } : {}),
       parameters: [
-        ...(route.path === "/api/preview" ? [] : selectionParameters),
+        ...(route.path === "/api/preview"
+          ? []
+          : selectionParameters.filter(({ name }) => name !== "experiment" || route.experiments)),
         ...(route.parameters ?? []),
       ].map((parameter: Parameter) => ({
         ...parameter,
         in: "query",
         schema:
-          parameter.name === "related"
+          parameter.name === "related" || parameter.name === "experiment"
             ? { type: "array", items: { type: "string" } }
             : { type: "string" },
-        ...(parameter.name === "related" ? { style: "form", explode: true } : {}),
+        ...(parameter.name === "related" || parameter.name === "experiment"
+          ? { style: "form", explode: true }
+          : {}),
       })),
       ...(route.requestSchema
         ? { requestBody: { required: true, content: content(route.requestSchema) } }
@@ -89,9 +154,74 @@ function openApi(routes: readonly Route[]) {
         200: { description: "Success", content: content(route.schema) },
         ...genericFailures,
       },
-    };
+    },
+  };
+}
+
+function openApi(operations: readonly RouteOperation[]) {
+  const paths: Record<string, Record<string, unknown>> = {};
+  for (const { method, path, operation } of operations) {
+    paths[path] = { ...paths[path], [method.toLowerCase()]: operation };
   }
   return { openapi: "3.1.0", info: { title: "Legion Activity API", version: "1" }, paths };
+}
+
+export function routeRunner(routes: readonly Route[]): RouteRunner {
+  const byAddress = new Map(
+    routes.map((route) => [`${route.method ?? "GET"} ${route.path}`, route])
+  );
+  return {
+    operations: routes.map(routeOperation),
+    async run(request, caller, signal) {
+      const url = new URL(request.url);
+      const route = byAddress.get(`${request.method} ${url.pathname}`);
+      if (!route) return errorResult(404, "not_found", "This request path does not exist.");
+      const { promise: cancelled, reject } = Promise.withResolvers<never>();
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        signal.throwIfAborted();
+        if (!route.experiments && url.searchParams.has("experiment")) {
+          throw new SelectionError("Remove the unsupported query parameter.", "experiment");
+        }
+        const selection = selectionFrom(url.searchParams, route.parameters);
+        const value = await Promise.race([
+          route.handle({ request, url, signal, caller, selection }),
+          cancelled,
+        ]);
+        const deadline = requestDeadlines.get(signal);
+        if (deadline && performance.now() >= deadline.at) deadline.controller.abort();
+        signal.throwIfAborted();
+        const parsed = route.schema.safeParse(value);
+        if (!parsed.success) {
+          console.error(
+            "Invalid activity response",
+            route.path,
+            parsed.error.issues.map(({ path, code }) => ({ path, code }))
+          );
+          return errorResult(
+            500,
+            "invalid_response",
+            "The service returned data in an invalid format."
+          );
+        }
+        return { status: 200, body: JSON.stringify(parsed.data) };
+      } catch (cause) {
+        if (signal.aborted) return abortedResult(signal);
+        if (cause instanceof HttpError) return errorResult(cause.status, cause.code, cause.message);
+        if (cause instanceof SelectionError)
+          return errorResult(400, "invalid_selection", cause.message, cause.field);
+        console.error(
+          "Activity request failed",
+          route.path,
+          cause instanceof Error ? cause.name : "unknown error"
+        );
+        return errorResult(500, "internal_error", "The service could not complete the request.");
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    },
+  };
 }
 
 export type HandlerOptions = {
@@ -100,89 +230,59 @@ export type HandlerOptions = {
   revision?: string;
 };
 
-export function createHandler(routes: readonly Route[], options: HandlerOptions = {}) {
-  const preview = defineRoute({
-    path: "/api/preview",
-    summary: "Read the packaged revision and authenticated caller.",
-    schema: z.strictObject({ revision: z.string().min(1), caller: z.string().min(1) }),
-    handle: ({ caller }) => ({ revision: options.revision ?? "unversioned", caller }),
-  });
-  const registered = [preview, ...routes];
-  const byAddress = new Map<string, Route>();
-  for (const route of registered) {
-    const address = `${route.method ?? "GET"} ${route.path}`;
-    if (
-      !route.path.startsWith("/api/") ||
-      byAddress.has(address) ||
-      route.path === "/api/openapi.json"
-    ) {
-      throw new Error(`Invalid or duplicate activity route: ${address}`);
+export function createHandler(
+  routes: readonly Route[] | RouteRunner | readonly RouteRunner[],
+  options: HandlerOptions = {}
+) {
+  const preview = routeRunner([
+    defineRoute({
+      path: "/api/preview",
+      summary: "Read the packaged revision and authenticated caller.",
+      schema: z.strictObject({ revision: z.string().min(1), caller: z.string().min(1) }),
+      handle: ({ caller }) => ({ revision: options.revision ?? "unversioned", caller }),
+    }),
+  ]);
+  const surfaces: readonly RouteRunner[] =
+    "run" in routes
+      ? [routes]
+      : routes.every((route): route is RouteRunner => "run" in route)
+        ? routes
+        : [routeRunner(routes as readonly Route[])];
+  const runners = new Map<string, RouteRunner>();
+  for (const runner of [preview, ...surfaces]) {
+    for (const { method, path } of runner.operations) {
+      const address = `${method} ${path}`;
+      if (!path.startsWith("/api/") || runners.has(address) || path === "/api/openapi.json") {
+        throw new Error(`Invalid or duplicate activity route: ${address}`);
+      }
+      runners.set(address, runner);
     }
-    byAddress.set(address, route);
   }
-  const document = openApi(registered);
+  const document = openApi([preview, ...surfaces].flatMap((runner) => runner.operations));
   const deadlineMs = options.deadlineMs ?? 4_000;
   return async (request: Request): Promise<Response> => {
     const caller = request.headers.get(callerHeader)?.trim();
     if (!caller || caller.includes(",")) {
-      return error(401, "identity_required", "Sign in on the private network to use Activity.");
+      return respond(
+        errorResult(401, "identity_required", "Sign in on the private network to use Activity.")
+      );
     }
     const url = new URL(request.url);
     const path = url.pathname;
     if (request.method === "GET" && path === "/api/openapi.json") {
       return Response.json(document, { headers: jsonHeaders });
     }
-    const route = byAddress.get(`${request.method} ${path}`);
-    if (!route) {
+    const runner = runners.get(`${request.method} ${path}`);
+    if (!runner) {
       if (request.method === "GET" && !path.startsWith("/api/") && options.asset) {
         return options.asset(request, path);
       }
-      return error(404, "not_found", "This request path does not exist.");
+      return respond(errorResult(404, "not_found", "This request path does not exist."));
     }
-
-    const timer = new AbortController();
-    const deadline = performance.now() + deadlineMs;
-    const handlerDeadline = setTimeout(() => timer.abort(), deadlineMs);
-    const signal = AbortSignal.any([timer.signal, request.signal]);
-    const { promise: cancelled, reject } = Promise.withResolvers<never>();
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    try {
-      signal.throwIfAborted();
-      const selection = selectionFrom(url.searchParams, route.parameters);
-      const value = await Promise.race([
-        route.handle({ request, url, signal, caller, selection }),
-        cancelled,
-      ]);
-      if (performance.now() >= deadline) timer.abort();
-      signal.throwIfAborted();
-      const parsed = route.schema.safeParse(value);
-      if (!parsed.success) {
-        console.error(
-          "Invalid activity response",
-          route.path,
-          parsed.error.issues.map(({ path, code }) => ({ path, code }))
-        );
-        return error(500, "invalid_response", "The service returned data in an invalid format.");
-      }
-      return Response.json(parsed.data, { headers: jsonHeaders });
-    } catch (cause) {
-      if (timer.signal.aborted)
-        return error(504, "deadline", "The activity request took too long.");
-      if (request.signal.aborted)
-        return error(499, "cancelled", "The caller cancelled the request.");
-      if (cause instanceof HttpError) return error(cause.status, cause.code, cause.message);
-      if (cause instanceof SelectionError)
-        return error(400, "invalid_selection", cause.message, cause.field);
-      console.error(
-        "Activity request failed",
-        route.path,
-        cause instanceof Error ? cause.name : "unknown error"
-      );
-      return error(500, "internal_error", "The service could not complete the request.");
-    } finally {
-      clearTimeout(handlerDeadline);
-      signal.removeEventListener("abort", abort);
-    }
+    using deadline = withRequestDeadline(
+      performance.timeOrigin + performance.now() + deadlineMs,
+      request.signal
+    );
+    return respond(await runner.run(request, caller, deadline.signal));
   };
 }

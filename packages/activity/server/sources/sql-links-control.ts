@@ -18,6 +18,7 @@ const sql = `WITH reference_links AS (
       AND started_at < fromUnixTimestamp64Milli(${to}, 'UTC')
       AND (ended_at IS NULL OR ended_at > fromUnixTimestamp64Milli(${from}, 'UTC'))
       AND match(issue_key, '^[A-Z][A-Z0-9]*(-[A-Z0-9]+)*-[1-9][0-9]*$')
+      AND host != ''
   ), source_links AS (
     SELECT m.issueKey AS issue, m.host AS host, m.sessionId AS session,
       coalesce(i.project, replaceRegexpOne(i.key, '-[0-9]+$', '')) AS project,
