@@ -35,6 +35,14 @@ filegroup(
     visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "airlock_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/internal/cipher/proxyrules:__pkg__"],
+)
+
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//packages/envoy/internal/mergestate:all_files",
@@ -52,10 +60,7 @@ filegroup(
         "matrix-leg.sh",
         "//packages/envoy/internal/mergestate:formal_model_go_srcs",
     ],
-    visibility = [
-        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
-        "//packages/envoy/internal/mergestate:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )
 
 # keep

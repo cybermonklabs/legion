@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -31,6 +31,7 @@ bun_test(
         "test/device-logins.ts",
         "test/refusal-corpus.ts",
         "tsconfig.json",
+        ":typecheck",
         _REFUSAL_DESCRIPTIONS,
     ] + _WORKSPACE_DEPS,
 )
@@ -55,6 +56,7 @@ bun_test(
         "bunfig.toml",
         "scripts/print-trade.ts",
         "tsconfig.json",
+        ":typecheck",
         "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
         "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
@@ -74,18 +76,16 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-bun_script_test(
+bun_build(
     name = "typecheck",
-    size = "small",
+    srcs = [":typecheck_files"],
     command = [
-        "bun",
-        "x",
-        "tsc",
-        "--noEmit",
+        "bash",
+        "-c",
+        "bun x tsc --noEmit && mkdir typecheck && echo passed > typecheck/tsc",
     ],
-    data = [":typecheck_files"],
+    out_dir = "typecheck",
     overlay = API_GENERATED,
-    tools = ["node"],
 )
 
 filegroup(

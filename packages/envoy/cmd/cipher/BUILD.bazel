@@ -470,6 +470,7 @@ go_test(
     env = _CIPHER_TEST_ENV,  # keep
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",
@@ -639,6 +640,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 60,
+    shared = True,
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -658,6 +660,7 @@ go_test_part(
     check = "//packages/envoy/scripts:backend_count_check",  # keep
     deadline = 60,
     services = [],
+    shared = True,
 )
 
 _MODULE_PLATFORMS = [
@@ -758,7 +761,7 @@ go_test_part(
         "-test.run",
         anchored(GITHUB_SESSION),
     ],
-    data = _CIPHER_TEST_DATA + [
+    data = [
         ":github_session_gh_2106",
         ":github_session_gh_298",
     ],
@@ -768,6 +771,7 @@ go_test_part(
         GH_PILOT_TEST_RUNFILES = "$(rlocationpath :github_session_gh_298):$(rlocationpath :github_session_gh_2106)",
         GITHUB_SESSION_BAZEL_FIXTURE = "1",
     ),
+    shared = True,
     tags = [],
 )
 

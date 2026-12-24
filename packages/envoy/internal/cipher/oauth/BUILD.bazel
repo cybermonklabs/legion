@@ -1,3 +1,4 @@
+load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -162,6 +163,19 @@ go_test(
     ],
 )
 
+genrule(
+    name = "refusal_codes_json",
+    outs = ["refusal-codes.json"],
+    cmd = "$(execpath //packages/envoy/internal/cipher/oauth/refusalcodes) > $@",
+    tools = ["//packages/envoy/internal/cipher/oauth/refusalcodes"],
+)
+
+write_source_files(
+    name = "refusal_codes",
+    diff_test_failure_message = "{{DEFAULT_MESSAGE}}Then check cipher-client's handling of each code.",
+    files = {"testdata/refusal-codes.json": ":refusal_codes_json"},
+)
+
 # keep
 exports_files(
     [
@@ -170,5 +184,6 @@ exports_files(
     ],
     visibility = [
         "//packages/cipher-client:__pkg__",
+        "//packages/envoy-client:__pkg__",
     ],
 )

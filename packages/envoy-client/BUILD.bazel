@@ -24,10 +24,13 @@ _SETTINGS = [
 ]
 
 _WORKSPACE_DATA = [
-    "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/test-fixtures:srcs",
 ]
+
+_CIPHER_CLIENT = "//packages/cipher-client:srcs"
+
+_PACKAGES = {_CIPHER_CLIENT: "@legion/cipher-client"}
 
 _RUNTIME_READS = {
     "bin/dispatch.ts": " ".join([
@@ -54,6 +57,7 @@ _RUNTIME_READS = {
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
+    "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json": "../cipher-client/test/refusal-corpus.ts",
 }
 
 filegroup(
@@ -174,6 +178,7 @@ _DISPATCH_SUBCOMMANDS = [
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
         data = _TEST_DATA,
+        packages = _PACKAGES,
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
@@ -208,6 +213,7 @@ envoy_bun_test(
     candidates = _TEST_SUPPORT,
     data = _SETTINGS + _WORKSPACE_DATA + ["//packages/contracts:fixtures/session-grant.json"],
     env = {"LEGION_E2E": "1"},
+    packages = _PACKAGES,
     reads = _RUNTIME_READS,
     script = None,
     tmpdir_left_empty = True,
@@ -221,6 +227,7 @@ envoy_bun_test(
     api = True,
     candidates = _TEST_SUPPORT,
     data = _SETTINGS + _WORKSPACE_DATA,
+    packages = _PACKAGES,
     reads = _RUNTIME_READS,
     script = "test:long",
     tmpdir_left_empty = True,
@@ -246,6 +253,7 @@ bun_script_test(
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
         "//packages/contracts:api_documents",
+        _CIPHER_CLIENT,
     ],
     tools = ["node"],
 )
@@ -275,6 +283,7 @@ envoy_bun_test(
     candidates = _TEST_SUPPORT,
     data = _STALL_DATA,
     env = _STALL_ENV,
+    packages = _PACKAGES,
     reads = _RUNTIME_READS,
     script = "test:stall:nats",
 )
@@ -286,6 +295,7 @@ envoy_bun_test(
     candidates = _TEST_SUPPORT,
     data = _STALL_DATA,
     env = _STALL_ENV,
+    packages = _PACKAGES,
     reads = _RUNTIME_READS,
     script = "test:stall:session",
 )
@@ -303,6 +313,7 @@ envoy_bun_test(
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
+        packages = _PACKAGES,
         reads = _RUNTIME_READS,
         script = None,
         services = _DISPATCH_SERVICES,
@@ -327,6 +338,7 @@ envoy_bun_test(
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
+        packages = _PACKAGES,
         reads = _RUNTIME_READS,
         script = None,
     )
@@ -367,6 +379,7 @@ bun_test(
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
+        packages = _PACKAGES,
         reads = _RUNTIME_READS,
         script = None,
         services = _DISPATCH_SERVICES,
@@ -399,6 +412,7 @@ envoy_bun_test(
     candidates = _TEST_SUPPORT,
     data = _STALL_DATA,
     env = _STALL_ENV,
+    packages = _PACKAGES,
     reads = _RUNTIME_READS,
     script = "test:newer-subject",
 )
@@ -415,6 +429,7 @@ envoy_bun_test(
     candidates = _TEST_SUPPORT,
     data = _STALL_DATA,
     env = _STALL_ENV,
+    packages = _PACKAGES,
     reads = _RUNTIME_READS,
     script = None,
 )
@@ -428,6 +443,7 @@ envoy_bun_test(
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
+        packages = _PACKAGES,
         reads = _RUNTIME_READS,
         script = None,
         services = _DISPATCH_SERVICES,

@@ -60,7 +60,7 @@ with_tools_test(
     data = [
         ":formal_model_go_srcs",
         "//:MODULE.bazel",
-        "//tests/models:model_reads",
+        "//tests/models:airlock_model_reads",
         "//tools/models/cmd/models",
     ],
     tags = [

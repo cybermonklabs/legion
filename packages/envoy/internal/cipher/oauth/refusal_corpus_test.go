@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 
@@ -153,52 +152,6 @@ var policyRefusals = []policyRefusal{
 	{"%w: %s's machine login was decided with member kind %d", []any{exchange.ErrApproverKindUnknown, corpusPerson, int(exchange.ApproverUnknown)}, policySource},
 	{"%w: %s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead", []any{exchange.ErrRestrictedSignIn, corpusPerson}, policySource},
 	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}, "exchange.go"},
-}
-
-var corpusCodes = map[string]*oauth2.RFC6749Error{
-	"ErrInvalidRequest":         oauth2.ErrInvalidRequest,
-	"ErrInvalidClient":          oauth2.ErrInvalidClient,
-	"ErrInvalidGrant":           oauth2.ErrInvalidGrant,
-	"ErrUnauthorizedClient":     oauth2.ErrUnauthorizedClient,
-	"ErrUnsupportedGrantType":   oauth2.ErrUnsupportedGrantType,
-	"ErrInvalidScope":           oauth2.ErrInvalidScope,
-	"ErrAccessDenied":           oauth2.ErrAccessDenied,
-	"ErrServerError":            oauth2.ErrServerError,
-	"ErrTemporarilyUnavailable": oauth2.ErrTemporarilyUnavailable,
-	"ErrInvalidTarget":          oauth2.ErrInvalidTarget,
-	"ErrInvalidDPoPProof":       oauth2.ErrInvalidDPoPProof,
-	"ErrUseDPoPNonce":           oauth2.ErrUseDPoPNonce,
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join("testdata", "refusal-codes.json")
-	var want []string
-	for _, value := range corpusCodes {
-		want = append(want, value.ErrorField)
-	}
-	sort.Strings(want)
-	if os.Getenv("UPDATE_REFUSAL_CORPUS") == "1" {
-		encoded, err := json.MarshalIndent(want, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, append(encoded, '\n'), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	var got []string
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatalf("%s is not a JSON list of strings: %v", path, err)
-	}
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("%s is not the library's codes; run UPDATE_REFUSAL_CORPUS=1 go test -run %s ./internal/cipher/oauth and check cipher-client's list.\nwant: %v\ngot:  %v", path, t.Name(), want, got)
-	}
 }
 
 const corpusRateLimit = "too many token requests; try again later"
