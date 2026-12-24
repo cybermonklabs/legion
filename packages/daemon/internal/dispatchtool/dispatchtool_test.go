@@ -279,8 +279,8 @@ func TestMessageAndSendToAgentAreRefusedBeforeTheyRun(t *testing.T) {
 	} {
 		seq := i + 1
 		got := f.run(seq, c.stdin, c.argv...)
-		refused := "refused: `dispatch " + c.argv[0] + "` is none of the commands this tool runs. "
-		if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, refused) || !strings.Contains(got.Output, "the writes comment, resolve-comment") {
+		refused := "refused: `dispatch " + c.argv[0] + "` is not allowed here. "
+		if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, refused) || !strings.Contains(got.Output, "Writes: comment, resolve-comment.") {
 			t.Errorf("dispatch %q = %+v, ran %t; want it refused before it ran, naming the writes the tool runs", c.argv, got, f.ran())
 			continue
 		}
