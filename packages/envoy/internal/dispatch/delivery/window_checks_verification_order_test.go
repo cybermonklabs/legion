@@ -429,7 +429,7 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 		view = reduceWindowChecks(&view, cistore.SummaryOf(recreated, true))
 		want := cistore.CheckRunRef{Name: name, ID: 300, AppID: 5341305, Conclusion: "failure"}
 		if !slices.Contains(windowAppRuns(view.Summary), want) || view.VerificationUpdates[300].Repo != "o/R" {
-			t.Fatalf("a recreated record's new run was hidden: %+v, order %+v", windowAppRuns(view.Summary), view.VerificationUpdates[300], want, wantRepo)
+			t.Fatalf("a recreated record's new run was hidden: %+v, order %+v; want %+v from o/R", windowAppRuns(view.Summary), view.VerificationUpdates[300], want)
 		}
 	})
 	t.Run("unmarked", func(t *testing.T) {
