@@ -2003,6 +2003,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			{[]string{"_keys", "_count"}, "parent=" + corpus.Root, false, false, isRootChild},
 			{[]string{"_counted_keys"}, "open=true", false, false, func(_ accessCred, m storedIssueMeta) bool { return m.ClosedAt == nil }},
 			{[]string{"_index_keys", "_index_count"}, "", false, false, func(accessCred, storedIssueMeta) bool { return true }},
+			{[]string{"_index_board_keys", "_index_board_count"}, "roots=true", false, false, func(c accessCred, m storedIssueMeta) bool {
+				return m.Parent == nil || issues[*m.Parent].Project == corpus.PrivateProject && !c.seesPB
+			}},
 			{[]string{"_routed_routes"}, "route_status=live", false, false, func(_ accessCred, m storedIssueMeta) bool { return isLiveRoute(m) }},
 			{[]string{"_pinned_keys", "_pinned_count"}, "pinned=true", true, false, isPinned},
 			{[]string{"_pinned_routes"}, "pinned=true&route_status=live", true, false, func(c accessCred, m storedIssueMeta) bool {
@@ -2077,6 +2080,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		if row.refused || row.changedAfter || strings.HasSuffix(row.name, "_count") || strings.HasSuffix(row.name, "_counted_keys") {
 			continue
 		}
+		board := strings.Contains(row.name, "_index_board_")
 		for _, o := range []struct {
 			order   v2Order
 			query   string
@@ -2086,6 +2090,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			{v2OrderRank, "sort=rank", oracleCompareRank},
 			{v2OrderRankReversed, "sort=-rank", func(a, b storedIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
+			if board && o.order.rank() {
+				continue
+			}
 			target := withQuery(row.target, o.query)
 			expected := func(c accessCred) []storedIssueMeta {
 				ordered := slices.Clone(row.expected(c))
