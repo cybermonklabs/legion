@@ -35,7 +35,7 @@ unset DISPATCH_BROWSER_SHARD_BODY
 
 usage() {
   echo "::error::usage: --target <n> <stub|real>" \
-    "[--web-dist <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
+    "[--web-dist <runfile>] [--split <k>/<m>] [--workers <1-4>] -- <spec>...; given: $*" >&2
   exit 1
 }
 
@@ -60,6 +60,12 @@ if [ "${1:-}" = --split ]; then
   [[ ${2:-} =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
     usage "$@"
   shard_args=("--shard=$2")
+  shift 2
+fi
+workers=4
+if [ "${1:-}" = --workers ]; then
+  [[ ${2:-} =~ ^[1-4]$ ]] || usage "$@"
+  workers=$2
   shift 2
 fi
 [ "${1:-}" = -- ] && [ "$#" -ge 2 ] || usage "$@"
@@ -248,8 +254,6 @@ store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
   -filer.port="$filer" -filer.port.grpc="$filer_grpc"
   -volume.port="$volume" -volume.port.grpc="$volume_grpc"
   -s3.port="$s3" -s3.port.grpc="$s3_grpc")
-
-workers=4
 
 if [ "$stack" = real ]; then
 
