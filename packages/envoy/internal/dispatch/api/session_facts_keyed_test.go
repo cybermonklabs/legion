@@ -63,6 +63,13 @@ func TestLostKeyedSessionUsesTheNewestReservationAndNamesOriginalWork(t *testing
 	if err := json.Unmarshal(payload, &named); err != nil || named["task_id"] != "original-task" || named["agent_key"] != "original-key" || named["brief"] != nil || !noEngine {
 		t.Errorf("lost-key fact must name the stored task and agent only for the architect: %s, architect only=%t (%v)", payload, noEngine, err)
 	}
+	var projected bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(
+		engine_payload->'payload'=jsonb_build_object('request_id',$2::text,'state','running'),false)
+		from events where issue_key=$1 and type='session.fact_recorded' and payload->'payload'->>'state'='running'
+		order by id desc limit 1`, key, *result.Actions[0].RequestID).Scan(&projected); err != nil || !projected {
+		t.Errorf("the replacement's running receipt must project only the request and state: %t (%v)", projected, err)
+	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `update work_session_requests set state='cancelled' where request_id=$1`, *result.Actions[0].RequestID); err != nil {
 		t.Fatal(err)
 	}

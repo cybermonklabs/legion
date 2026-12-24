@@ -39,9 +39,25 @@ func TestE4MigrationsRestoreE1SchemaAndRows(t *testing.T) {
 	t.Parallel()
 	const e1 = 20261223075814
 	const e4 = 20261223214605
+	const e3EvidenceWaits = 20261223134742
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e4Chain := slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return m.Version > e4 || m.Version == e3EvidenceWaits
+	})
 	st := emptyStore(t)
 	migrateThrough(t, st, e1)
 	before := schemaShape(t, st)
+	applyE4 := func() int {
+		t.Helper()
+		applied, err := st.pool.pg.Migrate(t.Context(), e4Chain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return applied
+	}
 	execAll(t, st,
 		`insert into session_attempts (attempt_id, issue_key, revision, run_epoch, mode_epoch, role, claim_token, launch_generation, session_id, state, intent_at, receipt_at, first_turn_sent_at)
 		 values ('00000000-0000-4000-8000-000000000001', 'ACME-1', 19, 1, 1, 'architect', 'root', 1, 'session-1', 'waiting', now(), now(), now())`,
@@ -58,7 +74,7 @@ func TestE4MigrationsRestoreE1SchemaAndRows(t *testing.T) {
 			t.Fatalf("E1 wait or receipt changed: %v", got)
 		}
 	}
-	if got := migrateThrough(t, st, e4); got != 6 {
+	if got := applyE4(); got != 6 {
 		t.Fatalf("applied %d E4 migrations, want six", got)
 	}
 	after := schemaShape(t, st)
@@ -66,13 +82,25 @@ func TestE4MigrationsRestoreE1SchemaAndRows(t *testing.T) {
 		`update session_attempts set keyed_loss_generation = 1, keyed_loss_recorded = true`,
 		`insert into engine_session_fact_revisions (request_id, attempt_id, expected_revision)
 		 values ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', 19)`)
-	runTheWaysBack(t, openWayBackConn(t, st), e1, e4, "ACME")
+	conn := openWayBackConn(t, st)
+	for _, m := range slices.Backward(e4Chain) {
+		if m.Version <= e1 {
+			break
+		}
+		block, err := migrations.WayBack(m.Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.run(t, block, "ACME"); err != nil {
+			t.Fatalf("rollback of %s: %v", m.Name, err)
+		}
+	}
 	if got := schemaShape(t, st); !slices.Equal(got, before) {
 		extra, missing := shapeDiff(got, before)
 		t.Fatalf("the E4 way back did not restore the E1 schema: extra %q; missing %q", extra, missing)
 	}
 	checkE1Rows()
-	if got := migrateThrough(t, st, e4); got != 6 {
+	if got := applyE4(); got != 6 {
 		t.Fatalf("reapplied %d E4 migrations, want six", got)
 	}
 	if got := schemaShape(t, st); !slices.Equal(got, after) {

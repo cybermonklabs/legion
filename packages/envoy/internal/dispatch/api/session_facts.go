@@ -114,6 +114,7 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	recorded.Payload.Role = fact.Role
 	recorded.Payload.State = fact.State
 	recorded.Payload.Cause = fact.Cause
+	keyedSessionLost := in.State == "starting" && in.Cause == "keyed_session_lost"
 	if in.RequestIDOfSession != nil {
 		var agentKey, taskID *string
 		err := tx.QueryRow(ctx, `select r.agent_key,r.task_id,r.task_issue_key
@@ -122,12 +123,16 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return engineevent.EngineHTTPAnswer{}, err
 		}
-		if in.State == "starting" && in.Cause == "keyed_session_lost" {
+		if keyedSessionLost {
 			recorded.Payload.AgentKey, recorded.Payload.TaskID = agentKey, taskID
 		}
 	}
-	projected := engineevent.SessionFactRecordedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
-	projected.Payload.RequestID, projected.Payload.State = fact.RequestID, fact.State
+	var projected any
+	if !keyedSessionLost {
+		receipt := engineevent.SessionFactRecordedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		receipt.Payload.RequestID, receipt.Payload.State = fact.RequestID, fact.State
+		projected = receipt
+	}
 	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded, projected); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
