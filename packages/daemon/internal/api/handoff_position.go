@@ -20,6 +20,7 @@ import (
 type completionPosition struct {
 	issue           *record.Issue
 	phase           phase.Phase
+	ownPhase        phase.Phase
 	hold            *record.Hold
 	completion      phase.Phase
 	ran             bool
@@ -39,7 +40,6 @@ type completionPosition struct {
 	merges          bool
 	rows            []record.PhaseRow
 	pullRequest     *record.PullRequest
-	runs            []record.Run
 	entries         []record.Run
 	check           *record.ProductionCheck
 	newestOpenCheck *record.ProductionCheck
@@ -163,13 +163,6 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
 				pos.pullRequest = nil
 			}
-			if pr := pos.pullRequest; pr != nil {
-				if _, open := record.OpenMergeForward(*pr); open {
-					if pos.runs, err = s.records.OpenRuns(ctx, tx, []string{key}); err != nil {
-						return err
-					}
-				}
-			}
 		}
 		if owes && !pos.noStep && pos.task != "" {
 			if pos.refused, err = workflowcore.RefusedStarts(ctx, tx, s.records, *issue); err != nil {
@@ -225,6 +218,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		return completionPosition{}, err
 	}
 	pos := standingOfRun(issue, rows, stored, run, ran)
+	ownPhase := pos.phase
 	if served != nil && ran {
 		entryRun, found, err := s.runOfServedEntry(ctx, tx, pos, *served, completing)
 		if err != nil {
@@ -234,6 +228,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			pos = standingOfRun(issue, rows, stored, entryRun, true)
 		}
 	}
+	pos.ownPhase = ownPhase
 	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 		return completionPosition{}, err
 	}

@@ -2,9 +2,10 @@ package workflow
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -15,7 +16,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(t *testing.T) {
+func seedArchitectClaims(t *testing.T, pool *pgxpool.Pool, root string, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		token, err := claim.NewToken("acme", key, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
+			session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'acme', $2, $3, 'architect', 1, $4, '', $5, 0, 0, 0, 0)`,
+			token, root, key, "session-"+key, supervise.StateWorking); err != nil {
+			t.Fatalf("seed the architect of %s: %v", key, err)
+		}
+	}
+}
+
+func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsTheTasksMerge(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
 	const repo, base = "acme/widgets", "legion/ACME-0"
@@ -35,7 +52,7 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 	issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 		DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
 	seedAt(t, pool, issue, issue.Phase)
-	seedStackedArchitects(t, pool, root, child)
+	seedArchitectClaims(t, pool, root, root, child)
 	seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head",
 		State: record.PullRequestOpen})
 	apply("dispatch", "linked-43", intake.DispatchIssue{Key: child, Parent: root, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
@@ -46,19 +63,18 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 
 	apply("github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base,
 		MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)})
-	if got := storedIssue(t, pool, child); got.Phase != phase.Merging || got.Status != "retro" {
-		t.Fatalf("after the merge of %s's own #43 onto %s it stands in %s at %s, want merging at retro: a stacked merge closes nothing", child, base, got.Phase, got.Status)
+	if pr := storedPullRequest(t, pool, repo, 43); pr == nil || pr.State != record.PullRequestMerged || pr.Base != base || !pr.MergedAsOwn {
+		t.Errorf("after its merge onto %s %s#43 is %+v, want it merged there as %s's own merge", base, repo, pr, child)
 	}
-	notice := assertStackedMergeNotice(t, pool, issue)
-	for _, want := range []string{"#43", base, endChildWords} {
-		if !strings.Contains(notice.Reason, want) {
-			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to contain %q, as for the same merge with no link: nothing else ends the child",
-				child, base, notice.Reason, want)
-		}
+	got := storedIssue(t, pool, child)
+	if got.Phase == phase.Merging {
+		t.Errorf("after the merge of %s's own #43 onto %s it stands in %s at %s, want it out of merging: the merge is the task's", child, base, got.Phase, got.Status)
 	}
-	if strings.Contains(notice.Reason, "judged again") {
-		t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want no word of a linked pull request that is not the task's own",
-			child, base, notice.Reason)
+	if got.Merge.Number != 43 || got.Merge.SHA != "merge-43" || got.Merge.Base != base {
+		t.Errorf("after the merge of %s's own #43 onto %s its merge snapshot is %+v, want #43 at merge-43 onto %s", child, base, got.Merge, base)
+	}
+	if told := noticesOf(t, pool, child, record.NoticeKind("pr-merged-into-base")); len(told) != 0 {
+		t.Errorf("after the merge of %s's own #43 onto %s its architect holds pr-merged-into-base %+v, want none", child, base, told)
 	}
 }
 

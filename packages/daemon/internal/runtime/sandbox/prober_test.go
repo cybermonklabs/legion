@@ -7,14 +7,20 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func proberOptions() Options {
@@ -188,34 +194,139 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 
 func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	t.Parallel()
-	g := newProbeRig(t, nil)
-	g.autoStart.Store(true)
-	g.spawn(rootSpec(t))
-	g.autoStart.Store(false)
-	opts := g.opts
-	opts.GitHubRefreshInterval = gitHubRefreshInterval
-	g.clearActions()
-	proberClock := clocktest.New(rigNow)
-	g.startWatched(func() error { _, err := newProber(g.ctx, g.clients, opts, proberClock); return err })
-	if armed := proberClock.Armed(); len(armed) != 0 {
-		t.Fatalf("the Prober armed %v on its clock, want nothing: it starts no refresher", armed)
-	}
-	if reads := secretReads(g.rig); reads != 0 {
-		t.Fatalf("the Prober read %d Secrets, want none: it starts no refresher", reads)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		g := newBubbleProbeRig(t)
+		g.succeeds(okLine(3))
+		g.autoStart.Store(true)
+		g.spawn(rootSpec(t))
+		g.autoStart.Store(false)
+		tick := 5 * time.Millisecond
+		opts := g.opts
+		opts.GitHubRefreshInterval = tick
+		g.clearActions()
+		proberClock := clocktest.New(rigNow)
+		var prober *Prober
+		g.startWatchedInBubble(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts, proberClock); return err })
+		if armed := proberClock.Armed(); len(armed) != 0 {
+			t.Fatalf("the Prober armed %v on its clock, want nothing: it starts no refresher", armed)
+		}
+		if reads := secretReads(g.rig); reads != 0 {
+			t.Fatalf("the Prober read %d Secrets, want none: it starts no refresher", reads)
+		}
+		if prober.r.gitHubRefresh != tick {
+			t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
+		}
+		proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
+		g.with(func() { g.held = func(name string) bool { return name == proberName } })
+		done := make(chan error, 1)
+		go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
+		g.eventuallyInBubble("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
+		proberClock.Advance(40 * tick)
+		synctest.Sleep(40 * tick)
 
-	control, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
+		if reads := secretReads(g.rig); reads != 0 {
+			t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
+		}
+		g.with(func() { g.held = nil })
+		if err := testwait.ReceiveWithin(t, bubbleWait, "the Prober's probe", "ProbeImage does not return once its pod is let go", done); err != nil {
+			t.Fatalf("ProbeImage = %v, want a pass", err)
+		}
+		control, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if control.gitHubRefresh != tick {
+			t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
+		}
+		controlClock := clocktest.New(rigNow)
+		control.clock = controlClock
+		g.startWatchedInBubble(func() error { return control.start(g.ctx, g.clients) })
+		if armed := controlClock.Armed(); !slices.EqualFunc(armed, []time.Time{rigNow.Add(tick)}, time.Time.Equal) {
+			t.Fatalf("the control armed %v on its clock, want its refresher's tick at %s", armed, rigNow.Add(tick))
+		}
+		controlClock.Advance(tick)
+		g.eventuallyInBubble("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
+	})
+}
+
+type bubbleProbeRig struct{ *probeRig }
+
+const bubbleWait = time.Minute
+
+func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
+	t.Helper()
+	g := &rig{t: t, conns: fake.NewConns(), dyn: newDynamic(t), kube: kubefake.NewClientset()}
+	start := rigNow
+	g.now.Store(&start)
+	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))
+	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
+		client.PrependReactor("*", "*", g.record)
 	}
-	controlClock := clocktest.New(rigNow)
-	control.clock = controlClock
-	g.startWatched(func() error { return control.start(g.ctx, g.clients) })
-	if armed := controlClock.Armed(); !slices.EqualFunc(armed, []time.Time{rigNow.Add(gitHubRefreshInterval)}, time.Time.Equal) {
-		t.Fatalf("the control armed %v on its clock, want its refresher's tick at %s", armed, rigNow.Add(gitHubRefreshInterval))
+	opts := testOptions()
+	opts.Conns = g.conns
+	opts.Now = func() time.Time { return *g.now.Load() }
+	withTestBootTimeout()(g, &opts)
+	g.ctx, g.stop = context.WithCancel(context.Background())
+	t.Cleanup(g.stop)
+	g.store, _ = opts.Store.(*fakeStore)
+	if opts.MarkClient == nil {
+		opts.MarkClient = g.rigMarkClient()
 	}
-	controlClock.Advance(gitHubRefreshInterval)
-	g.eventually("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
+	g.opts = opts
+	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: g.dyn, kube: g.kube}}
+	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
+	p := &probeRig{rig: g, finishedUID: map[types.UID]bool{}}
+	b := bubbleProbeRig{p}
+	b.startWatchedInBubble(func() error {
+		r, err := configure(opts)
+		if err != nil {
+			return err
+		}
+		r.gatewayClassBoot.Store(testGatewayClassBoot)
+		g.r = r
+		return r.start(g.ctx, g.clients)
+	})
+	go g.control(g.trackerChanges())
+
+	p.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if action.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.logErr != nil {
+			return true, nil, p.logErr
+		}
+		return true, &k8sruntime.Unknown{Raw: []byte(p.log)}, nil
+	})
+	p.dyn.PrependReactor("create", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		p.creates.Add(1)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.createErr != nil {
+			return true, nil, p.createErr
+		}
+		return false, nil, nil
+	})
+	go p.containerAndCollector()
+	return b
+}
+
+func (g bubbleProbeRig) eventuallyInBubble(what string, ok func() bool) {
+	g.t.Helper()
+	testwait.WithinPolling(g.t, bubbleWait, testwait.Poll, what, ok)
+}
+
+func (g bubbleProbeRig) startWatchedInBubble(start func() error) {
+	g.t.Helper()
+	before := g.openedWatches()
+	if err := start(); err != nil {
+		g.t.Fatal(err)
+	}
+	g.eventuallyInBubble("the runtime's informers to open their watches", func() bool {
+		now := g.openedWatches()
+		return !slices.ContainsFunc(informerResources, func(resource string) bool { return now[resource] <= before[resource] })
+	})
 }
 
 func sandboxWrites(g *rig, name string) []string {

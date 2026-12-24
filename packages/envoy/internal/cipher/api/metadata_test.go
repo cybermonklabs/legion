@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,12 +73,12 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	if !slices.Equal(document.TokenEndpointAuthMethodsSupported, []string{"none"}) {
 		t.Errorf("token_endpoint_auth_methods_supported = %v, want [none]: neither registered client presents a credential", document.TokenEndpointAuthMethodsSupported)
 	}
-	if !slices.Contains(document.DPoPSigningAlgValuesSupported, "ES256") {
-		t.Errorf("dpop_signing_alg_values_supported = %v, want the algorithms a DPoP proof may be signed with, ES256 among them: every token this broker issues is bound to one", document.DPoPSigningAlgValuesSupported)
+	if !slices.Equal(document.DPoPSigningAlgValuesSupported, []string{"ES256"}) {
+		t.Errorf("dpop_signing_alg_values_supported = %v, want [ES256]: every DPoP proof this broker accepts is signed with ES256 alone", document.DPoPSigningAlgValuesSupported)
 	}
 	wantSubjects := []string{
 		oauthwire.SubjectTokenTypeGitHub, oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeAccessToken,
-		oauthwire.SubjectTokenTypeRegisteredSession,
+		oauthwire.SubjectTokenTypeRegisteredSession, oauthwire.SubjectTokenTypePaneSession,
 	}
 	slices.Sort(wantSubjects)
 	if !slices.Equal(document.SubjectTokenTypesSupported, wantSubjects) {
@@ -85,16 +86,33 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	}
 }
 
+func TestTheMetadataNamesNoJWKSURI(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	status, body := ts.req(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /.well-known/oauth-authorization-server = %d: %s", status, body)
+	}
+	document := decode[map[string]json.RawMessage](t, body)
+	for member := range document {
+		if strings.Contains(member, "jwks") || (strings.HasSuffix(member, "_signing_alg_values_supported") && member != "dpop_signing_alg_values_supported") {
+			t.Errorf("the document names %s, want no key set and no token signature: the broker's tokens are opaque", member)
+		}
+	}
+	if got := ts.metadata(t).IntrospectionEndpoint; got != ts.URL+"/v1/oauth/introspect" {
+		t.Errorf("introspection_endpoint = %q, want %q: a resource server reads each token back there", got, ts.URL+"/v1/oauth/introspect")
+	}
+}
 func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
 		store.Reused = d.Enroll.RevokeReusedCredential
-		secret, err := store.Secret(context.Background())
+		_, err := store.Secret(context.Background())
 		if err != nil {
 			t.Fatalf("Secret: %v", err)
 		}
 		provider, err := oauth.New(oauth.Config{
-			Secret: secret, DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute,
+			DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute,
 			RefreshLifetime: time.Hour, ProofSkew: time.Minute,
 		}, store)
 		if err != nil {
