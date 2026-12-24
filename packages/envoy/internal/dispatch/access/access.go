@@ -317,7 +317,7 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 	), viewer as materialized (
 		select session, sees, open_viewer, all_sessions, has_private,
 			not all_sessions and case when has_private then
-				exists (select 1 from session_projects_filled)
+				true
 			else not open_viewer end as check_projects
 		from (
 			select $2::jsonb->>'session' as session, $2::jsonb->'sees' as sees,
