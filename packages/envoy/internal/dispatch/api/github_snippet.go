@@ -463,7 +463,7 @@ func (c *gitHubSnippetFiles) shared(
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
 		go func() {
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(store.WithoutRequestWriteCommit(ctx)), store.GitHubSnippetReadTimeout)
 			defer cancel()
 			file, err := fetch(readCtx)
 			c.mu.Lock()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -115,7 +116,7 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 }
 
 func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
-	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
+	ctx, cancel := context.WithTimeout(store.WithoutRequestWriteCommit(ctx), c.readTimeout)
 	defer cancel()
 	c.mu.Lock()
 	var held *proxyResponse

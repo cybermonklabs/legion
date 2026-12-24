@@ -96,8 +96,9 @@ func newAnalyzer(table Census) *analysis.Analyzer {
 			"(ruleAtCallOf) or a stop, each such rule with no state in a capabilityMatrixStates literal, and each write the capability route's handler " +
 			"or a judge can make; in the pass of cmd/dispatch, each fault of the module-wide checks in the packages the server links besides " +
 			"package api's program; and in the pass of every package, each statement or call that breaks a fact of the code a stop's reason leans on",
-		Requires: []*analysis.Analyzer{program.Analyzer, routes.Analyzer, sqltext.Analyzer},
-		Run:      func(pass *analysis.Pass) (any, error) { return nil, judgePass(pass, table) },
+		Requires:  []*analysis.Analyzer{program.Analyzer, routes.Analyzer, sqltext.Analyzer},
+		FactTypes: []analysis.Fact{new(sharedWorkFact)},
+		Run:       func(pass *analysis.Pass) (any, error) { return nil, judgePass(pass, table) },
 	}
 }
 
@@ -133,7 +134,7 @@ const (
 func judgePass(pass *analysis.Pass, table Census) error {
 	factFaults(pass, table)
 	scopedEscapes(pass, table.RequestScoped)
-	sharedWorkFaults(pass, table)
+	shared := sharedWorkFaults(pass, table)
 	switch pass.Pkg.Path() {
 	case serverPath:
 		if !servedHere(pass) {
@@ -165,6 +166,9 @@ func judgePass(pass *analysis.Pass, table Census) error {
 		read: pass.ResultOf[routes.Analyzer].(*routes.Result),
 	}
 	findings, held := c.judge(table)
+	if len(table.RequestStrips) > 0 {
+		findings = append(findings, c.scopedSharedWork(table, shared)...)
+	}
 	c.report(findings)
 	if path := os.Getenv(heldOutVar); path != "" {
 		return os.WriteFile(path, []byte(held.text()), 0o644)
