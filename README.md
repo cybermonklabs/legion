@@ -82,18 +82,20 @@ to ecb5a95c. The three remade rows bit at their named lines (run
 `20261223T052315Z-1c67a60bc5c7-77bd`) on `09d16262`, whose code differs from ecb5a95c's in one
 comment, one blank line and one word of the changelog fragment.
 
-The merge of main `eea266e7` into 4e911a72 (`f1e6de823e0f992776eeb0f7c9c78d8fb0b87e88`) takes
+The merge of main `eea266e7` into 4e911a72 (`b464fbe4d369012030874b39c2f1c980563f2c0c`) takes
 main's deletion of the daemon's hand-written comments, and the cleanup after it
-(`64f62da2192ce9dcb0e99224cc1fd41f9e68e9f8`) deletes this pull request's, both in code and in
+(`46b7d57f6daea16ed595f18104809285bc347a8b`) deletes this pull request's, both in code and in
 tests. Twenty-four patches whose context was such a comment were remade on the prepared head
-(`292c316f540127f53b658d011cf8d87fe1aef711`): fourteen by a three-way merge of the patched file,
+(`8172329bc781e4dd66536ec4dadf0abe53223f8a`): fourteen by a three-way merge of the patched file,
 eight with GNU patch at fuzz 3, each with the same changed lines, and two by hand, whose own
 lines main or the cleanup changed: `l13-owner-worker` adds the same clause to main's return of
 `NoticeStartsAtParent`, which no longer names `PRMergedIntoBaseNotice` (main's #12247), and
 `l4j-suspended-owner` deletes the same `waitsOnSuspendedOwner` block, whose comment the cleanup
-already deleted. Every row's named file:line is mapped to the prepared head from 4e911a72, where
-the named test files equal ecb5a95c's: 99 named lines moved and none changed its text. Every patch
-applies alone to 292c316f.
+already deleted. At fuzz 3 an insertion with no context left lands at its old line number, so
+`l4m3-owner-behind-message`'s block is placed by hand where it was, in `deliverNotice` after the
+`waitsOnSuspendedOwner` block. Every row's named file:line is mapped to the prepared head from
+4e911a72, where the named test files equal ecb5a95c's: 99 named lines moved and none changed its
+text. Every patch applies alone to 8172329b.
 
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)

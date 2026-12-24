@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 9e38a7f9f4..5ab5c10d66 100644
+index 9e38a7f9f4..b84b3d783f 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3025,6 +3025,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+@@ -2109,6 +2109,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
  			return err
- 		})
- 		if err != nil {
+ 		}
+ 	}
 +	// Mutant l4m3-owner-behind-message: a telling's copy to its owner waits while the message of its
 +	// issue is still owed.
 +	if payload.Kind == record.RefreshHeldNotice {
@@ -20,6 +20,6 @@ index 9e38a7f9f4..5ab5c10d66 100644
 +			return wait.Errorf("the %s notice of %s waits for its message", payload.Kind, row.Issue)
 +		}
 +	}
- 			return fmt.Errorf("recheck the first-message start %d: %w", row.ID, err)
- 		}
- 		if !valid {
+ 	if err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); errors.Is(err, wait.ErrWaiting) {
+ 		waits := fmt.Errorf("%w: %w", errNoticeWaits, err)
+ 		if wait.OnlyRoutine(err) {
