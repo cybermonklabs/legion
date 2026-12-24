@@ -54,6 +54,7 @@ import {
 import {
   type CloseRefusal,
   type ConsumerDelivery,
+  type ConsumerEpoch,
   type ConsumerFrame,
   type ConsumerGapNotice,
   createConsumerDelivery,
@@ -286,6 +287,7 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
   CardWake,
@@ -900,6 +902,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const passDeadlineMs = (): number => active?.settings.passDeadlineMs ?? MIN_PASS_DEADLINE_MS;
   const delivered = createDeliveryDedupe();
   let connection: SessionInbound | undefined;
+  let mailboxDisconnected = false;
   let stopInboundKeeper = (): void => {};
   let sessionDirectory = "";
   let sessionID = "";
@@ -1211,6 +1214,40 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
   };
 
+  const admissionPath = process.env.AGENT_ADMISSION_SOCKET;
+  const admission = admissionPath
+    ? new AdmissionGate(() => {
+        if (!shuttingDown) unwritten.handBackWithdrawn();
+      })
+    : undefined;
+  let stopAdmission: (() => void) | undefined;
+  const housekeepingTimers = admission === undefined ? undefined : new Set<NodeJS.Timeout>();
+  const scheduleHousekeeping = (
+    context: SessionContext,
+    callback: () => void,
+    delayMs: number,
+    repeat = false
+  ): void => {
+    if (housekeepingTimers === undefined) {
+      if (repeat) context.setInterval(callback, delayMs);
+      else context.setTimeout(callback, delayMs);
+      return;
+    }
+    // A registry refresh is not work the owner needs to wake a frozen actor to run.
+    const run = () => {
+      if (!repeat) housekeepingTimers.delete(timer);
+      if (shuttingDown) return;
+      try {
+        callback();
+      } catch (error) {
+        logger.warn("envoy: registration timer failed", { error: messageFor(error) });
+      }
+    };
+    const timer = repeat ? setInterval(run, delayMs) : setTimeout(run, delayMs);
+    timer.unref();
+    housekeepingTimers.add(timer);
+  };
+
   const ensureConnection = async (
     dial: () => Promise<SessionInbound> = dialInbound
   ): Promise<SessionInbound> => {
@@ -1224,6 +1261,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     }
     connection = dialled;
+    mailboxDisconnected = false;
     void watchReconnects(dialled);
     stopInboundKeeper();
     stopInboundKeeper = dialled.keep();
@@ -1234,7 +1272,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       for await (const status of watched.status()) {
         if (connection !== watched) return;
+        if (status.type === Events.Disconnect) mailboxDisconnected = true;
         if (status.type !== Events.Reconnect) continue;
+        mailboxDisconnected = false;
         unanswered.delete(watched);
         renewRelayEpoch();
       }
@@ -1301,9 +1341,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
   });
 
+  const sendCardMessage: PiApi["sendMessage"] = (message, options) => {
+    const target = sessionID;
+    const sent = pi.sendMessage(message, options);
+    if (admission === undefined || sent === undefined) return sent;
+    holdSession(target);
+    const release = () => releaseSession(target);
+    void sent.then(release, release);
+    return sent;
+  };
+
   const cardWake = new CardWake({
     now: () => Date.now(),
-    sendMessage: (message, options) => pi.sendMessage(message, options),
+    sendMessage: (message, options) => {
+      if (!admission?.closed) return sendCardMessage(message, options);
+      const target = sessionID;
+      const waiting = underWay(target, async () => {
+        await admission.wait();
+        if (!shuttingDown && sessionOpen(target)) await pi.sendMessage(message, options);
+      });
+      void waiting.catch(() => undefined);
+      return waiting;
+    },
     startupTurn: () => publishedInterface?.startupTurn,
     isOwnSession: (session) => sessionOpen(session),
     startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
@@ -1353,7 +1412,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       deliverAs === "aside",
       activeSessionContext
     );
-    void pi.sendMessage(
+    void sendCardMessage(
       { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
       options
     );
@@ -2468,6 +2527,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       }
       const handoff = owner.handoff.then(async () => {
+        if (admission?.closed) await waitForRelayAdmission(owner);
         if (returnBtw?.() === true) return;
         if (
           rendered.delivery === undefined &&
@@ -2739,6 +2799,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           await recordTaken({ event_id: identity.event_id });
         }
         if (returnBtw?.() === true) return;
+        if (admission?.closed) {
+          await waitForRelayAdmission(owner);
+          if (returnBtw?.() === true) return;
+        }
         owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
         const answer = sideTurn(activeSessionContext);
@@ -2799,6 +2863,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             relayed.nak("shutdown");
             return;
           }
+          if (admission?.closed) {
+            await waitForRelayAdmission(owner);
+            if (!relayOpen(owner)) {
+              goBack();
+              return;
+            }
+          }
           const destination = cardSession();
           const outcome = unwritten.sendCard(
             destination,
@@ -2827,6 +2898,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               : input === undefined
                 ? await pictures
                 : await Promise.race([pictures, input.withdrawn]);
+          if (admission?.closed) await waitForRelayAdmission(owner);
           if (input?.cancellation.signal.aborted) return;
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
@@ -3162,11 +3234,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             writeSessionID: transcriptSessionID,
             followedSubjects,
             showFailureNotice: async (addressed, notice) => {
+              const deliverAs = btwEvents.has(notice.eventId) ? "inert" : "card";
+              if (admission?.closed && deliverAs === "card") {
+                const owner = relay;
+                if (owner === undefined || owner.sessionID !== addressed) {
+                  throw new Error("the session it names is closed");
+                }
+                await waitForRelayAdmission(owner);
+                if (!relayOpen(owner)) throw new Error("the session it names is closed");
+              }
               const outcome = showReplayCard(
                 addressed,
                 envoyNoticeText(failureNoticeFields(notice)),
                 notice.envelope,
-                btwEvents.has(notice.eventId) ? "inert" : "card"
+                deliverAs
               );
               if (outcome === "failed") throw new Error("the session it names is closed");
               return outcome;
@@ -3219,6 +3300,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   interface Relay {
     readonly sessionID: string;
     readonly delivery: ConsumerDelivery;
+    admissionAbort: AbortController | undefined;
+    attachedEpoch: ConsumerEpoch | undefined;
     handoff: Promise<void>;
     readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
     readonly pendingCommands: Map<string, PendingCommandHandoff>;
@@ -3235,8 +3318,49 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch");
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
+  interface HostPendingWork {
+    readonly turnRunning: boolean;
+    readonly backgroundJobs: number;
+    readonly earliestWakeup: string | null;
+  }
+
+  const admissionStatus = (): AdmissionStatus | undefined => {
+    const context: (SessionContext & { readonly pendingWork?: () => HostPendingWork }) | undefined =
+      activeSessionContext;
+    const work = context?.pendingWork?.();
+    const agents = pi.agents;
+    if (work === undefined || agents === undefined) return undefined;
+    const earliestWakeup = work.earliestWakeup === null ? null : Date.parse(work.earliestWakeup);
+    if (earliestWakeup !== null && !Number.isFinite(earliestWakeup)) return undefined;
+    const childRunning = agents
+      .list()
+      .some((agent) => agent.kind !== "main" && agent.status === "running");
+    const owner = relay;
+    return {
+      // A frame admitted before close may still be preparing its host turn.
+      turn_running: work.turnRunning || childRunning || heldSessions.size > 0 || askCheckInFlight,
+      background_jobs: work.backgroundJobs,
+      earliest_wakeup: earliestWakeup,
+      mailbox_attached:
+        owner !== undefined &&
+        relayOpen(owner) &&
+        owner.subscription !== undefined &&
+        owner.attachedEpoch === owner.delivery.epoch() &&
+        !mailboxDisconnected &&
+        connection?.isClosed() === false,
+    };
+  };
+
+  const waitForRelayAdmission = async (owner: Relay): Promise<void> => {
+    while (admission?.closed && relayOpen(owner)) {
+      owner.admissionAbort ??= new AbortController();
+      await admission.wait(owner.admissionAbort.signal);
+    }
+  };
+
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
     const owner = relay;
+    if (admission?.closed && owner?.delivery === delivery) await waitForRelayAdmission(owner);
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
       frame.nak(closedRelayRefusal());
       return;
@@ -3268,6 +3392,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 }
               }
             }
+            if (admission?.closed) await waitForRelayAdmission(owner);
             if (!relayOpen(owner)) {
               frame.nak(closedRelayRefusal());
               return;
@@ -3407,6 +3532,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return {
       sessionID: id,
       delivery,
+      admissionAbort: undefined,
+      attachedEpoch: undefined,
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
       pendingCommands: new Map(),
@@ -3466,6 +3593,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const owner = relay;
     if (owner === undefined) return;
     relay = undefined;
+    owner.admissionAbort?.abort();
     if (shuttingDown) stoppedRelay = owner;
     for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
@@ -4884,7 +5012,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: () => sessionID,
     register: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
     schedule: (run, delayMs) => {
-      activeSessionContext?.setTimeout(run, delayMs);
+      const context = activeSessionContext;
+      if (context !== undefined) scheduleHousekeeping(context, run, delayMs);
       return undefined;
     },
     extraTick: () => extraTick?.(),
@@ -4915,6 +5044,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const asking =
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
+    let sentEpoch: string | undefined;
     const role = registrationState.heldRole();
     return registerWithRelay({
       relay: asking?.delivery,
@@ -4935,6 +5065,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       counts: sent.counts,
       send: (topics, delivery) => {
         carried = topics;
+        if (admission !== undefined) sentEpoch = delivery.epoch;
         return send({
           sessionID: registeringFor,
           directory: sessionDirectory,
@@ -4973,7 +5104,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             logger.warn("envoy: could not update the session's registration proof file");
           }
         }
-        if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
+        if (asking !== undefined) {
+          if (sentEpoch !== undefined) {
+            const currentEpoch = asking.delivery.epoch();
+            if (currentEpoch.id === sentEpoch) asking.attachedEpoch = currentEpoch;
+          }
+          takeDeliveryAnswer(registeringFor, asking, result);
+        }
         settlePendingFollows(visit, carried);
       },
       drop: (topics, reason) => {
@@ -5074,7 +5211,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (shuttingDown) return;
       if (context.sessionManager.getSessionId() === "") return;
       writeHeartbeatTitle(context);
-      unwritten.handBackWithdrawn();
+      if (!admission?.closed) unwritten.handBackWithdrawn();
       if (healing) {
         const refreshMs = requireEnvoy().settings.heartbeatMs;
         if (refreshing || registrationState.registrationFresherThan(sessionID, refreshMs)) return;
@@ -5159,7 +5296,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
     };
     extraTick = () => tick(true);
-    context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
+    scheduleHousekeeping(context, () => tick(false), requireEnvoy().settings.heartbeatMs, true);
     heartbeatRegistered = true;
   };
 
@@ -6189,6 +6326,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
     lastHeard = context.sessionManager.getSessionId();
+    if (admissionPath && admission !== undefined) {
+      const logSocketError = (error: unknown) =>
+        logger.warn("envoy: admission socket failed", { error: messageFor(error) });
+      try {
+        const stop = await serveAdmissionSocket(
+          admissionPath,
+          admission,
+          admissionStatus,
+          logSocketError
+        );
+        if (shuttingDown) stop();
+        else stopAdmission = stop;
+      } catch (error) {
+        logSocketError(error);
+      }
+    }
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     if (askNudge.error !== null) {
       notify(context, `envoy: ${askNudge.error}; ${askNudgeState}`, "warning");
@@ -6223,7 +6376,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       established = true;
       notify(context, "envoy: this session is registered", "warning");
     };
-    context.setInterval(() => {
+    const retryRegistration = () => {
       if (established || attempting || shuttingDown) return;
       if (accepted()) {
         registered();
@@ -6243,7 +6396,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         .finally(() => {
           attempting = false;
         });
-    }, NATS_RETRY_INTERVAL_MS);
+    };
+    scheduleHousekeeping(context, retryRegistration, NATS_RETRY_INTERVAL_MS, true);
   });
 
   const carriesSession = (reason: SessionSwitchReason | undefined): boolean =>
@@ -6352,6 +6506,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
     shuttingDown = true;
+    if (housekeepingTimers !== undefined) {
+      for (const timer of housekeepingTimers) clearTimeout(timer);
+      housekeepingTimers.clear();
+    }
+    stopAdmission?.();
+    admission?.open();
     registrations.stop();
     clearSubagentTopics();
     settleAgentStreamTurn();
@@ -6674,6 +6834,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (generation === awarenessGeneration) warnAskAvailability(context, error);
       return;
     }
+    while (admission?.closed && !stale() && runSeq === seenRun) await admission.wait();
     if (open === null || stale()) return;
     if (runSeq !== seenRun) return;
     const abort = new AbortController();
@@ -6702,6 +6863,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       clearTimeout(expire);
       if (askCheckAbort === abort) askCheckAbort = undefined;
     }
+    while (admission?.closed && !stale() && runSeq === seenRun) await admission.wait();
     if (stale()) {
       abort.abort(new Error("the self-check was superseded before its verdict arrived"));
       return;
@@ -6715,7 +6877,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     };
     if (superseded) return;
     if (verdict === undefined || !isWaitingVerdict(verdict.trim())) return;
-    void pi.sendMessage(
+    void sendCardMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }
     );

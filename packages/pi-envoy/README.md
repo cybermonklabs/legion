@@ -266,6 +266,29 @@ with why the relay subject could not be opened, and a later one of the same outa
 second one. A session whose stop has begun registers nothing, and is told neither that
 Envoy inbound is unavailable nor that it is restored.
 
+### Actor turn admission
+
+To manage an actor, its supervisor sets `AGENT_ADMISSION_SOCKET` to an unused absolute Unix socket path in a private directory.
+The top-level session listens there; sessions without the variable do not open the socket.
+The supervisor uses one connection for each command: `status`, `close`, or `open`, followed by a newline.
+The extension replies with one JSON line and closes the connection:
+
+```json
+{"turn_running":false,"background_jobs":0,"earliest_wakeup":null,"mailbox_attached":true}
+```
+
+`close` holds incoming Envoy frames until `open`; it does not interrupt work that already started.
+Envoy counts a running subagent and a turn that Envoy is preparing or holding as busy.
+`earliest_wakeup` is the next agent timer deadline in milliseconds since the Unix epoch, or `null` when there is no deadline.
+Mailbox registration heartbeats and retries do not schedule an actor wake.
+`mailbox_attached` is true after the listener confirms the current relay registration, not merely when the local subscription opens.
+A disconnect clears it until the listener confirms a new registration.
+An absent or empty response is not evidence that the actor is idle.
+Every command answers `{"error":"status_unavailable"}` when the extension cannot read a status.
+That happens when the host has no `ctx.pendingWork()` (an older Oh My Pi), when it has no agent list, when its next timer deadline is not a readable time, or when reading the status throws.
+Such a `close` does not close: it leaves admission as it was, and `open` still opens it.
+That answer has none of the status fields, so the supervisor must treat it as busy.
+
 ## A person's message from Dispatch
 
 A person's Send or Aside becomes the session's own user turn only through `acceptUserTurn`

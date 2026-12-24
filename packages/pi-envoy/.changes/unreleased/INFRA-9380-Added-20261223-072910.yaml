@@ -1,0 +1,5 @@
+kind: Added
+body: Actor sessions can report pending work to their supervisor and hold incoming Envoy cards until it reopens turn admission. When the host has no `ctx.pendingWork()` or agent list, its next timer deadline is unreadable, or reading the status throws, the socket answers `status_unavailable`, and `close` does not close (admission stays as it was).
+time: 2026-12-23T07:29:10.290215323Z
+custom:
+    Issue: INFRA-9380
