@@ -6,6 +6,7 @@ import {
   bodyReadHold,
   currentAnswers,
   framesOf,
+  pauseSessionConsumer,
   shellStep,
   startOmpSession,
   startRecordingProxy,
@@ -15,7 +16,6 @@ import {
   ANSWERS_ROUTE,
   CreatedPost,
   createStackHarness,
-  type Gate,
   LEGION_TEST_OMP,
   longBody,
   running,
@@ -33,6 +33,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
     deliveredTo,
     dispatchServer,
     expectNotListed,
+    expectWithdrawn,
     issueAt,
     personAt,
     phase,
@@ -60,24 +61,10 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
     const listener = running(envoy, "the Envoy stack");
     const head = await phase("S5 declared Dispatch binary", dispatchServer);
     const local: Cleanup = [];
-    const held = new Map<string, Gate<"forward" | "drop">>();
-    const reached = new Set<string>();
     const reads = bodyReadHold();
     try {
-      const baseListener = await phase("S5 listener recording proxy", () =>
-        startRecordingProxy(() => listener.envoyUrl, {
-          before: ({ path: route, body }) => {
-            if (route !== "/v1/messages/send") return undefined;
-            const found = [...held].find(([marker]) => body.includes(marker));
-            if (found === undefined) return undefined;
-            reached.add(found[0]);
-            return found[1].promise;
-          },
-        })
-      );
-      local.push(() => baseListener.stop());
       const base = await phase("S5 base Dispatch stack and publisher hold", () =>
-        startBaseFirst(rolloutDirectory, baseBinary(), baseListener.url)
+        startBaseFirst(rolloutDirectory, baseBinary(), listener.envoyUrl)
       );
       local.push(() => base.stop());
       const release1Process = await phase("S5 head Dispatch process", () =>
@@ -188,56 +175,195 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
         );
       }
 
-      await s5.settled();
-      const stopMark = stand().turns.length;
-      const withdrawn = await withHeldTurn(s5, STOPPED, async (turnId) => {
-        const posts = await rolloutPosts("withdrawn", false);
-        const stopped = StopAnswer.parse(
-          await release1("POST", `/api/v2/agents/${encodeURIComponent(s5.sid)}/interrupts`, {
-            turn_id: turnId,
-          })
+      // Stop withdraws what S5 holds as a person's turn and no card (`withdrawForStop`, pi-envoy
+      // extensions/envoy.ts). The cards behind the stopped turn, of release-1 comments and of the
+      // base's messages alike, are taken in the next turn as a message's card is today; the direct
+      // message S5 accepted as a pending turn is the one the Stop withdraws. The base holds the
+      // publisher here, so a release-1 direct post reaches no session yet (a cost release 1 accepts
+      // while the base serves) and the person's direct post is the base's direct message.
+      const behindStop = async (
+        round: string,
+        send: () => Promise<RolloutPost[]>,
+        withPendingTurn: boolean
+      ): Promise<RolloutPost[]> => {
+        await s5.settled();
+        const stopMark = stand().turns.length;
+        const { posts, pending } = await withHeldTurn(s5, STOPPED, async (turnId) => {
+          let accepted: RolloutPost | undefined;
+          if (withPendingTurn) {
+            const body = `Hold the rollout until the canary is green ${randomUUID()}`;
+            const { id } = CreatedPost.parse(
+              await atBase("POST", `/api/v1/agents/${encodeURIComponent(s5.sid)}/messages`, {
+                body,
+                delivery: "steer",
+              })
+            );
+            accepted = { name: "the direct message S5 accepted as a pending turn", id, body };
+            // A message's take is `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`
+            // (`acceptMessageDelivery`, envoy-client src/dispatch-http.ts).
+            await until("S5's take of the direct message into its queue", () =>
+              s5Proxy.requests.some(
+                (request) =>
+                  request.method === "POST" &&
+                  request.path === `/api/v1/messages/${id}/deliveries/1/accept` &&
+                  request.status >= 200 &&
+                  request.status < 300
+              )
+                ? true
+                : undefined
+            ).catch((error: unknown) => {
+              const naming = s5Proxy.requests
+                .filter((request) => request.path.includes(id))
+                .map((request) => `${request.status} ${request.method} ${request.path}`);
+              const seen = framesOf(running(frames, "the frame capture"), s5.sid, id).map(
+                (frame) => `${frame.event?.type ?? "no event"} ${JSON.stringify(frame.delivery)}`
+              );
+              throw new Error(
+                `${error instanceof Error ? error.message : String(error)}\nS5's requests naming ${id}: ${naming.join(", ") || "none"}\nits frames on S5's subject: ${seen.join(" | ") || "none"}`,
+                { cause: error }
+              );
+            });
+          }
+          const sent = await send();
+          const stopped = StopAnswer.parse(
+            await release1("POST", `/api/v2/agents/${encodeURIComponent(s5.sid)}/interrupts`, {
+              turn_id: turnId,
+            })
+          );
+          expect(
+            stopped,
+            `the Stop of S5's turn ${round}, which withdraws the direct post S5 accepted as a pending turn and no card`
+          ).toEqual({ outcome: "stopped", withdrawn: accepted === undefined ? [] : [accepted.id] });
+          return { posts: sent, pending: accepted };
+        });
+        if (pending !== undefined) await expectWithdrawn(pending.id, base);
+        await promptedTurn(s5, `What is left of the rollout ${round}?`);
+        const takes = await Promise.all(
+          posts.map(async (post) => ({
+            post,
+            take: await takingTurn("S5", stopMark, post.body),
+          }))
         );
-        expect(stopped.outcome, "the Stop of S5's turn").toBe("stopped");
+        await s5.settled();
+        await promptedTurn(s5, `What did people write ${round}?`);
+        const later = turnsOf("S5", stopMark);
+        const laterTrail = requestsTrail(
+          later,
+          Object.fromEntries(
+            [...posts, ...(pending === undefined ? [] : [pending])].map((post) => [
+              post.name,
+              post.body,
+            ])
+          )
+        );
+        for (const { post, take } of takes) {
+          expectNotListed(
+            later.slice(0, later.indexOf(take) + 1),
+            post.body,
+            `${post.name}, whose card waited behind the turn Stop ended ${round}, through the request of the next turn that takes it; S5's requests since the Stop's phase began:\n${laterTrail}`
+          );
+        }
+        if (pending !== undefined) {
+          expectNotListed(
+            later,
+            pending.body,
+            `${pending.name}, which the Stop withdrew, at every later request; S5's requests since the Stop's phase began:\n${laterTrail}`
+          );
+        }
         return posts;
-      });
-      await promptedTurn(s5, "What is left of the rollout?");
-      const later = turnsOf("S5", stopMark);
-      for (const post of withdrawn) {
-        expectNotListed(later, post.body, `${post.name}, once a stop withdrew it`);
+      };
+      await behindStop(
+        "with release-1 comments",
+        () => rolloutPosts("behind the Stop", false),
+        true
+      );
+      const messages = await behindStop(
+        "with base messages",
+        async () => {
+          const posts: RolloutPost[] = [];
+          for (const name of [
+            "the first base message to S5",
+            "the second base message to S5",
+            "the third base message to S5",
+          ]) {
+            const body = `${name} on the rollout ${randomUUID()}`;
+            const { id } = CreatedPost.parse(
+              await atBase("POST", `/api/v1/issues/${rolloutIssue}/messages`, {
+                body,
+                target: `session:${s5.sid}`,
+                delivery: "steer",
+              })
+            );
+            posts.push({ name, id, body });
+          }
+          for (const post of posts) await deliveredTo(s5.sid, post.id);
+          return posts;
+        },
+        false
+      );
+      for (const post of messages) {
+        expect(
+          new Set(
+            framesOf(running(frames, "the frame capture"), s5.sid, post.id).map(
+              (frame) => frame.event?.type
+            )
+          ),
+          `${post.name}'s frames, which bring it to S5 as a message`
+        ).toEqual(new Set(["message.created"]));
       }
 
-      const unreceived = randomUUID();
-      const gate = Promise.withResolvers<"forward" | "drop">();
-      held.set(unreceived, gate);
-      const fourthBody = `A fourth note on the rollout ${unreceived}`;
-      const fourth = CreatedPost.parse(
-        await release1("POST", `/api/v1/issues/${rolloutIssue}/comments`, {
-          body: fourthBody,
-          mentions: [{ target: `session:${s5.sid}` }],
-          delivery: "steer",
-        })
+      // The base lists a post once its outbox published it to S5's topic (the event's
+      // `published_destinations`), and S5 receives it only once the listener relays it from S5's
+      // consumer. With that consumer paused, the base lists the fourth post while S5 has not
+      // received it, so S5 shows it as a mention; once the consumer resumes, S5 takes it as it
+      // took the others.
+      await s5.settled();
+      const fourthBody = `A fourth note on the rollout ${randomUUID()}`;
+      let resumeMark = 0;
+      const paused = await pauseSessionConsumer(listener.natsUrl, s5.sid);
+      const fourth = await (async (): Promise<RolloutPost> => {
+        try {
+          const { id } = CreatedPost.parse(
+            await release1("POST", `/api/v1/issues/${rolloutIssue}/comments`, {
+              body: fourthBody,
+              mentions: [{ target: `session:${s5.sid}` }],
+              delivery: "steer",
+            })
+          );
+          await deliveredTo(s5.sid, id);
+          await until("the base's listing of the fourth post", async () =>
+            (await answersOf(atBase, s5.sid, "command_outcomes=true&targeted_comments=true")).some(
+              (item) => item.id === id
+            )
+              ? true
+              : undefined
+          );
+          const shown = await promptedTurn(s5, "Read what people wrote.");
+          const list = currentAnswers(shown);
+          expect(
+            timesIn(list, fourthBody),
+            `the post whose delivery S5 has not received, shown as a mention; S5's list:\n${list}`
+          ).toBeGreaterThan(0);
+          await s5.settled();
+          resumeMark = stand().turns.length;
+          return { name: "the fourth post", id, body: fourthBody };
+        } finally {
+          await paused.resume();
+        }
+      })();
+      const takesFourth = await takingTurn("S5", resumeMark, fourthBody);
+      expectNotListed(
+        [takesFourth],
+        fourthBody,
+        "the fourth post, beside the turn that takes it once its delivery arrived"
       );
-      await until("the base's send of the fourth post, held before the listener", () =>
-        reached.has(unreceived) ? true : undefined
-      );
-      const shown = await promptedTurn(s5, "Read what people wrote.");
-      const list = currentAnswers(shown);
-      expect(
-        timesIn(list, fourthBody),
-        `the post whose delivery S5 has not received, shown as a mention:\n${list}`
-      ).toBeGreaterThan(0);
-      expect(
-        framesOf(running(frames, "the frame capture"), s5.sid, fourth.id),
-        "the frames of the fourth post on S5's subject"
-      ).toEqual([]);
-      gate.resolve("forward");
 
       const listed = await answersOf(
         atBase,
         s5.sid,
         "command_outcomes=true&targeted_comments=true"
       );
-      for (const post of [...taken, { name: "the fourth post", id: fourth.id, body: fourthBody }]) {
+      for (const post of [...taken, fourth]) {
         expect(
           listed
             .filter((item) => item.id === post.id && item.kind === "comment")
@@ -253,7 +379,6 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
         "S5's answers reads the base answered"
       ).toBeGreaterThan(0);
     } finally {
-      for (const gate of held.values()) gate.resolve("drop");
       reads.release();
       for (const step of local.splice(0).reverse()) await step();
     }
