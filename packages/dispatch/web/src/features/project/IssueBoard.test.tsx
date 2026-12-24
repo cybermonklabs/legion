@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -14,15 +14,23 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { testBoardMoveView } from "../../__tests__/board-move-view";
+import {
+  answerBoardReads,
+  type BoardFixtureIssue,
+  installBoardViewport,
+} from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { boardPageQuery } from "../../api/board-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
@@ -34,12 +42,15 @@ import type {
   StatusChangeAnswer,
   UserState,
 } from "../../api/types";
+import { runningAgent } from "../credentials/agent-fixture";
+import { issuePriority } from "../issue/issue-priority";
 import {
   answerStatusChanges,
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -54,12 +65,18 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+let restoreViewport: () => void;
+beforeEach(() => {
+  restoreViewport = installBoardViewport();
+});
+afterEach(() => restoreViewport());
+
 function CurrentRoute(): ReactNode {
   const location = useLocation();
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
-function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
+function issue(overrides: Partial<BoardFixtureIssue> = {}): BoardFixtureIssue {
   return {
     advances: [],
     advances_revision: 0,
@@ -105,16 +122,11 @@ const issues: IssueSummary[] = [
 function renderBoard(
   state: UserState = {},
   showEdges?: boolean,
-  list: IssueSummary[] = issues,
+  list: BoardFixtureIssue[] = issues,
   initialEntry = "/projects/CORE",
   lanes?: boolean
 ) {
-  const listIssues = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
-    const labels = options.label ?? [];
-    return labels.length === 0
-      ? list
-      : list.filter((entry) => labels.every((label) => (entry.labels ?? []).includes(label)));
-  });
+  const { list: listIssues, requests } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (edges: boolean | undefined) => (
@@ -130,6 +142,7 @@ function renderBoard(
   const view = render(tree(showEdges));
   return {
     listIssues,
+    requests,
     queryClient,
     setShowEdges(edges: boolean) {
       view.rerender(tree(edges));
@@ -141,6 +154,392 @@ function renderBoard(
     },
   };
 }
+
+const eventTime = "2026-09-13T01:00:00Z";
+const person = { kind: "user", id: "bob" } as const;
+
+function eventOf(card: IssueSummary, id: number) {
+  return {
+    actor: person,
+    created_at: eventTime,
+    id,
+    issue_key: card.key,
+    notify: false,
+    project: "CORE",
+    seq: id,
+  };
+}
+
+function issueChange(card: IssueSummary, id: number, field: string): DispatchEvent {
+  const priority = issuePriority(card);
+  return {
+    ...eventOf(card, id),
+    type: "issue.updated",
+    payload: {
+      ...card,
+      project: "CORE",
+      number: Number(card.key.split("-")[1]),
+      priority: priority.own,
+      resolved_priority: priority.level,
+      claim: null,
+      components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+      created_by: person,
+      labels: [...(card.labels ?? [])],
+      blocked_by: [...(card.blocked_by ?? [])],
+      needs: [...(card.needs ?? [])],
+      advances: card.advances === null ? null : [...card.advances],
+      external_links: [],
+      changed: [field],
+    },
+  };
+}
+
+function askChange(card: IssueSummary, opened: boolean): DispatchEvent {
+  const ask = {
+    id: "board-ask",
+    issue_key: card.key,
+    artifact_id: null,
+    block_id: null,
+    author: person,
+    kind: "question",
+    question: "Is this ready?",
+    options: [{ label: "Yes" }],
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    opened_event_id: 2,
+    created_at: eventTime,
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+  } as const;
+  const payload = { ...ask, options: [...ask.options] };
+  if (opened) {
+    return {
+      ...eventOf(card, 2),
+      type: "ask.opened",
+      payload: { ...payload, state: "open", answer: null },
+    };
+  }
+  return {
+    ...eventOf(card, 3),
+    type: "ask.answered",
+    payload: {
+      ...payload,
+      state: "answered",
+      answer: { user: "alice", selected: ["Yes"], text: "", at: eventTime },
+    },
+  };
+}
+
+const heldClaim = { actor: person, at: eventTime } as const;
+const readState = { pinned: false, last_read_seq: 4, dismissed: [], seq: 3 };
+
+interface MembershipCase {
+  readonly name: string;
+  readonly search: string;
+  readonly before: Partial<IssueSummary>;
+  readonly inside: Partial<IssueSummary>;
+  readonly lanes?: boolean;
+  readonly enters: (card: IssueSummary) => DispatchEvent;
+  readonly leaves: (card: IssueSummary, state: UserState) => DispatchEvent;
+}
+
+const membership: readonly MembershipCase[] = [
+  {
+    name: "label",
+    search: "?label=match",
+    before: { labels: [] },
+    inside: { labels: ["match"] },
+    enters: (card) => issueChange(card, 2, "labels"),
+    leaves: (card) => issueChange(card, 3, "labels"),
+  },
+  {
+    name: "search title",
+    search: "?q=Match",
+    before: { title: "Other card" },
+    inside: { title: "Match card" },
+    enters: (card) => issueChange(card, 2, "title"),
+    leaves: (card) => issueChange(card, 3, "title"),
+  },
+  {
+    name: "open asks",
+    search: "?needs-you=1",
+    before: { open_asks: 0 },
+    inside: { open_asks: 1 },
+    enters: (card) => askChange(card, true),
+    leaves: (card) => askChange(card, false),
+  },
+  {
+    name: "unread",
+    search: "?unread=1",
+    before: { last_seq: 0 },
+    inside: { last_seq: 4 },
+    enters: (card) => ({
+      ...eventOf(card, 2),
+      type: "ask.opened",
+      payload: (askChange(card, true) as Extract<DispatchEvent, { type: "ask.opened" }>).payload,
+    }),
+    leaves: (card, state) => {
+      state[card.key] = readState;
+      return {
+        ...eventOf(card, 3),
+        issue_key: null,
+        type: "user_state.updated",
+        payload: { login: "alice", state: readState, changed: ["last_read_seq"] },
+      };
+    },
+  },
+  {
+    name: "takeable claim",
+    search: "?unclaimed=1",
+    before: { claim: heldClaim },
+    inside: { claim: null },
+    enters: (card) => ({
+      ...eventOf(card, 2),
+      type: "issue.released",
+      payload: {
+        key: card.key,
+        status: card.status,
+        claim: null,
+        previous_claim: heldClaim,
+        repo: null,
+        resolved_repo: null,
+        reason: "released",
+      },
+    }),
+    leaves: (card) => ({
+      ...eventOf(card, 3),
+      type: "issue.claimed",
+      payload: {
+        key: card.key,
+        status: card.status,
+        claim: heldClaim,
+        repo: null,
+        resolved_repo: null,
+        reason: "claimed",
+      },
+    }),
+  },
+  {
+    name: "lane priority",
+    search: "",
+    before: { priority: 2, resolved_priority: 2 },
+    inside: { priority: 0, resolved_priority: 0 },
+    lanes: true,
+    enters: (card) => issueChange(card, 2, "priority"),
+    leaves: (card) => issueChange(card, 3, "priority"),
+  },
+];
+
+for (const dimension of membership) {
+  for (const offPage of [false, true]) {
+    test(`Board membership: ${dimension.name} updates ${offPage ? "a card beyond the first page" : "a visible card"} and its count`, async () => {
+      const key = "CORE-1";
+      const common = {
+        key,
+        title: "Match card",
+        status: "todo",
+        rank: offPage ? "z" : "0",
+      } as const;
+      const fillers = Array.from({ length: 51 }, (_, index) =>
+        issue({
+          ...dimension.inside,
+          status: "todo",
+          key: `CORE-${index + 100}`,
+          title: `Match filler ${index + 1}`,
+        })
+      );
+      const target = issue({ ...common, ...dimension.before });
+      const slot = offPage ? fillers.length : 0;
+      const rows = offPage ? [...fillers, target] : [target, ...fillers];
+      const state: UserState = {};
+      const { cleanup, queryClient } = renderBoard(
+        state,
+        false,
+        rows,
+        `/projects/CORE${dimension.search}`,
+        dimension.lanes
+      );
+      try {
+        const board = await screen.findByRole("region", { name: "Project board" });
+        const parent = dimension.lanes
+          ? within(board).getByRole("region", { name: "P0 lane" })
+          : board;
+        const cell = within(parent).getByRole("region", { name: "Todo" });
+        const shown = () => within(cell).queryByRole("article", { name: /^CORE-1 / });
+        const count = () => within(cell).getByTestId("board-column-header");
+        await waitFor(() => expect(count()).toHaveTextContent(/51$/));
+        expect(within(cell).getAllByRole("article")).toHaveLength(50);
+        expect(shown()).toBeNull();
+
+        const inside = issue({ ...common, ...dimension.inside });
+        rows[slot] = inside;
+        await act(async () =>
+          refreshQueries(queryClient, eventRefreshTargets(dimension.enters(inside), "alice"))
+        );
+        await waitFor(() => expect(count()).toHaveTextContent(/52$/));
+        if (offPage) expect(shown()).toBeNull();
+        else expect(shown()).toBeVisible();
+
+        const outside =
+          dimension.name === "unread" ? inside : issue({ ...common, ...dimension.before });
+        rows[slot] = outside;
+        await act(async () =>
+          refreshQueries(
+            queryClient,
+            eventRefreshTargets(dimension.leaves(outside, state), "alice")
+          )
+        );
+        await waitFor(() => expect(count()).toHaveTextContent(/51$/));
+        expect(shown()).toBeNull();
+        expect(within(cell).getAllByRole("article")).toHaveLength(50);
+      } finally {
+        cleanup();
+      }
+    });
+  }
+}
+
+test("a live collapsed Done count keeps the Board visible after its last open match goes away", async () => {
+  const rows = [
+    issue({ key: "CORE-1", title: "Match open", status: "todo" }),
+    issue({ key: "CORE-2", title: "Other done", status: "done" }),
+  ];
+  const { cleanup, queryClient, requests, setShowEdges } = renderBoard(
+    {},
+    true,
+    rows,
+    "/projects/CORE?q=Match"
+  );
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    await waitFor(() =>
+      expect(
+        requests.some((params) => params.get("status") === "done" && params.get("limit") === "50")
+      ).toBe(true)
+    );
+    expect(within(board).getByRole("article", { name: "CORE-1 Match open" })).toBeVisible();
+    setShowEdges(false);
+    const done = () => within(board).getByRole("region", { name: "Done (collapsed)" });
+    await waitFor(() => expect(done()).toHaveTextContent(/^0Done$/));
+
+    const enters = issue({ key: "CORE-2", title: "Match done", status: "done" });
+    rows[1] = enters;
+    await act(async () =>
+      refreshQueries(queryClient, eventRefreshTargets(issueChange(enters, 2, "title"), "alice"))
+    );
+    await waitFor(() => expect(done()).toHaveTextContent(/^1Done$/));
+
+    const leaves = issue({ key: "CORE-1", title: "Other open", status: "todo" });
+    rows[0] = leaves;
+    await act(async () =>
+      refreshQueries(queryClient, eventRefreshTargets(issueChange(leaves, 3, "title"), "alice"))
+    );
+    await waitFor(() =>
+      expect(within(board).queryByRole("article", { name: "CORE-1 Match open" })).toBeNull()
+    );
+    expect(done()).toBeVisible();
+    expect(done()).toHaveTextContent(/^1Done$/);
+    expect(within(board).queryByRole("region", { name: "No matching project issues" })).toBeNull();
+  } finally {
+    cleanup();
+  }
+});
+
+test("an Unclaimed Board adds a card when its holder ends without an issue event", async () => {
+  const holder = runningAgent({ session_id: "holding-session" });
+  const registry = spyOn(api, "listAgents").mockResolvedValue([holder]);
+  const free = issue({ key: "CORE-1", status: "todo", title: "Free card" });
+  const held = issue({
+    key: "CORE-2",
+    status: "todo",
+    title: "Held card",
+    holder_state: "live",
+    claim: { actor: { kind: "session", id: holder.session_id }, at: eventTime },
+  });
+  const rows = [free, held];
+  const { cleanup, queryClient, requests } = renderBoard(
+    {},
+    false,
+    rows,
+    "/projects/CORE?unclaimed=1"
+  );
+  try {
+    const todo = within(await screen.findByRole("region", { name: "Project board" })).getByRole(
+      "region",
+      { name: "Todo" }
+    );
+    expect(within(todo).getByRole("article", { name: "CORE-1 Free card" })).toBeVisible();
+    expect(within(todo).queryByRole("article", { name: "CORE-2 Held card" })).toBeNull();
+    await act(async () => {
+      await queryClient.fetchQuery(agentsQuery());
+    });
+    expect(registry).toHaveBeenCalled();
+    const before = requests.length;
+    registry.mockResolvedValue([{ ...holder, title: "Renamed live session" }]);
+    await act(async () => {
+      await queryClient.fetchQuery({ ...agentsQuery(), staleTime: 0 });
+    });
+    expect(requests).toHaveLength(before);
+    rows[1] = { ...held, holder_state: "gone" };
+    registry.mockResolvedValue([]);
+    await act(async () => {
+      expect(await queryClient.fetchQuery({ ...agentsQuery(), staleTime: 0 })).toEqual([]);
+    });
+    expect(await within(todo).findByRole("article", { name: "CORE-2 Held card" })).toBeVisible();
+    expect(within(todo).getByTestId("board-column-header")).toHaveTextContent(/2$/);
+  } finally {
+    cleanup();
+    registry.mockRestore();
+  }
+});
+
+test("the first healthy roster read refreshes an existing Unclaimed fallback", async () => {
+  const roster = Promise.withResolvers<ReturnType<typeof runningAgent>[]>();
+  const registry = spyOn(api, "listAgents").mockReturnValue(roster.promise);
+  const free = issue({ key: "CORE-1", status: "todo", title: "Free card" });
+  const held = issue({
+    key: "CORE-2",
+    status: "todo",
+    title: "Formerly held card",
+    holder_state: "gone",
+    claim: { actor: { kind: "session", id: "departed" }, at: eventTime },
+  });
+  const rows = [free];
+  const { cleanup, queryClient } = renderBoard({}, false, rows, "/projects/CORE?unclaimed=1");
+  try {
+    const todo = within(await screen.findByRole("region", { name: "Project board" })).getByRole(
+      "region",
+      { name: "Todo" }
+    );
+    const page = boardPageQuery("CORE", { claim: "takeable" }, { status: "todo" });
+    await act(async () => {
+      queryClient.setQueryData(
+        page.queryKey,
+        (old) =>
+          old && {
+            ...old,
+            pages: old.pages.map((row) => ({ ...row, claimWarning: "unreachable" as const })),
+          }
+      );
+    });
+    expect(screen.getByTestId("unclaimed-unchecked")).toBeVisible();
+    rows.push(held);
+    await act(async () => {
+      roster.resolve([]);
+      await roster.promise;
+    });
+    expect(
+      await within(todo).findByRole("article", { name: "CORE-2 Formerly held card" })
+    ).toBeVisible();
+    expect(screen.queryByTestId("unclaimed-unchecked")).toBeNull();
+  } finally {
+    cleanup();
+    registry.mockRestore();
+  }
+});
 
 function focusTitleLink(card: Element, key: string): HTMLElement {
   const link = card.querySelector<HTMLElement>("[data-issue-link]");
@@ -166,6 +565,38 @@ test("board collapses Icebox and Done into droppable rails by default", async ()
     expect(within(board).getByRole("region", { name: "Icebox (collapsed)" })).toBeDefined();
   } finally {
     cleanup();
+  }
+});
+
+test("opening the board does not read the entire project to draw a collapsed Done rail", async () => {
+  const historical = Array.from({ length: 220 }, (_, index) =>
+    issue({
+      key: `CORE-${index + 10}`,
+      status: "done",
+      title: `Historical card ${index + 1}`,
+    })
+  );
+  const whole = spyOn(api, "listIssues");
+  const { cleanup, requests, setShowEdges } = renderBoard({}, false, [issue(), ...historical]);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    expect(within(board).getByRole("article", { name: "CORE-1 Plan the work" })).toBeVisible();
+    expect(within(board).getByRole("region", { name: "Done (collapsed)" })).toHaveTextContent(
+      "220"
+    );
+    expect(whole.mock.calls.filter(([params]) => params?.project === "CORE")).toEqual([]);
+    expect(
+      requests
+        .filter((params) => params.get("status") === "done")
+        .map((params) => params.get("limit"))
+    ).toEqual(["1"]);
+    expect(requests.every((params) => params.has("limit"))).toBe(true);
+    setShowEdges(true);
+    const done = await screen.findByRole("region", { name: "Done" });
+    await waitFor(() => expect(within(done).getAllByRole("article")).toHaveLength(50));
+  } finally {
+    cleanup();
+    whole.mockRestore();
   }
 });
 
@@ -221,10 +652,18 @@ test("a board card's opened labels stay open after the card moves to another col
     );
 
     act(() => {
-      queryClient.setQueryData(
-        ["issues", "project", "CORE"],
-        [issue({ labels, status: "in_progress" })]
-      );
+      const old = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
+      const updated = boardPageQuery("CORE", {}, { status: "in_progress" }).queryKey;
+      queryClient.setQueryData(old, {
+        pages: [{ items: [], limit: 50, offset: 0, total: 0 }],
+        pageParams: [0],
+      });
+      queryClient.setQueryData(updated, {
+        pages: [
+          { items: [issue({ labels, status: "in_progress" })], limit: 50, offset: 0, total: 1 },
+        ],
+        pageParams: [0],
+      });
     });
 
     await waitFor(() => expect(groupOf("In progress")).toBeTruthy());
@@ -240,27 +679,15 @@ test("a board card's opened labels stay open after the card moves to another col
 });
 
 test("board shows a shared empty state when the project has no issues", async () => {
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
-        <IssueBoard project="CORE" />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const { cleanup } = renderBoard({}, false, []);
 
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
     expect(
-      within(board).getByRole("region", { name: "Empty project board" }).textContent
-    ).toContain("No issues in this project.");
+      await within(board).findByRole("region", { name: "Empty project board" })
+    ).toHaveTextContent("No issues in this project.");
   } finally {
-    view.unmount();
-    listIssues.mockRestore();
-    getMyState.mockRestore();
+    cleanup();
   }
 });
 
@@ -304,11 +731,14 @@ function renderMoves(
   labels: readonly string[] = [],
   isVisible?: (candidate: IssueSummary) => boolean
 ) {
-  return renderHook(() => useBoardMoves("CORE", labels, isVisible), {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    ),
-  });
+  return renderHook(
+    () => useBoardMoves("CORE", testBoardMoveView(queryClient, "CORE", labels), isVisible),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    }
+  );
 }
 
 test("a failed move rolls the board back, refetches it and tells the truth about a stale rank", async () => {
@@ -491,6 +921,72 @@ test("Shift+L moves the focused card to the top of the next status and focus fol
       ).toEqual([expect.stringContaining("Bravo"), expect.stringContaining("Delta")])
     );
     expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+test("Shift+L moves before the first card of an offscreen column, not after the last project rank", async () => {
+  const viewport = installIntersectionObserver((node) => {
+    const status = node.getAttribute("data-board-column");
+    return status === null ? undefined : { visible: status === "in_progress" ? 0 : 100 };
+  });
+  const user = userEvent.setup();
+  const patchIssue = patchInFlight();
+  const { cleanup, requests } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const card = within(board).getByRole("article", { name: "CORE-2 Bravo" });
+    expect(
+      requests
+        .filter((params) => params.get("status") === "in_progress")
+        .map((params) => params.get("limit"))
+    ).toEqual(["50"]);
+    act(() => card.focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-2",
+        { status: "in_progress", rank: { before: "CORE-4" } },
+        keyedAttempt
+      )
+    );
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+    viewport.restore();
+  }
+});
+
+test("Shift+J uses the next page to move the last loaded card down one position", async () => {
+  const rows = Array.from({ length: 52 }, (_, index) =>
+    issue({
+      key: `CORE-${index + 1}`,
+      status: "todo",
+      rank: String(index).padStart(4, "0"),
+      title: `Row ${index + 1}`,
+    })
+  );
+  const user = userEvent.setup();
+  const patchIssue = patchInFlight();
+  const { cleanup, requests } = renderBoard({}, undefined, rows);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const card = within(board).getByRole("article", { name: "CORE-50 Row 50" });
+    expect(within(board).queryByRole("article", { name: "CORE-51 Row 51" })).toBeNull();
+    act(() => card.focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-50",
+        { rank: { after: "CORE-51", before: "CORE-52" } },
+        keyedAttempt
+      )
+    );
+    expect(
+      requests.some((params) => params.get("status") === "todo" && params.get("offset") === "50")
+    ).toBe(true);
   } finally {
     cleanup();
     patchIssue.mockRestore();
@@ -1089,7 +1585,7 @@ function articleLabels(region: HTMLElement): (string | null)[] {
     .map((node) => node.getAttribute("aria-label"));
 }
 
-const boardListKey = ["issues", "project", "CORE"] as const;
+const boardListKey = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
 
 test("a board refetch already on the wire when a card moves is dropped: the card stays where it moved and keeps focus", async () => {
   jest.useFakeTimers();
@@ -1100,11 +1596,12 @@ test("a board refetch already on the wire when a card moves is dropped: the card
     const board = await screen.findByRole("region", { name: "Project board" });
     const bravo = within(board).getByRole("article", { name: "CORE-2 Bravo" });
     const inFlight = Promise.withResolvers<IssueSummary[]>();
+    const readsBefore = listIssues.mock.calls.length;
     listIssues.mockImplementationOnce(() => inFlight.promise);
     await act(async () => {
-      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      void queryClient.invalidateQueries({ queryKey: boardListKey, exact: true });
     });
-    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(readsBefore + 1));
     act(() => bravo.focus());
     await user.keyboard("{Shift>}L{/Shift}");
     const inProgress = within(board).getByRole("region", { name: "In progress" });
@@ -1133,6 +1630,7 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
   const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, keyboardIssues);
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
+    const readsBefore = listIssues.mock.calls.length;
     const bravo = within(board).getByRole("article", { name: "CORE-2 Bravo" });
     act(() => bravo.focus());
     await user.keyboard("{Shift>}L{/Shift}");
@@ -1140,12 +1638,12 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
     await waitFor(() =>
       expect(articleLabels(inProgress)).toEqual(["CORE-2 Bravo", "CORE-4 Delta"])
     );
-    expect(listIssues).toHaveBeenCalledTimes(1);
+    expect(listIssues).toHaveBeenCalledTimes(readsBefore);
 
     await act(async () => {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
     });
-    expect(listIssues).toHaveBeenCalledTimes(1);
+    expect(listIssues).toHaveBeenCalledTimes(readsBefore);
     expect(articleLabels(inProgress)).toEqual(["CORE-2 Bravo", "CORE-4 Delta"]);
 
     listIssues.mockResolvedValue(
@@ -1156,7 +1654,7 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
     await act(async () => {
       answer.resolve({ ...patched, key: "CORE-2", status: "in_progress" });
     });
-    await waitFor(() => expect(listIssues.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(listIssues.mock.calls.length).toBeGreaterThan(readsBefore));
     await waitFor(() => expect(queryClient.getQueryState(boardListKey)?.fetchStatus).toBe("idle"));
     expect(articleLabels(inProgress)).toEqual(["CORE-2 Bravo", "CORE-4 Delta"]);
     expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
@@ -1167,7 +1665,7 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
 });
 
 test("a card a refetch takes away from under the focus hands it to no other card", async () => {
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue(keyboardIssues);
+  const { list: listIssues } = answerBoardReads(keyboardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
@@ -1619,7 +2117,7 @@ async function pickOption(picker: "Labels", option: string): Promise<void> {
   if (trigger.getAttribute("aria-expanded") === "false") {
     await user.click(trigger);
   }
-  await user.click(screen.getByRole("option", { name: option }));
+  await user.click(await screen.findByRole("option", { name: option }));
 }
 
 function renderControlRow(
@@ -1628,12 +2126,7 @@ function renderControlRow(
   initialEntry = "/projects/CORE",
   login = "alice"
 ) {
-  const listIssues = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
-    const labels = options.label ?? [];
-    return labels.length === 0
-      ? list
-      : list.filter((entry) => labels.every((label) => (entry.labels ?? []).includes(label)));
-  });
+  const { list: listIssues } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login });
@@ -2444,11 +2937,15 @@ test("board: asking - a list read that fails while the question is open leaves t
   try {
     const shown = await screen.findByRole("region", { name: "Project board" });
     const inFlight = Promise.withResolvers<IssueSummary[]>();
+    const readsBefore = listIssues.mock.calls.length;
     listIssues.mockImplementationOnce(() => inFlight.promise);
     await act(async () => {
-      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      void queryClient.invalidateQueries({
+        queryKey: boardPageQuery("CORE", {}, { status: "retro" }).queryKey,
+        exact: true,
+      });
     });
-    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(readsBefore + 1));
     act(() => within(shown).getByRole("article", { name: "CORE-1 Parent" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
@@ -2457,7 +2954,7 @@ test("board: asking - a list read that fails while the question is open leaves t
     await act(async () => {
       inFlight.reject(new ApiError(500, { code: "INTERNAL", error: "the list failed" }));
     });
-    await screen.findByText("Could not load board.");
+    await screen.findByText("Could not load some board columns.");
     expect(screen.getByRole("dialog", { name: "Move CORE-1 to Done?" })).toBe(question);
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));

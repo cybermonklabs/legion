@@ -135,8 +135,13 @@ func startBrokerPair(t *testing.T, binary string) *brokerFleet {
 
 func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env ...string) *brokerFleet {
 	t.Helper()
+	return startBrokerFleetOn(t, binary, storetest.URL(t), drains, env...)
+}
+
+func startBrokerFleetOn(t *testing.T, binary, databaseURL string, drains []time.Duration, env ...string) *brokerFleet {
+	t.Helper()
 	fleet := &brokerFleet{
-		DatabaseURL:       storetest.DatabaseURL(t),
+		DatabaseURL:       databaseURL,
 		MemorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json"),
 		binary:            binary,
 		caller:            newListedCaller(t),
@@ -349,7 +354,7 @@ type soloBroker struct {
 
 func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBroker {
 	t.Helper()
-	solo := &soloBroker{DatabaseURL: storetest.DatabaseURL(t)}
+	solo := &soloBroker{DatabaseURL: storetest.URL(t)}
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
 	writeMemorySecrets(t, memorySecretsFile, multiprocessPerson)
 	caller := newListedCaller(t)
@@ -480,9 +485,8 @@ func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T
 // is built once for every row here.
 //
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its draining row must see both observations and send the second SIGTERM inside the broker's 120 s drain, and hold a request in flight past oldShutdownBudget inside it).
 func TestTwoBrokers(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	pair := startBrokerPair(t, binary)
 	conn := pair.database(t)
@@ -574,7 +578,8 @@ func TestTwoBrokers(t *testing.T) {
 	})
 
 	t.Run("3_TwoProcessesMigratingAtOnce", func(t *testing.T) {
-		fresh := startBrokerPair(t, binary)
+		t.Parallel()
+		fresh := startBrokerFleetOn(t, binary, storetest.DatabaseURL(t), make([]time.Duration, 2))
 		for i, process := range fresh.Processes {
 			if process.Addr == "" {
 				t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
@@ -695,6 +700,7 @@ func TestTwoBrokers(t *testing.T) {
 	})
 
 	t.Run("6_ADrainingProcessFailsReadinessAndServesOn", func(t *testing.T) {
+		t.Parallel()
 		const (
 			drain                     = 120 * time.Second
 			oldShutdownBudget         = 10 * time.Second
@@ -724,7 +730,7 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
 			defer cancel()
 			_ = holder.Rollback(cleanup)
 		}()
