@@ -57,6 +57,23 @@ class Count(unittest.TestCase):
             self.assertTrue(out.startswith("UNKNOWN: ") and reason in out, out)
             self.assertEqual(len(out.splitlines()), 1, out)
 
+    def test_selected_label_missing_from_each_arm(self):
+        external = self.dir / "external.txt"
+        given = self.dir / "population.txt"
+        external.write_text("\n".join(EXTERNAL) + "\n")
+        given.write_text("\n".join(POPULATION) + "\n")
+        for phase in ("positive", "e01", "r01"):
+            with self.subTest(phase=phase):
+                bep = self.dir / f"{phase}.bep.json"
+                write_bep(bep, ["//a:one", "//a:two", *EXTERNAL])
+                out = run_count("count", bep, external, given)
+                self.assertIn("UNKNOWN:", out)
+                self.assertIn("//b:three", out)
+                self.assertNotIn("\nrun ", out)
+                write_bep(bep, POPULATION)
+                out = run_count("count", bep, external, given)
+                self.assertIn("\nrun 4: cacheable 3 (public 3), external 1\n", out)
+
 
 class Summary(unittest.TestCase):
     """A base whose controls all hold, and each fault that must turn it UNKNOWN."""

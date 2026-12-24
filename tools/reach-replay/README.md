@@ -67,8 +67,8 @@ no option: the positive control is what an option line reruns.
 
 ## Controls and the UNKNOWN rule
 
-A number is reported only when every control of its base and of its edit holds. Otherwise the
-verdict is `UNKNOWN: <reasons>`, never 0, and the counts still print beside it.
+A full-population count requires every control of its base and edit to hold. The summary verdict
+is otherwise `UNKNOWN: <reasons>`; any numbers beside it cover only labels with observed results.
 
 The base is UNKNOWN, and with it every edit of the base, when:
 
@@ -95,6 +95,8 @@ An edit is UNKNOWN, besides its base's reasons, when:
 A run cannot be counted when its BEP file is missing or cut off, holds no `buildFinished` event,
 ends with a Bazel exit code other than `SUCCESS`, `BUILD_FAILURE` or `TESTS_FAILED`, or holds no
 `testResult`. Its count file then holds one `UNKNOWN:` line.
+If a run is readable but the selected and observed label sets differ, or an external label was
+cached, the count file prints `UNKNOWN` and names the affected labels instead of printing a count.
 
 ## Outputs
 

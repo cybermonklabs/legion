@@ -91,6 +91,15 @@ def count(bep, external_path, given_path):
     if run.problem:
         print(f"UNKNOWN: {run.problem}: {bep}")
         return
+    problems = list(coverage_problems(run, given, external))
+    if not given or not external:
+        print(f"UNKNOWN: {'population' if not given else 'external label list'} is empty")
+        return
+    if problems:
+        for reason, labels in problems:
+            print(f"UNKNOWN: {reason}")
+            print(*labels, sep="\n")
+        return
     ran = sorted(run.ran())
     ran_cacheable = [label for label in ran if label not in external]
     ran_external = [label for label in ran if label in external]
@@ -118,19 +127,25 @@ def read_edits(path):
     return [tuple(line.split("\t", 2)) for line in read_lines(path)]
 
 
-def check_coverage(name, run, population, external, reasons, details):
-    if run.problem:
-        reasons.append(f"{name}: {run.problem}")
+def coverage_problems(run, population, external):
     results = set(run.results)
     for what, labels in (
         ("selected labels have no result", population - results),
         ("result labels outside population", results - population),
+        ("external labels outside population", external - population),
         ("external labels served from cache", (external & results) - run.ran()),
     ):
         if labels:
-            reasons.append(f"{name}: {len(labels)} {what}")
-            title = "no result" if what == "selected labels have no result" else what
-            details.append((f"{name}: {title}", sorted(labels)))
+            yield f"{len(labels)} {what}", sorted(labels)
+
+
+def check_coverage(name, run, population, external, reasons, details):
+    if run.problem:
+        reasons.append(f"{name}: {run.problem}")
+    for reason, labels in coverage_problems(run, population, external):
+        reasons.append(f"{name}: {reason}")
+        title = "no result" if reason.endswith("have no result") else reason
+        details.append((f"{name}: {title}", labels))
 
 
 def summary(out, label):
@@ -155,9 +170,6 @@ def summary(out, label):
             reasons.append(f"external query: {status.get('external_exit', 'not run')}")
         elif not external:
             reasons.append("external list is empty")
-        if external - population:
-            reasons.append("external list contains labels outside population")
-            details.append(("external outside population", sorted(external - population)))
         base = Run(out / f"{label}-base.bep.json")
         again = Run(out / f"{label}-base-again.bep.json")
         positive = Run(out / f"{label}-positive.bep.json")
