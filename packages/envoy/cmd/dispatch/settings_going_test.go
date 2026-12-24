@@ -3,19 +3,14 @@ package main
 import "testing"
 
 var _ = declareSettingReaderCases(map[string]func(*testing.T){
-	"DISPATCH_DECISION_MODEL": func(t *testing.T) {
-		if cfg := resolveWith(t, decisionEnvironment(nil)).Decision; cfg.Model != "jev-latest" {
-			t.Fatalf("decision model = %q", cfg.Model)
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH": func(t *testing.T) {
+		if resolveWith(t, nil).GoingFrozenSearch != nil {
+			t.Fatal("a frozen search is loaded with DISPATCH_TEST_GOING_FROZEN_SEARCH unset")
 		}
-	},
-	"DISPATCH_DECISION_MODEL_ENDPOINT": func(t *testing.T) {
-		if cfg := resolveWith(t, decisionEnvironment(nil)).Decision; cfg.Endpoint != "https://decide.example" {
-			t.Fatalf("decision endpoint = %q", cfg.Endpoint)
-		}
-	},
-	"DISPATCH_DECISION_MODEL_TOKEN_FILE": func(t *testing.T) {
-		if cfg := resolveWith(t, decisionEnvironment(nil)).Decision; cfg.TokenFile != "/var/run/secrets/decision/token" {
-			t.Fatalf("decision token file = %q", cfg.TokenFile)
+		path := writeFile(t, "frozen-search.jsonl", `{"project":"ACME","words":"merge window","reads":[{"answer":{}}]}`+"\n")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_GOING_FROZEN_SEARCH": path}, "DISPATCH_TEST_HOOKS=1 required")
+		if resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_GOING_FROZEN_SEARCH": path}).GoingFrozenSearch == nil {
+			t.Fatal("no frozen search is loaded from a valid file with DISPATCH_TEST_HOOKS=1")
 		}
 	},
 })

@@ -39,4 +39,5 @@ func collectBootSearchTestSettings(env settingValues, boot bootConfig, problems 
 
 func fillSearchDepsInput(boot bootConfig, input *api.SearchDepsInput) {
 	input.SearchHedgeAfter = boot.SearchHedgeAfter
+	input.SearchItemsWorkerRuns = true
 }

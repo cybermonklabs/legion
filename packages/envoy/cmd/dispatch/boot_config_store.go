@@ -2,8 +2,6 @@ package main
 
 import "time"
 
-const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
-
 type storeBootConfig struct {
 	MigrateTestRetryBudget time.Duration
 	CursorFillBatchSize    int

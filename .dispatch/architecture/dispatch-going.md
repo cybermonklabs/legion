@@ -19,6 +19,7 @@ paths:
   - packages/envoy/cmd/dispatch/settings_command_bar.go
   - packages/envoy/cmd/dispatch/settings_decision.go
   - packages/envoy/cmd/dispatch/settings_command_bar_test.go
+  - packages/envoy/cmd/dispatch/settings_decision_test.go
   - packages/envoy/cmd/dispatch/settings_going.go
   - packages/envoy/cmd/dispatch/settings_going_test.go
 ---

@@ -30,7 +30,3 @@ func docsTestSocketIdentity(options docsTestOptions, database *store.Store) iden
 	}
 	return headerIdentity(database)
 }
-
-func docsTestHooks(options docsTestOptions) bool {
-	return options.documentTestHooks
-}
