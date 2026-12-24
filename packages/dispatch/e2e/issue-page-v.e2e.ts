@@ -1328,6 +1328,7 @@ async function seedLiveCheck(): Promise<LiveCheckSeed> {
     {
       check: LIVE_BLOCKS.check,
       commit: HEAD_SHA,
+      negative_control: "Stopped the deployed program and the health check failed.",
       observed: "200 OK",
       role: "tester",
       run,

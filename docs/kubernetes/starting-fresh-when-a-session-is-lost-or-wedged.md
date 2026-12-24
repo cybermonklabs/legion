@@ -89,7 +89,7 @@ For the step's worker, compaction and fresh session check under the claim's lock
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
 A phase worker asks its architect for help.
-The architect can use `escalate` with `to: "parent"` when the architect of the immediate parent in Dispatch can fix the problem.
+The architect can use `escalate` when the architect of the parent issue that Dispatch names can fix the problem.
 If a person must authorize a fresh session, open a Dispatch ask and give the role, issue and evidence.
 The daemon sends no copy to the controller.
 The controller's compaction has the operator's effect, codes and answer, and only the authentication and two refusal sentences differ.

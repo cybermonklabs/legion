@@ -8,8 +8,6 @@ import (
 
 type NoticeKind string
 
-const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
-
 const ParentEscalationNotice NoticeKind = "parent-escalation"
 
 const (

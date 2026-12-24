@@ -19,49 +19,32 @@ const escalationSource = "architect-escalation"
 type Request struct {
 	Issue     *record.Issue
 	By        claim.Token
-	To        intake.EscalationTarget
 	Reason    string
 	RequestID string
-	Task      string
 	Hold      *record.Hold
-	Failure   string
 	Parent    intake.EscalationCustody
 }
 
-func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now time.Time) (bool, *intake.Refusal, error) {
-	if !a.To.Valid() {
-		return false, intake.InvalidEscalationTarget(), nil
-	}
-	if a.RequestID == "" {
-		return false, intake.InvalidEscalationRequestID(), nil
-	}
+func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now time.Time) (*intake.Refusal, error) {
 	architectIssue := a.architectIssue()
 	key := requestKey(architectIssue, a.By, a.RequestID)
 	if spent, err := records.Processed(ctx, tx, escalationSource, key); err != nil || spent {
-		return false, nil, err
+		return nil, err
 	}
-	if refusal := ParentRefusal(a.To, a.Parent); refusal != nil {
-		return false, refusal, nil
+	if refusal := parentRefusal(a.Parent); refusal != nil {
+		return refusal, nil
 	}
 	if fresh, err := records.MarkProcessed(ctx, tx, escalationSource, key); err != nil || !fresh {
-		return false, nil, err
+		return nil, err
 	}
 	at, text := a.evidence(architectIssue)
 	evidence := record.Notice{Kind: record.ParentEscalationNotice, Role: claim.RoleArchitect, Claim: a.Parent.Claim,
-		Phase: at, Summary: a.Task, Reason: text}
+		Phase: at, Reason: text}
 	row, err := record.NewOutboxRow(architectIssue, evidence, now)
 	if err != nil {
-		return false, nil, err
+		return nil, err
 	}
-	err = records.Enqueue(ctx, tx, row)
-	return err == nil, nil, err
-}
-
-func Recorded(ctx context.Context, tx pgx.Tx, records record.Store, issue string, by claim.Token, id string) (bool, error) {
-	if key, ok := by.IssueKey(); ok {
-		issue = key
-	}
-	return records.Processed(ctx, tx, escalationSource, requestKey(issue, by, id))
+	return nil, records.Enqueue(ctx, tx, row)
 }
 
 func requestKey(issue string, by claim.Token, id string) string {
@@ -75,25 +58,23 @@ func (a Request) architectIssue() string {
 	return a.Issue.Key
 }
 
-func ParentRefusal(to intake.EscalationTarget, p intake.EscalationCustody) *intake.Refusal {
-	if to != intake.EscalationParent || p.Claim != "" {
+func parentRefusal(p intake.EscalationCustody) *intake.Refusal {
+	switch {
+	case p.Claim != "":
 		return nil
-	}
-	if p.Err != nil {
+	case p.Err != nil:
 		return &intake.Refusal{Status: http.StatusBadGateway, Code: "DISPATCH_UNAVAILABLE",
 			Message: fmt.Sprintf("could not read the parent architect from Dispatch: %v. Retry the escalation.", p.Err)}
-	}
-	if p.NoParent {
+	case p.NoParent:
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "NO_PARENT",
-			Message: "to cannot be parent: Dispatch records no immediate parent. For a decision only a person can make, open a Dispatch ask."}
+			Message: "Dispatch records no immediate parent for this issue. For a decision only a person can make, open a Dispatch ask."}
 	}
-	return &intake.Refusal{Status: http.StatusBadRequest, Code: "INVALID_ESCALATION_TARGET",
-		Message: "to cannot be parent: Dispatch records no eligible immediate parent. For a decision only a person can make, open a Dispatch ask."}
+	return &intake.Refusal{Status: http.StatusBadRequest, Code: "PARENT_IN_ANOTHER_PROJECT",
+		Message: "Dispatch records this issue or its immediate parent in another project, whose architect this daemon cannot address. For a decision only a person can make, open a Dispatch ask."}
 }
 
 type custodyReader interface {
 	CustodyIssue(context.Context, string) (dispatch.Issue, error)
-	CustodyHolders(context.Context, string) ([]dispatch.RoleHolder, error)
 }
 
 func ResolveParent(ctx context.Context, board dispatch.Client, project, issue string) intake.EscalationCustody {
@@ -111,32 +92,16 @@ func ResolveParent(ctx context.Context, board dispatch.Client, project, issue st
 	if child.Parent == nil {
 		return intake.EscalationCustody{NoParent: true}
 	}
-	if *child.Parent == issue || !claim.IsIssueKey(*child.Parent) || !claim.KeyOfProject(project, *child.Parent) {
+	if !claim.KeyOfProject(project, *child.Parent) {
 		return intake.EscalationCustody{}
-	}
-	parent, err := custody.CustodyIssue(ctx, *child.Parent)
-	if err != nil {
-		return intake.EscalationCustody{Err: err}
-	}
-	if parent.Project != project || record.OutOfWorkflow(parent.Status) {
-		return intake.EscalationCustody{}
-	}
-	holders, err := custody.CustodyHolders(ctx, parent.Key)
-	if err != nil {
-		return intake.EscalationCustody{Err: err}
 	}
 	normalized, err := claim.ProjectToken(project)
 	if err != nil {
 		return intake.EscalationCustody{Err: err}
 	}
-	owner, err := claim.NewToken(normalized, parent.Key, claim.RoleArchitect)
+	owner, err := claim.NewToken(normalized, *child.Parent, claim.RoleArchitect)
 	if err != nil {
 		return intake.EscalationCustody{Err: err}
-	}
-	for _, holder := range holders {
-		if holder.Role == string(claim.RoleArchitect) && holder.Claim == string(owner) && holder.Session != "" {
-			return intake.EscalationCustody{Claim: owner, Session: holder.Session}
-		}
 	}
 	return intake.EscalationCustody{Claim: owner}
 }
@@ -144,24 +109,15 @@ func ResolveParent(ctx context.Context, board dispatch.Client, project, issue st
 func (a Request) evidence(architectIssue string) (phase.Phase, string) {
 	at := a.Issue.Phase
 	words := fmt.Sprintf("The architect of %s escalated %s", architectIssue, a.Issue.Key)
-	if a.Task != "" {
-		words += " (" + a.Task + ")"
-	}
 	if a.Hold != nil {
-		at = record.PlacedAtOf(phase.Held, a.Hold)
+		at = record.StandsAtOf(phase.Held, a.Hold)
 		words += " held at " + string(at)
 	} else if at != "" {
 		words += " at " + string(at)
 	}
-	if a.RequestID != "" {
-		words += " (request " + a.RequestID + ")"
-	}
-	words += "."
+	words += " (request " + a.RequestID + ")."
 	if a.Hold != nil && a.Hold.Reason != "" {
 		words += "\n\nHold reason: " + string(a.Hold.Reason)
-	}
-	if a.Failure != "" {
-		words += "\n\nWorker failure: " + a.Failure
 	}
 	if a.Reason != "" {
 		words += "\n\nArchitect's reason: " + a.Reason

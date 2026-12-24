@@ -246,6 +246,7 @@ func TestRigLaunch(t *testing.T) {
 }
 
 func TestRigLaunchDecodesArchitectStallForBothRowKinds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		role    rigLaunchClaim

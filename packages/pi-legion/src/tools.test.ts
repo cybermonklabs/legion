@@ -122,7 +122,6 @@ function recordingDaemon(options: {
     "gateRegister",
     "waveRelease",
     "phaseBackward",
-    "phaseRetry",
     "signOff",
     "reportDefect",
     "withdrawDefect",
@@ -503,13 +502,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     run(architect, { op: "release_children", issues: ["LEGION-209"] })
   ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
-  await expect(
-    run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-  ]);
   await expect(run(architect, { op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
     details: {},
   });
@@ -591,11 +583,10 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-test("a child sends the parent escalation without changing retry or backward move", async () => {
+test("a child sends the parent escalation without changing a backward move", async () => {
   const { posted, daemon } = goldenDaemon({
     "/legion/v1/grants": "grant.json",
     "/legion/v1/escalations": { status: 202, body: {} },
-    "/legion/v1/phase/retry": "phase-retry.json",
     "/legion/v1/phase/backward": "phase-backward.json",
   });
   const tool = createLegionTool({
@@ -612,15 +603,12 @@ test("a child sends the parent escalation without changing retry or backward mov
   const reason = "Needs a decision on the deployment";
   const grantId = "grant-for-one-command";
   const cases = [
-    { op: "retry_or_escalate", issue, decision: "retry" },
     { op: "request_backward_move", issue, to: "implementing", reason },
-    { op: "escalate", reason, to: "parent" },
-    { op: "retry_or_escalate", issue, decision: "escalate", to: "parent", task: "b", reason },
+    { op: "escalate", reason },
   ];
   for (const { op, ...args } of cases) {
     expect((tool.parameters as z.ZodType).safeParse({ op, ...args }).success).toBeTrue();
-    const receipt =
-      op === "escalate" || args.decision === "escalate" ? { escalation: "recorded" } : {};
+    const receipt = op === "escalate" ? { escalation: "recorded" } : {};
     await expect(
       tool.execute("", { op, ...args }, undefined, undefined, context())
     ).resolves.toEqual({
@@ -633,20 +621,48 @@ test("a child sends the parent escalation without changing retry or backward mov
         { grantId, requestId: expect.any(String), ...args },
       ]);
     } else {
-      expect(posted.at(-1)).toEqual([
-        op === "request_backward_move" ? "/legion/v1/phase/backward" : "/legion/v1/phase/retry",
-        {
-          grantId,
-          ...args,
-          ...(args.decision === "escalate" ? { requestId: expect.any(String) } : {}),
-        },
-      ]);
+      expect(posted.at(-1)).toEqual(["/legion/v1/phase/backward", { grantId, ...args }]);
     }
   }
 });
 
-test("the legion tool refuses a missing, wrong, or unnecessary escalation destination before minting a grant", async () => {
-  const { posted, daemon } = goldenDaemon({});
+test("the legion tool lets the daemon resolve an escalation's parent despite the local tree", async () => {
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/escalations": { status: 202, body: {} },
+  });
+  const actor = claimSession("architect", "LEGION-208");
+  if (actor.kind !== "architect") throw new Error("fixture is not an architect");
+  expect(actor.tree).toBe(actor.issue);
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => actor,
+  });
+  const reason = "The current parent owns the dependency";
+  await expect(
+    tool.execute("", { op: "escalate", reason }, undefined, undefined, context())
+  ).resolves.toEqual({
+    content: [{ type: "text", text: JSON.stringify({ escalation: "recorded" }) }],
+    details: { escalation: "recorded" },
+  });
+  expect(posted.at(-1)).toEqual([
+    "/legion/v1/escalations",
+    { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
+  ]);
+});
+
+test("architect legion refuses retry_or_escalate without contacting the daemon", async () => {
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/escalations": { status: 202, body: {} },
+    "/legion/v1/phase/retry": { status: 200, body: {} },
+  });
   const tool = createLegionTool({
     pi,
     daemon,
@@ -657,136 +673,37 @@ test("the legion tool refuses a missing, wrong, or unnecessary escalation destin
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
-  const direct = { op: "escalate", reason: "The deploy is stuck" };
-  const phase = { op: "retry_or_escalate", issue: "LEGION-208" };
-  const held = { ...phase, decision: "escalate" };
-  for (const args of [
-    direct,
-    held,
-    ...["implementing", "controller", "operator", "", 1, null].flatMap((to) => [
-      { ...direct, to },
-      { ...held, to },
-    ]),
-    { ...phase, decision: "retry", to: "person" },
-    { op: "request_backward_move", issue: "LEGION-208", to: "person", reason: direct.reason },
-  ]) {
-    await expect(tool.execute("", args, undefined, undefined, context())).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: expect.stringMatching(/\bto\b/) }],
-    });
-  }
-  for (const args of [direct, held]) {
-    await expect(
-      tool.execute("", { ...args, to: "person" }, undefined, undefined, context())
-    ).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: expect.stringContaining("open a Dispatch ask") }],
-    });
-  }
-  expect(posted).toEqual([]);
-});
+  const ctx = context();
 
-for (const mode of ["direct", "held"]) {
-  test(`the legion tool lets the daemon resolve a ${mode} escalation's parent despite the local tree`, async () => {
-    const { posted, daemon } = goldenDaemon({
-      "/legion/v1/grants": "grant.json",
-      "/legion/v1/escalations": { status: 202, body: {} },
-      "/legion/v1/phase/retry": { status: 202, body: {} },
-    });
-    const actor = claimSession("architect", "LEGION-208");
-    if (actor.kind !== "architect") throw new Error("fixture is not an architect");
-    expect(actor.tree).toBe(actor.issue);
-    const tool = createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => actor,
-    });
-    const reason = "The current parent owns the dependency";
-    const to = "parent";
-    const held = { issue: "LEGION-208", decision: "escalate", to, reason };
-    const parameters =
-      mode === "direct" ? { op: "escalate", to, reason } : { op: "retry_or_escalate", ...held };
-    await expect(tool.execute("", parameters, undefined, undefined, context())).resolves.toEqual({
-      content: [{ type: "text", text: JSON.stringify({ escalation: "recorded" }) }],
-      details: { escalation: "recorded" },
-    });
-    const grantId = "grant-for-one-command";
-    if (mode === "direct") {
-      expect(posted.at(-1)).toEqual([
-        "/legion/v1/escalations",
-        { grantId, requestId: expect.any(String), to, reason },
-      ]);
-    } else {
-      expect(posted.at(-1)).toEqual([
-        "/legion/v1/phase/retry",
-        { grantId, ...held, requestId: expect.any(String) },
-      ]);
-    }
-  });
-}
-test("retry_or_escalate takes a reason", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const architect = claimSession("architect");
-  const run = async (parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => architect,
-    }).execute("", parameters, undefined, undefined, context());
-
+  const reason = "The worker reached its restart limit.";
   await expect(
-    run({
-      op: "retry_or_escalate",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    {
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    },
-  ]);
-
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "parent" })
+    tool.execute("", { op: "escalate", reason }, undefined, undefined, ctx)
   ).resolves.toMatchObject({ details: { escalation: "recorded" } });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    {
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      decision: "escalate",
-      to: "parent",
-      requestId: expect.any(String),
-    },
+  expect(posted).toEqual([
+    [
+      "/legion/v1/grants",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
+    ],
+    [
+      "/legion/v1/escalations",
+      { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
+    ],
   ]);
 
-  const before = calls.length;
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", reason: "" })
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "retry_or_escalate requires reason" }],
-  });
-  expect(calls).toHaveLength(before);
+  const before = posted.length;
+  const retired = await tool.execute(
+    "",
+    { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" },
+    undefined,
+    undefined,
+    ctx
+  );
+  expect(posted.slice(before).map(([route]) => route)).toEqual([]);
+  expect(retired.isError).toBe(true);
 });
+
 // If this test fails because it is brittle, delete it.
-test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
+test("sign_off and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = async (parameters: Record<string, unknown>) =>
     createLegionTool({
@@ -806,13 +723,6 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual([
     "signOff",
     { grantId: "grant-208", issue: "LEGION-208", task: "a" },
-  ]);
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry", task: "b" },
   ]);
   await expect(
     run({
@@ -839,24 +749,10 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
 
   const before = calls.length;
-  for (const [parameters, text] of [
-    [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
-    [
-      {
-        op: "retry_or_escalate",
-        issue: "LEGION-208",
-        decision: "escalate",
-        to: "parent",
-        task: "",
-      },
-      "retry_or_escalate requires task",
-    ],
-  ] as const) {
-    await expect(run(parameters)).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: "text", text }],
-    });
-  }
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: " " })).resolves.toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "sign_off requires task" }],
+  });
   expect(calls).toHaveLength(before);
 });
 
@@ -3266,7 +3162,7 @@ test("the controller reads the state without a grant and sets an issue's status 
   const notRestarted = {
     phaseNotRestarted:
       "legion-omp-legion-209-implementer is back in a new session owing no task, and nothing restarted its phase: " +
-      "LEGION-209 is still held after the retry of its phase implementing",
+      "the tree LEGION-208 is lingering after it left the workflow, so the operator's restart of the implementer of LEGION-209 changed nothing",
   };
   const { calls, daemon } = recordingDaemon({ state, answers: { freshSession: notRestarted } });
   const tool = controllerTool(daemon, minted);
@@ -3844,7 +3740,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "stop_task",
       "release_children",
       "request_backward_move",
-      "retry_or_escalate",
       "escalate",
       "sign_off",
       "report_defect",

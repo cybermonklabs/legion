@@ -14,6 +14,8 @@ import (
 
 const busTestParallelism = 8
 
+var captureFixtures = flag.Bool("capture", false, "write the nats-server answers this package's fixtures hold under testdata/")
+
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(busTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
