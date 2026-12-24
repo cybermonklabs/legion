@@ -83,6 +83,7 @@ go_test(
         "planted_credentials_test.go",
         "refusal_bytes_test.go",
         "refusal_code_line_test.go",
+        "push_subscriptions_test.go",
         "refusal_codes_test.go",
         "router_test.go",
         "rum_test.go",

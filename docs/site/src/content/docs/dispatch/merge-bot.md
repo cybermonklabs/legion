@@ -304,9 +304,13 @@ policy is independent of the bot's freshness cutoff.
 
 The store admits one in-flight staging per repository. Its inputs are an explicit base and an
 ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
-commit per member in that order and returns each commit, the final commit and its tree. For a
-stacked member it first checks that the upper head contains its recorded lower head, then merges
-using that lower head as the merge base.
+commit per member in that order, each with one parent, the commit before it, and returns each
+commit, the final commit and its tree. Each commit's subject is
+`merge bot staging: <head> (#<number>)`, with the member's whole 40-hex head: the chain has one
+parent per commit, so its subjects are where a reader of it finds which head each commit staged,
+and `merge-group-entries.sh` reads the number at the subject's end. For a stacked member it first
+checks that the upper head contains its recorded lower head, then merges using that lower head as
+the merge base.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
@@ -634,15 +638,30 @@ each unit not merged yet it:
    of the unit's heads, and records the post on the row. No request to the broker stands between
    the post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
-   with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
-   branch as it stands at the call, so the bot reads its squash commit's parent: where it is not
-   the commit the bot read, the merge is still the bot's own, and the landing stops there. A
-   GitHub stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call
-   on its top layer, squash and pinned the same way, with no `merge_action`; GitHub lands one squash
+   with `merge_method` `squash`, `sha` pinned to the tested head, and `commit_message` of two
+   lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
+   of the staging's last push, whose result the staging ended on. The title stays the
+   repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
+   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
+   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
+   the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
+   the merge is still the bot's own, and the landing stops there. A GitHub stack's unit merges
+   through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash
+   and pinned the same way, with no `merge_action` and no `commit_message`: `merge-async` takes
+   one message for every layer, so it cannot name each layer's member, and the layers' squash
+   commits carry no trailers. The bot logs that at Info before the call. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
-   at each later step until GitHub answers `merged` or `failed`. A stack's unit in a repository
-   that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
-   any post on its heads.
+   at each later step until GitHub answers `merged` or `failed`. When the bot confirms a unit
+   on the expected base, it checks the squash commit messages it already read. If a message
+   does not end with that pull request's trailer pair, it logs `a pull request landed with no
+   Train-Run or Train-Member trailer` at Info. This includes direct squashes sent without
+   trailers, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
+   sweep or rollback confirms such a merge first, then reads its staging for the run. Where
+   that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
+   staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
+   staging it logs the same line once at Info, judging no layer's trailers. A stack's unit in a
+   repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as
+   `stack_not_proven`, before any post on its heads.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
