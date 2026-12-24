@@ -235,12 +235,22 @@ FROM (
 // The store does not record the base a run was created against, only each delivery's base. A
 // pull request whose deliveries name more than one base by the cutoff may have had another base
 // when a run was created, so every base is read; a delivery without one reads as the empty base,
-// which no branch matches.
+// which no branch matches. The pull requests are those that runs of the measured workflow name in
+// the read span, a superset of the compared ones, so the read need not wait for the durations.
 const pullBasesSql = `/* change-effect: pull-bases */
 WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff
 SELECT number, groupUniqArray(JSONExtractString(payload, 'base_ref')) AS bases
 FROM events.github_deliveries_public
-WHERE repository = {repository:String} AND kind = 'pr' AND number IN {numbers:Array(UInt64)}
+WHERE repository = {repository:String} AND kind = 'pr'
+    AND number IN (
+        SELECT arrayJoin(pull_requests)
+        FROM events.ci_runs_public
+        WHERE repository = {repository:String} AND path = {workflow:String}
+            AND event = {workflowEvent:String}
+            AND ({workflowBranch:String} = '' OR head_branch = {workflowBranch:String})
+            AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
+            AND received_at <= cutoff AND written_at <= cutoff
+    )
     AND received_at <= cutoff AND written_at <= cutoff
 GROUP BY number`;
 
@@ -693,7 +703,7 @@ async function readCohorts(
   mirror: MirrorReader,
   input: EffectInput,
   params: Params,
-  change: ChangePoint,
+  pending: Promise<ChangePoint>,
   signal: AbortSignal
 ) {
   const baseline: EffectEvidence["baseline"] = { total: null, failed: null, samples: [] };
@@ -701,6 +711,7 @@ async function readCohorts(
   const coverage: EffectEvidence["coverage"] = [];
   const byCohort = { baseline, comparison };
   if (input.metric === "ci-wait") {
+    const change = await pending;
     const records = change.branch
       ? await rows(
           store,
@@ -735,28 +746,51 @@ async function readCohorts(
   }
 
   const maxGapMs = methodRules.maxCaptureGapHours * 3_600_000;
-  const [records, [capture]] = await Promise.all([
+  // Only a pull request run is placed by its base, so only then are bases and pushes read. They
+  // run with the durations: the bases of every pull request a run of the measured workflow names
+  // in the read span, and the pushes to the destination branch, which is the base of most of
+  // them. Pushes to any other base are read once the bases are known.
+  const byBase = input.workflowEvent === "pull_request";
+  const predicted = byBase && params.branch ? [params.branch] : [];
+  const [records, [capture], baseRows, early, change] = await Promise.all([
     rows(store, workflowDurationSql, params, workflowRow, signal),
     rows(store, captureSql, { ...params, maxGapMs }, captureRow, signal),
+    byBase ? rows(store, pullBasesSql, params, pullBaseRow, signal) : [],
+    predicted.length
+      ? rows(
+          store,
+          branchPushesSql,
+          { ...params, refs: predicted.map((branch) => `refs/heads/${branch}`) },
+          branchPushRow,
+          signal
+        )
+      : [],
+    pending,
   ]);
   const compared = records.find((row) => row.cohort === "comparison")?.attempts ?? [];
   const before = records.find((row) => row.cohort === "baseline")?.attempts ?? [];
-  const numbers = [...new Set(compared.flatMap((attempt) => attempt.pulls))];
+  const numbers = new Set(compared.flatMap((attempt) => attempt.pulls));
   const bases = new Map(
-    (numbers.length
-      ? await rows(store, pullBasesSql, { ...params, numbers }, pullBaseRow, signal)
-      : []
-    ).map((row) => [row.number, row.bases])
+    baseRows.filter((row) => numbers.has(row.number)).map((row) => [row.number, row.bases])
   );
   // Pushes to each single base a compared pull request names show what that base held, also
   // after the merge on the base the change landed on.
   const branches = [
     ...new Set([...bases.values()].flatMap((named) => (named.length === 1 ? named : []))),
   ].filter((branch) => branch !== "");
-  const refs = branches.map((branch) => `refs/heads/${branch}`);
-  const pushes = refs.length
-    ? await rows(store, branchPushesSql, { ...params, refs }, branchPushRow, signal)
-    : [];
+  const later = branches.filter((branch) => !predicted.includes(branch));
+  const pushes = [
+    ...early.filter((push) => branches.includes(push.branch)),
+    ...(later.length
+      ? await rows(
+          store,
+          branchPushesSql,
+          { ...params, refs: later.map((branch) => `refs/heads/${branch}`) },
+          branchPushRow,
+          signal
+        )
+      : []),
+  ];
   const view = mirror(
     input.repository,
     change.revision,
@@ -963,11 +997,40 @@ export async function readEvidence(
     comparisonFrom: Date.parse(input.comparison.from),
     comparisonTo: Date.parse(input.comparison.to),
   };
-  const pullRows = numbers.length
-    ? await rows(store, changesSql, { ...params, numbers }, changeRow, signal)
-    : [];
-  const pulls = new Map(pullRows.map((row) => [row.number, row]));
-  const merge = input.number === undefined ? undefined : pulls.get(input.number);
+  // The cohort reads need the change point only to place runs, so they start with the change
+  // record's read instead of after it.
+  const record = (async () => {
+    const pullRows = numbers.length
+      ? await rows(store, changesSql, { ...params, numbers }, changeRow, signal)
+      : [];
+    const pulls = new Map(pullRows.map((row) => [row.number, row]));
+    const merge = input.number === undefined ? undefined : pulls.get(input.number);
+    // For a merge whose record the store holds, runs are checked against the recorded merge
+    // revision and time, so a wrong entered revision changes the destination verdict, not the
+    // population.
+    const recorded =
+      input.changeKind === "merge" && merge?.merge_ms && merge.revision ? merge : null;
+    const change: ChangePoint = {
+      revision: recorded?.revision ?? input.revision,
+      branch: branch || merge?.base || "",
+      at: Date.parse(recorded?.merge_ms ?? input.changeAt),
+      number: input.number ?? null,
+      landed: recorded?.base || null,
+    };
+    return { pullRows, pulls, merge, change };
+  })();
+  const [{ pullRows, pulls }, target, result] = await Promise.all([
+    record,
+    record.then(({ merge }) => readDestination(store, input, params, destination, merge, signal)),
+    readCohorts(
+      store,
+      mirror,
+      input,
+      params,
+      record.then(({ change }) => change),
+      signal
+    ),
+  ]);
   const changes: EffectEvidence["changes"] = numbers.map((number) => {
     const row = pulls.get(number);
     const state = row?.merge_ms
@@ -983,21 +1046,6 @@ export async function readEvidence(
       href: `https://github.com/${input.repository}/pull/${number}`,
     };
   });
-  // For a merge whose record the store holds, runs are checked against the recorded merge
-  // revision and time, so a wrong entered revision changes the destination verdict, not the
-  // population.
-  const recorded = input.changeKind === "merge" && merge?.merge_ms && merge.revision ? merge : null;
-  const change: ChangePoint = {
-    revision: recorded?.revision ?? input.revision,
-    branch: branch || merge?.base || "",
-    at: Date.parse(recorded?.merge_ms ?? input.changeAt),
-    number: input.number ?? null,
-    landed: recorded?.base || null,
-  };
-  const [target, result] = await Promise.all([
-    readDestination(store, input, params, destination, merge, signal),
-    readCohorts(store, mirror, input, params, change, signal),
-  ]);
   result.coverage.push(target.receipt);
   if (numbers.length) {
     const through =

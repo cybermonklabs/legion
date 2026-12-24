@@ -41,7 +41,7 @@ export const migrations: readonly Migration[] = [
   },
   {
     // Each branch's tip at the latest successful fetch, which closes a branch's last known state,
-    // and when that fetch began (`seen_at`), the latest time the tip is known to have held.
+    // and when that fetch began (`seen_at`), the latest time each tip is known to have held.
     id: "change_effect.003",
     sql: `
       CREATE TABLE IF NOT EXISTS change_effect_tips (
@@ -238,9 +238,12 @@ export function writeMirror(db: Database, result: Mirrored) {
   const link = db.query("INSERT INTO change_effect_chain VALUES (?, ?, ?)");
   for (const [index, commit] of chain.entries()) link.run(repository, commit, index + 1);
   db.query("DELETE FROM change_effect_tips WHERE repository = ?").run(repository);
+  // A tip without the time its fetch began cannot close an interval, so it is not stored.
+  const seenAt = result.snapshot.tipsAt;
   const tip = db.query("INSERT OR REPLACE INTO change_effect_tips VALUES (?, ?, ?, ?)");
-  const seenAt = result.snapshot.tipsAt ?? result.snapshot.fetchedAt;
-  for (const row of result.snapshot.tips ?? []) tip.run(repository, row.branch, row.tip, seenAt);
+  if (seenAt !== undefined) {
+    for (const row of result.snapshot.tips ?? []) tip.run(repository, row.branch, row.tip, seenAt);
+  }
   // Whether one commit contains another never changes, so an answer found once is kept, with the
   // history it was found against, when a later refresh cannot reach the head any more. `seen`
   // names the last refresh that held the head.
@@ -298,7 +301,7 @@ export type MirrorView = {
   /** The latest refresh checked the change, off the default branch, against every head. */
   changeChecked: boolean;
   heads: Map<string, HeadView>;
-  /** The asked branches' tips at the latest successful fetch, each known to have held from
+  /** The asked branches' tips at the latest successful fetch, each known to have held up to
    * `tipsAt`, when that fetch began, which is before `fetchedAt`. */
   tips?: ReadonlyMap<string, string>;
   tipsAt?: number | null;

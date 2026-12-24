@@ -224,6 +224,8 @@ test("the destination read uses the destination workflow, not the measured one",
       "push-destination": [push],
       "workflow-duration": [],
       capture: captured,
+      "pull-bases": [],
+      "branch-pushes": [],
     })(sql, params, decode, querySignal);
   };
   await readEvidence(
