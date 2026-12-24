@@ -51,6 +51,9 @@ def currentWorkerAuthorization (drain : NativeDrain.State) (f : TimedFleet.State
 structure ReleaseDebt where
   architect : Nat → EscalationKey → Prop := fun _ _ => False
   worker : Nat → EscalationKey → SessionId → Prop := fun _ _ _ => False
+  /-- R49: a retry of a failed worker run, by its exact request, owed (due
+  now or at its backoff) when the episode ends. -/
+  retry : Nat → EscalationKey → V3.RequestKey → Prop := fun _ _ _ => False
   -- History of IDs that inherited gap protection. Settled IDs cannot pass
   -- the pending/unsent guards on queue expiry and are never reused.
   issued : SessionId → Prop := fun _ => False
@@ -139,13 +142,26 @@ private def NativeState.captureReleaseDebt (s : NativeState) (before : TimedFlee
       worker := fun gap key id => gap = episode ∧ before.fleet.release = .active episode ∧
         before.current key ∧ before.fleet.hasAdmittedSlot key ∧
         before.fleet.engine.world.daemon.attempts id = none ∧
-        nativeDeciderOwns s.drain before key ∧ currentWorkerAuthorization s.drain before key id }
+        nativeDeciderOwns s.drain before key ∧ currentWorkerAuthorization s.drain before key id
+      retry := fun gap key req => gap = episode ∧ before.fleet.release = .active episode ∧
+        before.current key ∧ before.fleet.hasAdmittedSlot key ∧
+        before.fleet.engine.world.daemon.workerRetryOf key req ∧
+        (∀ other turn, before.fleet.engine.world.daemon.workerTickets other = some turn → turn.key = key →
+          turn.request = req → before.fleet.engine.failures other ≠ none) ∧
+        ¬ before.workerRunExhausted (key.issue, req) ∧ nativeDeciderOwns s.drain before key ∧
+        ∃ work, before.fleet.engine.world.dispatch.work key.issue req = some work ∧
+          currentWorkerAuthorization s.drain before key work.worker }
   | some _, .start key id =>
     { debt with issued := fun j => debt.issued j ∨
       j = id ∧ ∃ gap, before.fleet.release = .ready gap ∧ debt.architect gap key }
   | some _, .worker key id =>
     { debt with issued := fun j => debt.issued j ∨
       j = id ∧ ∃ gap, before.fleet.release = .ready gap ∧ debt.worker gap key id }
+  -- The fresh ticket of an owed retry inherits the gap's protection: queue
+  -- expiry cannot remove it before it is sent or lawfully invalidated.
+  | some _, .retryWorker key req id =>
+    { debt with issued := fun j => debt.issued j ∨
+      j = id ∧ ∃ gap, before.fleet.release = .ready gap ∧ debt.retry gap key req }
   | _, _ => debt
 
 theorem NativeState.captureReleaseDebtQuiet (s : NativeState) (before : TimedFleet.State)

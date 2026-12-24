@@ -446,6 +446,19 @@ def WorkerRetryOwed (s : RuleRunner.State) (key : EscalationKey) (req : V3.Reque
     ∃ work, (world s).dispatch.work key.issue req = some work ∧
       RuleRunner.currentWorkerAuthorization s.native.drain s.fleet key work.worker
 
+/-- R49: a retry of the worker run for `req` is owed, due now or at its
+backoff's next-at: everything `WorkerRetryOwed` requires except that the
+backoff has passed. -/
+def WorkerRetryPending (s : RuleRunner.State) (key : EscalationKey) (req : V3.RequestKey) : Prop :=
+  (timed s).current key ∧ (fleet s).hasAdmittedSlot key ∧
+    RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∧
+    (world s).daemon.workerRetryOf key req ∧
+    (∀ other turn, (world s).daemon.workerTickets other = some turn → turn.key = key →
+      turn.request = req → (fleet s).engine.failures other ≠ none) ∧
+    ¬ (timed s).workerRunExhausted (key.issue, req) ∧
+    ∃ work, (world s).dispatch.work key.issue req = some work ∧
+      RuleRunner.currentWorkerAuthorization s.native.drain s.fleet key work.worker
+
 def StartWritten {rules : Rules} (r : Runner rules) (n : Nat) (id : SessionId) (ticket : StartClock) : Prop :=
   (timed (r.state n)).starts id = none ∧ (timed (r.state (n + 1))).starts id = some ticket ∧
     (world (r.state (n + 1))).daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩
@@ -568,6 +581,24 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
         SubmittedStart r b before id ticket ∧
         (JointLaunchAvailability r b (.send id ticket) → ∃ m, before < m ∧ inGap m ∧
           (noLongerOwed m key ∨ b.cancelledStart m id ∨ StartSent r m id key))) ∧
+    -- R49: a retry owed when the episode ends, by its exact request, is
+    -- issued and sent in that gap if it is already due, or in the first
+    -- start-open window after its next-at; its fresh ticket is protected
+    -- like other gap debt (`RuleRunner.ReleaseDebt.retry`).
+    (∀ key req, WorkerRetryPending s key req →
+      let due := ((fleet s).engine.workerRetries (key.issue, req) |>.getD {}).nextAt
+      let retried := fun begin m => ∃ before id ticket, begin ≤ before ∧ before < m ∧
+        ticket.key = key ∧ ticket.role = .worker ∧ Seen r before (.retryWorker key req id) ∧
+        SubmittedStart r b before id ticket ∧ StartSent r m id key
+      JointLaunchAvailability r b (.retry key req) →
+      (∀ id ticket, ticket.key = key → ticket.role = .worker → JointLaunchAvailability r b (.send id ticket)) →
+      (due ≤ (timed s).now → ∃ m, inGap m ∧ (noLongerOwed m key ∨ retried (n + 1) m)) ∧
+      ((timed s).now < due →
+        (∃ m ≥ n + 1, noLongerOwed m key ∧ ∀ k, n < k → k < m → ¬ eligibleAt due k) ∨
+        ∃ begin ≥ n + 1, ∃ nextEpisode, eligibleAt due begin ∧
+          (∀ k, n < k → k < begin → ¬ eligibleAt due k) ∧
+          let within := fun m => ∀ k, begin ≤ k → k ≤ m → (fleet (r.state k)).release = .ready nextEpisode
+          ∃ m ≥ begin, within m ∧ (noLongerOwed m key ∨ retried begin m))) ∧
     (∀ id ticket, PendingStart s id ticket → ¬ StartNoLongerOwed r b (n + 1) id ticket.key →
       JointLaunchAvailability r b (.send id ticket) →
       (∃ m, inGap m ∧ StartSent r m id ticket.key) ∨
