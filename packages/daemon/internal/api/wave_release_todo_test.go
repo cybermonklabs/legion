@@ -28,13 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child Dispatch already shows todo when an architect above it releases it — set todo before its
-// tree was live, by a person or another session, so no todo event of it ever reached the live tree
-// — is recorded under the tree and started by the release, as a child the release moves into todo
-// is by that move's event. Dispatch makes no event for a status an issue already has, so before,
-// the release answered the child released and nothing recorded or started it: read_record found
-// no record, and rerun_child answered ISSUE_NOT_FOUND (LEGION-627). The architect's retry of the
-// same wave changes nothing more, and rerun_child finds the child running in the tree.
 func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -89,12 +82,6 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 		http.StatusConflict, "CHILD_RUNNING")
 }
 
-// A todo child whose repository cannot be read before it is recorded (the daemon's preparation
-// reads the issue's row (IssueRow) from Dispatch, the repository's Apps and its default branch from
-// GitHub) is not released: the answer names the read that failed, whatever answered it, and records
-// nothing, so the architect's retry of release_children records it. A child held back for GitHub's
-// rate limit on its repository's default-branch read (intake.RetryLater) is answered the release's
-// backoff, naming the wait.
 func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -145,9 +132,6 @@ func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	}
 }
 
-// unreadRepositories serves every repository testRepositories serves, and zeta/tools at main
-// unless unread is set, while it answers zeta/tools as the daemon does a repository whose GitHub
-// App installation read failed: left out for now (workflow.Resolution.Unread).
 type unreadRepositories struct{ unread *atomic.Bool }
 
 func (r unreadRepositories) ResolveRepository(resolved string) (workflow.Resolution, error) {
@@ -160,11 +144,6 @@ func (r unreadRepositories) ResolveRepository(resolved string) (workflow.Resolut
 	return workflow.Resolution{Repo: resolved, DefaultBranch: "main", GitHubRepo: resolved}, nil
 }
 
-// unreadRelease is a harness whose release_children runs over a live tree LEGION-208 on
-// acme/widgets, with zeta/tools left out while unread is set, and every child it leaves to a
-// recovery (Options.AwaitRecovery) in awaited. While refuse is set the recovery refuses every
-// wait, as the daemon does once its recovery has stopped holding the repository unread between
-// the route's read of RepositoryUnread and its call of AwaitRecovery.
 type unreadRelease struct {
 	h        *harness
 	records  record.Store
@@ -213,8 +192,6 @@ func newUnreadRelease(t *testing.T, issues ...dispatch.Issue) *unreadRelease {
 	return u
 }
 
-// release releases wave and answers the release's answer, failing unless it is 200 with every
-// child of wave released and none held on a link.
 func (u *unreadRelease) release(t *testing.T, wave ...string) {
 	t.Helper()
 	recorder := u.h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": u.grant(), "issues": wave}, nil)
@@ -230,7 +207,6 @@ func (u *unreadRelease) release(t *testing.T, wave ...string) {
 	}
 }
 
-// notices is the reason of every notice queued to the root's architect.
 func (u *unreadRelease) notices(t *testing.T) []string {
 	t.Helper()
 	var reasons []string
@@ -271,16 +247,6 @@ func on(key, repo, status string, parent string, seq int64) dispatch.Issue {
 	return dispatch.Issue{Key: key, ResolvedRepo: repo, Title: key, Status: status, Parent: &parent, LastSeq: seq}
 }
 
-// While a repository's GitHub App installation read fails, release_children never ends a wave on a
-// child it leaves unrecorded for it: the wave goes on, and each such child is answered by what the
-// daemon's recovery of the repository will do. P (backlog, zeta) holds C (todo, zeta), and C holds
-// G (backlog, acme); Q (backlog, acme) holds D (todo, acme). Released together while zeta is
-// unread, Q is written and recorded and D recorded under it, after C in the wave's order; C is
-// left to the recovery and its architect told at once that P must be released first, since the
-// recovery records no child under a backlog parent; G, under C, is not written, and its architect
-// told to release it again once C is recorded. Neither has a release-retry record: they are no
-// unrecorded parent that has not reached the daemon. Before, C's answer, REPOSITORY_READ_FAILED,
-// ended the wave: D was never recorded and nothing told the architect when zeta was answered.
 func TestWaveReleaseGoesOnPastAChildLeftForAnUnreadRepository(t *testing.T) {
 	t.Parallel()
 	const p, c, q, d, g = "LEGION-220", "LEGION-221", "LEGION-222", "LEGION-223", "LEGION-224"
@@ -316,12 +282,6 @@ func TestWaveReleaseGoesOnPastAChildLeftForAnUnreadRepository(t *testing.T) {
 	}
 }
 
-// A todo child on an unread repository under a parent that Dispatch shows todo on a served
-// repository, but that the daemon has not recorded yet (its own event not applied: a consumer
-// behind), is answered released with no notice and left to the recovery: the parent's event
-// records the parent, and the recovery then records the child. Before, the architect was told at
-// once that the recovery would not record the child and to release the parent first, which was
-// false.
 func TestWaveReleaseSendsNoNoticeForAChildUnderATodoParentNotRecordedYet(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-230", "LEGION-231"
@@ -336,7 +296,6 @@ func TestWaveReleaseSendsNoNoticeForAChildUnderATodoParentNotRecordedYet(t *test
 	if recordedChild(t, u.h, child) != nil || u.retryRow(t, child) {
 		t.Fatalf("%s has a record or a release-retry record while zeta/tools is unread, want neither", child)
 	}
-	// The parent's own event arrives; then GitHub answers and the recovery applies the child.
 	if _, err := intake.ApplyFact(context.Background(), u.h.store.Pool(), "dispatch", "event-"+parent, intake.ObservedIssue(u.statuses.issues[parent]), u.engine); err != nil {
 		t.Fatal(err)
 	}
@@ -351,21 +310,10 @@ func TestWaveReleaseSendsNoNoticeForAChildUnderATodoParentNotRecordedYet(t *test
 	}
 }
 
-// A todo child left for a repository the daemon stops holding unread between this route's read of
-// it and the wait is not answered released: the daemon refuses the wait (Options.AwaitRecovery
-// answers false), so no recovery would ever read the child or tell its architect, and the route
-// schedules the child-release retry instead, as for a child on no unread repository. The retry is
-// what picks the child up: its release-retry record stands, the answer tells the architect to
-// retry, and the retry records the child once its parent is. No child-release-stalled notice is
-// written, since its reason would say the repository is left out. Before, the child was answered
-// released on the strength of a wait the daemon no longer read, and nothing ever came back for it.
 func TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// issues is what Dispatch shows: the child, and its parent where that is not the
-		// recorded root; recorded is whether the retry records the child once the daemon reads
-		// zeta/tools, which it does only under a recorded parent.
+		name     string
 		issues   []dispatch.Issue
 		recorded bool
 	}{
@@ -397,7 +345,6 @@ func TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread(t 
 			if !tc.recorded {
 				return
 			}
-			// The daemon reads zeta/tools now, and the architect's retry records the child.
 			u.unread.Store(false)
 			u.refuse.Store(false)
 			u.release(t, child)
@@ -408,13 +355,6 @@ func TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread(t 
 	}
 }
 
-// A todo child left for an unread repository is answered released, with no notice, when the
-// recovery will record it: under the recorded root, or under a chain of todo issues up to it.
-// Under a parent the recovery will not record (one in
-// backlog on a served repository), it is answered released too, with a notice naming the parent to
-// release first: the parent is unrecorded for a reason of its own, not for GitHub, so the message
-// says so. Once GitHub answers and the parent is recorded, the architect's release records the
-// child.
 func TestWaveReleaseAnswersAChildOnAnUnreadRepositoryByWhatItsRecoveryWillDo(t *testing.T) {
 	t.Parallel()
 	const child, middle, grandchild, held, orphan = "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212", "LEGION-213"
@@ -438,8 +378,6 @@ func TestWaveReleaseAnswersAChildOnAnUnreadRepositoryByWhatItsRecoveryWillDo(t *
 		}
 	}
 
-	// GitHub answers: the recovery records the parent, as its listing does; the release records the
-	// grandchild.
 	u.unread.Store(false)
 	if _, err := intake.ApplyFact(context.Background(), u.h.store.Pool(), "daemon", "recovery-"+middle, intake.ObservedIssue(u.statuses.issues[middle]), u.engine); err != nil {
 		t.Fatal(err)
@@ -466,12 +404,6 @@ func recordedChild(t *testing.T, h *harness, key string) *record.Issue {
 	return got
 }
 
-// A todo child whose parent the same wave releases out of triage is recorded in that one request,
-// in whichever order the wave names the two: the release records the parent from its own todo write
-// first, and the workflow, which records a child only under a recorded parent, then records the
-// child under it. Before, the parent was recorded only once its write's todo event came back
-// through the Dispatch consumer, so the release answered CHILD_NOT_RECORDED and the child waited for
-// the architect's retry after that event.
 func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
 	t.Parallel()
 	root, parent, child := "LEGION-208", "LEGION-209", "LEGION-210"
@@ -518,9 +450,6 @@ func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
 	}
 }
 
-// A child whose parent still has not reached the daemon does not make an architect retry forever.
-// After the bounded backoff attempts, release_children answers CHILD_RELEASE_STALLED and queues one
-// notice to the architect that released it.
 func TestWaveReleaseBoundsAnUnrecordedChildRetryAndNotifiesTheArchitect(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

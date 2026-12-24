@@ -29,7 +29,8 @@ import {
   isDocumentUnloadable,
 } from "../../api/client";
 import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type {
   Artifact,
   Ask,
@@ -38,8 +39,11 @@ import type {
   RequirementCoverage,
   Version,
 } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
 import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
 import {
@@ -194,6 +198,8 @@ export interface DocumentToolbar {
   requestNamedVersion(): void;
   copyBlockLink(): Promise<boolean>;
   versions: Version[];
+  versionCount?: number | undefined;
+  approvedVersion?: number | undefined;
 }
 
 export interface ProofDocumentProps {
@@ -379,16 +385,17 @@ export function ProofDocument({
   const failedText = tooltips ? dangerText : pageFailedText;
   const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
   const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
+  const versionCount =
+    "version_count" in artifact && typeof artifact.version_count === "number"
+      ? artifact.version_count
+      : undefined;
   const artifactQuery = useQuery({
+    enabled: versionCount === undefined,
     queryKey: ["artifact", artifact.id],
     queryFn: () => api.getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
-  const repairUpload = useArtifactUpload(uploadOwner, {
-    name: artifact.name,
-    refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
-  });
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
   const readmitRef = useRef<(() => void) | undefined>(undefined);
   const readmit = useCallback(() => {
@@ -421,6 +428,33 @@ export function ProofDocument({
   }, [admission, page]);
   const repairError = page && admission?.kind === "repair" ? admission : undefined;
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
+  const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
+  const [, holdThroughRecovery] = useReadBound(recoveryKey);
+  const recoveryCommit = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (repairError === undefined && rebuildError === undefined) recoveryCommit.current?.();
+  }, [repairError, rebuildError]);
+  useEffect(() => () => recoveryCommit.current?.(), []);
+  const recoverAfterWrite = async (press: WritePress) => {
+    const drawn = Promise.withResolvers<void>();
+    recoveryCommit.current = drawn.resolve;
+    try {
+      await holdThroughRecovery(
+        invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
+          queryClient.getQueryState(recoveryKey)?.status === "success" ? drawn.promise : undefined
+        ),
+        press
+      );
+    } finally {
+      drawn.resolve();
+      if (recoveryCommit.current === drawn.resolve) recoveryCommit.current = null;
+    }
+  };
+  const repairUpload = useArtifactUpload(uploadOwner, {
+    name: artifact.name,
+    refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
+    onReplaced: recoverAfterWrite,
+  });
   const newerContent = page && admission?.kind === "newer";
   const removedAdmission =
     page && (admission?.kind === "removed" || admission?.kind === "deleted")
@@ -493,11 +527,13 @@ export function ProofDocument({
     )
   );
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
+  const nameSubmitGuard = useSubmitGuard();
   const nameVersion = useKeyedWrite({
     write: (summary: string, bounds) => api.createArtifactVersion(artifact.id, { summary }, bounds),
     method: "POST",
     inline: true,
     label: () => `New version of ${artifact.name}`,
+    onSettled: nameSubmitGuard.release,
     onSuccess: (created) => {
       setIsNameDialogOpen(false);
       if (created === null) return;
@@ -517,11 +553,11 @@ export function ProofDocument({
   const rebuild = useKeyedWrite({
     inline: true,
     label: () => `Rebuild of ${artifact.name}`,
-    onSuccess: () => {
-      const reread = queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
-      if (tooltips) return;
-      return reread;
-    },
+    onMutate: tooltips ? pressOfWrite : undefined,
+    onSuccess: (_result, _variables, press) =>
+      tooltips
+        ? recoverAfterWrite(press)
+        : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
     method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });
@@ -530,10 +566,20 @@ export function ProofDocument({
     versionQuery.data !== undefined && "markdown" in versionQuery.data
       ? versionQuery.data.markdown
       : undefined;
-  const versions = useMemo(
-    () => versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions),
-    [artifactQuery.data?.versions, artifact.versions]
-  );
+  const versions = useMemo(() => {
+    if (versionCount === undefined) {
+      return versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions);
+    }
+    const kept = artifact.versions ?? [];
+    const selected = versionQuery.data;
+    return versionsNewestFirst(
+      selected !== undefined &&
+        "markdown" in selected &&
+        !kept.some((item) => item.number === selected.number)
+        ? [...kept, selected]
+        : kept
+    );
+  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionQuery.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
@@ -548,9 +594,12 @@ export function ProofDocument({
   isClosedRef.current = isClosed;
   userRef.current = user;
 
+  const { isPending: isNamingVersion, reset: resetNameVersion } = nameVersion;
   const requestNamedVersion = useCallback(() => {
+    if (nameSubmitGuard.held()) return;
+    resetNameVersion();
     setIsNameDialogOpen(true);
-  }, []);
+  }, [nameSubmitGuard, resetNameVersion]);
   const blockAnswered = useCallback<AskAnswered>(
     (askId) => {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
@@ -691,6 +740,11 @@ export function ProofDocument({
     }
   }, [artifact.id, artifact.name, artifact.slug, owner, page]);
 
+  const approval = artifact.approval;
+  const approvedVersion =
+    approval?.state === "approved" || approval?.state === "stale"
+      ? (approval.version ?? undefined)
+      : undefined;
   useEffect(() => {
     if (!page) {
       return;
@@ -700,20 +754,24 @@ export function ProofDocument({
       connection,
       pending: shownPending,
       copyBlockLink,
-      isNamingVersion: nameVersion.isPending,
+      isNamingVersion,
       requestNamedVersion,
       versions,
+      versionCount,
+      approvedVersion,
     });
   }, [
     artifact.id,
     connection,
     shownPending,
     copyBlockLink,
-    nameVersion.isPending,
+    isNamingVersion,
     onToolbarChange,
     page,
     requestNamedVersion,
     versions,
+    versionCount,
+    approvedVersion,
   ]);
 
   useEffect(() => {
@@ -1171,12 +1229,12 @@ export function ProofDocument({
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
-          nameVersion.reset();
+          if (!nameSubmitGuard.held()) resetNameVersion();
           setIsNameDialogOpen(false);
         }}
-        onSave={(summary) => nameVersion.mutate(summary)}
+        onSave={(summary) => nameSubmitGuard.guard(() => nameVersion.mutate(summary))}
         open={isNameDialogOpen}
-        saving={nameVersion.isPending}
+        saving={isNamingVersion}
       />
       {definition}
       {nameVersion.unanswered === undefined ? null : (
@@ -1219,11 +1277,8 @@ export function ProofDocument({
             version.
           </p>
           <button
-            aria-disabled={(!tooltips && rebuild.isPending) || undefined}
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
-            disabled={tooltips && rebuild.isPending}
-            onClick={() => {
-              if (rebuild.isPending) return;
+            {...heldPress(rebuild.isPending, () => {
               if (
                 window.confirm(
                   "Rebuild this document from its latest version? This discards its unreadable history."
@@ -1231,7 +1286,7 @@ export function ProofDocument({
               ) {
                 rebuild.mutate();
               }
-            }}
+            })}
             type="button"
           >
             {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}

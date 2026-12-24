@@ -116,7 +116,11 @@ function ItemLandingFailure({
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
-        <QueryError message={`Couldn't load this ${noun.toLowerCase()}.`} onRetry={landing.retry} />
+        <QueryError
+          message={`Couldn't load this ${noun.toLowerCase()}.`}
+          onRetry={landing.retry}
+          retrying={landing.retrying}
+        />
       </div>
     </section>
   );
@@ -129,7 +133,7 @@ const TITLE_BUTTON = 'button[aria-label="Edit title"]';
 
 function usableControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
-  if (node == null) {
+  if (node == null || node.matches('[aria-disabled="true"]')) {
     return null;
   }
   const refused =
@@ -258,6 +262,9 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
+    artifactFailure,
+    artifactMissing,
+    artifactPending,
     activeTab,
     artifactRoute,
     askId,
@@ -291,7 +298,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
   usePageReadsPending(
-    !issue.isError && !state.isError && (issue.isPending || state.isPending) && activeTab in drawn
+    !issue.isError &&
+      !state.isError &&
+      (issue.isPending || state.isPending || artifactPending) &&
+      activeTab in drawn
   );
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
@@ -458,6 +468,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           void issue.refetch();
           void state.refetch();
         }}
+        retrying={issue.isFetching || state.isFetching}
       />
     );
   }
@@ -511,7 +522,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
       <IssueTabs
         activeTab={activeTab}
-        artifactCount={(issue.data.artifacts ?? []).length}
+        artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
@@ -639,7 +650,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={routeDocument}
+        artifact={artifactMissing ? undefined : routeDocument}
+        artifactFailure={artifactFailure}
+        artifactPending={artifactPending}
         artifactRoute={artifactRoute}
         documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}

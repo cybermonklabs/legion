@@ -6,11 +6,6 @@ import { api } from "../../api/client";
 import { TimedWords, timeWords } from "./dispatch-time";
 import { instantOf, isTimeAddress } from "./time-link";
 
-// A time the command bar's agent writes is a Markdown link to its instant under `dispatch-time:`.
-// Words the page draws as plain text - a plan's summary, the line beside the agent's calls - draw
-// each such link as a `<time>` of the instant showing its words, the full date on hover; an
-// address that names no instant draws the words alone; and Copy takes the words a reader sees.
-
 afterEach(cleanup);
 
 const WRITTEN =
@@ -61,9 +56,6 @@ test("words with no time link draw as they are", () => {
   expect(view.container.querySelector("time")).toBeNull();
 });
 
-// A time link whose words are an issue's key names that issue, so plain words draw that issue's
-// chip there, a link to it, with the time on the chip's hover after its title, as an answer's
-// body does (`MarkdownBody`); a time link of any other words draws as its time.
 test("plain words draw a time link whose words are an issue's key as that issue's chip, and one of other words as its time", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],

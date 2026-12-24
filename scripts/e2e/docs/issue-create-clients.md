@@ -98,12 +98,11 @@ Child creation under an ordinary parent succeeds on both issue APIs, child creat
 Each patch under `scripts/e2e/testdata/issue-create-clients-*.patch` mutates one production rule in a private source copy and is reversed after its run.
 Each control must compile (and typecheck for TypeScript mutants), retain real browser authentication and the unrelated public project read, and fail its named live assertions.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
-The `old-constraint` patch keeps `issue-create` out of the constraint in each migration that sets it, `20261211035406` and `20261222194902`, since the later one sets the constraint again, and it sets the pin of `20261211035406` in the newest baseline to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
 
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |
 | `signin-scopes` | Removes `issue-create` from advertised `DISPATCH_SIGN_IN_SCOPES` while staying type-correct | `cli-consent-grants-exactly-issue-create` |
-| `old-constraint` | Retains the pre-widening `agent_tokens.scopes` check constraint on the real migration path | `api-v1-mint-issue-create-only`, `api-v2-mint-issue-create-only` |
+| `old-constraint` | Removes `issue-create` from the `agent_tokens.scopes` check constraint (`agent_tokens_scopes_check`) in migration `20261222194902`, the newest migration that sets it; a later migration that sets that constraint again puts `issue-create` back on the real migration path, so the patch must move to that migration | `api-v1-mint-issue-create-only`, `api-v2-mint-issue-create-only` |
 | `edit-drops` | Drops `issue-create` in `updateAgentTokenScopesFrom` (shared by v1 and v2 token PATCH) | `api-v1-restore-stored`, `api-v2-restore-stored`, `api-v1-restored-v1-creates-once`, `api-v1-restored-v2-creates-once`, `api-v2-restored-v1-creates-once`, `api-v2-restored-v2-creates-once` |
 | `read-beside` | Omits `issue-create` from `tokenScopes` read-beside-write refusal | `api-v1-read-plus-issue-create-refuses`, `api-v2-read-plus-issue-create-refuses` |
 | `p0` | Lets `issue-create` pass `makesP0WithoutScope` | `issue-create-only-v1-p0-refuses`, `issue-create-only-v2-p0-refuses` |

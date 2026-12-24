@@ -18,7 +18,6 @@ const (
 	second = "create table second (id integer);\n"
 )
 
-// store writes a store directory whose migrations directory holds 0001_first and 0002_second.
 func store(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -33,16 +32,11 @@ func store(t *testing.T) string {
 	return dir
 }
 
-// want is N+1's text of the file name holding text, written here from the row's rule rather than
-// read back from the code under test: the text, the edit's comment and the replaces line that names
-// the file's sha256.
 func want(name, text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return text + "\n-- an edit of release N+1\n-- replaces: " + name + " sha256:" + hex.EncodeToString(sum[:]) + "\n"
 }
 
-// Each set gets a directory of its own, named by its files joined with commas, holding N+1's text
-// of each, and the pre-merge check accepts each edit against the tree's files.
 func TestEachSetGetsTheEditedTextOfEachOfItsFiles(t *testing.T) {
 	t.Parallel()
 	dir, out := store(t), t.TempDir()
@@ -90,8 +84,6 @@ func TestEachSetGetsTheEditedTextOfEachOfItsFiles(t *testing.T) {
 	}
 }
 
-// A set that edits a file a baseline covers names that baseline in <set>.left-out, which the build
-// leaves out of release N+1; a set that edits no file a baseline covers names none.
 func TestASetNamesEachBaselineThatCoversAnEditedFile(t *testing.T) {
 	t.Parallel()
 	dir, out := store(t), t.TempDir()
@@ -114,7 +106,6 @@ func TestASetNamesEachBaselineThatCoversAnEditedFile(t *testing.T) {
 	}
 }
 
-// A file the store does not hold, and a call without a store, an out or a set, are refused.
 func TestARunWithoutItsInputsIsRefused(t *testing.T) {
 	t.Parallel()
 	dir := store(t)
