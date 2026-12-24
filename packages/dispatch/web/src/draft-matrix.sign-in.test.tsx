@@ -8,7 +8,6 @@ import {
   commentA,
   commentB,
   endAsAReload,
-  listTurn,
   planner,
   replyField,
 } from "./__tests__/draft-matrix-fixture";
@@ -19,7 +18,6 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
 import { otherTab, renderApp } from "./app-sign-out-fixture";
 import { composerNameOf } from "./features/conversation/composer-names";
-import { threadReplySendKey } from "./features/conversation/usePhoneThread";
 import { issue } from "./features/margin/margin-fixture";
 import { buildIssuePath } from "./features/refs/page-routes";
 import "./features/agents/AgentsPage";
@@ -126,6 +124,15 @@ function answerIssueReads(): () => void {
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
+    spyOn(api, "listMessageThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: commentA.created_at,
+      limit: 100,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
@@ -149,22 +156,30 @@ function holdingTheReadsOf(before: QueryClient): QueryClient {
   return client;
 }
 
+const rootThreads = buildIssuePath({ key: issue.key, kind: "threads" });
+
+async function openComment(user: UserEvent): Promise<HTMLElement> {
+  await user.click(await screen.findByRole("button", { name: "New comment" }));
+  const box = await screen.findByRole("region", { name: "New comment" });
+  return within(box).getByRole("form", { name: "Comment composer" });
+}
+
 test("after a reload, a composer whose reads the query client holds as the shell is drawn opens on the draft the tab kept", async () => {
   const user = userEvent.setup();
   const restoreReads = answerIssueReads();
-  const at = buildIssuePath({ key: issue.key, kind: "conversation" });
+  const at = rootThreads;
   const whoAmI = async () => named("alice");
   let app = renderApp({ at, whoAmI });
   const typed = "Alice's comment, typed before the reload";
   try {
-    const composer = await screen.findByRole("form", { name: "Comment composer" });
+    const composer = await openComment(user);
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(field);
     await user.paste(typed);
     const before = app.queryClient;
     endAsAReload(() => app.teardown());
     app = renderApp({ at, queryClient: holdingTheReadsOf(before), whoAmI });
-    const back = await screen.findByRole("form", { name: "Comment composer" });
+    const back = await openComment(user);
     expect(within(back).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }).value).toBe(
       typed
     );
@@ -174,7 +189,8 @@ test("after a reload, a composer whose reads the query client holds as the shell
   }
 });
 
-const DOCKED_KEY: MutationKey = ["conversation-composer", issue.key];
+const ROOT_KEY: MutationKey = ["threads-root-post", issue.key, "comment"];
+const REPLY_KEY: MutationKey = ["threads-reply", commentA.id, commentA.id];
 
 const UNREADABLE = [
   {
@@ -213,18 +229,18 @@ const keptLines = () =>
     .filter((line) => /\bkept\b/.test(line));
 
 for (const { away, kept } of UNREADABLE) {
-  test(`after a reload, a draft the tab kept by address ${kept} is none: the docked composer opens empty`, async () => {
+  test(`after a reload, a draft the tab kept by address ${kept} is none: New comment opens empty`, async () => {
+    const user = userEvent.setup();
     const restoreReads = answerIssueReads();
-    keptBeforeTheLoad("away", composerNameOf(DOCKED_KEY), away);
+    keptBeforeTheLoad("away", composerNameOf(ROOT_KEY), away);
     const app = renderApp({
-      at: buildIssuePath({ key: issue.key, kind: "conversation" }),
+      at: rootThreads,
       whoAmI: async () => named("alice"),
     });
     try {
+      const composer = await openComment(user);
       const drawn = await drawnField(() =>
-        within(screen.getByRole("form", { name: "Comment composer" })).getByRole("textbox", {
-          name: "Comment",
-        })
+        within(composer).getByRole("textbox", { name: "Comment" })
       );
       expect({ drawn, said: keptLines() }).toEqual({ drawn: { text: "" }, said: [] });
     } finally {
@@ -238,22 +254,24 @@ for (const { kept, unsent } of UNREADABLE) {
   test(`after a reload, a thread's reply the tab kept ${kept} is none: the card's reply opens empty`, async () => {
     const user = userEvent.setup();
     const restoreReads = answerIssueReads();
-    keptBeforeTheLoad(
-      "unsent",
-      composerNameOf(threadReplySendKey(DOCKED_KEY, commentA.id)),
-      unsent
-    );
+    keptBeforeTheLoad("unsent", composerNameOf(REPLY_KEY), unsent);
     const app = renderApp({
-      at: buildIssuePath({ key: issue.key, kind: "conversation" }),
+      at: buildIssuePath({ key: issue.key, kind: "threads", record: commentA.id }),
       whoAmI: async () => named("alice"),
     });
     try {
-      const expand = await waitFor(() =>
-        within(listTurn(commentA.id)).getByRole("button", { name: "Expand thread" })
-      );
+      const entry = await waitFor(() => {
+        const open = document.querySelector<HTMLElement>(`[data-thread-entry="${commentA.id}"]`);
+        if (open === null) throw new Error("Threads drew no entry to reply to");
+        return open;
+      });
       const closed = keptLines();
-      await user.click(expand);
-      const drawn = await drawnField(() => replyField(listTurn(commentA.id)));
+      await user.click(within(entry).getByRole("button", { name: "Reply" }));
+      const drawn = await drawnField(() => {
+        const box = document.querySelector<HTMLElement>(`[data-thread-box="${commentA.id}"]`);
+        if (box === null) throw new Error("Threads drew no reply box");
+        return replyField(box);
+      });
       expect({ closed, drawn }).toEqual({ closed: [], drawn: { text: "" } });
     } finally {
       app.teardown();
@@ -265,7 +283,7 @@ for (const { kept, unsent } of UNREADABLE) {
 test("a lapse, then the same person's sign-in, opens the composer on the words typed before the lapse", async () => {
   const user = userEvent.setup();
   const restoreReads = answerIssueReads();
-  const at = buildIssuePath({ key: issue.key, kind: "conversation" });
+  const at = rootThreads;
   let lapsed = false;
   const app = renderApp({
     at,
@@ -276,7 +294,7 @@ test("a lapse, then the same person's sign-in, opens the composer on the words t
   });
   const typed = "Alice's comment, typed before the lapse";
   try {
-    const composer = await screen.findByRole("form", { name: "Comment composer" });
+    const composer = await openComment(user);
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(field);
     await user.paste(typed);
@@ -290,7 +308,7 @@ test("a lapse, then the same person's sign-in, opens the composer on the words t
 
     lapsed = false;
     await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
-    const back = await screen.findByRole("form", { name: "Comment composer" });
+    const back = await openComment(user);
     expect(within(back).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }).value).toBe(
       typed
     );
@@ -315,7 +333,7 @@ type SignedOutIn = "this tab" | "another tab";
 
 async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown>> {
   const typed = "Alice's comment, typed before she signed out";
-  const at = buildIssuePath({ key: issue.key, kind: "conversation" });
+  const at = rootThreads;
   const seen: Record<string, unknown> = {};
   for (const next of ["alice", "bob"]) {
     const user = userEvent.setup();
@@ -334,7 +352,7 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
     });
     const signer = where === "another tab" ? otherTab("tab-2") : undefined;
     try {
-      const composer = await screen.findByRole("form", { name: "Comment composer" });
+      const composer = await openComment(user);
       const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
       await user.click(field);
       await user.paste(typed);
@@ -351,7 +369,7 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
       login = next;
       await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
       await screen.findByText(wholeText(`Signed in as ${next}`));
-      const back = await screen.findByRole("form", { name: "Comment composer" });
+      const back = await openComment(user);
       const opened = within(back).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
       seen[next] = {
         composer: opened.value,
