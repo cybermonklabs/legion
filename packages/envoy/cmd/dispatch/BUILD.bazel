@@ -1,6 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -78,6 +78,8 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
@@ -90,7 +92,6 @@ go_library(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -264,6 +265,7 @@ _DISPATCH_TEST_PARTS = [
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_alone_test.tsv",
             deadline = 120,
             services = ["postgres"],
             shared = True,
@@ -365,6 +367,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_merge_bot_runtime_test",
             size = "medium",
             of = "dispatch_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
             data = [
                 "testdata/merge-bot-runtime/jobs.json",
                 ":checkout_builds",
@@ -451,6 +454,32 @@ go_test(
         "-test.skip",
         anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
+    case_caps = {
+        "dispatch_test": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
+        "dispatch_test_shard_10": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_10.tsv",
+        "dispatch_test_shard_11": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_11.tsv",
+        "dispatch_test_shard_12": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_12.tsv",
+        "dispatch_test_shard_13": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_13.tsv",
+        "dispatch_test_shard_14": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_14.tsv",
+        "dispatch_test_shard_15": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_15.tsv",
+        "dispatch_test_shard_16": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_16.tsv",
+        "dispatch_test_shard_17": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_17.tsv",
+        "dispatch_test_shard_18": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_18.tsv",
+        "dispatch_test_shard_19": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_19.tsv",
+        "dispatch_test_shard_2": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_2.tsv",
+        "dispatch_test_shard_20": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_20.tsv",
+        "dispatch_test_shard_21": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_21.tsv",
+        "dispatch_test_shard_22": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_22.tsv",
+        "dispatch_test_shard_23": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_23.tsv",
+        "dispatch_test_shard_24": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_24.tsv",
+        "dispatch_test_shard_3": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_3.tsv",
+        "dispatch_test_shard_4": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_4.tsv",
+        "dispatch_test_shard_5": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_5.tsv",
+        "dispatch_test_shard_6": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_6.tsv",
+        "dispatch_test_shard_7": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_7.tsv",
+        "dispatch_test_shard_8": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_8.tsv",
+        "dispatch_test_shard_9": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_9.tsv",
+    },
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 120,  # keep
     embed = [":dispatch_lib"],
@@ -471,6 +500,8 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
@@ -490,8 +521,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -567,7 +596,6 @@ go_test(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
-        "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
@@ -692,6 +720,20 @@ _ISSUE_CREATE_ENV = {
     "ISSUE_CREATE_DRIVER": "$(rlocationpath :issue_create_inner)",
 }
 
+_ISSUE_CREATE_RECEIVER_CAP = go_case_cap(
+    "issue_create_receiver_test",
+    {},
+    ["//bazel/go:wrapper.sh"],
+    "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/issue_create_receiver_test.tsv",
+)
+
+_ISSUE_CREATE_CLIENTS_CAP = go_case_cap(
+    "issue_create_clients_test",
+    {},
+    ["//bazel/go:wrapper.sh"],
+    "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/issue_create_clients_test.tsv",
+)
+
 # keep
 with_tools_test(
     name = "issue_create_receiver_test",
@@ -700,13 +742,14 @@ with_tools_test(
         "TestIssueCreateReceiverLive",
         "-test.paniconexit0",
     ],
-    data = _ISSUE_CREATE_DATA + [":issue_create_receiver_bundle"],
+    data = _ISSUE_CREATE_DATA + _ISSUE_CREATE_RECEIVER_CAP.data + [":issue_create_receiver_bundle"],
     deadline = 180,
     env = dict(
         _ISSUE_CREATE_ENV,
         ISSUE_CREATE_SCRIPT = "$(rlocationpath :issue_create_receiver_bundle)/issue-create-receiver.js",
-    ),
+    ) | _ISSUE_CREATE_RECEIVER_CAP.env,
     services = ["postgres"],
+    tags = ["go-case-cap"],
     test = ":issue-create.sh",
     tools = ["bun"],
 )
@@ -719,7 +762,7 @@ with_tools_test(
         "TestIssueCreateClientsLive",
         "-test.paniconexit0",
     ],
-    data = _ISSUE_CREATE_DATA + [
+    data = _ISSUE_CREATE_DATA + _ISSUE_CREATE_CLIENTS_CAP.data + [
         ":issue_create_clients_bundle",
         "//packages/dispatch:web_dist",
         "@issue_create_cli//:bin/dispatch",
@@ -731,9 +774,12 @@ with_tools_test(
         ISSUE_CREATE_OLD_CLI = "$(rlocationpath @issue_create_cli//:bin/dispatch)",
         ISSUE_CREATE_SCRIPT = "$(rlocationpath :issue_create_clients_bundle)/issue-create-clients.js",
         ISSUE_CREATE_WEB_DIST = "$(rlocationpath //packages/dispatch:web_dist)",
-    ),
+    ) | _ISSUE_CREATE_CLIENTS_CAP.env,
     services = ["postgres"],
-    tags = ["x86_64"],
+    tags = [
+        "go-case-cap",
+        "x86_64",
+    ],
     test = ":issue-create.sh",
     tools = [
         "bun",
@@ -771,6 +817,7 @@ go_tagged_test(
         "-test.skip",
         anchored(_FULL_MARGIN_MEMORY + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
     shard_count = 4,
     tag = "memory",
@@ -789,6 +836,7 @@ go_tagged_test(
             "-test.run",
             anchored(cases),
         ],
+        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
     )
     for name, cases in [
@@ -836,6 +884,7 @@ go_tagged_test(
     size = "medium",
     timeout = "moderate",
     of = "dispatch_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
     deadline = 300,
     env = {
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
@@ -1033,6 +1082,7 @@ dispatch_build_test(
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
     declare = _CURRENT_DECLARE,
@@ -1109,6 +1159,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_same_test",
     size = "medium",
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
     declare = _CURRENT_DECLARE,
