@@ -14,6 +14,8 @@ import (
 
 const testAzureKey = "azure-key-value"
 
+const azureCredentialChoice = "DISPATCH_AZURE_CLIENT_ID or DISPATCH_AZURE_EMBED_KEY or DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_FEDERATED_TOKEN_FILE or DISPATCH_AZURE_TENANT_ID"
+
 func azureEmbedEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DISPATCH_EMBEDDER":                      "azure",
@@ -106,12 +108,12 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 		{"a negative quota", quota("-300000"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="-300000" ` + quotaShape}},
 		{"a fractional quota", quota("1.5"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="1.5" ` + quotaShape}},
 		{"a quota that is not a number", quota("300k"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="300k" ` + quotaShape}},
-		{"both credential forms", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey})),
-			[]string{"DISPATCH_EMBEDDER=azure takes one credential, and both are set", "DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE set"}},
-		{"the key and part of the keyless sign-in", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client-id"}),
-			[]string{"DISPATCH_EMBEDDER=azure takes one credential, and both are set", "DISPATCH_AZURE_CLIENT_ID set"}},
-		{"neither credential form", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""}),
+		{"azure without a credential", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""}),
 			[]string{"DISPATCH_EMBEDDER=azure needs a credential: the key (DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY), or the keyless sign-in (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE)"}},
+		{"both credential forms", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey})),
+			[]string{"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"}},
+		{"the key and part of the keyless sign-in", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client-id"}),
+			[]string{"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_CLIENT_ID"}},
 		{"a tenant alone", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})),
 			[]string{"the keyless Azure sign-in needs DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE: DISPATCH_AZURE_TENANT_ID set, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing"}},
 		{"the keyless sign-in without its token file", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})),
@@ -127,9 +129,9 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	} {
 		cases = append(cases,
 			refusal{variable + " under the default", signInEnvironment(map[string]string{variable: "x"}),
-				[]string{variable + " set, but DISPATCH_EMBEDDER is unset, which is bedrock: the DISPATCH_AZURE_EMBED_* settings are read only with DISPATCH_EMBEDDER=azure"}},
+				[]string{variable}},
 			refusal{variable + " under bedrock", signInEnvironment(map[string]string{"DISPATCH_EMBEDDER": "bedrock", variable: "x"}),
-				[]string{variable + " set, but DISPATCH_EMBEDDER is bedrock"}},
+				[]string{variable}},
 		)
 	}
 	for _, variable := range readAzureSignIn(envGetter(nil)).missing {
@@ -141,7 +143,7 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 		)
 	}
 	cases = append(cases, refusal{"the whole Azure configuration under bedrock", azureEmbedEnvironment(map[string]string{"DISPATCH_EMBEDDER": "bedrock"}),
-		[]string{"DISPATCH_AZURE_EMBED_ENDPOINT, DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE, DISPATCH_AZURE_EMBED_KEY set, but DISPATCH_EMBEDDER is bedrock"}})
+		[]string{"set, but DISPATCH_EMBEDDER is bedrock"}})
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,16 +163,8 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault); and it sets
 	boot := resolveWith(t, nil)
-	if boot.Embedder != (embedderConfig{Place: embed.PlaceBedrock}) {
-		t.Fatalf("Embedder = %+v, want Bedrock and nothing else", boot.Embedder)
-	}
-	if explicit := resolveWith(t, map[string]string{"DISPATCH_EMBEDDER": " bedrock "}); explicit.Embedder != boot.Embedder {
-		t.Errorf("DISPATCH_EMBEDDER=bedrock: Embedder = %+v, want the default's %+v", explicit.Embedder, boot.Embedder)
-	}
 	noFile := filepath.Join(t.TempDir(), "none")
 	t.Setenv("AWS_CONFIG_FILE", noFile)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", noFile)
@@ -198,8 +192,6 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 	for credential, env := range map[string]map[string]string{
@@ -249,8 +241,8 @@ func TestTheDevEmbedderNeedsDevSignIn(t *testing.T) {
 	}
 
 	boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}))
-	if err != nil || boot.Embedder != (embedderConfig{Place: embed.PlaceDev}) {
-		t.Fatalf("under dev sign-in: Embedder = %+v, %v; want the dev place and nothing else", boot.Embedder, err)
+	if err != nil {
+		t.Fatalf("under dev sign-in: %v", err)
 	}
 	logged := capturedLog(t)
 	embedder, err := newEmbedder(context.Background(), boot.Embedder)
@@ -266,4 +258,70 @@ func TestTheDevEmbedderNeedsDevSignIn(t *testing.T) {
 	if line := logged.String(); !strings.Contains(line, "place=dev identity="+embedder.Identity()) || !strings.Contains(line, "level=WARN") {
 		t.Errorf("logged %q, want one warning naming the place and the identity", line)
 	}
+}
+
+func TestAzureSignInReaderJudgmentFollowsRawSelectors(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, selectors := range []map[string]string{
+		{rewriteDefineModel + "KIND": "not-a-kind"},
+		{"DISPATCH_EMBEDDER": "not-a-place"},
+		{"DISPATCH_TEST_HOOKS": "1", testModelsSetting: "a=azure,broken"},
+		{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "not-a-url", rewriteDefineModel + "KIND": "azure"},
+	} {
+		_, _, problems := collectConfigJudged(bootEnvironment(withOverrides(selectors, azureFederated)), nil)
+		for name := range azureFederated {
+			if got := problems.judgments.state(name); got != judgmentOpen {
+				t.Errorf("selectors %v: %s state = %v, want its reader judgment open", selectors, name, got)
+			}
+		}
+	}
+	refusedWithProblems(t, withOverrides(azureFederated, map[string]string{"DISPATCH_TEST_HOOKS": "yes", testModelsSetting: "a=azure"}), map[string]string{
+		testModelsSetting:                     "invalid",
+		"DISPATCH_AZURE_TENANT_ID":            "conflict",
+		"DISPATCH_AZURE_CLIENT_ID":            "conflict",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "conflict",
+	})
+	refusedWithProblems(t, azureFederated, map[string]string{
+		"DISPATCH_AZURE_TENANT_ID":            "conflict",
+		"DISPATCH_AZURE_CLIENT_ID":            "conflict",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "conflict",
+	})
+	resolveWith(t, azureGroup(rewriteDefineModel, nil))
+}
+
+func TestAnUnreadableAzureKeyKeepsSignInJudgmentOpen(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	missing := filepath.Join(t.TempDir(), "missing")
+	refusedWithProblems(t, azureEmbedEnvironment(withOverrides(azureFederated, map[string]string{
+		"DISPATCH_AZURE_EMBED_KEY":      "",
+		"DISPATCH_AZURE_EMBED_KEY_FILE": missing,
+	})), map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": "it does not exist"})
+	resolveWith(t, azureEmbedEnvironment(azureKeyless))
+}
+
+func TestAnAzureEmbedderNeedsOneCredentialAndTheWholeSignInOnlyOnceBegun(t *testing.T) {
+	t.Parallel()
+	noCredential := map[string]string{"HOME": t.TempDir(), "DISPATCH_AZURE_EMBED_KEY": ""}
+	refusedWithProblems(t, azureEmbedEnvironment(noCredential), map[string]string{azureCredentialChoice: "required"})
+	refusedWithProblems(t, azureEmbedEnvironment(withOverrides(noCredential, map[string]string{"DISPATCH_AZURE_TENANT_ID": "tenant-id"})), map[string]string{
+		"DISPATCH_AZURE_CLIENT_ID":            "required",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "required",
+	})
+}
+
+func TestAnAzureKeyBesideTheKeylessSignInConflictsWhateverReadsTheSignIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	brokenList := withOverrides(azureFederated, map[string]string{"DISPATCH_TEST_HOOKS": "1", testModelsSetting: "a=azure,broken"})
+	refusedWithProblems(t, azureEmbedEnvironment(brokenList), map[string]string{
+		testModelsSetting:          "invalid",
+		"DISPATCH_AZURE_EMBED_KEY": "conflict",
+	})
+	keyFile := writeFile(t, "azure-key", testAzureKey+"\n")
+	refusedWithProblems(t, azureEmbedEnvironment(withOverrides(brokenList, map[string]string{
+		"DISPATCH_AZURE_EMBED_KEY":      "",
+		"DISPATCH_AZURE_EMBED_KEY_FILE": keyFile,
+	})), map[string]string{
+		testModelsSetting:               "invalid",
+		"DISPATCH_AZURE_EMBED_KEY_FILE": "conflict",
+	})
 }

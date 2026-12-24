@@ -14,7 +14,7 @@ require. It runs the host's tar and git, which its key does not hold: the commit
 files, with a fixed author, committer, date and message, is fixed by git's object format, so the
 declared files are a sound key for it."""
 
-def _checkout_builds_resources(_os, _inputs_size):
+def checkout_builds_resources(_os, _inputs_size):
     return {"cpu": 2, "memory": 5800}
 
 def _dispatch_checkout_builds_impl(ctx):
@@ -54,7 +54,7 @@ def _dispatch_checkout_builds_impl(ctx):
         },
         execution_requirements = {"block-network": "1"},
         mnemonic = "DispatchCheckoutBuilds",
-        resource_set = _checkout_builds_resources,
+        resource_set = checkout_builds_resources,
         progress_message = "Building the stamped, the newer-schema and the merge bot step-logging envoy-dispatch of %{label}",
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]

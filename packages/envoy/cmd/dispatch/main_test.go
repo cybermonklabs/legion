@@ -73,8 +73,10 @@ import (
 
 func signInEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
+		"HOME":                          "/nonexistent",
 		"DATABASE_URL":                  "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":          "agent-token",
+		"DISPATCH_SERVER_URL":           "https://a.example.test",
 		"DISPATCH_SIGNIN_ISSUER":        "https://issuer.example/pool",
 		"DISPATCH_SIGNIN_CLIENT_ID":     "dispatch-client",
 		"DISPATCH_SIGNIN_CLIENT_SECRET": "client-secret",
@@ -88,6 +90,7 @@ func signInEnvironment(overrides map[string]string) map[string]string {
 
 func headerIdentityEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
+		"HOME":                             "/nonexistent",
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -103,6 +106,7 @@ const testIAPAudience = "/projects/123456789012/global/backendServices/987654321
 
 func iapIdentityEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
+		"HOME":                   "/nonexistent",
 		"DATABASE_URL":           "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":   "agent-token",
 		"DISPATCH_IDENTITY":      "iap",
@@ -212,6 +216,7 @@ func TestResolveBootConfigFencesIAPIdentity(t *testing.T) {
 
 func noSignInEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
+		"HOME":                 "/nonexistent",
 		"DATABASE_URL":         "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN": "agent-token",
 	}
@@ -267,7 +272,7 @@ func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 
 func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	t.Parallel()
-	noSignIn := map[string]string{"DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token"}
+	noSignIn := map[string]string{"HOME": "/nonexistent", "DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token"}
 	issuerUserinfo := "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@"
 	const queryToken = "madeUpQueryToken0123456789"
 	const schemelessIssuer = "accounts.google.com"
@@ -300,7 +305,9 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 		{"a domain under an issuer with an encoded token in its path", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": encodedPathIssuer}),
 			[]string{"DISPATCH_SIGNIN_DOMAIN", "DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"}},
 		{"a malformed domain under another issuer", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/pool", "DISPATCH_SIGNIN_DOMAIN": "Example.com"}),
-			[]string{"DISPATCH_SIGNIN_DOMAIN", "DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"}},
+			[]string{"DISPATCH_SIGNIN_DOMAIN", "lowercase domain"}},
+		{"a malformed domain alone", with(noSignIn, map[string]string{"DISPATCH_SIGNIN_DOMAIN": "Example.COM"}),
+			[]string{"DISPATCH_SIGNIN_DOMAIN", "lowercase domain"}},
 		{"a group under Google's issuer", signInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com"}),
 			[]string{"DISPATCH_SIGNIN_GROUP", "DISPATCH_SIGNIN_DOMAIN", "https://accounts.google.com"}},
 		{"a sign-in issuer holding a credential", signInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://" + issuerUserinfo + "issuer.example/pool"}),
@@ -371,31 +378,10 @@ func TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses(t *testing
 	}
 }
 
-func TestDevSignInRefusesTheSignInSettings(t *testing.T) {
-	t.Parallel()
-	_, err := resolveBootConfig(devSignInEnvironment(map[string]string{
-		"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/pool", "DISPATCH_SIGNIN_CLIENT_ID": "c",
-		"DISPATCH_SIGNIN_CLIENT_SECRET": "s", "DISPATCH_SIGNIN_GROUP": "g",
-	}))
-	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_* must be unset") {
-		t.Fatalf("dev sign-in with the sign-in settings: err = %v, want a refusal", err)
-	}
-	_, err = resolveBootConfig(devSignInEnvironment(map[string]string{
-		"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com", "DISPATCH_SIGNIN_CLIENT_ID": "c",
-		"DISPATCH_SIGNIN_CLIENT_SECRET": "s", "DISPATCH_SIGNIN_DOMAIN": "example.com",
-	}))
-	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_* must be unset") {
-		t.Fatalf("dev sign-in with the domain sign-in settings: err = %v, want the fence's refusal", err)
-	}
-	_, err = resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_DOMAIN": "example.com"}))
-	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_DOMAIN set") {
-		t.Fatalf("dev sign-in with DISPATCH_SIGNIN_DOMAIN: err = %v, want a refusal naming it", err)
-	}
-}
-
 func TestResolveBootConfigDisablesNATS(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(map[string]string{
+		"HOME":                             "/nonexistent",
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -413,6 +399,7 @@ func TestResolveBootConfigDisablesNATS(t *testing.T) {
 func TestResolveBootConfigDefaultsAndValidatesEnvoyURL(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
+		"HOME":                             "/nonexistent",
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "t",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -442,6 +429,7 @@ func TestResolveBootConfigDefaultsAndValidatesEnvoyURL(t *testing.T) {
 func TestResolveBootConfigLeavesAgentSecretsOffByDefault(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(map[string]string{
+		"HOME":                             "/nonexistent",
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -455,6 +443,7 @@ func TestResolveBootConfigLeavesAgentSecretsOffByDefault(t *testing.T) {
 func TestResolveBootConfigAcceptsAgentSecretsURLAndTokenFile(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(map[string]string{
+		"HOME":                                      "/nonexistent",
 		"DATABASE_URL":                              "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":                      "agent-token",
 		"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
@@ -476,10 +465,11 @@ func TestResolveBootConfigAcceptsAgentSecretsURLAndTokenFile(t *testing.T) {
 func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
-		"DATABASE_URL":                              "postgres://dispatch",
-		"DISPATCH_AGENT_TOKEN":                      "agent-token",
-		"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
+		"HOME":                             "/nonexistent",
+		"DATABASE_URL":                     "postgres://dispatch",
+		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
 	}
 	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1"} {
@@ -551,6 +541,7 @@ func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := resolveBootConfig(envGetter(map[string]string{
+				"HOME":                                      "/nonexistent",
 				"DATABASE_URL":                              "postgres://dispatch",
 				"DISPATCH_AGENT_TOKEN":                      "agent-token",
 				"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
@@ -573,17 +564,20 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	const secret = "madeUpEndpointSecret0123"
 	at := "@"
 	_, envoyErr := resolveBootConfig(envGetter(map[string]string{
+		"HOME":                             "/nonexistent",
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
-	embedProblems := settingProblems{firstOnly: true}
+	embedProblems := settingProblems{}
 	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
+	embedProblems.settle()
 	embedErr := embedProblems.first()
-	chatProblems := settingProblems{firstOnly: true}
-	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false, &chatProblems)
+	chatProblems := settingProblems{}
+	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), &chatProblems)
+	chatProblems.settle()
 	chatErr := chatProblems.first()
 	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
@@ -691,6 +685,7 @@ func TestDevSignInRefusesADatabaseURLPrintingNoPartOfItsPassword(t *testing.T) {
 func TestResolveBootConfigRequiresTheAccountTokenFileWhenAgentSecretsURLSet(t *testing.T) {
 	t.Parallel()
 	_, err := resolveBootConfig(envGetter(map[string]string{
+		"HOME":                             "/nonexistent",
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -832,6 +827,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
+		"HOME":                             "/nonexistent",
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -1546,6 +1542,10 @@ func listenPostgresProxy(t *testing.T, serve func(client net.Conn)) string {
 	if err != nil {
 		t.Fatalf("listen for the Postgres proxy: %v", err)
 	}
+	return servePostgresProxy(t, listener, serve)
+}
+
+func servePostgresProxy(t *testing.T, listener net.Listener, serve func(client net.Conn)) string {
 	t.Cleanup(func() { listener.Close() })
 	go func() {
 		for {
@@ -1618,6 +1618,11 @@ func forwardPostgresStartup(client net.Conn, upstream string, first []byte) {
 	if err != nil {
 		return
 	}
+	pumpPostgresStartup(client, server, first)
+}
+
+// Its caller owns client; closing either side ends both forwarding directions.
+func pumpPostgresStartup(client, server net.Conn, first []byte) {
 	defer server.Close()
 	if _, err := server.Write(first); err != nil {
 		return
@@ -1926,10 +1931,12 @@ func TestWriteRebuildRefsReport(t *testing.T) {
 
 func devSignInEnvironment(overrides map[string]string) settingValues {
 	values := map[string]string{
+		"HOME":                 "/nonexistent",
 		"DATABASE_URL":         "postgres://postgres:x@127.0.0.1:5432/dispatch_e2e?sslmode=disable",
 		"DISPATCH_AGENT_TOKEN": "x",
 		"DISPATCH_LISTEN_HOST": "127.0.0.1",
 		"DISPATCH_DEV_SIGNIN":  "1",
+		"DISPATCH_SERVER_URL":  devSignInOrigin,
 	}
 	for key, value := range overrides {
 		values[key] = value

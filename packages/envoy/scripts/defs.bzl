@@ -47,6 +47,7 @@ load("//bazel/go:defs.bzl", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
+load("//packages/envoy/cmd/dispatch:checkout_builds.bzl", "checkout_builds_resources")
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
@@ -341,6 +342,7 @@ def _dispatch_next_release_build_impl(ctx):
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchNextReleaseBuild",
+        resource_set = checkout_builds_resources,
         progress_message = "Building release N+1 of this tree for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]

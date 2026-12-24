@@ -72,8 +72,6 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 		refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + field: " "}), prefix+field+" missing")
 	}
 	refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "KEY_FILE": ""}), prefix+"KEY_FILE missing")
-	refusedWith(t, map[string]string{prefix + "DEPLOYMENT": "grok-4.7"},
-		prefix+"DEPLOYMENT set, but "+prefix+"KIND, "+prefix+"ENDPOINT, "+prefix+"TOKENS_PER_MINUTE missing")
 }
 
 func TestTheStandInModelURLNeedsTheTestHooks(t *testing.T) {
@@ -108,6 +106,22 @@ func testModelsEnv(overrides map[string]string) map[string]string {
 }
 
 var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
+
+func refusedWithProblems(t *testing.T, overrides map[string]string, want map[string]string) {
+	t.Helper()
+	env := bootEnvironment(overrides)
+	if _, err := resolveBootConfig(env); err == nil {
+		t.Fatal("resolveBootConfig: no error, want a refusal")
+	}
+	_, _, found := collectConfig(env, nil)
+	got := make(map[string]string)
+	for _, problem := range reported(found) {
+		got[problem.Name] = problem.Class
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("configuration problems = %v, want %v", got, want)
+	}
+}
 
 func TestAnAzureGroupSendsNoReasoningEffort(t *testing.T) {
 	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
@@ -156,7 +170,6 @@ func TestATestModelNamedWithAnEffortAsksForIt(t *testing.T) {
 	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": ":off=azure,claude-haiku-5-5=anthropic"}), `DISPATCH_TEST_MODELS names ":off=azure"`)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheTestModels(t *testing.T) {
 	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
 	want := map[string]modelGroup{
@@ -171,7 +184,17 @@ func TestTheTestModels(t *testing.T) {
 	if models := resolveWith(t, nil).Writing.TestModels; models != nil {
 		t.Errorf("unset: TestModels = %+v, want none", models)
 	}
-	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODELS")
+	refusedWithProblems(t, testModelsEnv(map[string]string{"DISPATCH_TEST_HOOKS": ""}), map[string]string{
+		"DISPATCH_TEST_MODELS":                             "invalid",
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              "conflict",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "conflict",
+		"DISPATCH_AZURE_TENANT_ID":                         "conflict",
+		"DISPATCH_AZURE_CLIENT_ID":                         "conflict",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":              "conflict",
+	})
 
 	standIn := resolveWith(t, map[string]string{
 		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040",
@@ -180,13 +203,26 @@ func TestTheTestModels(t *testing.T) {
 	if got, want := standIn["grok-4.7"], (modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "grok-4.7", TokensPerMinute: 40000, StandIn: true}); got != want {
 		t.Errorf("a test model beside the stand-in = %+v, want %+v", got, want)
 	}
-	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}),
-		"set beside DISPATCH_TEST_MODEL_URL")
+	refusedWithProblems(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}), map[string]string{
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":     "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "conflict",
+		"DISPATCH_AZURE_TENANT_ID":                "conflict",
+		"DISPATCH_AZURE_CLIENT_ID":                "conflict",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":     "conflict",
+	})
 
-	refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})),
-		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT, DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE set, but DISPATCH_TEST_MODELS names no azure model")
-	refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "grok-4.7=azure"},
-		"DISPATCH_TEST_MODELS names an azure model, but no DISPATCH_TEST_MODELS_AZURE_* setting is set")
+	refusedWithProblems(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})), map[string]string{
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          "conflict",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "conflict",
+	})
+	refusedWithProblems(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "grok-4.7=azure"}, map[string]string{
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          "required",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "required",
+		"DISPATCH_AZURE_TENANT_ID":                     "required",
+		"DISPATCH_AZURE_CLIENT_ID":                     "required",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":          "required",
+	})
 }
 
 func leastCharged(t *testing.T) (least, bound int) {
@@ -304,5 +340,260 @@ func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
 			rewriteDefineModel+"ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster, which would carry Rewrite and Define's model group's key in clear text")
 		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": endpoint}),
 			"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster")
+	}
+}
+
+func TestAnEndpointEveryKindRefusesIsRefusedWhateverTheKind(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	outside := anthropicGroup(rewriteDefineModel, map[string]string{rewriteDefineModel + "ENDPOINT": "http://outside.example"})
+	refusedWithProblems(t, withOverrides(outside, map[string]string{rewriteDefineModel + "KIND": "openai"}), map[string]string{
+		rewriteDefineModel + "ENDPOINT": "invalid",
+		rewriteDefineModel + "KIND":     "invalid",
+	})
+	refusedWithProblems(t, groupWithout(outside, rewriteDefineModel+"KIND"), map[string]string{
+		rewriteDefineModel + "ENDPOINT": "invalid",
+		rewriteDefineModel + "KIND":     "required",
+	})
+	refusedWithProblems(t, anthropicGroup(rewriteDefineModel, map[string]string{rewriteDefineModel + "KIND": "openai"}), map[string]string{
+		rewriteDefineModel + "KIND": "invalid",
+	})
+}
+
+func TestTheCommandBarNeedsItsKeyFileWhateverItsKindSays(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	keyless := groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"KEY_FILE")
+	refusedWithProblems(t, groupWithout(keyless, commandBarModel+"KIND"), map[string]string{
+		commandBarModel + "KIND":     "required",
+		commandBarModel + "KEY_FILE": "required",
+	})
+	refusedWithProblems(t, withOverrides(keyless, map[string]string{commandBarModel + "KIND": "azure"}), map[string]string{
+		commandBarModel + "KIND":     "invalid",
+		commandBarModel + "KEY_FILE": "required",
+	})
+}
+
+func TestModelCeilingsKeepReviewerRuleProvenance(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	least, _ := leastCharged(t)
+	_, most, err := rewriteDefineModelSpec.ruleChargeBounds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandBarCharge, err := commandBarModelSpec.leastCharge(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("maximum least charge across all reviewer rule subsets: %d; accepted ceiling: %d; command bar fixed charge: %d; accepted ceiling: %d",
+		most, most+1, commandBarCharge, commandBarCharge+1)
+	const rewriteCeiling = rewriteDefineModel + "TOKENS_PER_MINUTE"
+	for _, tokens := range []string{"40000", "1000000", strconv.Itoa(most + 1)} {
+		t.Run("rule-independent ceiling "+tokens, func(t *testing.T) {
+			env := map[string]string{
+				"DISPATCH_REVIEWER_RULES":   "not-a-rule",
+				rewriteDefineModel + "KIND": "anthropic",
+				rewriteCeiling:              tokens,
+			}
+			refusedWithProblems(t, env, map[string]string{
+				"DISPATCH_REVIEWER_RULES":         "invalid",
+				rewriteDefineModel + "ENDPOINT":   "required",
+				rewriteDefineModel + "DEPLOYMENT": "required",
+				rewriteDefineModel + "KEY_FILE":   "required",
+			})
+			_, _, problems := collectConfigJudged(bootEnvironment(env), nil)
+			if got := problems.judgments.valueStates[rewriteCeiling]; got != judgmentAccepted {
+				t.Errorf("ordinary ceiling state = %v; want accepted beside refused rules", got)
+			}
+		})
+	}
+	refusedWithProblems(t, map[string]string{
+		"DISPATCH_REVIEWER_RULES": "not-a-rule",
+		rewriteCeiling:            strconv.Itoa(least),
+	}, map[string]string{"DISPATCH_REVIEWER_RULES": "invalid"})
+	for _, row := range []struct {
+		kind, ceiling string
+	}{
+		{modelKindAzure, "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE"},
+		{modelKindAnthropic, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE"},
+	} {
+		t.Run(row.ceiling, func(t *testing.T) {
+			base := map[string]string{
+				"DISPATCH_TEST_HOOKS":     "1",
+				testModelsSetting:         "probe=" + row.kind,
+				"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040",
+				row.ceiling:               strconv.Itoa(least),
+			}
+			refused := withOverrides(base, map[string]string{"DISPATCH_REVIEWER_RULES": "not-a-rule"})
+			refusedWithProblems(t, refused, map[string]string{"DISPATCH_REVIEWER_RULES": "invalid"})
+			_, _, problems := collectConfigJudged(bootEnvironment(refused), nil)
+			if got := problems.judgments.state(row.ceiling); got != judgmentOpen {
+				t.Fatalf("%s state = %v; want open beside refused DISPATCH_REVIEWER_RULES", row.ceiling, got)
+			}
+			_, _, accepted := collectConfigJudged(bootEnvironment(withOverrides(base, map[string]string{"DISPATCH_REVIEWER_RULES": "phrases"})), nil)
+			if got := accepted.judgments.state(row.ceiling); got != judgmentAccepted {
+				t.Fatalf("%s state under phrases = %v; want accepted", row.ceiling, got)
+			}
+			refusedWithProblems(t, base, map[string]string{row.ceiling: "invalid"})
+			high := withOverrides(refused, map[string]string{row.ceiling: strconv.Itoa(most + 1)})
+			refusedWithProblems(t, high, map[string]string{"DISPATCH_REVIEWER_RULES": "invalid"})
+			_, _, highProblems := collectConfigJudged(bootEnvironment(high), nil)
+			if got := highProblems.judgments.valueStates[row.ceiling]; got != judgmentAccepted {
+				t.Errorf("%s ordinary state above maximum charge = %v; want accepted", row.ceiling, got)
+			}
+		})
+	}
+	refusedWithProblems(t, map[string]string{
+		"DISPATCH_REVIEWER_RULES": "not-a-rule",
+		rewriteCeiling:            "1",
+	}, map[string]string{"DISPATCH_REVIEWER_RULES": "invalid", rewriteCeiling: "invalid"})
+	refusedWithProblems(t, map[string]string{rewriteCeiling: strconv.Itoa(least)}, map[string]string{rewriteCeiling: "invalid"})
+	refusedWithProblems(t, map[string]string{
+		"DISPATCH_REVIEWER_RULES": "phrases",
+		rewriteCeiling:            strconv.Itoa(least),
+	}, map[string]string{
+		rewriteDefineModel + "KIND":       "required",
+		rewriteDefineModel + "ENDPOINT":   "required",
+		rewriteDefineModel + "DEPLOYMENT": "required",
+	})
+	for _, row := range []struct {
+		quota string
+		want  judgmentState
+	}{
+		{"1", judgmentRefused},
+		{strconv.Itoa(least), judgmentOpen},
+		{"40000", judgmentAccepted},
+		{"1000000", judgmentAccepted},
+		{strconv.Itoa(most + 1), judgmentAccepted},
+	} {
+		t.Run("deployment quota "+row.quota, func(t *testing.T) {
+			_, _, problems := collectConfigJudged(bootEnvironment(map[string]string{
+				"DISPATCH_REVIEWER_RULES":         "not-a-rule",
+				rewriteDefineModel + "DEPLOYMENT": "probe",
+				deploymentQuotasSetting:           "probe=" + row.quota,
+			}), nil)
+			if got := problems.judgments.valueStates[deploymentQuotasSetting]; got != row.want {
+				t.Errorf("ordinary deployment quota state = %v; want %v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestTestModelReadersParseTheWholeList(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, list := range []string{
+		"a=azure,b=anthropic,broken",
+		"broken,a=azure,b=anthropic",
+		"a=anthropic,b=azure,broken",
+		"a=azure,b=anthropic,a=azure",
+	} {
+		t.Run(list, func(t *testing.T) {
+			refusedWithProblems(t, map[string]string{
+				"DISPATCH_TEST_HOOKS": "1",
+				testModelsSetting:     list,
+			}, map[string]string{testModelsSetting: "invalid"})
+		})
+	}
+	refusedWithProblems(t, map[string]string{
+		"DISPATCH_TEST_HOOKS": "1",
+		testModelsSetting:     "a=azure,b=anthropic",
+	}, map[string]string{
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              "required",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     "required",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          "required",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          "required",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "required",
+		"DISPATCH_AZURE_TENANT_ID":                         "required",
+		"DISPATCH_AZURE_CLIENT_ID":                         "required",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":              "required",
+	})
+	resolveWith(t, testModelsEnv(nil))
+	for _, hooks := range []string{"", "1"} {
+		t.Run("hooks="+hooks, func(t *testing.T) {
+			env := map[string]string{
+				"DISPATCH_TEST_HOOKS": hooks,
+				testModelsSetting:     "a=azure",
+			}
+			want := map[string]string{
+				"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          "required",
+				"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "required",
+				"DISPATCH_AZURE_TENANT_ID":                     "required",
+				"DISPATCH_AZURE_CLIENT_ID":                     "required",
+				"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":          "required",
+			}
+			if hooks == "" {
+				want = map[string]string{testModelsSetting: "invalid"}
+			}
+			refusedWithProblems(t, env, want)
+			env["DISPATCH_AZURE_TENANT_ID"] = "tenant-id"
+			delete(want, "DISPATCH_AZURE_TENANT_ID")
+			if hooks == "" {
+				want["DISPATCH_AZURE_TENANT_ID"] = "conflict"
+			}
+			refusedWithProblems(t, env, want)
+		})
+	}
+}
+
+func TestAnAzureEmbedderReadsSignInBesideARefusedModelKind(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		want judgmentState
+	}{
+		{"keyless azure embedder", azureEmbedEnvironment(azureKeyless), judgmentAccepted},
+		{"non-azure embedder", withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "bedrock"}), judgmentOpen},
+		{"azure embedder with a key", azureEmbedEnvironment(azureFederated), judgmentAccepted},
+		{"refused embedder", withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "not-a-place"}), judgmentOpen},
+		{"refused dev selector behind dev sign-in", withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_DEV_SIGNIN": "1", "DISPATCH_DEV_EMBEDDER": "yes"}), judgmentOpen},
+		{"refused dev selector without dev sign-in", withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_DEV_EMBEDDER": "yes"}), judgmentAccepted},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := withOverrides(row.env, map[string]string{rewriteDefineModel + "KIND": "azur"})
+			_, _, problems := collectConfigJudged(bootEnvironment(env), nil)
+			for name := range azureFederated {
+				if got := problems.judgments.valueStates[name]; got != row.want {
+					t.Errorf("%s ordinary state = %v; want %v", name, got, row.want)
+				}
+			}
+		})
+	}
+	for _, reader := range []struct {
+		name string
+		env  map[string]string
+	}{
+		{"no model reader", nil},
+		{"azure rewrite model", azureGroup(rewriteDefineModel, noAzureSignIn)},
+		{"listed azure model", testModelsEnv(noAzureSignIn)},
+		{"azure rewrite model beside a refused embedder", azureGroup(rewriteDefineModel, withOverrides(noAzureSignIn, map[string]string{"DISPATCH_EMBEDDER": "not-a-place"}))},
+		{"listed azure model beside a refused embedder", testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_EMBEDDER": "not-a-place"}))},
+		{"malformed model kind", map[string]string{rewriteDefineModel + "KIND": "azur"}},
+		{"malformed model list", map[string]string{"DISPATCH_TEST_HOOKS": "1", testModelsSetting: "a=azure,broken"}},
+	} {
+		t.Run("conflicted embed key/"+reader.name, func(t *testing.T) {
+			for partial, value := range azureFederated {
+				t.Run(partial+" alone", func(t *testing.T) {
+					env := withOverrides(reader.env, withOverrides(noAzureSignIn, map[string]string{partial: value}))
+					_, _, problems := collectConfigJudged(bootEnvironment(azureEmbedEnvironment(env)), nil)
+					if got := problems.judgments.valueStates["DISPATCH_AZURE_EMBED_KEY"]; got != judgmentRefused {
+						t.Errorf("embed key ordinary state = %v; want refused beside the sign-in the azure embedder reads", got)
+					}
+					if got := problems.judgments.valueStates[partial]; got != judgmentAccepted {
+						t.Errorf("%s ordinary state = %v; want accepted: the azure embedder reads it", partial, got)
+					}
+				})
+				t.Run("missing "+partial, func(t *testing.T) {
+					env := withOverrides(withOverrides(reader.env, azureFederated), map[string]string{partial: ""})
+					_, _, problems := collectConfigJudged(bootEnvironment(azureEmbedEnvironment(env)), nil)
+					if got := problems.judgments.valueStates["DISPATCH_AZURE_EMBED_KEY"]; got != judgmentRefused {
+						t.Errorf("embed key ordinary state = %v; want refused beside the sign-in the azure embedder reads", got)
+					}
+					for name := range azureFederated {
+						if got := problems.judgments.valueStates[name]; got != judgmentAccepted {
+							t.Errorf("%s ordinary state = %v; want accepted: the azure embedder reads it", name, got)
+						}
+					}
+				})
+			}
+		})
 	}
 }

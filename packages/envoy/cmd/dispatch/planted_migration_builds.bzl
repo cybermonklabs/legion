@@ -8,6 +8,8 @@ dispatch_next_release_build (packages/envoy/scripts/defs.bzl) builds release N+1
 the binaries and compiles nothing. Each build is unstamped and built with testhooks, as the row's
 go build -overlay of the same file is."""
 
+load(":checkout_builds.bzl", "checkout_builds_resources")
+
 _COMMAND = """
 set -euo pipefail
 go=$(readlink -f "$1")
@@ -62,6 +64,7 @@ def _dispatch_planted_migration_builds_impl(ctx):
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchPlantedMigrationBuilds",
+        resource_set = checkout_builds_resources,
         progress_message = "Building this tree with each planted migration for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]

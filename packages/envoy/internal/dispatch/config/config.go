@@ -84,11 +84,11 @@ func Load(environment func(string) (string, bool), opts LoadOptions) (*EnvoyConf
 		}
 	}
 	configHome, _ := environment("XDG_CONFIG_HOME")
-	switch {
-	case configHome == "":
+	if err := ConfigHomeRefusal(configHome); err != nil {
+		return nil, err
+	}
+	if configHome == "" {
 		configHome = filepath.Join(home, ".config")
-	case !filepath.IsAbs(configHome):
-		return nil, fmt.Errorf("XDG_CONFIG_HOME is %q, which is not an absolute path", configHome)
 	}
 
 	deviceOf := opts.DeviceOf
@@ -123,10 +123,19 @@ func Load(environment func(string) (string, bool), opts LoadOptions) (*EnvoyConf
 			Fix:     moveFix(oldCheckout, checkoutPath, deviceOf),
 		})
 	}
-	if err := applyEnvironmentOverrides(merged, environment); err != nil {
+	if err := ApplyEnvironmentOverrides(merged, environment); err != nil {
 		return nil, err
 	}
 	return merged, nil
+}
+
+// ConfigHomeRefusal refuses an XDG_CONFIG_HOME that is set and not an absolute path; unset, the
+// user file is read under the home directory's .config.
+func ConfigHomeRefusal(configHome string) error {
+	if configHome != "" && !filepath.IsAbs(configHome) {
+		return fmt.Errorf("XDG_CONFIG_HOME is %q, which is not an absolute path", configHome)
+	}
+	return nil
 }
 
 func exists(path string) bool {
@@ -172,7 +181,7 @@ func refuseOpenCodeUserFile(oldPath, userPath string, deviceOf func(string) (uin
 	}
 }
 
-func applyEnvironmentOverrides(cfg *EnvoyConfig, lookup func(string) (string, bool)) error {
+func ApplyEnvironmentOverrides(cfg *EnvoyConfig, lookup func(string) (string, bool)) error {
 	if raw, set := lookup("DISPATCH_SERVER_URL"); set {
 		serverURL, err := dispatchServerURL(raw)
 		if err != nil {

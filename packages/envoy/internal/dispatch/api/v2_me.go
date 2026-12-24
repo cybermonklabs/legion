@@ -104,6 +104,7 @@ type meV2 struct {
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)

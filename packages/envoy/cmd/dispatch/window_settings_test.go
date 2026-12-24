@@ -123,6 +123,7 @@ func TestMergeBotModesSetting(t *testing.T) {
 		name, repos, value string
 		want               mergebot.Modes
 		refusal            string
+		problems           []string
 	}{
 		{name: "unset", repos: "acme/widgets"},
 		{name: "print for one repository", repos: "acme/widgets,acme/gadgets", value: " Acme/Widgets = print ", want: mergebot.Modes{"acme/widgets": mergebot.ModePrint}},
@@ -134,19 +135,25 @@ func TestMergeBotModesSetting(t *testing.T) {
 		{name: "a repository the window does not serve", repos: "acme/widgets", value: "acme/other=print",
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/other=print": acme/other is not one of the merge window's repositories`},
 		{name: "a mode with the window off", value: "acme/widgets=print",
-			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=print": acme/widgets is not one of the merge window's repositories`},
+			problems: []string{"DISPATCH_MERGE_BOT_GROUP_SIZES: invalid", "DISPATCH_MERGE_BOT_MODES: invalid"}},
 		{name: "a mode the bot does not have", repos: "acme/widgets", value: "acme/widgets=act",
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=act": the mode must be off, print, stage, drain or land`},
 		{name: "a repository named twice", repos: "acme/widgets", value: "acme/widgets=print,acme/widgets=off",
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=off": acme/widgets is named twice`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+			env := withOverrides(mergeBotBrokerEnvironment(t), map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      row.repos,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 				"DISPATCH_MERGE_BOT_MODES":         row.value,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
-			}))
+			})
+			if row.problems != nil {
+				_, _, problems := collectConfig(bootEnvironment(env), nil)
+				r1CheckExpected(t, problems, row.problems)
+				return
+			}
+			boot, err := resolveBootConfig(bootEnvironment(env))
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
 					t.Fatalf("resolveBootConfig(%q) = %v; want the refusal %q", row.value, err, row.refusal)
@@ -163,6 +170,7 @@ func TestMergeBotModesSetting(t *testing.T) {
 func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 	t.Parallel()
 	const prefix = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: "
+	const check, app = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: ", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: "
 	for _, row := range []struct {
 		name, repos, check, app string
 		want                    mergewindow.ApprovalCheck
@@ -175,17 +183,17 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 		{name: "an App with no check", repos: "acme/widgets", app: "123456",
 			refusal: prefix + `the App id "123456" has no approval check: set both or neither`},
 		{name: "an App id that is not a whole number", repos: "acme/widgets", check: "dispatch-approval", app: "app-1",
-			refusal: prefix + `the App id "app-1" is not a positive whole number`},
+			refusal: app + `the App id "app-1" is not a positive whole number`},
 		{name: "an App id of zero", repos: "acme/widgets", check: "dispatch-approval", app: "0",
-			refusal: prefix + `the App id "0" is not a positive whole number`},
+			refusal: app + `the App id "0" is not a positive whole number`},
 		{name: "an App id above GraphQL's Int", repos: "acme/widgets", check: "dispatch-approval", app: "2147483648",
-			refusal: prefix + `the App id "2147483648" is above 2147483647, the most GitHub's GraphQL Int holds`},
+			refusal: app + `the App id "2147483648" is above 2147483647, the most GitHub's GraphQL Int holds`},
 		{name: "the window's own check run", repos: "acme/widgets", check: checknames.MergeWindowCheck, app: "123456",
-			refusal: prefix + `the approval check "merge-window" is the merge window's own check run`},
+			refusal: check + `the approval check "merge-window" is the merge window's own check run`},
 		{name: "a check and its App with the window off", check: "dispatch-approval", app: "123456",
-			refusal: prefix + "set while the merge window serves no repository"},
+			refusal: "set while the merge window serves no repository"},
 		{name: "a check alone with the window off", check: "dispatch-approval",
-			refusal: prefix + `the approval check "dispatch-approval" has no App id: set both or neither`},
+			refusal: check + "set while the merge window serves no repository"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
@@ -210,9 +218,9 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 func TestMergeWindowRepositoryRule(t *testing.T) {
 	t.Parallel()
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
-		got, err := mergeWindowRepos(settingValues{
-			"DISPATCH_MERGE_WINDOW_REPOS": {value: repo},
-		}, false)
+		got, err := mergeWindowRepos(envGetter(map[string]string{
+			"DISPATCH_MERGE_WINDOW_REPOS": repo,
+		}))
 		if want == "" {
 			if err == nil || !strings.Contains(err.Error(), `repository "`+repo+`"`) {
 				t.Fatalf("refusal for %q = %v, want error naming the entry", repo, err)

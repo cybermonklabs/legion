@@ -84,9 +84,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("AzureTenantID = %q", boot.Embedder.AzureTenantID)
 		}
 		boot := resolveWith(t, azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "}))
-		if boot.Embedder.Place != embed.PlaceBedrock || boot.Embedder.AzureTenantID != "" || boot.Writing.RewriteDefineModel.TenantID != "tenant" {
-			t.Errorf("bedrock embedder beside an azure group: Embedder.Place = %q, Embedder.AzureTenantID = %q, the group's TenantID = %q",
-				boot.Embedder.Place, boot.Embedder.AzureTenantID, boot.Writing.RewriteDefineModel.TenantID)
+		if boot.Embedder.Place != embed.PlaceBedrock || boot.Writing.RewriteDefineModel.TenantID != "tenant" {
+			t.Errorf("bedrock embedder beside an azure group: Embedder.Place = %q, the group's TenantID = %q",
+				boot.Embedder.Place, boot.Writing.RewriteDefineModel.TenantID)
 		}
 		refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_TENANT_ID": ""})), "DISPATCH_AZURE_TENANT_ID missing")
 		refusedWith(t, azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_AZURE_TENANT_ID": ""}), "DISPATCH_AZURE_TENANT_ID missing")

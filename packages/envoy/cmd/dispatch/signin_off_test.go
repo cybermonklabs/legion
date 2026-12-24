@@ -29,7 +29,7 @@ func TestABootWithNoSignInServesAgentsAndRefusesBrowserSignIn(t *testing.T) {
 	}
 
 	_, err = resolveBootConfig(envGetter(noSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_CLIENT_ID": "dispatch-client"})))
-	const missing = "DISPATCH_SIGNIN_CLIENT_ID set, DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_SECRET, DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN missing"
+	const missing = "DISPATCH_SIGNIN_CLIENT_ID set, DISPATCH_SIGNIN_CLIENT_SECRET missing"
 	if err == nil || !strings.Contains(err.Error(), missing) {
 		t.Errorf("DISPATCH_SIGNIN_CLIENT_ID alone: err = %v, want a refusal naming %q", err, missing)
 	}

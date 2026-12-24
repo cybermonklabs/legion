@@ -283,8 +283,8 @@ For a broker token it checks the broker's answer under the same `valid_for` rule
 A separate project read every 15 seconds uses the same caller's current visibility.
 A credential check or project read that has no answer within three seconds closes the socket for a reopen.
 `/auth/whoami` names the person a token acts for and refuses a token that acts for none.
-The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token.
-The last three take no credential and make no write for it.
+The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez`, `/readyz` and `/metrics`, take no broker token.
+The last four take no credential and make no write for it.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 ## Delegated tokens

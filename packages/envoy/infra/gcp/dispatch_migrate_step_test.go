@@ -69,18 +69,39 @@ func renderedPodTemplate(r pulumitest.Registration) map[string]any {
 	return normalizedProperty(r.Inputs["spec"].ObjectValue()["template"]).(map[string]any)
 }
 
+// A golden is rewritten with the code it records, so the Job's replacement, retries, deadline and
+// proxy sidecar are held to their values here as well.
 func TestTheMigrateStepRendersAJobOfTheAppPod(t *testing.T) {
 	t.Parallel()
 	m := runDispatchWithMigrateStep(t, nil)
 	job := m.One(t, dispatchMigrateJobType)
 	require.Equal(t, dispatchMigrateJobName, job.Name)
-	got, err := json.MarshalIndent(normalizedProperty(resource.NewProperty(job.Inputs)), "", "  ")
+	rendered := normalizedProperty(resource.NewProperty(job.Inputs)).(map[string]any)
+	got, err := json.MarshalIndent(rendered, "", "  ")
 	require.NoError(t, err)
 	require.Equal(t, readGolden(t, "dispatch-migrate-job.golden"), string(got)+"\n")
+	annotations := rendered["metadata"].(map[string]any)["annotations"].(map[string]any)
+	require.Equal(t, "true", annotations["pulumi.com/replaceUnready"], "the next apply replaces a Job that failed")
+	spec := rendered["spec"].(map[string]any)
+	require.Equal(t, 2.0, spec["backoffLimit"])
+	require.Equal(t, 1800.0, spec["activeDeadlineSeconds"])
+	requireProxySidecar(t, spec["template"].(map[string]any))
 	timeouts := job.RPC.GetCustomTimeouts()
 	require.Equal(t, "30m", timeouts.GetCreate())
 	require.Equal(t, "30m", timeouts.GetUpdate())
 	require.Empty(t, timeouts.GetDelete())
+}
+
+func requireProxySidecar(t *testing.T, template map[string]any) {
+	t.Helper()
+	proxy := proxyContainer(t, template)
+	require.Equal(t, "Always", proxy["restartPolicy"], "cloud-sql-proxy is a native sidecar")
+	require.Equal(t, map[string]any{
+		"httpGet":          map[string]any{"path": "/startup", "port": 9801.0},
+		"periodSeconds":    1.0,
+		"timeoutSeconds":   5.0,
+		"failureThreshold": 60.0,
+	}, proxy["startupProbe"])
 }
 
 func TestTheMigrateDeadlineSetsTheJobsDeadlineAndItsWait(t *testing.T) {
@@ -240,11 +261,29 @@ func TestAFailedMigrateJobRegistersNoAppDeployment(t *testing.T) {
 	require.ElementsMatch(t, []string{"example-dispatch-tailnet", "example-dispatch-listener"}, deployments)
 }
 
+// The step pod's probes and proxy sidecar are held to their values beside its golden, which is
+// rewritten with the code it records.
 func TestTheMigrateStepSetsTheStepSettingAndTheProbes(t *testing.T) {
 	t.Parallel()
 	m := runDispatchWithMigrateStep(t, nil)
 	require.Equal(t, "on", appEnv(t, m)["DISPATCH_MIGRATE_STEP"])
 	requirePodGolden(t, m, "example-dispatch", dispatchMigratePodGolden)
+	app := deploymentPodTemplate(t, m, "example-dispatch")
+	container := podContainer(t, app, "envoy-dispatch")
+	require.Equal(t, map[string]any{
+		"exec":                map[string]any{"command": []any{"curl", "-fsS", "http://127.0.0.1:8766/readyz"}},
+		"initialDelaySeconds": 2.0,
+		"periodSeconds":       5.0,
+		"timeoutSeconds":      2.0,
+		"failureThreshold":    3.0,
+	}, container["readinessProbe"])
+	require.Equal(t, map[string]any{
+		"exec":             map[string]any{"command": []any{"curl", "-fsS", "http://127.0.0.1:8766/livez"}},
+		"periodSeconds":    2.0,
+		"timeoutSeconds":   2.0,
+		"failureThreshold": 30.0,
+	}, container["startupProbe"])
+	requireProxySidecar(t, app)
 	requireAppAwaitCoversItsStart(t, m)
 }
 

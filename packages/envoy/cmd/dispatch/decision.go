@@ -20,30 +20,40 @@ type decisionConfig struct {
 }
 
 func resolveDecisionModel(env settingValues, problems *settingProblems) decisionConfig {
-	cfg := decisionConfig{
-		Model:     strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL")),
-		Endpoint:  strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL_ENDPOINT")),
-		TokenFile: strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL_TOKEN_FILE")),
-	}
+	var cfg decisionConfig
+	const model = "DISPATCH_DECISION_MODEL"
 	const endpoint = "DISPATCH_DECISION_MODEL_ENDPOINT"
 	const tokenFile = "DISPATCH_DECISION_MODEL_TOKEN_FILE"
-	switch {
-	case cfg.Endpoint != "" && cfg.TokenFile == "":
-		problems.add(tokenFile, "required", errors.New("DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set: the file holding the bearer token every decision call presents"))
-	case cfg.Endpoint == "" && cfg.TokenFile != "":
-		problems.add(endpoint, "required", errors.New("DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set: the base URL of the System One endpoint the token file's bearer is presented to"))
-	}
-	if cfg.Endpoint == "" || problems.stop() {
-		return cfg
-	}
-	if err := credentialURLRefusal(endpoint, "an endpoint's URL", cfg.Endpoint); err != nil {
-		problems.invalid(endpoint, err)
-		return cfg
-	}
-	parsed, err := url.Parse(cfg.Endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
-		problems.invalid(endpoint, fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)", endpoint, redact.URL(cfg.Endpoint)))
-	}
+	problems.judge(env, model, "invalid", func(env settingValues) error {
+		cfg.Model = strings.TrimSpace(env.get(model))
+		return nil
+	})
+	problems.judge(env, tokenFile, "invalid", func(env settingValues) error {
+		cfg.TokenFile = strings.TrimSpace(env.get(tokenFile))
+		return nil
+	})
+	problems.judge(env, endpoint, "invalid", func(env settingValues) error {
+		cfg.Endpoint = strings.TrimSpace(env.get(endpoint))
+		if cfg.Endpoint == "" {
+			return nil
+		}
+		if err := credentialURLRefusal(endpoint, "an endpoint's URL", cfg.Endpoint); err != nil {
+			return err
+		}
+		if parsed, err := url.Parse(cfg.Endpoint); err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+			return fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)", endpoint, redact.URL(cfg.Endpoint))
+		}
+		return nil
+	})
+	problems.setTogether([]togetherMember{
+		newTogetherMember(endpoint, cfg.Endpoint != ""),
+		newTogetherMember(tokenFile, cfg.TokenFile != ""),
+	}, nil, func(unset []string) error {
+		if unset[0] == tokenFile {
+			return errors.New("DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set: the file holding the bearer token every decision call presents")
+		}
+		return errors.New("DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set: the base URL of the System One endpoint the token file's bearer is presented to")
+	})
 	return cfg
 }
 

@@ -298,16 +298,16 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 	})
 	rig.github.installation("acme", 7, 15000)
 	rig.openPR(1, backfillSHA(1))
-	carried := settingValues{}
+	carried := settingValues{values: map[string]settingValue{}}
 	entries, _ := jsonAt(job, "spec", "template", "spec", "containers", 0, "env").([]any)
 	for _, entry := range entries {
 		name, _ := jsonAt(entry, "name").(string)
 		value, set := rig.env[name]
-		carried[name] = settingValue{value: value, set: set}
+		carried.values[name] = settingValue{value: value, set: set}
 	}
 	code, out, unread := runBackfillWithSettings(t, rig, carried, []string{"--steady-hour", "acme=0"})
 	if unread != nil {
-		t.Fatalf("the backfill read a setting the Job does not carry (the Job carries %v): %v\n%s", slices.Sorted(maps.Keys(carried)), unread, out)
+		t.Fatalf("the backfill read a setting the Job does not carry (the Job carries %v): %v\n%s", slices.Sorted(maps.Keys(carried.values)), unread, out)
 	}
 	if code != 0 {
 		t.Fatalf("the backfill with the Job's settings alone exited %d:\n%s", code, out)

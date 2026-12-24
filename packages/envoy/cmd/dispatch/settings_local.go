@@ -28,11 +28,11 @@ var _ = declareSettingGroup(settingGroup{
 				"gives the cutoff in `error`, and points to `GET /api/v2` in `hint` and the successor `Link`. Set the " +
 				"cutoff only after all deployment clients stop calling v1."},
 		{Name: "DISPATCH_DEV_SIGNIN", Required: "no",
-			Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting, `DISPATCH_SIGNIN_DOMAIN` included." +
+			Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting but `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, `DISPATCH_SIGNIN_DOMAIN` included." +
 				" The local sign-in route is `GET /auth/_dev/signin`. The `login` parameter gives the email. The " +
 				"optional `next` parameter gives the return path on the same origin. " +
 				"Dispatch exits with status 1 if any of these startup requirements are not met. " +
-				"`DISPATCH_IDENTITY` must be `cookie` and all `DISPATCH_SIGNIN_*` settings must be unset. " +
+				"`DISPATCH_IDENTITY` must be `cookie` and every `DISPATCH_SIGNIN_*` setting but `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` must be unset. " +
 				"The listen address from `DISPATCH_LISTEN_HOST` or `DISPATCH_LISTEN_FD` must use a loopback IP literal. " +
 				"The dashboard origin (`DISPATCH_SERVER_URL` or `dispatch.serverUrl`) must name `localhost` or a loopback IP literal such as `127.0.0.1` or `[::1]`. " +
 				"Every `DATABASE_URL` host must be loopback or a Unix socket. `DISPATCH_SIGNING_KEY` must be unset. " +
@@ -62,7 +62,7 @@ var _ = declareSettingGroup(settingGroup{
 				"setting is the HMAC key. Production and dev sign-in do not accept each other's cookies or " +
 				"refresh-token seals. Dispatch refuses startup if `DISPATCH_SIGNING_KEY` is set."},
 		{Name: "DISPATCH_DEV_EMBEDDER", Required: "no",
-			Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER` and the `DISPATCH_AZURE_*` settings."},
+			Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER` and the `DISPATCH_AZURE_EMBED_*` settings."},
 		{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 			Description: "Set to `1` to mount the end-to-end tests' hook routes; never in a real deployment." +
 				" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +

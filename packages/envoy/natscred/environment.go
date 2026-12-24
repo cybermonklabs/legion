@@ -1,6 +1,7 @@
 package natscred
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -19,42 +20,93 @@ const (
 )
 
 func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
-	set := func(names ...string) []string {
-		var named []string
-		for _, name := range names {
-			if _, ok := lookup(name); ok {
-				named = append(named, name)
-			}
+	credentials := Credentials(lookup)
+	for _, credential := range credentials {
+		if credential.Err != nil {
+			return nil, nil, credential.Err
 		}
-		return named
 	}
-	services, seeds := set(ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar), set(NkeySeedFileEnvVar, NkeySeedEnvVar)
-	switch {
-	case len(services) == 2:
-		return nil, nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])
-	case len(services) == 1 && len(seeds) > 0:
-		return nil, nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], seeds[0])
-	}
-	if file, ok := lookup(ServiceTokenFileEnvVar); ok {
-		if file == "" {
-			return nil, nil, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
-		}
-		reader := ServiceFile(file, ServiceTokenFileEnvVar)
-		if _, err := reader.Read(); err != nil {
-			return nil, nil, err
-		}
-		option, keeper := Service(reader)
+	switch len(credentials) {
+	case 0:
+		return nil, nil, nil
+	case 1:
+		option, keeper := credentials[0].build()
 		return option, keeper, nil
+	}
+	return nil, nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", credentials[0].Variables[0], credentials[1].Variables[0])
+}
+
+// Credential is one NATS credential the environment sets, judged on its own value as
+// FromEnvironment reads it.
+type Credential struct {
+	// Variables are the variables that set it: one, or for the nkey seed both seed variables
+	// where both are set and the file is taken, NkeySeedFileEnvVar first, since the file wins.
+	Variables []string
+	// Err is why its own value is refused, naming its variable; nil where it is taken.
+	Err   error
+	build func() (nats.Option, Keeper)
+}
+
+// ErrEmptyFile is the refusal of a seed file that was read and holds nothing, so a caller can
+// class it as an empty file.
+var ErrEmptyFile = errors.New("empty")
+
+// Credentials is each NATS credential the environment sets, judged on its own value, in the
+// order FromEnvironment names them: the service token file, the Google audience, then the nkey
+// seed, which NkeySeedFileEnvVar names or else NkeySeedEnvVar holds (nkeyCredential). Beside a
+// refused seed file, whose fix to unset leaves NkeySeedEnvVar's own value, that value is judged as
+// a credential of its own where it is taken; a refused one is not named, since a seed file that
+// is fixed wins over it. Two or more whose own values are taken are a conflict, since a service
+// credential is one identity of its own and the seed variables name one user. It reads the token
+// file and the seed file each once, and builds nothing.
+func Credentials(lookup func(string) (string, bool)) []Credential {
+	var credentials []Credential
+	if file, ok := lookup(ServiceTokenFileEnvVar); ok {
+		credential := Credential{Variables: []string{ServiceTokenFileEnvVar}}
+		reader := ServiceFile(file, ServiceTokenFileEnvVar)
+		if file == "" {
+			credential.Err = fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
+		} else if _, err := reader.Read(); err != nil {
+			credential.Err = err
+		}
+		credential.build = func() (nats.Option, Keeper) { return Service(reader) }
+		credentials = append(credentials, credential)
 	}
 	if audience, ok := lookup(ServiceGoogleAudienceEnvVar); ok {
-		if strings.TrimSpace(audience) == "" {
-			return nil, nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
+		credential := Credential{Variables: []string{ServiceGoogleAudienceEnvVar}}
+		audience = strings.TrimSpace(audience)
+		if audience == "" {
+			credential.Err = fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
 		}
-		option, keeper := Service(ServiceGoogle(strings.TrimSpace(audience), ServiceGoogleAudienceEnvVar))
-		return option, keeper, nil
+		credential.build = func() (nats.Option, Keeper) {
+			return Service(ServiceGoogle(audience, ServiceGoogleAudienceEnvVar))
+		}
+		credentials = append(credentials, credential)
 	}
-	option, err := nkeyCredential(lookup)
-	return option, nil, err
+	var seeds []string
+	for _, name := range []string{NkeySeedFileEnvVar, NkeySeedEnvVar} {
+		if _, ok := lookup(name); ok {
+			seeds = append(seeds, name)
+		}
+	}
+	if len(seeds) > 0 {
+		option, err := nkeyCredential(lookup)
+		if err != nil && len(seeds) == 2 {
+			credentials = append(credentials, Credential{Variables: seeds[:1], Err: err})
+			withoutFile := func(name string) (string, bool) {
+				if name == NkeySeedFileEnvVar {
+					return "", false
+				}
+				return lookup(name)
+			}
+			if option, err = nkeyCredential(withoutFile); err != nil {
+				return credentials
+			}
+			seeds = seeds[1:]
+		}
+		credentials = append(credentials, Credential{Variables: seeds, Err: err, build: func() (nats.Option, Keeper) { return option, nil }})
+	}
+	return credentials
 }
 
 func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
@@ -69,7 +121,7 @@ func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 		}
 		seed = strings.TrimSpace(string(contents))
 		if seed == "" {
-			return nil, fmt.Errorf("%s names %s, which is empty", NkeySeedFileEnvVar, file)
+			return nil, fmt.Errorf("%s names %s, which is %w", NkeySeedFileEnvVar, file, ErrEmptyFile)
 		}
 		source = fmt.Sprintf("%s (%s)", NkeySeedFileEnvVar, file)
 	} else if value, set := lookup(NkeySeedEnvVar); set {

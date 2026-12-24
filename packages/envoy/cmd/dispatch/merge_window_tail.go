@@ -18,7 +18,7 @@ func mergeWindowTail(ctx context.Context, args []string, env settingValues, out,
 		fmt.Fprintln(errOut, "merge-window-tail: name one repository, as owner/name: envoy-dispatch merge-window-tail <owner/name>")
 		return 2
 	}
-	repos, err := mergeWindowRepos(env, false)
+	repos, err := mergeWindowRepos(env)
 	if err != nil {
 		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
 		return 1

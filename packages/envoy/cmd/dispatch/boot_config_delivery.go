@@ -14,17 +14,18 @@ const (
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
 
-func testHookDeliveryCommit(env settingValues, testHooksEnabled bool, target *string) error {
+func testHookDeliveryCommit(env settingValues, target *string) error {
 	const name = "DISPATCH_TEST_DELIVERY_COMMIT"
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return nil
 	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
+	var refusal error
 	if raw != deliveryCommitHold && raw != deliveryCommitRollback {
-		return fmt.Errorf("%s=%q (expected %s, %s or unset)", name, raw, deliveryCommitHold, deliveryCommitRollback)
+		refusal = fmt.Errorf("%s=%q (expected %s, %s or unset)", name, raw, deliveryCommitHold, deliveryCommitRollback)
+	}
+	if err := hookGated(env, name, refusal); err != nil {
+		return err
 	}
 	*target = raw
 	return nil

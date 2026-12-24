@@ -2224,9 +2224,10 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
 `--unshallow` even when all its refs are present.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, include-parent, base,
+keyed-write rollback, rank-first and rollback-floor commits, and the floor release's
+(`FLOOR_COMMIT`), which every fetched pin must descend from. `dispatch-build-prepare.sh`, the steps
+with id `builds` of `.github/workflows/ci.yaml` and of
 `.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
 resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
 `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
@@ -2258,7 +2259,8 @@ runs on its own shard, and the remaining shards exclude those tests.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
-first-rollout build and the step rows against the pinned rollback floor. It,
+first-rollout build, the include-parent rows against the pinned include-parent build and the step
+rows against the pinned rollback floor. It,
 `dispatch_twobuild_same_test` (this tree beside its own build) and `dispatch_basebuild_test`
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their

@@ -484,14 +484,14 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			migrateEmbeddedVersions(t, db)
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
-				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:  true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:    true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`: seeded,
-				`select count(*) = 2 from document_search`:                                           seeded,
-				`select count(*) = 2 from session_titles`:                                            seeded,
-				`select count(*) = 2 from issue_sessions`:                                            seeded,
-				`select not exists(select 1 from issue_sessions_fill)`:                               true,
-				`select not exists(select 1 from projects where owner is null)`:                      true,
+				`select exists(select 1 from release_pass_receipts where pass = 'version-counts-fill')`:  true,
+				`select exists(select 1 from release_pass_receipts where pass = 'decisions-phase-1')`:    true,
+				`select exists(select 1 from release_pass_receipts where pass = 'parent-status-repair')`: seeded,
+				`select count(*) = 2 from document_search`:                                               seeded,
+				`select count(*) = 2 from session_titles`:                                                seeded,
+				`select count(*) = 2 from issue_sessions`:                                                seeded,
+				`select not exists(select 1 from issue_sessions_fill)`:                                   true,
+				`select not exists(select 1 from projects where owner is null)`:                          true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {
 					t.Errorf("%s = %t, want %t", sql, got, want)

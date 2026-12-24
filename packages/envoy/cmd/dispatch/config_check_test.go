@@ -15,11 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -153,7 +156,7 @@ var configCheckCases = map[string]configCheckCase{
 	"NATS_URLS":                                  {"http://invalid-secret.example", nil},
 	"NATS_NKEY_SEED":                             {"invalid-secret", nil},
 	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
-	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
+	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"\t", nil},
 	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
@@ -393,6 +396,24 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
+	"DISPATCH_CANCEL_APP_CLIENT_ID": {[]string{"DISPATCH_CANCEL_APP_ID"}, map[string]string{"DISPATCH_CANCEL_APP_ID": ""},
+		"unset, it is needed only beside a set setting of the cancel App whose own value is taken, as its own case's ID is, and the run's ID and key are both refused"},
+	"DISPATCH_OIDC_AUDIENCE": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": ""},
+		"unset, it is needed only beside an issuer whose own value is taken, as in its own case, and the run's issuer is refused"},
+	"DISPATCH_DECISION_MODEL_TOKEN_FILE": {[]string{"DISPATCH_DECISION_MODEL_ENDPOINT"}, map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": ""},
+		"unset, it is needed only beside an endpoint whose own value is taken, as in its own case, and the run's endpoint is refused"},
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE": {[]string{"DISPATCH_GITHUB_READ_REPOSITORY", "DISPATCH_GITHUB_READ_BROKER_SERVICE"},
+		map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_GITHUB_READ_BROKER_SERVICE": ""},
+		"unset, it is needed only beside a set setting of the reader whose own value is taken, as in its own case, and the run's repository and service are both refused"},
+	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": {[]string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"},
+		map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456"},
+		"refused set alone only where the window serves no repository, as in its own case; beside the run's refused repository list it is judged on its own value, which it takes"},
+	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT": {[]string{"DISPATCH_COMMAND_BAR_MODEL_KIND", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE"},
+		map[string]string{"DISPATCH_COMMAND_BAR_MODEL_KIND": "", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT": "", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": ""},
+		"unset, it is needed only beside a set setting of the group whose own value is taken, as in its own case, and the run sets only refused ones"},
+	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE": {[]string{"DISPATCH_COMMAND_BAR_MODEL_KIND", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE"},
+		map[string]string{"DISPATCH_COMMAND_BAR_MODEL_KIND": "", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT": "", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": ""},
+		"unset, it is needed only beside a set setting of the group whose own value is taken, as in its own case, and the run sets only refused ones"},
 }
 
 var configCheckSignInGoverning = []string{
@@ -558,14 +579,22 @@ func TestConfigCheckCollectsWritingAndPoolBudgetProblems(t *testing.T) {
 	}
 }
 
+func requireReleaseRefusal(t *testing.T, env map[string]string, want string, args ...string) {
+	t.Helper()
+	code, out, errOut := runReleaseCommand(t, env, args...)
+	gotLines, wantLines := strings.Split(errOut, "\n"), strings.Split(want, "\n")
+	slices.Sort(gotLines)
+	slices.Sort(wantLines)
+	if code != 1 || out != "" || !slices.Equal(gotLines, wantLines) {
+		t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and problems %q", strings.Join(args, " "), code, out, errOut, wantLines)
+	}
+}
+
 func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want string) {
 	t.Helper()
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			code, out, errOut := runReleaseCommand(t, env, args...)
-			if code != 1 || out != "" || errOut != want {
-				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
-			}
+			requireReleaseRefusal(t, env, want, args...)
 		})
 	}
 }
@@ -818,18 +847,20 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 		want []string
 	}{
 		{"a plain-http broker on the network beside two unset", map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example"},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_URL: invalid"}},
+			[]string{"DISPATCH_BROKER_URL: invalid"}},
 		{"a plain-http broker on the network beside a proxy and no certificate file",
 			map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example", "DISPATCH_BROKER_PROXY_URL": proxy},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_URL: invalid"}},
+			[]string{"DISPATCH_BROKER_CA_FILE: required", "DISPATCH_BROKER_URL: invalid"}},
 		{"a proxy that is no http(s) URL beside two unset", map[string]string{"DISPATCH_BROKER_PROXY_URL": "socks5://secrets.internal.example:1080"},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_URL: invalid"}},
+			[]string{"DISPATCH_BROKER_PROXY_URL: invalid"}},
+		{"a certificate file that is not there beside two unset", map[string]string{"DISPATCH_BROKER_CA_FILE": "/nonexistent/ca.pem"},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid"}},
 		{"a certificate file with no certificate beside a proxy and no broker",
 			map[string]string{"DISPATCH_BROKER_PROXY_URL": proxy, "DISPATCH_BROKER_CA_FILE": empty},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_URL: invalid"}},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_URL: required"}},
 		{"a stand-in IAM without the test hooks beside a broker alone",
 			map[string]string{"DISPATCH_BROKER_URL": "https://secrets.internal.example", "DISPATCH_TEST_BROKER_IAM_URL": "http://127.0.0.1:4242"},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_TEST_BROKER_IAM_URL: invalid"}},
+			[]string{"DISPATCH_BROKER_CA_FILE: required", "DISPATCH_BROKER_PROXY_URL: required", "DISPATCH_TEST_BROKER_IAM_URL: invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
@@ -840,6 +871,121 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands refusing a partial broker set made %d connections, want none", n)
 	}
+}
+
+func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("a.b.c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing")
+	seed, _ := testnats.User(t)
+	for _, row := range []struct {
+		name string
+		set  map[string]string
+		want []string
+	}{
+		{"a token file that is not there beside an audience",
+			map[string]string{"NATS_SERVICE_TOKEN_FILE": missing, "NATS_SERVICE_GOOGLE_AUDIENCE": "audience"},
+			[]string{"NATS_SERVICE_TOKEN_FILE: invalid"}},
+		{"a seed file that is not there beside an audience",
+			map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_SERVICE_GOOGLE_AUDIENCE": "audience"},
+			[]string{"NATS_NKEY_SEED_FILE: it does not exist"}},
+		{"a seed file that is not there beside a seed and an audience",
+			map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": seed, "NATS_SERVICE_GOOGLE_AUDIENCE": "audience"},
+			[]string{"NATS_NKEY_SEED: conflict", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_SERVICE_GOOGLE_AUDIENCE: conflict"}},
+		{"a seed file that is not there beside a seed of no form",
+			map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": "not-a-seed"},
+			[]string{"NATS_NKEY_SEED_FILE: it does not exist"}},
+		{"a blank audience beside a token file",
+			map[string]string{"NATS_SERVICE_TOKEN_FILE": token, "NATS_SERVICE_GOOGLE_AUDIENCE": " "},
+			[]string{"NATS_SERVICE_GOOGLE_AUDIENCE: invalid"}},
+		{"a token file beside an audience",
+			map[string]string{"NATS_SERVICE_TOKEN_FILE": token, "NATS_SERVICE_GOOGLE_AUDIENCE": "audience"},
+			[]string{"NATS_SERVICE_GOOGLE_AUDIENCE: conflict", "NATS_SERVICE_TOKEN_FILE: conflict"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, strings.Join(row.want, "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a NATS credential made %d connections, want none", n)
+	}
+}
+
+// A FIFO written once makes a second credential-file open block instead of returning another value.
+func TestConfigCheckReadsEachCredentialFileOnce(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	for _, row := range []struct {
+		name, variable, contents string
+		set                      map[string]string
+	}{
+		{"an Azure key file beside a place of no form and a row of the keyless sign-in", "DISPATCH_AZURE_EMBED_KEY_FILE", "embed-key\n",
+			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_TENANT_ID": "tenant-id"}},
+		{"an Azure key file that is empty under the azure place", "DISPATCH_AZURE_EMBED_KEY_FILE", "", map[string]string{
+			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models",
+			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_TENANT_ID": "tenant-id",
+		}},
+		{"a NATS seed file beside an audience", "NATS_NKEY_SEED_FILE", "not a seed\n",
+			map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fifo := filepath.Join(t.TempDir(), "credential")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeOnce(t, fifo, row.contents)
+			env := map[string]string{
+				"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				row.variable:   fifo,
+			}
+			maps.Copy(env, row.set)
+			cmd := releaseCommand(t, env, "config", "check")
+			exited := make(chan error, 1)
+			go func() { exited <- cmd.Run() }()
+			err, finished := testwait.Within(exited, time.Minute)
+			if !finished {
+				_ = cmd.Process.Kill()
+				t.Fatalf("config check did not finish within a minute: it opened %s again, and no writer serves a second open (killed: %v)", row.variable, <-exited)
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Errorf("config check: %v, want exit 1", err)
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("config check made %d connections, want none", n)
+	}
+}
+
+func writeOnce(t *testing.T, path, contents string) {
+	t.Helper()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		defer func() { _ = writer.Close() }()
+		_, _ = writer.WriteString(contents)
+	}()
+	t.Cleanup(func() {
+		// A writer that no reader opened yet waits in its open: a reader of the test's own ends it.
+		if reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			defer func() { _ = reader.Close() }()
+		}
+		<-served
+	})
 }
 
 func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
@@ -860,10 +1006,43 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	}{
 		{"a cancel App set in part, with an ID and a key of no form",
 			map[string]string{"DISPATCH_CANCEL_APP_ID": "the-cancel-app", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
-			[]string{"DISPATCH_CANCEL_APP_CLIENT_ID: invalid", "DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
+			[]string{"DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
+		{"a cancel App set in part, with its ID and a key of no form",
+			map[string]string{"DISPATCH_CANCEL_APP_ID": "12345", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
+			[]string{"DISPATCH_CANCEL_APP_CLIENT_ID: required", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
+		{"a cancel App's ID alone", map[string]string{"DISPATCH_CANCEL_APP_ID": "12345"},
+			[]string{"DISPATCH_CANCEL_APP_CLIENT_ID: required", "DISPATCH_CANCEL_APP_PEM_B64: required"}},
 		{"a whole cancel App with an ID and a key of no form",
 			map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "0", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
 			[]string{"DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
+		{"a sign-in issuer of no form alone",
+			map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/?tenant=dispatch"},
+			[]string{"DISPATCH_SIGNIN_ISSUER: invalid"}},
+		{"a sign-in issuer of no form beside a client ID",
+			map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/?tenant=dispatch", "DISPATCH_SIGNIN_CLIENT_ID": "client"}, []string{
+				"DISPATCH_SIGNIN_CLIENT_SECRET: required", "DISPATCH_SIGNIN_DOMAIN or DISPATCH_SIGNIN_GROUP: required", "DISPATCH_SIGNIN_ISSUER: invalid",
+			}},
+		{"a model group's endpoint outside the cluster alone",
+			map[string]string{rewriteDefineModel + "ENDPOINT": "http://outside.example"},
+			[]string{rewriteDefineModel + "ENDPOINT: invalid"}},
+		{"a model group's kind beside an endpoint outside the cluster",
+			map[string]string{rewriteDefineModel + "KIND": modelKindAnthropic, rewriteDefineModel + "ENDPOINT": "http://outside.example"}, []string{
+				rewriteDefineModel + "DEPLOYMENT: required", rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "KEY_FILE: required",
+				rewriteDefineModel + "TOKENS_PER_MINUTE: required",
+			}},
+		{"a listed test model kind's endpoint outside the cluster with no ceiling",
+			withOverrides(azureFederated, map[string]string{
+				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "gm-1=azure",
+				"DISPATCH_TEST_MODELS_AZURE_ENDPOINT": "http://outside.example/openai/v1",
+			}), []string{"DISPATCH_TEST_MODELS_AZURE_ENDPOINT: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: required"}},
+		{"a listed test model kind's ceiling of no form with no endpoint",
+			withOverrides(azureFederated, map[string]string{
+				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "gm-1=azure", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "abc",
+			}), []string{"DISPATCH_TEST_MODELS_AZURE_ENDPOINT: required", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: invalid"}},
+		{"a listed test model kind's endpoint beside the stand-in model with no ceiling", map[string]string{
+			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040", "DISPATCH_TEST_MODELS": "gm-1=azure",
+			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT": "https://models.example/openai/v1",
+		}, []string{"DISPATCH_TEST_MODELS_AZURE_ENDPOINT: conflict", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: required"}},
 		{"a dev embedder flag and a place of no form beside the Azure embedder's settings", map[string]string{
 			"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_ENDPOINT": "http://embed.example/models",
 			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "many", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0",
@@ -871,10 +1050,10 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		{"a dev embedder flag of no form beside an Azure embedder with no credential", map[string]string{
 			"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models",
 			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "0",
-		}, []string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid"}},
+		}, []string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid", azureCredentialChoice + ": required"}},
 		{"a place of no form beside an Azure key and a row of the keyless sign-in",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key", "DISPATCH_AZURE_TENANT_ID": "tenant-id"},
-			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_EMBEDDER: invalid"}},
+			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_EMBEDDER: invalid"}},
 		{"a dev embedder flag of no form beside an Azure key file and the keyless sign-in",
 			withOverrides(azureFederated, map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_AZURE_EMBED_KEY_FILE": keyFile}), []string{
 				"DISPATCH_AZURE_CLIENT_ID: conflict", "DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: conflict",
@@ -888,7 +1067,10 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			[]string{"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_DEV_EMBEDDER: invalid"}},
 		{"a dev embedder flag of no form beside the azure place's deployment",
 			map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0"},
-			[]string{"DISPATCH_DEV_EMBEDDER: invalid"}},
+			[]string{
+				"DISPATCH_DEV_EMBEDDER: invalid", "DISPATCH_AZURE_EMBED_ENDPOINT: required", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: required",
+				azureCredentialChoice + ": required",
+			}},
 		{"a place of no form beside an Azure key and the keyless sign-in an azure group reads",
 			azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_EMBEDDER: invalid"}},
@@ -896,18 +1078,16 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key")}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_EMBEDDER: invalid"}},
 		{"a place of no form beside an Azure key file and the keyless sign-in",
-			withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY_FILE": keyFile}), []string{
-				"DISPATCH_AZURE_CLIENT_ID: conflict", "DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: conflict",
-				"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_EMBEDDER: invalid",
-			}},
+			withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY_FILE": keyFile}),
+			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_EMBEDDER: invalid"}},
 		{"the azure place beside an Azure key, a key file that cannot be read and a row of the keyless sign-in", map[string]string{
 			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100",
 			"DISPATCH_AZURE_EMBED_KEY": "embed-key", "DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key"), "DISPATCH_AZURE_TENANT_ID": "tenant-id",
-		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_AZURE_TENANT_ID: conflict"}},
+		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_AZURE_CLIENT_ID: required", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required"}},
 		{"the azure place beside a key file that cannot be read and a row of the keyless sign-in", map[string]string{
 			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100",
 			"DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key"), "DISPATCH_AZURE_TENANT_ID": "tenant-id",
-		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist"}},
+		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_AZURE_CLIENT_ID: required", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required"}},
 		{"a place of no form beside an Azure key alone",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"},
 			[]string{"DISPATCH_EMBEDDER: invalid"}},
@@ -997,12 +1177,160 @@ func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) 
 	t.Parallel()
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
-	requireReleaseCommandRefusal(t, map[string]string{
-		"DATABASE_URL":            "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-		"DISPATCH_CLICKHOUSE_URL": peer.URL,
-	}, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n")
+	for _, row := range []struct{ name, url, want string }{
+		{"a URL", peer.URL, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n"},
+		{"a URL of no form", "not-a-url", "DISPATCH_CLICKHOUSE_URL: invalid\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireReleaseCommandRefusal(t, map[string]string{
+				"DATABASE_URL":            "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_CLICKHOUSE_URL": row.url,
+			}, row.want)
+		})
+	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands refusing a missing ClickHouse schema user made %d connections, want none", n)
+	}
+}
+
+func TestConfigCheckClassesAMissingMergeSettingAsRequired(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	window := map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_WORKER_URL": "https://worker.example"}
+	for _, row := range []struct {
+		name string
+		set  map[string]string
+		want string
+	}{
+		{"the window's repositories alone", map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets"},
+			"DISPATCH_MERGE_WINDOW_WORKER_URL: required\n"},
+		{"a repository in print mode with no group sizes", withOverrides(window, map[string]string{"DISPATCH_MERGE_BOT_MODES": "acme/widgets=print"}),
+			"DISPATCH_MERGE_BOT_GROUP_SIZES: required\n"},
+		{"a repository in print mode with a group size of no form", withOverrides(window, map[string]string{
+			"DISPATCH_MERGE_BOT_MODES": "acme/widgets=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=0",
+		}), "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\n"},
+		{"an approval check's name alone", withOverrides(window, map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}),
+			"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: required\n"},
+		{"an approval check's App id alone", withOverrides(window, map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456"}),
+			"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: required\n"},
+		{"an approval check's App id of no form alone", withOverrides(window, map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "the-app"}),
+			"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: invalid\n"},
+		{"an approval check's name alone where the window serves no repository", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"},
+			"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: invalid\n"},
+		{"a cancels list with no cancel App", map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml"},
+			"DISPATCH_CANCEL_APP_CLIENT_ID: required\nDISPATCH_CANCEL_APP_ID: required\nDISPATCH_CANCEL_APP_PEM_B64: required\n"},
+		{"a cancels list beside a cancel App's key of no form", map[string]string{
+			"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!",
+		}, "DISPATCH_CANCEL_APP_CLIENT_ID: required\nDISPATCH_CANCEL_APP_ID: required\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n"},
+		{"a cancels list beside a cancel App ID of no form", map[string]string{
+			"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml", "DISPATCH_CANCEL_APP_ID": "0",
+		}, "DISPATCH_CANCEL_APP_CLIENT_ID: required\nDISPATCH_CANCEL_APP_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: required\n"},
+		{"a merge bot in stage mode with no broker", withOverrides(window, map[string]string{
+			"DISPATCH_MERGE_BOT_MODES": "acme/widgets=stage", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=4",
+		}), "DISPATCH_BROKER_CA_FILE: required\nDISPATCH_BROKER_PROXY_URL: required\nDISPATCH_BROKER_URL: required\n"},
+		{"a merge bot in stage mode beside a certificate file that is not there", withOverrides(window, map[string]string{
+			"DISPATCH_MERGE_BOT_MODES": "acme/widgets=stage", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=4", "DISPATCH_BROKER_CA_FILE": "/nonexistent/ca.pem",
+		}), "DISPATCH_BROKER_CA_FILE: invalid\nDISPATCH_BROKER_PROXY_URL: required\nDISPATCH_BROKER_URL: required\n"},
+		{"a merge bot in print mode beside a certificate file that is not there", withOverrides(window, map[string]string{
+			"DISPATCH_MERGE_BOT_MODES": "acme/widgets=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=4", "DISPATCH_BROKER_CA_FILE": "/nonexistent/ca.pem",
+		}), "DISPATCH_BROKER_CA_FILE: invalid\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, row.want)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a missing merge setting made %d connections, want none", n)
+	}
+}
+
+func TestConfigCheckNamesACompanionOnlyBesideATakenSetting(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	for _, row := range []struct {
+		name string
+		set  map[string]string
+		want string
+	}{
+		{"a service-account issuer of no form alone", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example/?tenant=dispatch"},
+			"DISPATCH_OIDC_ISSUER: invalid\n"},
+		{"a service-account issuer alone", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"},
+			"DISPATCH_OIDC_AUDIENCE: required\n"},
+		{"a decision endpoint of no form alone", map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "http://decide.example"},
+			"DISPATCH_DECISION_MODEL_ENDPOINT: invalid\n"},
+		{"a decision endpoint alone", map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "https://decide.example"},
+			"DISPATCH_DECISION_MODEL_TOKEN_FILE: required\n"},
+		{"a comparison repository of no form alone", map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository"},
+			"DISPATCH_GITHUB_READ_REPOSITORY: invalid\n"},
+		{"a comparison repository alone", map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo},
+			"DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: required\n"},
+		{"the azure place with no credential", map[string]string{
+			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "300000",
+		}, azureCredentialChoice + ": required\n"},
+		{"the azure place beside the keyless sign-in's tenant alone", map[string]string{
+			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "300000",
+			"DISPATCH_AZURE_TENANT_ID": "tenant-id",
+		}, "DISPATCH_AZURE_CLIENT_ID: required\nDISPATCH_AZURE_FEDERATED_TOKEN_FILE: required\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, row.want)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a companion setting made %d connections, want none", n)
+	}
+}
+
+func TestConfigCheckTakesAModelSettingOnlyWhereTheRunTakesIt(t *testing.T) {
+	t.Parallel()
+	keyFile := filepath.Join(t.TempDir(), "model-key")
+	if err := os.WriteFile(keyFile, []byte("model-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	type modelRow struct {
+		name string
+		set  map[string]string
+		want string
+	}
+	refusedStandIn := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "ftp://outside.example"}
+	var rows []modelRow
+	for _, spec := range []modelGroupSpec{rewriteDefineModelSpec, commandBarModelSpec} {
+		least, err := spec.leastCharge(reviewer.DefaultRules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		missing := spec.prefix + "DEPLOYMENT: required\n" + spec.prefix + "ENDPOINT: required\n"
+		if spec.soleKind == modelKindAnthropic {
+			missing += spec.prefix + "KEY_FILE: required\n"
+		}
+		missing += spec.prefix + "KIND: required\n"
+		rows = append(rows,
+			modelRow{spec.whose + " ceiling at the least its calls are charged", map[string]string{spec.prefix + "TOKENS_PER_MINUTE": strconv.Itoa(least)},
+				spec.prefix + "TOKENS_PER_MINUTE: invalid\n"},
+			modelRow{spec.whose + " ceiling one token above it", map[string]string{spec.prefix + "TOKENS_PER_MINUTE": strconv.Itoa(least + 1)}, missing},
+			modelRow{spec.whose + " endpoint beside a refused stand-in", withOverrides(refusedStandIn, map[string]string{spec.prefix + "ENDPOINT": "https://models.example"}),
+				"DISPATCH_TEST_MODEL_URL: invalid\n"},
+		)
+	}
+	rows = append(rows, modelRow{"the command bar's key file beside a refused stand-in",
+		withOverrides(refusedStandIn, map[string]string{commandBarModelSpec.prefix + "KEY_FILE": keyFile}), "DISPATCH_TEST_MODEL_URL: invalid\n"})
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, row.want)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a model setting made %d connections, want none", n)
 	}
 }
 
@@ -1093,20 +1421,20 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		env  map[string]string
 		want []string
 	}{
-		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
-		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID, check, repos}},
-		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
-		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
-		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
-		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},
-		{"a merge bot stack named twice", map[string]string{stack: "acme/widgets,ACME/Widgets"}, []string{stack, repos}},
-		{"a merge bot stack that is no owner/name", map[string]string{stack: "widgets"}, []string{stack, repos}},
+		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{repos + ": invalid"}},
+		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID + ": invalid", repos + ": invalid"}},
+		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{repos + ": invalid"}},
+		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes + ": invalid", repos + ": invalid"}},
+		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes + ": invalid", repos + ": invalid"}},
+		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos + ": invalid"}},
+		{"a merge bot stack named twice", map[string]string{stack: "acme/widgets,ACME/Widgets"}, []string{stack + ": invalid", repos + ": invalid"}},
+		{"a merge bot stack that is no owner/name", map[string]string{stack: "widgets"}, []string{stack + ": invalid", repos + ": invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{
@@ -1115,11 +1443,7 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
 			}
 			maps.Copy(env, row.env)
-			want := ""
-			for _, name := range row.want {
-				want += name + ": invalid\n"
-			}
-			requireReleaseCommandRefusal(t, env, want)
+			requireReleaseCommandRefusal(t, env, strings.Join(row.want, "\n")+"\n")
 		})
 	}
 	if n := calls.Load(); n != 0 {
@@ -1303,7 +1627,7 @@ func TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently(t *testing.
 				}
 				want := []string{"DISPATCH_CANCEL_APP_PEM_B64: conflict"}
 				if len(credentials) > 0 {
-					want = append(want, "DISPATCH_GITHUB_API_BASE: conflict")
+					want = append(want, "DISPATCH_APP_PEM_B64: conflict")
 				}
 				out, errOut := requireConfigCheck(t, env, 1, want...)
 				for _, value := range []string{pem, strings.Split(pem, "\n")[1], base, "Iv1.cancel", "Iv1.primary"} {
@@ -1322,7 +1646,7 @@ func TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection(t *testing.T) {
 	peer := releaseNetworkRecorder(t, &calls, false)
 	for name, want := range map[string]string{
 		"DISPATCH_MERGE_GROUP_CANCELS":  "DISPATCH_MERGE_GROUP_CANCELS: invalid\n",
-		"DISPATCH_CANCEL_APP_CLIENT_ID": "DISPATCH_CANCEL_APP_CLIENT_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
+		"DISPATCH_CANCEL_APP_CLIENT_ID": "DISPATCH_CANCEL_APP_CLIENT_ID: required\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
 		"DISPATCH_CANCEL_APP_ID":        "DISPATCH_CANCEL_APP_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
 		"DISPATCH_CANCEL_APP_PEM_B64":   "DISPATCH_CANCEL_APP_PEM_B64: invalid\n",
 	} {
@@ -1330,10 +1654,7 @@ func TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection(t *testing.T) {
 			tc := configCheckCases[name]
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch", name: tc.value}
 			maps.Copy(env, tc.also)
-			code, out, errOut := runReleaseCommand(t, env, "migrate")
-			if code != 1 || out != "" || errOut != want {
-				t.Errorf("migrate: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", code, out, errOut, want)
-			}
+			requireReleaseRefusal(t, env, want, "migrate")
 		})
 	}
 	if n := calls.Load(); n != 0 {
@@ -1350,7 +1671,7 @@ func TestConfigCheckAndMigrateHelpFailWhenStdoutCannotBeWritten(t *testing.T) {
 	if printConfigCheck(nil, failedCommandWriter{}, io.Discard) {
 		t.Error("config check reported success after its stdout write failed")
 	}
-	if code := migrateCommand(t.Context(), []string{"--help"}, nil, failedCommandWriter{}, io.Discard); code != 1 {
+	if code := migrateCommand(t.Context(), []string{"--help"}, settingValues{}, failedCommandWriter{}, io.Discard); code != 1 {
 		t.Errorf("migrate --help with a failed stdout write: exit %d, want 1", code)
 	}
 }

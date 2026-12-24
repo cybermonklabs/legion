@@ -3,19 +3,35 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
@@ -67,8 +83,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if err := hold.QueryRow(ctx, job.lock).Scan(&blocker); err != nil {
 				t.Fatalf("hold the later unit: %v", err)
 			}
+			relays := map[string]*backendRelay{}
 			start := func(name string) *dispatchProcess {
-				return startDispatchProcessWith(t, releaseDSN(t, dsn, "application_name", name), dispatchOptions{
+				relays[name] = startBackendRelay(t, releaseDSN(t, dsn, "application_name", name))
+				return startDispatchProcessWith(t, relays[name].url, dispatchOptions{
 					Env: env, SigningKey: multiprocessSigningKey,
 				})
 			}
@@ -86,26 +104,34 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			holderNow := func() string {
 				t.Helper()
 				const leaseNamespace = int32(0x4C4F4F50)
-				return migrateRead[string](t, db, `
-					select coalesce((select owner.application_name
+				owner := migrateRead[int32](t, db, `
+					select coalesce((select l.pid
 						from pg_locks l join pg_stat_activity owner using (pid)
 						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
 						  and l.classid = $1::oid and l.objid = hashtext($2)::oid
-						  and owner.datname = current_database()
-						  and owner.application_name in ('repair-a', 'repair-b')
-						  and exists (select from pg_stat_activity writer
-						    where writer.datname = current_database()
-						      and writer.application_name = coalesce(nullif($4, ''), owner.application_name)
-						      and `+lockwaittest.WaitingOn("transactionid")+`
-						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
-					leaseNamespace, job.name, blocker, job.writer)
+						  and owner.datname = current_database()), 0)`,
+					leaseNamespace, job.name)
+				for name, relay := range relays {
+					backends := relay.backends()
+					if slices.Contains(backends, owner) && migrateRead[bool](t, db, `
+						select exists (select from pg_stat_activity writer
+							where writer.datname = current_database() and writer.pid = any($1)
+							  and writer.application_name = $2
+							  and `+lockwaittest.WaitingOn("transactionid")+`
+							  and $3 = any(pg_blocking_pids(writer.pid)))`,
+						backends, cmp.Or(job.writer, name), blocker) {
+						return name
+					}
+				}
+				return ""
 			}
 			writesBy := func(name string) int {
 				return migrateRead[int](t, db, `select coalesce(sum(writes), 0) from boot_repair_updates where writer = $1`, name)
 			}
-			holder := testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
-				holder := holderNow()
-				return holder, holder != ""
+			var holder string
+			testwait.Eventually(t, job.name+" holder to wait on the later unit", func() bool {
+				holder = holderNow()
+				return holder != ""
 			})
 			for name, process := range processes {
 				if name != holder {
@@ -122,8 +148,8 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				t.Fatalf("before kill issuer revocations = %v; want both requests, but only the first clear committed", issuer.RevocationRequests())
 			}
 			stuck := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
-				where datname = current_database() and application_name = $2 and $1 = any(pg_blocking_pids(pid))
-				  and `+lockwaittest.WaitingOn("transactionid"), blocker, cmp.Or(job.writer, holder))
+				where datname = current_database() and pid = any($2) and $1 = any(pg_blocking_pids(pid))
+				  and `+lockwaittest.WaitingOn("transactionid"), blocker, relays[holder].backends())
 			processes[holder].kill(t)
 			migrateSQL(t, db, `select pg_terminate_backend(pid) from pg_stat_activity
 				where datname = current_database() and (application_name = $1 or pid = any($2))`, holder, stuck)
@@ -157,6 +183,260 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			}
 		})
 	}
+}
+
+// Issue writes in both processes use api.IssuePatchApplicationName, so pg_stat_activity cannot
+// identify the process that owns a backend.
+type backendRelay struct {
+	url  string
+	mu   sync.Mutex
+	pids map[int32]struct{}
+}
+
+func startBackendRelay(t *testing.T, databaseURL string) *backendRelay {
+	t.Helper()
+	// Neither parser's error is printed: each, or the error it wraps, can quote the URL's password.
+	database, err := pgconn.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatal("the database URL does not parse")
+	}
+	through, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("the database URL does not parse")
+	}
+	relay := &backendRelay{pids: make(map[int32]struct{})}
+	through.Host = listenPostgresProxy(t, func(client net.Conn) { relay.serve(client, database) })
+	query := through.Query()
+	for key := range query {
+		if key == "host" || key == "port" || key == "service" || key == "servicefile" ||
+			key == "channel_binding" || strings.HasPrefix(key, "ssl") {
+			query.Del(key)
+		}
+	}
+	query.Set("sslmode", "disable")
+	through.RawQuery = query.Encode()
+	relay.url = through.String()
+	return relay
+}
+
+func (r *backendRelay) serve(client net.Conn, database *pgconn.Config) {
+	defer func() { _ = client.Close() }()
+	startup, _, err := restoreStartup(client)
+	if err != nil {
+		return
+	}
+	server, err := dialBackend(database)
+	if err != nil {
+		return
+	}
+	defer func() { _ = server.Close() }()
+	if _, err := server.Write(startup); err != nil {
+		return
+	}
+	go func() {
+		_, _ = io.Copy(server, client)
+		_ = server.Close()
+	}()
+	var pid int32
+	defer func() {
+		r.mu.Lock()
+		delete(r.pids, pid)
+		r.mu.Unlock()
+	}()
+	for {
+		frame, err := restoreFrame(server)
+		if err != nil {
+			return
+		}
+		if frame[0] == 'K' && len(frame) >= 9 {
+			pid = int32(binary.BigEndian.Uint32(frame[5:9]))
+			r.mu.Lock()
+			r.pids[pid] = struct{}{}
+			r.mu.Unlock()
+		}
+		if _, err := client.Write(frame); err != nil {
+			return
+		}
+		if frame[0] == 'Z' {
+			break
+		}
+	}
+	_, _ = io.Copy(client, server)
+}
+
+func (r *backendRelay) backends() []int32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Collect(maps.Keys(r.pids))
+}
+
+// The relay negotiates TLS upstream because it must read the messages that follow in plaintext.
+func dialBackend(database *pgconn.Config) (net.Conn, error) {
+	request, err := (&pgproto3.SSLRequest{}).Encode(nil)
+	if err != nil {
+		return nil, err
+	}
+	attempts := append([]*pgconn.FallbackConfig{{Host: database.Host, Port: database.Port, TLSConfig: database.TLSConfig}}, database.Fallbacks...)
+	var failures []error
+	for _, attempt := range attempts {
+		network, address := pgconn.NetworkAddress(attempt.Host, attempt.Port)
+		conn, err := net.Dial(network, address)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if attempt.TLSConfig == nil {
+			return conn, nil
+		}
+		secured, err := startBackendTLS(conn, request, attempt.TLSConfig)
+		if err == nil {
+			return secured, nil
+		}
+		_ = conn.Close()
+		failures = append(failures, err)
+	}
+	return nil, errors.Join(failures...)
+}
+
+func startBackendTLS(conn net.Conn, request []byte, config *tls.Config) (net.Conn, error) {
+	if _, err := conn.Write(request); err != nil {
+		return nil, err
+	}
+	var answer [1]byte
+	if _, err := io.ReadFull(conn, answer[:]); err != nil {
+		return nil, err
+	}
+	if answer[0] != 'S' {
+		return nil, fmt.Errorf("the server answered the SSLRequest %q", answer[0])
+	}
+	secured := tls.Client(conn, config)
+	if err := secured.Handshake(); err != nil {
+		return nil, err
+	}
+	return secured, nil
+}
+
+func TestTheBackendRelayReachesTheServerAsPgxReadsItsURL(t *testing.T) {
+	t.Parallel()
+	dsn := storetest.Empty(t)
+	database, err := pgconn.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("the database URL does not parse")
+	}
+	for _, row := range []struct {
+		name  string
+		shape func(t *testing.T, target *url.URL, query url.Values)
+	}{
+		{"a URL with no port", func(t *testing.T, target *url.URL, query url.Values) {
+			// pgx puts the port in the name of a unix socket, so a URL that names this socket's
+			// directory and no port reaches it only at the port pgx reads by default.
+			socket := testtmp.Socket(t, ".s.PGSQL.5432")
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			servePostgresProxy(t, listener, func(client net.Conn) { forwardToDatabase(client, database, nil) })
+			target.Host = ""
+			query.Set("host", filepath.Dir(socket))
+		}},
+		{"a URL with sslmode=require, to a server that takes TLS alone", func(t *testing.T, target *url.URL, query url.Values) {
+			target.Host = tlsOnlyPostgres(t, database)
+			query.Set("sslmode", "require")
+		}},
+		{"a URL whose query selects the upstream destination and TLS", func(t *testing.T, target *url.URL, query url.Values) {
+			host, port, err := net.SplitHostPort(tlsOnlyPostgres(t, database))
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.Host = "127.0.0.1:1"
+			query.Set("host", host)
+			query.Set("port", port)
+			query.Set("sslmode", "require")
+			query.Set("sslcertmode", "allow")
+			query.Set("sslsni", "1")
+		}},
+		{"a URL with no sslmode, to a server without TLS", func(t *testing.T, target *url.URL, query url.Values) {
+			target.Host = listenPostgresProxy(t, func(client net.Conn) {
+				startup, _, err := restoreStartup(client)
+				if err != nil {
+					_ = client.Close()
+					return
+				}
+				forwardToDatabase(client, database, startup)
+			})
+			query.Del("sslmode")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			target, err := url.Parse(dsn)
+			if err != nil {
+				t.Fatal("the database URL does not parse")
+			}
+			query := target.Query()
+			row.shape(t, target, query)
+			target.RawQuery = query.Encode()
+			relay := startBackendRelay(t, target.String())
+			ctx := testwait.Context(t)
+			conn, err := pgx.Connect(ctx, relay.url)
+			if err != nil {
+				t.Fatalf("connect through the relay: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			var backend int32
+			if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+				t.Fatalf("read the connection's backend: %v", err)
+			}
+			if held := relay.backends(); !slices.Equal(held, []int32{backend}) {
+				t.Fatalf("the relay holds backends %v; want the connection's own, %d", held, backend)
+			}
+			if err := conn.Close(ctx); err != nil {
+				t.Fatalf("close the connection: %v", err)
+			}
+			testwait.Eventually(t, "the relay to drop the closed connection's backend", func() bool {
+				return len(relay.backends()) == 0
+			})
+		})
+	}
+}
+
+func forwardToDatabase(client net.Conn, database *pgconn.Config, first []byte) {
+	defer func() { _ = client.Close() }()
+	server, err := dialBackend(database)
+	if err != nil {
+		return
+	}
+	pumpPostgresStartup(client, server, first)
+}
+
+func tlsOnlyPostgres(t *testing.T, database *pgconn.Config) string {
+	t.Helper()
+	authority, err := proxyrulestest.NewAuthority("backend relay test authority")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, _, err := authority.Leaf([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &tls.Config{Certificates: []tls.Certificate{*leaf}}
+	return listenPostgresProxy(t, func(client net.Conn) {
+		var first [8]byte
+		if _, err := io.ReadFull(client, first[:]); err != nil {
+			_ = client.Close()
+			return
+		}
+		message, err := pgproto3.NewBackend(bytes.NewReader(first[:]), nil).ReceiveStartupMessage()
+		if _, asksForTLS := message.(*pgproto3.SSLRequest); err != nil || !asksForTLS {
+			_ = client.Close()
+			return
+		}
+		if _, err := client.Write([]byte{'S'}); err != nil {
+			_ = client.Close()
+			return
+		}
+		forwardToDatabase(tls.Server(client, config), database, nil)
+	})
 }
 
 const bootRepairUpdateWitness = `

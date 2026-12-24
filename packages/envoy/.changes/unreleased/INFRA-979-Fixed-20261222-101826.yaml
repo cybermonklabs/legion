@@ -8,8 +8,10 @@ body: |-
   status's, a job's or a run's). A renamed repository keeps both ids under its new name, and a
   repository made later under an old name has its own, so a reader can tell the two apart; before,
   the payload named the repository by owner/name alone. Migration
-  `20261222101353_github_repository_ids`, which Dispatch applies at boot with the store's other
-  migrations, adds the columns `repository_id` and `repository_node_id` to
+  `20261222101353_github_repository_ids`, which Dispatch's server applies with the store's other
+  migrations in the background when `DISPATCH_CLICKHOUSE_URL` is set (a step-off server once its
+  Postgres migrations have run, a step-on server once its readiness gate has opened), adds the
+  columns `repository_id` and `repository_node_id` to
   `events.github_deliveries` and `events.github_deliveries_public`, read from each stored payload:
   its own two fields, or, in a CI delivery's copy (GitHub's body whole), its `repository.id` and
   `repository.node_id` (0 and empty for a payload an older listener published). It also makes

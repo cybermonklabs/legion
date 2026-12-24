@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -173,16 +174,16 @@ type bootConfig struct {
 	Decision                  decisionConfig
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
+	envoyConfig               *config.EnvoyConfig
+	appConfig                 *auth.AppConfig
+	appSource                 appCredentialSource
+	dataDir                   string
 	PodView                   podview.Config
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
-	if err := refuseRemovedSettings(env); err != nil {
-		return bootConfig{}, err
-	}
 	warnRetiredSettings(env)
-	problems := settingProblems{logger: slog.Default(), firstOnly: true}
-	boot := collectBootConfig(env, &problems)
+	boot, _, problems := collectConfigJudgedLogged(env, nil, slog.Default())
 	if err := problems.first(); err != nil {
 		return bootConfig{}, err
 	}
@@ -191,12 +192,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 
 func collectBootConfig(env settingValues, problems *settingProblems) bootConfig {
 	boot := collectBootCore(env, problems)
-	if problems.stop() {
-		return boot
-	}
 	boot = collectBootTestSettings(env, boot, problems)
-	if problems.stop() {
-		return boot
-	}
 	return collectBootFeatures(env, boot, problems)
 }
