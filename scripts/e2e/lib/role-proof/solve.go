@@ -956,7 +956,7 @@ func (s *state) outside(site *callSite, fn *types.Func, bound *node) {
 	if bound != nil && isNATS(bound.typ) {
 		in = append(in, source{node: bound})
 	}
-	op := socketOp(fn)
+	op := s.p.socketOp(fn)
 	for i, r := range site.results {
 		switch {
 		case r == nil:
