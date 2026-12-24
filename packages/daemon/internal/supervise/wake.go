@@ -231,12 +231,8 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			dropReason = "supervise: this stale-plugin refresh is dropped because its claim no longer owes work"
 		}
 		if holds {
-			floor := m.claim.Pending.MinPluginContract
-			if canRefresh, err := m.pluginRefreshAvailable(floor); err != nil || !canRefresh {
+			if !m.floorRelaunchable(*m.claim.Pending) {
 				dropReason = "supervise: this plugin refresh is dropped: a qualifying plugin is not available"
-				if err != nil {
-					dropReason = err.Error()
-				}
 			}
 		}
 	}

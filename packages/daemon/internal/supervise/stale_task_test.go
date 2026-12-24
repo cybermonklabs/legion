@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,10 +11,10 @@ import (
 )
 
 const (
-	staleRelaunchLine       = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
-	staleHoldLine           = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
-	staleDroppedLine        = "supervise: this plugin refresh is dropped"
-	owedWorkUnavailableLine = "supervise: the ready process cannot take the work it owes; the work stays owed"
+	staleRelaunchLine = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
+	staleHoldLine     = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
+	staleDroppedLine  = "supervise: this plugin refresh is dropped"
+	floorHeldLine     = "supervise: the pending task needs a newer plugin than this session registered"
 )
 
 func stale(h *harness) {
@@ -455,10 +454,9 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				stale(h)
 				h.m.deps.NoPluginInstall = func(Claim) bool { return true }
 
-				err := h.handle(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
-				var blocked *PluginContractUnavailable
-				if !errors.As(err, &blocked) || blocked.Required != refreshContract || blocked.Delivery != "outbox:42" {
-					t.Fatalf("the marked task's refusal = %+v (%v), want required floor %d naming delivery outbox:42", blocked, err, refreshContract)
+				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
+				if lines := h.logs.lines(floorHeldLine, "delivery=outbox:42"); len(lines) != 1 {
+					t.Fatalf("the lines saying why the marked task waits = %v, want one", lines)
 				}
 
 				h.wantPrompts(sent)

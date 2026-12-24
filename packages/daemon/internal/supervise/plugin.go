@@ -26,8 +26,8 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	if err != nil || !holds {
 		return err
 	}
-	if canRefresh, err := m.pluginRefreshAvailable(m.claim.Pending.MinPluginContract); err != nil || !canRefresh {
-		return err
+	if !m.floorRelaunchable(*m.claim.Pending) {
+		return nil
 	}
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
@@ -56,22 +56,6 @@ func (c Claim) PluginRefreshWanted() bool {
 func (c Claim) PluginRelaunchSpent(daemonContract int) bool {
 	return c.PluginRelaunchFor == daemonContract && c.PluginContract < daemonContract
 }
-
-// PluginContractUnavailable refuses a send without taking its pending work away. Delivery is the
-// id of the pending delivery the refusal keeps owed, set where the machine decides it under its
-// lock (gatePluginTask), so a caller matches its own request against it rather than reading the
-// claim again; it is empty for a refusal of no one delivery.
-type PluginContractUnavailable struct {
-	Registered, Required int
-	Delivery             string
-	Cause                error
-}
-
-func (e *PluginContractUnavailable) Error() string {
-	return fmt.Sprintf("plugin registered contract %d; the pending work requires contract %d: %v", e.Registered, e.Required, e.Cause)
-}
-
-func (e *PluginContractUnavailable) Unwrap() error { return e.Cause }
 
 func (m *Machine) holdStaleRelaunch(trigger string) {
 	if m.staleRelaunch == nil {
@@ -138,18 +122,45 @@ func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
 	return m.refreshPlugin(ctx, ev.(StalePlugin).Trigger)
 }
 
-func (m *Machine) gatePluginTask(p Delivery) (bool, error) {
+func (m *Machine) gatePluginTask(p Delivery) bool {
 	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
-		return false, nil
+		return false
 	}
-	canRefresh, err := m.pluginRefreshAvailable(p.MinPluginContract)
-	if canRefresh && err == nil {
+	if m.floorRelaunchable(p) {
 		m.raiseStaleTaskRelaunch()
 	}
-	if unavailable := (*PluginContractUnavailable)(nil); errors.As(err, &unavailable) {
-		unavailable.Delivery = p.ID
+	return true
+}
+
+func (m *Machine) floorRelaunchable(p Delivery) bool {
+	if m.claim.UpdateRound != "" || m.floorHeld == p.ID {
+		return false
 	}
-	return true, err
+	var why string
+	switch {
+	case m.claim.PluginRelaunchSpent(m.deps.PluginContract):
+		why = fmt.Sprintf("a relaunch onto this daemon's plugin, contract %d, already ran for this work and its process registered below it", m.claim.PluginRelaunchFor)
+	case m.floorMoves != p.ID:
+		why = m.floorHoldReason(p.MinPluginContract)
+	}
+	if why != "" {
+		m.floorHeld = p.ID
+		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
+			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
+		return false
+	}
+	m.floorMoves = p.ID
+	return true
+}
+
+func (m *Machine) floorHoldReason(floor int) string {
+	if !m.deps.PluginRelaunchable || m.deps.PluginContract < floor {
+		return fmt.Sprintf("this daemon installs no Legion plugin of contract %d or later (its configured plugin pair is older, or it installs none), so a relaunch cannot replace the session's plugin; the task waits until the daemon's plugin pair moves to contract %d or later", floor, floor)
+	}
+	if InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
+		return ""
+	}
+	return fmt.Sprintf("the claim's launch installs no Legion plugin (a Claude Code worker under Kubernetes runs its worker image's own), so a relaunch brings back the same plugin; the task waits until the deployment's runtime.kubernetes.image moves to a worker image whose plugin has contract %d or later", floor)
 }
 
 func (m *Machine) raiseStaleTaskRelaunchUnheard(ctx context.Context, p Delivery) (bool, error) {
@@ -164,7 +175,7 @@ func (m *Machine) raiseStaleTaskRelaunchUnheard(ctx context.Context, p Delivery)
 		return false, nil
 	}
 	m.askFirst = false
-	return m.gatePluginTask(p)
+	return m.gatePluginTask(p), nil
 }
 
 func (m *Machine) raiseStaleTaskRelaunch() {
@@ -200,34 +211,14 @@ func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 	if err != nil || !holds {
 		return err
 	}
-	if canRefresh, err := m.pluginRefreshAvailable(p.MinPluginContract); err != nil || !canRefresh {
-		return err
+	if !m.floorRelaunchable(*p) {
+		return nil
 	}
 	return m.relaunchStale(ctx, WakeLaunch, "task")
 }
 
 func (m *Machine) refreshOverturned() bool {
 	return !m.claim.PluginRefreshWanted() || m.claim.State == StateWorking
-}
-
-func (m *Machine) pluginRefreshAvailable(floor int) (bool, error) {
-	if m.claim.UpdateRound != "" {
-		return false, nil
-	}
-	unavailable := func(why error) (bool, error) {
-		return false, &PluginContractUnavailable{Registered: m.claim.PluginContract, Required: floor, Cause: why}
-	}
-	if m.claim.PluginRelaunchSpent(m.deps.PluginContract) {
-		return unavailable(fmt.Errorf("a relaunch onto this daemon's plugin, contract %d, already ran for this work and its process registered below it",
-			m.claim.PluginRelaunchFor))
-	}
-	if !m.deps.PluginRelaunchable || m.deps.PluginContract < floor {
-		return unavailable(errors.New("the daemon cannot install a qualifying plugin"))
-	}
-	if !InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
-		return unavailable(errors.New("the claim's launch installs no plugin"))
-	}
-	return true, nil
 }
 
 func InstallsPlugin(c Claim, noPluginInstall func(Claim) bool) bool {

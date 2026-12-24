@@ -1964,15 +1964,7 @@ func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
-	err := m.sendPending(ctx)
-	var unavailable *PluginContractUnavailable
-	if errors.As(err, &unavailable) {
-		m.log.Warn("supervise: the ready process cannot take the work it owes; the work stays owed",
-			"delivery", pendingID(m.claim.Pending), "registered", unavailable.Registered, "required", unavailable.Required,
-			"error", unavailable.Cause)
-		return nil
-	}
-	return err
+	return m.sendPending(ctx)
 }
 
 func reready(m *Machine, ctx context.Context, _ Event) error {

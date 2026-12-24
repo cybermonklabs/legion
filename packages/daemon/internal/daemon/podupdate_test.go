@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1690,15 +1689,9 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 
 			floor := api.DaemonAPIVersion()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-				err := rig.machineOf(role).Handle(rig.ctx, supervise.RequestDeliver{
+				if err := rig.machineOf(role).Handle(rig.ctx, supervise.RequestDeliver{
 					Claim: rig.tokens[role], Task: "work the phase", MinPluginContract: floor,
-				})
-				if slices.Contains(tc.owed, role) {
-					var unavailable *supervise.PluginContractUnavailable
-					if !errors.As(err, &unavailable) || unavailable.Registered != supervise.PodUpdateContract-1 || unavailable.Required != floor {
-						t.Fatalf("%s's marked task answered %v, want its unavailable plugin contract", role, err)
-					}
-				} else if err != nil {
+				}); err != nil {
 					t.Fatalf("%s's marked task: %v", role, err)
 				}
 			}

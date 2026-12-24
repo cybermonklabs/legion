@@ -117,10 +117,10 @@ func TestAFlooredTaskReadsTheClaimsInstallOncePerDelivery(t *testing.T) {
 	}
 }
 
-// A marked task held for a session below its floor goes with the relaunch that moves the session
-// onto this daemon's plugin: the old process is sent nothing, the stale-plugin lane's relaunch
-// replaces it, and the replacement, registered on this daemon's contract, is sent the task at its
-// ready.
+// A marked task for a session below its floor goes with the relaunch its own delivery raises onto
+// this daemon's plugin: the old process is sent nothing, the relaunch replaces it, and the
+// replacement, registered on this daemon's contract, is sent the task at its ready. No sweep is
+// needed for it.
 func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) {
 	t.Parallel()
 	h := floorHarness(t)
@@ -128,9 +128,10 @@ func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) 
 
 	h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract})
 	before := len(h.wantPrompts(0))
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	h.wantCalls("Resume", 1)
+	if lines := h.logs.lines(staleRelaunchLine, "trigger=task"); len(lines) != 1 {
+		t.Fatalf("relaunch lines = %q, want one, raised by the task's delivery", lines)
+	}
 	h.relaunched()
 
 	prompts := h.conn.Prompts()

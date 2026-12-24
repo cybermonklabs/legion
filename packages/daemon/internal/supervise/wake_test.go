@@ -2217,11 +2217,7 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 	h.ready()
 	h.wantState(StateReady)
 	h.must(register)
-	var unavailable *PluginContractUnavailable
-	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); !errors.As(err, &unavailable) ||
-		unavailable.Registered != 24 || unavailable.Required != 25 {
-		t.Fatalf("the sweep over the replacement below the floor = %v, want the work's unavailable contract naming 24 and 25", err)
-	}
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 	h.wantState(StateReady)
 	h.wantStarts(h.token, 2)
@@ -2235,7 +2231,7 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 		t.Fatalf("the replacement records contract %d marked for %d, want 24 marked for 25: the relaunch for this work has run",
 			got.PluginContract, got.PluginRelaunchFor)
 	}
-	if lines := h.logs.lines(owedWorkUnavailableLine, "registered=24", "required=25"); len(lines) != 1 {
+	if lines := h.logs.lines(floorHeldLine, "pluginContract=24", "required=25"); len(lines) != 1 {
 		t.Fatalf("the lines naming the owed work's contracts = %v, want the one the replacement's ready wrote", lines)
 	}
 }

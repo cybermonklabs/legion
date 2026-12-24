@@ -2717,11 +2717,6 @@ func startRetry(token claim.Token, payload record.SuperviseRequest, work supervi
 		Readmission: readmissionOf(payload), Start: work}
 }
 
-func keptPluginBlockedTask(task *supervise.RequestDeliver, err error) bool {
-	var blocked *supervise.PluginContractUnavailable
-	return task != nil && errors.As(err, &blocked) && blocked.Delivery == task.ID && blocked.Required == task.MinPluginContract
-}
-
 const reportGivesItsLookIDEntry = 20261127185859
 
 func lookTaskFloor(floor int, lookID string) int {
@@ -3163,7 +3158,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task.Entry = 0
 			}
 		}
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil && !keptPluginBlockedTask(task, err) {
+		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
@@ -3284,10 +3279,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.beforeStartTask(ctx, row, payload)
 			}
 			if err := machine.Handle(ctx, *task); err != nil {
-				if !keptPluginBlockedTask(task, err) {
-					return fmt.Errorf("deliver to claim %s: %w", token, err)
-				}
-				r.log.Warn("outbox: the task remains owed because this process cannot run it", "row", row.ID, "claim", token, "error", err)
+				return fmt.Errorf("deliver to claim %s: %w", token, err)
 			}
 			gave = true
 		}

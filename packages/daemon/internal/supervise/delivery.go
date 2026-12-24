@@ -525,11 +525,8 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		if blocked, err := m.gatePluginTask(*p); blocked {
-			if asking {
-				return nil
-			}
-			return err
+		if m.gatePluginTask(*p) {
+			return nil
 		}
 		return deliver(ctx, conn)
 	}
@@ -547,11 +544,8 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	if blocked, err := m.gatePluginTask(*p); blocked {
-		if asking {
-			return nil
-		}
-		return err
+	if m.gatePluginTask(*p) {
+		return nil
 	}
 	if len(p.Resume) > 0 {
 		sends, err := m.currentRootTask(ctx)
