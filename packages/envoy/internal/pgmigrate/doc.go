@@ -213,14 +213,8 @@
 // that release lists the index as no longer owed (internal/dispatch/store/README.md, "Retired
 // indexes"). It is the store's command, so this package imports nothing of Dispatch.
 //
-// .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
-// parent of the commit the run tests. In the merge queue it is the merge base of the group's head
-// with main, not the head of the entry ahead, so the comparison covers every entry included
-// between that base and the group's head. On the bypass check's run at main's tip
-// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
-// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
-// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
-// base with main.
+// Bazel reads the comparison commit from LEGION_BASE_SHA. The Actions job uses the pull
+// request's merge base or the previous main tip on a push.
 //
 // CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,

@@ -11,11 +11,12 @@
 //	LEGION_BASE_SHA=<base> LEGION_BASE_SNAPSHOTS=<dir> LEGION_PREVIOUS_RELEASE_SHA=<commit> bazel test //packages/envoy:edited_migrations
 //	release-order --previous-release-state <state file>
 //
-// The previous release is the newest legion-envoy-v* release in the base's history. CI's targets
-// job resolves it (dispatch-build-prepare.sh resolve previous) and each test leg exports it as
-// LEGION_PREVIOUS_RELEASE_SHA. A change-base repository (bazel/change_base.bzl), MODULE.bazel's
-// previous_release_lists, reads that release's list at that commit, from the snapshot the targets
-// job stages beside the base's (bazel/stage-change-base.py --commit), and --previous-release-state
+// The previous release is the newest legion-envoy-v* release in the base's history. CI's job
+// resolves it (dispatch-build-prepare.sh resolve previous) and passes it to Bazel as
+// LEGION_PREVIOUS_RELEASE_SHA (.github/workflows/ci.yaml). A change-base repository
+// (bazel/change_base.bzl), MODULE.bazel's previous_release_lists, reads that release's list at that
+// commit, from the snapshot the job stages beside the base's (bazel/stage-change-base.py --commit),
+// and --previous-release-state
 // names its state file: under the state base, its files/ hold the list where the release holds
 // one. //packages/envoy:edited_migrations runs this command after edited-migrations
 // (scripts/edited-migrations-step.sh), in the sandbox, with no git and no network. It judges this
@@ -98,7 +99,7 @@ func releasedList(stateFile string) (text string, released bool, err error) {
 	case "none":
 		return "", false, nil
 	case "unset":
-		return "", false, errors.New("no previous release: LEGION_PREVIOUS_RELEASE_SHA is unset in Bazel's environment, which the change-base repository previous_release_lists reads. CI's test legs export it (.github/scripts/ci-leg.sh) from the targets job's previous-release.txt; outside CI, run LEGION_PREVIOUS_RELEASE_SHA=<commit> bazel test //packages/envoy:edited_migrations")
+		return "", false, errors.New("no previous release: LEGION_PREVIOUS_RELEASE_SHA is unset in Bazel's environment, which the change-base repository previous_release_lists reads. CI's job resolves it and passes it with --repo_env (.github/workflows/ci.yaml); outside CI, run LEGION_PREVIOUS_RELEASE_SHA=<commit> bazel test //packages/envoy:edited_migrations")
 	default:
 		return "", false, fmt.Errorf("the change-base state file %s holds %q, not base, none or unset", stateFile, s)
 	}

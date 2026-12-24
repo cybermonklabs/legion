@@ -2,7 +2,7 @@
 
 For a run with a base, LEGION_BASE_SHA names the commit and LEGION_BASE_SNAPSHOTS
 names an absolute directory of snapshots prepared by bazel/stage-change-base.py.
-CI prepares them once in the targets job and downloads them with the selection.
+The CI job stages the snapshots once before it runs Bazel.
 For a local run from the repository root:
 
     base=$(git merge-base HEAD origin/main)
@@ -14,7 +14,7 @@ Bazel reads the staged archive, not Git's object store or the network.
 
 A repository whose commit_variable names another variable reads the commit that variable names
 the same way, from its own archive in the same directory: MODULE.bazel's previous_release_lists
-reads LEGION_PREVIOUS_RELEASE_SHA, the previous release, which ci-leg.sh exports beside
+reads LEGION_PREVIOUS_RELEASE_SHA, the previous release, which the CI job passes to Bazel beside
 LEGION_BASE_SHA, and stage-change-base.py stages it with --commit
 LEGION_PREVIOUS_RELEASE_SHA=<commit>.
 
