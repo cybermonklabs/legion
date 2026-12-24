@@ -24,7 +24,7 @@ var walkStops = map[string]WalkStop{
 		"owner locks and events that record them", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
 		"delivery.Attributor.resolveAttributionCandidates":                    "9130625d62298b6e",
-		"delivery.upsertHeadRow":                                              "cb10009921713122",
+		"delivery.upsertHeadRow":                                              "5ff26d94cb26ee00",
 		"delivery.upsertPullRequestHeadInTx":                                  "a0495ca6bc84535f",
 		"events.Broker.QueueAppendWithLogins":                                 "672cb24eaa3d6606",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
@@ -212,11 +212,16 @@ var siteStops = map[string]map[string]SiteStop{
 		Reason: "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"}},
 	"the function literal #2 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Code: "438fcd34576d9f86", Reason: "the update's Exec callback " +
 		"answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
-	"the function literal #1 in api.server.refreshResultPin": {"UNKNOWN_CHECK": {Count: 1, Code: "49ddd995b65f00f6", Reason: "the pinned retry reads " +
+	"the function literal #1 in api.server.refreshResultPin": {"UNKNOWN_CHECK": {Count: 1, Code: "256c74d347f64f93", Reason: "the pinned retry reads " +
 		"the check's document again by the id resolveCheck found it under: on this route refreshResultPin runs only where the write found the check's " +
 		"index or newest version moved since that read (errStaleResolution, or CHECK_CONTENDED at every attempt, recordResultWithFreshWords), and the " +
 		"read finds no row only where the document was removed since (removeArtifact's delete from artifacts), so only another writer's change between " +
 		"the write's reads decides it, which no read can judge"}},
+	"the function literal #1 in api.server.recordResultWithFreshWords": {"UNKNOWN_CHECK": {Count: 1, Code: "473acb0f9353ada5", Reason: "the unpinned " +
+		"retry resolves the check again only on resolveThenLock's later attempts (resolved answers the check resolveCheck found on the first), which " +
+		"run only where the write found under the owner locks that the check's index moved since that read (lockedCheckBasis, errStaleResolution); it " +
+		"refuses where the check's block has left the index (indexedCheckBlock answers version 0) and no approved Verification version holds it, which " +
+		"only another writer's change between the write's reads decides, which no read can judge"}},
 	"the function literal #1 in api.queueRequestKeyRecovery": {"KEY_IN_FLIGHT": {Count: 1, Code: "74946726e456cafe", Reason: keyedReason}},
 	"the function literal #1 in api.queueStatusChangeStep":   {"KEY_IN_FLIGHT": {Count: 1, Code: "58b20f7355b446ad", Reason: keyedReason}},
 	"the function literal #1 in api.markRequestKeyCommitted": {"KEY_IN_FLIGHT": {Count: 1, Code: "34e99e6cef442360", Reason: "the commit hook refuses a " +
@@ -574,7 +579,7 @@ var builtStops = map[string]map[string]string{
 	"api.deferredCarryViewer": {"a2d13e596cd1efb7": "carryContributorsSQL selects two array(…) subselects, the limited authors among the carried " +
 		"version's and the projects each of them sees, with no FROM at its top, so it answers one row; the read before it, of the carried version's " +
 		"authors in artifact_versions, answers pgx.ErrNoRows as no authors (errors.Is), never as an error"},
-	"docs.rewriteApprovalAsk": {"53fb53365aa89394": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
+	"docs.rewriteApprovalAsk": {"452ec0a571b1df72": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
 	"refs.IssueAncestors":     {"8263502b9f7c66dd": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
 	"api.sameProjectAncestors": {"8f1694bac7b961ab": "its select has no FROM, only sameProjectAncestorsTerm's scalar subselect, " +

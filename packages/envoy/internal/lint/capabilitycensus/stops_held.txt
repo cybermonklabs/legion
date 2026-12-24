@@ -1705,7 +1705,9 @@ returns api.outageEndWrite.prepare	store.lockOwnersAt returns call internal/disp
 returns api.server.lockIssue	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
 returns api.server.optionalActor	identity.Cache.joinOnce returns call context.Context.Err error	1
 returns api.server.optionalActor	identity.Cache.joinOnce returns field singleflight.Result.Err error	1
-returns api.server.optionalActor	identity.Membership.Confirm returns call golang.org/x/sync/singleflight.Group.Do (v any, err error, shared bool)	1
+returns api.server.optionalActor	identity.Membership.confirm returns call context.Context.Err error	1
+returns api.server.optionalActor	identity.Membership.confirm returns call golang.org/x/sync/singleflight.Group.Do (v any, err error, shared bool)	1
+returns api.server.optionalActor	identity.Membership.confirm returns field singleflight.Result.Err error	1
 returns api.server.optionalActor	oidc.IAPVerifier.Verify returns built github.com/sjawhar/envoy/internal/oidc.IAPExpiredError	1
 returns api.server.optionalActor	oidc.Verifier.verify returns field oidc.keySetError.err error	1
 returns api.server.queueIssueComment	api.encodeJSON returns call encoding/json.Marshal error	1
@@ -3101,6 +3103,7 @@ walk api.decodeV2Body	api.decodeIssueWaits 400 INVALID_JSON	1
 walk api.decodeV2Body	api.decodeIssueWaits a code it cannot read	1
 walk api.decodeV2Body	api.decodeJSONValue 400 INVALID_JSON	2
 walk api.decodeV2Body	api.dependencyFaultFirst 400 INVALID_JSON	1
+walk api.decodeV2Body	api.parentApprovalInput.validateJSONBody 400 INVALID_JSON	3
 walk api.decodeV2Body	api.unstorableText 400 INVALID_UTF8	1
 walk api.decodeV2Body	api.unstorableText 400 NUL_CHARACTER	1
 walk api.decodeV2Body	caller api.server.delegatedWriteRefusal	1
@@ -3251,6 +3254,7 @@ walk api.server.optionalActor	caller api.server.createMessage	1
 walk api.server.optionalActor	caller api.server.createMessageDeliveryV2	1
 walk api.server.optionalActor	caller api.server.createSessionMove	1
 walk api.server.optionalActor	caller api.server.deleteLegionSetting	1
+walk api.server.optionalActor	caller api.server.deletePushSubscription	1
 walk api.server.optionalActor	caller api.server.followerActor	1
 walk api.server.optionalActor	caller api.server.getBlockLinks	1
 walk api.server.optionalActor	caller api.server.getBlockLinksV2	1
@@ -3288,6 +3292,7 @@ walk api.server.optionalActor	caller api.server.pageCallerOf	1
 walk api.server.optionalActor	caller api.server.pathDocument	1
 walk api.server.optionalActor	caller api.server.postDeliveryRank	1
 walk api.server.optionalActor	caller api.server.postDeliveryRankOrder	1
+walk api.server.optionalActor	caller api.server.postPushSubscription	1
 walk api.server.optionalActor	caller api.server.readMyReplies	1
 walk api.server.optionalActor	caller api.server.readPriorityReferences	1
 walk api.server.optionalActor	caller api.server.readableMessageThread	1
@@ -3320,6 +3325,7 @@ walk api.server.optionalActor	caller api.server.writeDeleteMarkHook	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.decideDocumentSocketCaller	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.decideServiceToken	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.gateApproveOnlyAskAnswer	1
+walk api.server.optionalActor	caller the function literal #1 in api.server.gateBrowserSignIn	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.gateControllerRule	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.gateRouteScopes	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.gateV2Authorities	1
@@ -3424,16 +3430,16 @@ walk docs.LoggedError	caller api.server.repairIssueAsks	1
 walk docs.LoggedError	caller api.server.settleIssueBeforeClose	1
 walk docs.LoggedError	caller api.server.sweepClosedIssueAsks	1
 walk docs.LoggedError	caller api.server.tasksAtTheCut	1
-walk docs.LoggedError	caller api.server.typedBlockMarkdown	1
+walk docs.LoggedError	caller api.typedBlockMarkdown	1
 walk docs.LoggedError	caller api.unreadApproved	1
 walk docs.LoggedError	caller docs.Service.ReconcileBlockIndex	5
-walk docs.LoggedError	caller docs.Service.ReconcileRefsForms	4
 walk docs.LoggedError	caller docs.Service.SettleIssueDocuments	1
 walk docs.LoggedError	caller docs.Service.countTaskProgress	1
 walk docs.LoggedError	caller docs.Service.indexOwedDocument	1
 walk docs.LoggedError	caller docs.Service.onLoadDocument	2
 walk docs.LoggedError	caller docs.Service.reconcileAskBlocks	1
 walk docs.LoggedError	caller docs.Service.reconcileReferenceExcerpts	3
+walk docs.LoggedError	caller docs.Service.reconcileRefsForms	4
 walk docs.LoggedError	caller docs.Service.recordLiveOperation	1
 walk docs.LoggedError	caller docs.Service.recordPublishedLoss	1
 walk docs.LoggedError	caller docs.Service.refuseNewerContent	1

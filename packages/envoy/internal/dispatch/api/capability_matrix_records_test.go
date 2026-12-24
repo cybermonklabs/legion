@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -30,6 +31,7 @@ const (
 	matrixCIChecks
 	matrixApprovedParent
 	matrixApprovedChecks
+	matrixNewerApprovedChecks
 )
 
 func matrixRecord(number int) string {
@@ -141,6 +143,7 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		matrixCIChecks:            {"title": "An issue whose check c1 CI proves"},
 		matrixApprovedParent:      {"title": "A parent whose child's Verification a person approved"},
 		matrixApprovedChecks:      {"title": "A child whose approved Verification holds the check c1 CI proves", "parent": matrixRecord(matrixApprovedParent)},
+		matrixNewerApprovedChecks: {"title": "A child whose approved Verification version a newer build wrote", "parent": matrixRecord(matrixApprovedParent)},
 	} {
 		if number == 0 {
 			continue
@@ -156,6 +159,8 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixCIChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
 	approved := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixApprovedChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
 	reviewDocument(t, fill.handler, approved.Artifact.ID, "alice", "approved", "")
+	newer := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixNewerApprovedChecks), "verification.md", twoChecks)
+	reviewDocument(t, fill.handler, newer.Artifact.ID, "alice", "approved", "")
 	for number, issue := range []map[string]any{
 		matrixUnlinkedChecks:      {"title": "An issue of a project that names no repository, whose checks the matrix records on"},
 		matrixUnlinkedClosedChild: {"title": "A closed child that records results on its parent's checks", "parent": matrixUnlinked(matrixUnlinkedChecks)},
@@ -200,6 +205,10 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 			[]any{matrixRecordsSourced, `{"kind": "user", "id": "` + brokerTestPerson + `"}`}},
 		{"the deleted mark of a document", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), $2::jsonb)`,
 			[]any{notes.Artifact.ID, `{"kind": "user", "id": "` + brokerTestPerson + `"}`}},
+		{"the schema version a newer build declared on an approved Verification version", `insert into artifact_version_forms (version_id, schema_version)
+			select id, $2::integer from artifact_versions
+			where artifact_id = $1::uuid and number = (select max(number) from artifact_versions where artifact_id = $1::uuid)
+			on conflict (version_id) do update set schema_version = excluded.schema_version`, []any{newer.Artifact.ID, pmdoc.SchemaVersion() + 1}},
 	} {
 		if err := fill.exec(statement.what, statement.sql, statement.args...); err != nil {
 			return err
@@ -354,6 +363,10 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixRecord(matrixApprovedChecks)},
 		policy:  map[string]any{"check": "c1", "verdict": "fail", "commit": headCommit},
 		want:    matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
+	{tool: "dispatch_result", state: "an-unpinned-check-in-an-approved-verification-a-newer-build-wrote",
+		targets: map[string]string{"issue": matrixRecord(matrixNewerApprovedChecks)},
+		policy:  map[string]any{"check": "k1", "verdict": "fail", "commit": headCommit},
+		want:    matrixRecordsWant(wantDenied("DOC_NEWER_CONTENT"))},
 	{tool: "dispatch_result", state: "a-pinned-result-on-a-closed-issue",
 		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
 		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "fail", "commit": headCommit},
@@ -539,6 +552,11 @@ var _ = capabilityMatrixStates{
 		"versions only all together (versions.DeleteVersionsOf), so on the check's one snapshot every version up to the newest has " +
 		"its row: versions.Text answers no pgx.ErrNoRows, and its other errors, pgx's own and versions.ErrCorruptVersion, are ones " +
 		"writeHandlerError maps none of"},
+	"POST /api/v2/issues/{key}/results docs.ReadStoredVersion": {cases: []string{"dispatch_result/an-unpinned-check-in-an-approved-verification-a-newer-build-wrote"}},
+	"POST /api/v2/issues/{key}/results pmdoc.RenderWithBlockOffsets": {noFixture: "it renders the tree of the approved Verification version only " +
+		"where that version has no row of document_indexed_versions (stampChecksFromStoredVersion, gated by storedCheckVersionTree's indexed " +
+		"answer), and a version has that row once the index pass after its write has run, which it has for every version of the filled template " +
+		"before any case, as the state of api.blockIndexOwed says"},
 	"api.refuseUncoveredCheck": {noFixture: "resolveCheckRows leaves out a check of a private project the credential does not name before " +
 		"it counts, and the check reads both on one snapshot, so only a project made private between the write's two reads makes it refuse"},
 	"api.refuseHiddenResultCheck": {noFixture: "it reads again the project of the check's issue, which resolveCheckRows read in the " +

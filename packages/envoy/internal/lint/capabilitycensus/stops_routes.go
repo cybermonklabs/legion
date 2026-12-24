@@ -175,7 +175,7 @@ var architectureImportUnread = map[string]string{
 	"store.WriteBatch.Send":                                         "e1fbc8c3fdcdfc9a",
 	"store.argumentReleaser.TraceRelease":                           "39b0e692fcc02cde",
 	"the function literal #1 in store.WriteBatch.QueueLockWait":     "40008c8346333a9e",
-	"the function literal #1 in store.ensureTextTreePartitionInTx":  "713b78e3604f9e7b",
+	"the function literal #1 in store.ensureTextTreePartitionInTx":  "9e01f3077a34897e",
 	"the function literal #1 in store.guardedDropTextTreePartition": "4e411d4f94744f66",
 	"the function literal #1 in store.withTextTreePartitionKey":     "63bdaf924fbb7bb1",
 }
@@ -274,9 +274,9 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "90f477bcd3839520",
+				"api.server.writeIssueAttempt":     "7f758c6eb2c38832",
 				"api.server.prepareRestoration":    "761b652900b187d0",
-				"api.server.planReopenAbove":       "8df44dd40d7e4c1d",
+				"api.server.planReopenAbove":       "66bd6a44d974a6ed",
 				"api.lockPatchOwnersAndParent":     "bfdc2608e64f520e",
 				"docs.Service.ClosedIssueVersions": "278fa66fcd1cbf75",
 				"docs.lockArtifactOwner":           "ec94ed964e2a7faf",

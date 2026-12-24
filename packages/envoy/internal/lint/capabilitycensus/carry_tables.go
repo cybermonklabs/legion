@@ -41,10 +41,10 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "the function literal #1 in api.server.judgeIssueWrite", Form: "documents != nil", Ordinal: 1}: {Reason: "the " +
 		"document work's pending at-call comes first in the write's order, so it is the step's at-call where it is held, before any found later", Code: "95ceee1bf6ae4cb5"},
 	{Function: "api.server.judgeIssueWrite", Form: "api.issueAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call is held until the rules after it in the " +
-		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "6cd4a4e94920064b"},
+		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "f62f6d5114ded0e8"},
 	{Function: "api.server.judgeIssueWrite", Form: "api.reopenAboveAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call of the issues the rule " +
 		"reopens above, read only where the issue's own document work holds none, is held as that one is, until the rules after it in the write's order are " +
-		"judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "6cd4a4e94920064b"},
+		"judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "f62f6d5114ded0e8"},
 	{Function: "api.patchLabelsOf", Form: "api.labelsMergeRefusal", Ordinal: 1}: {Reason: "the cap only decides here whether the merge is written; the judge " +
 		"calls patchLabelsMergeRefusal right after patchLabelsOf, on the check's one read-only snapshot, and returns its refusal where the write refuses " +
 		"the merge, after the rules writeIssueAttempt runs before it, as the write does; patchLabelsMergeRefusal answers nil to a PATCH with no labels_add, " +
@@ -90,9 +90,9 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.seenByViewer":                                        "cc458832e7d472cb",
 			"api.seenConflictIssues":                                  "b2799377d3559771",
 			"api.server.authorizeChildStatus":                         "c1d9493fe4a17ff5",
-			"api.server.judgeIssueWrite":                              "6cd4a4e94920064b",
+			"api.server.judgeIssueWrite":                              "f62f6d5114ded0e8",
 			"api.server.patchStatusRights":                            "03779f6207fd3af4",
-			"api.server.writeIssueAttempt":                            "6bd1f4680f0f42e2",
+			"api.server.writeIssueAttempt":                            "cf1bd66558a50afa",
 			"api.stringPointersEqual":                                 "472c0f4284304a57",
 			"api.unreadTargetQueryer.Query":                           "a60c9b1019b3125d",
 			"api.unreadTargetQueryer.QueryRow":                        "86c9225a9389683b",
@@ -192,12 +192,12 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.refuseP0BeforeSettlement":                       "8330df29a72709bd",
 			"api.refusedRow.Scan":                                "b506e80239cf61e3",
 			"api.server.authorizeChildStatus":                    "c1d9493fe4a17ff5",
-			"api.server.judgeIssueWrite":                         "6cd4a4e94920064b",
+			"api.server.judgeIssueWrite":                         "f62f6d5114ded0e8",
 			"api.server.readyPool":                               "0e4b43bdedfb4bc9",
 			"api.server.refuseUnauthorizedCloseBeforeSettlement": "0eb185fdeaa47093",
 			"api.server.settleIssueBeforeClose":                  "154f3c48796b49b1",
 			"api.server.unauthorizedCloseRefusal":                "8d745be634a3d557",
-			"api.server.writeIssueAttempt":                       "6bd1f4680f0f42e2",
+			"api.server.writeIssueAttempt":                       "cf1bd66558a50afa",
 			"api.stringPointersEqual":                            "472c0f4284304a57",
 			"api.unreadTargetQueryer.QueryRow":                   "86c9225a9389683b",
 			"asof.Bind":                                          "4fc79d4865d1e764",
@@ -324,7 +324,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "refs.issueOfSQL", Form: "refs.ItemKind.tables", Ordinal: 1}:                                                           {Reason: "item is one of itemKinds, each of which tables knows, so it answers no error", Code: "1a9de572f3e39087"},
 	{Function: "refs.pinnedParentSQL", Form: "refs.ItemKind.tables", Ordinal: 1}:                                                      {Reason: "item is one of itemKinds, each of which tables knows, so it answers no error", Code: "80e3ead51f62a5c7"},
 	{Function: "refs.revisedItemKinds", Form: "refs.ItemKind.tables", Ordinal: 1}:                                                     {Reason: "item is one of itemKinds, each of which tables knows, so it answers no error", Code: "57b95de8e2b0e4c7"},
-	{Function: "refs.Reader.Mentions", Form: "mentions.Mentions", Ordinal: 1}:                                                         {Reason: "r answers every failure as nothing resolved, so Mentions answers none; where one comes, the text is indexed as the grammar alone reads it (text.ExtractAt)", Code: "d7fb84f0cf8aaee2"},
+	{Function: "refs.Reader.Mentions", Form: "mentions.Mentions", Ordinal: 1}:                                                         {Reason: "r answers every failure as nothing resolved, so Mentions answers none; where one comes, the text is indexed as the grammar alone reads it (text.ExtractAt)", Code: "35cbd8c8545cec04"},
 	{Function: "store.endRead", Form: "pgx.Tx.Rollback", Ordinal: 1}:                                                                  {Reason: "the rollback ends a read-only transaction: a rollback that fails closes its connection (pgx), and what the statement read stands", Code: "a823d22409a189b5"},
 	{Function: "store.cutBatchResults.Close", Form: "store.cutBatchResults.Exec", Ordinal: 1}:                                         {Reason: "as pgx's own BatchResults.Close does, a statement queued with no callback is run and its result dropped", Code: "bd6f9003da11bae3"},
 	{Function: "store.Pool.queryAtCut", Form: "asof.Bind", Ordinal: 1}:                                                                {Reason: "Bind's refusal is returned before the transaction begins; err is reused by BeginTx's call after it", Code: "a30d6559a9f63bd7"},
@@ -371,7 +371,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "refs.Reader.Questions", Form: "refs.questionMap", Ordinal: 1}:                                                         {Reason: "a read that fails is logged and the text indexed as it is written (Reader.failed); a query that fails inside the write's own transaction aborts it, so the write fails at its next statement (the Reader's doc)", Code: "4982ecf1ac583e7d"},
 	{Function: "refs.Reader.Items", Form: "refs.Reader.resolveItem", Ordinal: 1}:                                                      {Reason: "a read that fails is logged and the text indexed as it is written (Reader.failed); a query that fails inside the write's own transaction aborts it, so the write fails at its next statement (the Reader's doc)", Code: "0302fc1292b8ecb2"},
 	{Function: "store.cutBatchResults.Exec", Form: "store.cutBatchResults.statement", Ordinal: 1}:                                     {Reason: "its error is returned (if err != nil); err is reused by the statement's Exec after it", Code: "53097c5a59765894"},
-	{Function: "pmdoc.ParseTypedDirectiveOpen", Form: "err != nil", Ordinal: 1}:                                                       {Reason: "an opening line whose attributes do not parse is no typed directive opener (false)", Code: "97587a2819dd5cbe"},
+	{Function: "pmdoc.parseTypedDirectiveOpenAt", Form: "err != nil", Ordinal: 1}:                                                     {Reason: "an opening line whose attributes do not parse is no typed directive opener (false)", Code: "c4183e69256a6e5f"},
 	{Function: "pmdoc.nestingRefusal", Form: "pmdoc.inlineNesting", Ordinal: 1}:                                                       {Reason: "found says whether inlineNesting's refusal holds: it is returned where one does, and the function answers none otherwise", Code: "ee77cd0809c3825c"},
 	{Function: "pmdoc.unescapeTablePipes", Form: "ast.Walk", Ordinal: 1}:                                                              {Reason: "every return of the function the walk is given answers a nil error, so ast.Walk answers none", Code: "9de3a860a930ba2a"},
 	{Function: "the function literal #1 in pmdoc.unescapeTablePipes", Form: "ast.Walk", Ordinal: 1}:                                   {Reason: "every return of the function the walk is given answers a nil error, so ast.Walk answers none", Code: "2e424dd5d09bd016"},
@@ -397,6 +397,17 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "the function literal #1 in refs.BlockIndexing.queueStand", Form: "pgx.Row.Scan", Ordinal: 1}:                          {Reason: "any error but no row is returned; no row is the revision fence's refusal, which the callback answers as its own error", Code: "d69ab3fdc41e0b73"},
 	{Function: "the function literal #1 in store.Queued.Exec", Form: "err != nil", Ordinal: 1}:                                        {Reason: "Queued.failed wraps the statement's error with %w under its name, or answers it as it stands", Code: "c09315e95f8fa684"},
 	{Function: "the function literal #1 in store.Queued.Query", Form: "err != nil", Ordinal: 1}:                                       {Reason: "Queued.failed wraps the statement's error with %w under its name, or answers it as it stands", Code: "458ffb8af3576bac"},
+	{Function: "api.server.resolveCheckRows", Form: "api.approvedCheckResolution", Ordinal: 1}: {Reason: "the judge calls resolveCheckRows itself, the function the " +
+		"write's resolveCheck calls, on the same issue, caller project and check name; it drops an unreadable approved snapshot (unreadableCheckVersion) only " +
+		"of a match no reference names (artifactFilter empty) whose check the live index does not hold (version 0), as the write does, since such a snapshot " +
+		"is no evidence of a second match, and returns every other error of the read as it is", Code: "4b345231664c3ccb"},
+	{Function: "api.blockTextContent", Form: "err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type)", Ordinal: 1}: {Reason: "blockTextContent " +
+		"has no error result: where ParseRendering refuses the text, or the text is not one typed block, it answers the whole text as it is, so the " +
+		"refusal never leaves it, for the write and the judge alike", Code: "3d56d8eeeee38cad"},
+	{Function: "docs.ReadStoredVersion", Form: "errors.Is(err, pmdoc.ErrUnknownElement)", Ordinal: 1}: {Reason: "a stored text that declares a schema " +
+		"version above this build's (versions.Stored.Admit, pmdoc.AdmitDeclared) or holds an element this build does not know answers DOC_NEWER_CONTENT " +
+		"through newerContent, which wraps the parse's error; any other error it returns as it is, so the write and the judge, which reach it through the same " +
+		"reads, answer the same", Code: "7e5db08fc59f5c4b"},
 }
 
 var carryResults = map[SiteKey]ResultCarry{
@@ -421,7 +432,7 @@ var carryResults = map[SiteKey]ResultCarry{
 		"stands and answers the read's error through Scan", Code: "9ee6db83bf0751f0"},
 	{Function: "store.Pool.SendBatch", Form: "store.Pool.pgxFor", Ordinal: 1}: {Reason: "the selected pool is used only to call SendBatch, whose batch results " +
 		"are returned as they stand and answer each queued statement's error through their reads and Close", Code: "69e012ebdcd01bed"},
-	{Function: "refs.planAskParts", Form: "refs.askPartsSource", Ordinal: 1}:     {Reason: "the block source is handed to planItemBlocks, whose error the function returns, after the source's own error", Code: "067ab059e3514be3"},
+	{Function: "refs.planAskParts", Form: "refs.askPartsSource", Ordinal: 1}:     {Reason: "the block source is handed to planItemBlocks, whose error the function returns, after the source's own error", Code: "715451e6b429a23c"},
 	{Function: "refs.PlanItemIndex", Form: "refs.itemBodySource", Ordinal: 1}:    {Reason: "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand", Code: "72ec592fc0abd56b"},
 	{Function: "refs.PlanNewItemIndex", Form: "refs.itemBodySource", Ordinal: 1}: {Reason: "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand", Code: "0fcfe68eca794ff3"},
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.server.planStatusChangeOn", Ordinal: 1}: {Reason: "statusChangePlan's conflict is the parent-status " +
@@ -443,6 +454,9 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "refs.VersionTexts.parse", Form: "singleflight.Group.Do", Ordinal: 1}: {Reason: "Do answers what the function it runs answers, shared by " +
 		"every caller of the same key: that function answers the version's block texts, a map[string]string from the cache (get) or parsed " +
 		"(versionTextsOf), and a nil error, so result 0 holds no error, and parse asserts it to map[string]string", Code: "b2e705988e3cf7dd"},
+	{Function: "pmdoc.renderWithBlockOffsets", Form: "pmdoc.renderDocument", Ordinal: 1}: {Reason: "renderDocument answers its renderer only where its " +
+		"error is nil: where the renderer's err is set it answers nil and that error (render.go), and a recovered panic sets the error; the function " +
+		"returns that error before it reads the renderer's text and block offsets", Code: "fcb916be95ae4e8a"},
 }
 
 var carryRewrites = map[SiteKey]CarryEntry{

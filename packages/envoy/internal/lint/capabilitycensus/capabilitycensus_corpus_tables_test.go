@@ -304,6 +304,12 @@ var corpusTables = map[string]corpusTable{
 				reason: "the write drops it at notifyFollowers too: a refusal of the follow rule is only logged, and the write goes on"},
 			"api.watchNotice.notify": {kind: corpusDrops,
 				reason: "the write drops it at watchNotice.notify too: a refusal of the watch rule is only logged, and the write goes on"},
+			"api.watchersLabel": {kind: corpusDrops,
+				reason: "the write drops it at watchersLabel too: a refusal of the label rule is logged and answered empty, and the write goes on"},
+			"api.heldWatchersLabel": {kind: corpusDrops,
+				reason: "the write drops it at heldWatchersLabel too: a refusal of the label rule is logged and answered muted, and the write goes on"},
+			"api.describedWatchersLabel": {kind: corpusDrops,
+				reason: "the write drops it at describedWatchersLabel too: a refusal of the label rule is logged as text, and the write goes on"},
 		},
 		carryHelpers: map[string]corpusResult{
 			"api.claimAtCall": {reason: "it names the claim rule at-call where the claim cannot be read, and answers any other error as it stands", code: "c5b8f4abbd51afcc"},

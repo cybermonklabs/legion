@@ -10,6 +10,9 @@ import (
 func (s *server) handleShared(w http.ResponseWriter, r *http.Request) {
 	notifyWatchers(r.Method)
 	notifyFollowers(r.Method)
+	_ = watchersLabel(r.Method)
+	_ = heldWatchersLabel(r.Method)
+	_ = describedWatchersLabel(r.Method)
 	for _, err := range []error{
 		sharedConditional(r.Method),
 		followerRefusal(r.Method),
@@ -24,6 +27,9 @@ func (s *server) handleShared(w http.ResponseWriter, r *http.Request) {
 func (s *server) judgeShared(input string) (*ruleAtCall, error) {
 	notifyWatchers(input)
 	notifyFollowers(input)
+	_ = watchersLabel(input)
+	_ = heldWatchersLabel(input)
+	_ = describedWatchersLabel(input)
 	if err := sharedConditional(input); err != nil {
 		return nil, err
 	}
@@ -43,6 +49,50 @@ func watchRefusal(state string) error {
 		return errorf(apicode.ProjectScope, "the watchers' project is muted")
 	}
 	return nil
+}
+
+// corpus: judgecarry/admitted-shared-drop-logged-value-answering-zero
+func watchersLabel(state string) string {
+	label, err := labelWatchers(state)
+	if err != nil {
+		slog.Warn("the watchers' label was not read", "err", loggedValue(err))
+		return ""
+	}
+	return label
+}
+
+// corpus: judgecarry/shared-drop-logged-value-answering-a-label
+func heldWatchersLabel(state string) string {
+	label, err := labelWatchers(state)
+	if err != nil {
+		slog.Warn("the watchers' label was not read", "err", loggedValue(err))
+		return "muted"
+	}
+	return label
+}
+
+// corpus: judgecarry/shared-drop-logged-through-a-string
+func describedWatchersLabel(state string) string {
+	label, err := labelWatchers(state)
+	if err != nil {
+		slog.Warn("the watchers' label was not read", "err", describedError(err))
+	}
+	return label
+}
+
+func labelWatchers(state string) (string, error) {
+	if state == "silent" {
+		return "", errorf(apicode.ProjectScope, "the watchers' project is silent")
+	}
+	return state, nil
+}
+
+func loggedValue(err error) slog.Value {
+	return slog.AnyValue(err)
+}
+
+func describedError(err error) string {
+	return err.Error()
 }
 
 // sharedConditional is the write's and the judge's step, which returns the rule's error only
