@@ -227,7 +227,6 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
-
 func roleProjectSQL(roleExpr string) string {
 	return `translate(substring((` + roleExpr + `) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
 }

@@ -9,7 +9,6 @@ const (
 
 var SchemaFiles = schemaFiles
 
-
 func DropViewerFilter(t testing.TB) {
 	kept := viewerClause
 	viewerClause = func([]string) string { return "1" }

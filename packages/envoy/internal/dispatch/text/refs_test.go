@@ -72,7 +72,6 @@ func TestExtractRejectsMalformedDispatchVersion(t *testing.T) {
 	}
 }
 
-
 func TestExtractAtReportsByteOffsets(t *testing.T) {
 	body := "# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and https://example.com/docs."
 	got := ExtractAt(body, NewOrigins("https://dispatch.example"))

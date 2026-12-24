@@ -429,7 +429,6 @@ func TestASettledCallThatUsedMoreTakesTheRestAsDebt(t *testing.T) {
 	}
 }
 
-
 func TestARefundStopsAtExactlyAMinutesTokens(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		caller := chatCaller(100_000, 0)
