@@ -121,8 +121,6 @@ test("E1 and E2: explicit role mentions deliver once while /btw without a mentio
   }
 });
 
-// The docked form changes edges at `sm`, not at the phone thread's `md` breakpoint. The thread
-// has its own bottom-fixed frame and keeps the non-docked composer's before-Send reference order.
 for (const { bottom, name, thread, width } of [
   { bottom: false, name: "the top-sticky desktop composer", thread: false, width: 1440 },
   { bottom: false, name: "the top-sticky 720 px composer", thread: false, width: 720 },
@@ -158,15 +156,11 @@ for (const { bottom, name, thread, width } of [
       const send = form.getByRole("button", { exact: true, name: "Send" });
       const previews = form.getByRole("region", { name: "References" });
       const links = previews.getByRole("link");
-      // Warm the parser and this reference's data through the reader's own picker. Only the
-      // existing settled-preview timer, not a cold load or a search, remains in the press.
       await pickReference(field, "Heads up @", "role-x");
       const body = await field.inputValue();
       expect(body).toBe("Heads up [@role-x](dispatch://role/role-x)");
       await expect(previews).toHaveCount(1);
       await expect(links).toHaveText(["@role-x"]);
-      // Record secondary checks now, but assert them after the native press and its POST so
-      // an unfixed layout reaches the down/up boundary rather than failing during warm-up.
       await field.press("Tab");
       const firstTab = await (bottom ? links : send).evaluate(
         (node) => node === document.activeElement
@@ -176,8 +170,6 @@ for (const { bottom, name, thread, width } of [
         (node) => node === document.activeElement
       );
 
-      // install() runs at real speed. Pause while the preview is settled, before arming the
-      // next edit's timer, so pauseClock's one-second lead fires no preview timer.
       await pauseClock(page);
       await field.fill("No reference now");
       await expect(previews).toHaveCount(1);
@@ -200,7 +192,6 @@ for (const { bottom, name, thread, width } of [
       await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS - 1);
       await expect(previews).toHaveCount(0);
       await expect(send).toBeEnabled();
-      // The clock is paused before preview, so this exact box supplies the native press coordinates.
       const beforePress = await send.boundingBox();
       if (beforePress === null) throw new Error("expected a visible Send before the native press");
       await page.mouse.move(
@@ -216,7 +207,6 @@ for (const { bottom, name, thread, width } of [
         duringPress = await send.boundingBox();
         expect(posts).toHaveLength(0);
       } finally {
-        // Release at the original coordinates, without a locator's actionability wait or retry.
         await page.mouse.up();
       }
       await page.clock.resume();
