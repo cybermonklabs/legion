@@ -2,10 +2,13 @@ package oauth_test
 
 import (
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
@@ -140,5 +143,90 @@ func TestPilotRenewsThreeTimesWithOnlyTheBoundKey(t *testing.T) {
 	}
 	if answer := f.introspected(t, token); !answer.Active || answer.BindingGeneration != 2 {
 		t.Fatalf("ending generation 1 touched the newer token: %+v", answer)
+	}
+}
+
+func TestActorBootstrapUsesRegisteredBinding(t *testing.T) {
+	f := pilotFixture(t)
+	key := newKey(t)
+	const target = "https://bootstrap.example.test/v1/oauth/token"
+	first := func(uid string, k *ecdsa.PrivateKey) (int, map[string]any) {
+		r := httptest.NewRequest(http.MethodPost, target, nil)
+		r.Header.Set("DPoP", dpopProof(t, k, target))
+		r.Header.Set("X-Owner", "untrusted")
+		w := httptest.NewRecorder()
+		f.provider.MintActorBootstrap(w, r, target, uid)
+		var answer map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		return w.Code, answer
+	}
+	refuse := func(uid string, k *ecdsa.PrivateKey) {
+		t.Helper()
+		if status, response := first(uid, k); status != 400 || response["access_token"] != nil {
+			t.Fatalf("UID %q: status %d, issued a token: %t", uid, status, response["access_token"] != nil)
+		}
+	}
+	refuse(pilotUID, key)
+	b := registerPilot(t, f, key, 2)
+	refuse("deleted-uid", key)
+	refuse(pilotUID, newKey(t))
+	status, response := first(pilotUID, key)
+	tok := accessTokenOf(t, status, response)
+	verify := func(token string, wantID string) {
+		t.Helper()
+		a := f.introspected(t, token)
+		if !a.Active || a.BootstrapRoute != "actor" || a.Session != wantID || a.Owner != pilotOwner ||
+			a.BindingGeneration != 2 || a.Thumbprint != thumbprint(t, key) || a.Service != "" || a.BindingKind != "" || a.PersonPod {
+			t.Fatalf("unexpected introspection: %+v", a)
+		}
+	}
+	verify(tok, pilotSession)
+	refuse(pilotUID, key)
+	path := "/actor-bindings/" + b.ID + "/renew"
+	if status, _, _ := f.post(t, path, nil, newKey(t)); status != 400 {
+		t.Fatalf("other key renewed: %d", status)
+	}
+	status, _, response = f.post(t, path, nil, key)
+	verify(accessTokenOf(t, status, response), pilotSession)
+	for _, tc := range []struct {
+		session, kind, uid string
+		expiry             *time.Time
+	}{
+		{session: "", kind: "session", uid: "empty-session"},
+		{session: "expired-session", kind: "session", uid: "expired", expiry: new(time.Now().Add(-time.Minute))},
+	} {
+		_, err := f.store.RegisterActorBinding(t.Context(), oauthstore.ActorBinding{
+			ActorUID: tc.uid, Session: tc.session, Owner: pilotOwner, Registrar: registrar,
+			Generation: 2, Thumbprint: thumbprint(t, key), CredentialKind: tc.kind, CredentialPerson: person, ExpiresAt: tc.expiry,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refuse(tc.uid, key)
+	}
+
+	// The fixture writes the trusted record directly; this exercises issuance, not
+	// the separate registrar authorization that decides which policy can be stored.
+	for _, b := range []oauthstore.ActorBinding{
+		{ActorUID: "session-uid", Session: "cohort-session", CredentialKind: "session", CredentialPerson: person, CredentialProjects: []string{project}},
+		{ActorUID: "launcher-uid", Session: "launcher-record", CredentialKind: "launcher"},
+	} {
+		b.Owner, b.Registrar, b.Generation, b.Thumbprint = "fixture-registrar-owner", "fixture-registrar", 3, thumbprint(t, key)
+		if _, err := f.store.RegisterActorBinding(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+		status, response := first(b.ActorUID, key)
+		a := f.introspected(t, accessTokenOf(t, status, response))
+		wantKind, wantSession := "", b.Session
+		if b.CredentialKind == "launcher" {
+			wantSession = ""
+			wantKind = "launcher"
+		}
+		if !a.Active || a.Owner != b.Owner || a.Session != wantSession || a.BindingKind != wantKind ||
+			a.Person != b.CredentialPerson || a.Service != "" || a.PersonPod || a.BootstrapRoute != "actor" {
+			t.Fatalf("%s credential introspection: %+v", b.CredentialKind, a)
+		}
 	}
 }

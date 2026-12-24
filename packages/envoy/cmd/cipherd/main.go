@@ -197,6 +197,8 @@ func main() {
 
 	cfg, err := config.Load(os.Getenv)
 	fatal(err)
+	bootstrap, err := loadActorBootstrap(os.Getenv)
+	fatal(err)
 	storeBackend, err := backends.Lookup(cfg.Secrets.Store())
 	fatal(err)
 	fatal(refusePortZeroPublicURLInProduction(cfg.PublicURL, storeBackend))
@@ -315,13 +317,14 @@ func main() {
 				Refresh:     peerReread(current, dropAirlockName),
 			}).Run(serving)
 		},
-		Listen:        listenTCP(cfg.ListenAddr),
-		ListenAirlock: airlockListen(cfg, proxied),
-		ListenEdge:    edgeListen(cfg),
-		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
-		ListenWait:    rereadListenWait,
-		Catchup:       func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
-		Log:           slog.Default(),
+		Listen:          listenTCP(cfg.ListenAddr),
+		ListenAirlock:   airlockListen(cfg, proxied),
+		ListenEdge:      edgeListen(cfg),
+		ListenBootstrap: bootstrap.listen(),
+		ListenMetrics:   listenTCP(cfg.MetricsListenAddr),
+		ListenWait:      rereadListenWait,
+		Catchup:         func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
+		Log:             slog.Default(),
 	})
 	fatal(err)
 	if started.Serving == nil {
@@ -520,7 +523,7 @@ func main() {
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
 	srv := &http.Server{
-		Handler:           withRequestDeadline(answer.Middleware(mux, answers), requestDeadline),
+		Handler:           withRequestDeadline(answer.Middleware(refuseActorAssertion(mux), answers), requestDeadline),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      writeTimeout,
@@ -570,9 +573,19 @@ func main() {
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: cfg.EdgeURL, VerificationURL: cfg.EdgeMachineLoginURL, WorkspaceDomains: cfg.WorkspaceDomains()})
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 	}
+	var bootstrapServer *http.Server
+	if started.BootstrapListener != nil {
+		handler := newBootstrapHandler(bootstrap.verifier.Verify, func(w http.ResponseWriter, r *http.Request, uid string) {
+			provider.MintActorBootstrap(w, r, bootstrap.origin+oauthwire.ActorBootstrapPath, uid)
+		})
+		bootstrapServer = &http.Server{
+			Handler: handler, ReadHeaderTimeout: srv.ReadHeaderTimeout, ReadTimeout: srv.ReadTimeout,
+			WriteTimeout: srv.WriteTimeout, IdleTimeout: srv.IdleTimeout,
+		}
+	}
 	var callout atomic.Pointer[natscallout.Service]
 	metricsServer := &http.Server{
-		Handler:           metricsHandler(registry, &callout),
+		Handler:           refuseActorAssertion(metricsHandler(registry, &callout)),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
 		ReadTimeout:       srv.ReadTimeout,
 		WriteTimeout:      srv.WriteTimeout,
@@ -664,6 +677,14 @@ func main() {
 			}
 		}()
 	}
+	if bootstrapServer != nil {
+		go func() {
+			if err := bootstrapServer.Serve(started.BootstrapListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: actor bootstrap serve", "error", err)
+				stopNotify()
+			}
+		}()
+	}
 
 	<-ctx.Done()
 	if service := callout.Load(); service != nil {
@@ -676,10 +697,15 @@ func main() {
 	if edgeServer != nil {
 		edgeShutdown = edgeServer.Shutdown
 	}
+	var bootstrapShutdown func(context.Context) error
+	if bootstrapServer != nil {
+		bootstrapShutdown = bootstrapServer.Shutdown
+	}
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
+		ShutdownBootstrap: bootstrapShutdown,
+		EndServing:        func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }

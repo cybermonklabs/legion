@@ -4,6 +4,7 @@ go_library(
     name = "cipherclient",
     srcs = [
         "accountsession.go",
+        "actor_bootstrap.go",
         "brokerclient.go",
         "connproof.go",
         "detect.go",
@@ -59,6 +60,7 @@ go_test(
     srcs = [
         "accountsession_policy_retry_test.go",
         "accountsession_test.go",
+        "actor_bootstrap_test.go",
         "airlock_placeholder_test.go",
         "compact_test.go",
         "connproof_test.go",
