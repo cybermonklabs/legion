@@ -37,7 +37,6 @@ go_library(
 go_test(
     name = "admit_test",
     size = "medium",
-    timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",

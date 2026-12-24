@@ -714,6 +714,7 @@ go_coverage_test_binary(
 go_test_part(
     name = "api_source_guards_test",
     size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",
