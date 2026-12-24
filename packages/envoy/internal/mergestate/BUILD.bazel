@@ -81,7 +81,7 @@ with_tools_test(
         "stall-notice-envoy/quint",
     ],
     data = [
-        "//tests/models:model_reads",
+        "//tests/models:model_leg_catalog_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
@@ -115,7 +115,7 @@ with_tools_test(
     data = [
         ":mergestate_test",
         "//bazel/go:test2json",
-        "//tests/models:model_reads",
+        "//tests/models:model_leg_catalog_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
