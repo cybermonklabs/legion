@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -107,11 +106,17 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 	g.ciOKAbsent[check] = ciOK && (!seen || prior)
 }
 
-func (d Deps) eventCIServing(ctx context.Context) (bool, error) {
-	if !d.StagedCI {
-		return true, nil
+func (s *server) readLineWordsAndCIServing(ctx context.Context) (lineWords, bool, error) {
+	if !s.deps.StagedCI {
+		words, err := s.readLineWords(ctx, s.deps.Store.Pool)
+		return words, true, err
 	}
-	return cievents.Serving(ctx, d.Store.Pool)
+	var keys []string
+	var event bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select array(select key from projects), serving from ci_lane_serving`).Scan(&keys, &event); err != nil {
+		return lineWords{}, false, fmt.Errorf("read the CI serving mode: %w", err)
+	}
+	return lineWordsFor(keys, s.deps.Origins), event, nil
 }
 
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
@@ -164,13 +169,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 	}
-	words, err := s.readLineWords(ctx, s.deps.Store.Pool)
+	words, event, err := s.readLineWordsAndCIServing(ctx)
 	if err != nil {
 		return nil, 0, err
-	}
-	event, err := s.deps.eventCIServing(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("read the CI serving mode: %w", err)
 	}
 	if window, ok := mergebot.WindowCIServingOf(ctx); gate != nil && ok && window.Repo != "" && window.Event != event {
 		return nil, 0, errors.New("the CI serving mode changed after the merge window read the head")
