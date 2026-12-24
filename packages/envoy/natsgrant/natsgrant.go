@@ -185,6 +185,16 @@ func EdgeInboxPrefix(machineID string) string {
 	return edgeInboxPrefix + bus.ListenerSpelling(machineID)
 }
 
+// DispatchReplyPrefix is the reply prefix of the Dispatch whose user holds Dispatch(machineID):
+// ReplyRoot.dispatch.<machine id>, the machine id in the listener's spelling (bus.ListenerSpelling),
+// so a dotted id, such as a fully qualified host name, is one subject token. Dispatch's grant
+// subscribes every subject under it, and no other grant's allow entry reaches its outbox token
+// (<prefix>.outbox). The hub and the auth service refuse a machine id that holds '%' or a space,
+// whose spelling another id can share, so no machine's prefix covers or equals another's.
+func DispatchReplyPrefix(machineID string) string {
+	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
+}
+
 // EdgeRelayReplyPrefix is the receipt family of the edge listener of machine machineID:
 // bus.RelayReplyPrefix followed by the machine id in the listener's spelling (bus.ListenerSpelling),
 // under which its session relay names a relay frame's receipt subject (that family, then a nuid,
@@ -733,10 +743,8 @@ func DispatchReservedDurables() []string {
 // envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
 // its listener's, so that start is refused the read of the first other consumer it lists, and
 // returns the refusal.
-// Subscribe: every session's agent stream frames, the document-room subjects, and Dispatch's reply
-// prefix, ReplyRoot.dispatch.<machine id in the listener's spelling>.>, the inbox root of a NATS
-// connection of Dispatch's own: no session's grant publishes under it, so no session can answer
-// there in place of the stream.
+// Subscribe: every session's agent stream frames, the document-room subjects, and every subject
+// under Dispatch's reply prefix (DispatchReplyPrefix).
 //
 // Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
 // The create of several filter subjects uses no filter token in its subject. The intake never
@@ -829,10 +837,9 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
-	replies := ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID) + ".>"
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", replies),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }
@@ -895,11 +902,11 @@ func SessionToken(id string) bool {
 
 // MachineIDToken is SessionToken's rule with the dot allowed: whether id can name the machine a
 // grant is built for. A machine id may hold dots, since every name a grant builds from it spells
-// each dot out (bus.ListenerSpelling: bus.ListenerDurable, bus.ListenerQueue, EdgeInboxPrefix and
-// EdgeRelayReplyPrefix), so each name stays one token. A wildcard, a space or a control character
-// is still refused, as SessionToken refuses them. The auth service reads a BROKER_NATS_SERVICES
-// entry's machine id by it, within ServiceMachineID (internal/cipher/config), and Edge holds its
-// own machine id to it.
+// each dot out (bus.ListenerSpelling: bus.ListenerDurable, bus.ListenerQueue, EdgeInboxPrefix,
+// EdgeRelayReplyPrefix and DispatchReplyPrefix), so each name stays one token. A wildcard, a space
+// or a control character is still refused, as SessionToken refuses them. The auth service reads a
+// BROKER_NATS_SERVICES entry's machine id by it, within ServiceMachineID (internal/cipher/config),
+// and Edge holds its own machine id to it.
 func MachineIDToken(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
 		return r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
