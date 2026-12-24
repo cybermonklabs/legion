@@ -16,7 +16,7 @@ import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceChannel, SurfaceDependencies } from "../../surface-modules";
 import { linksInWindow, type StoreTrace, selected } from "./evidence";
-import { isFollowUp, runQuery } from "./query";
+import { runQuery, withPrior } from "./query";
 import { checkQuestion, parseQuestion } from "./question";
 
 /** The main process sends one question to a fresh Ask child process after it reports ready. */
@@ -136,13 +136,7 @@ export async function answer(
     Date.now(),
     existing(deps.model)
   );
-  // Only a bare evidence or transcript follow-up of a verified answer reads the previous
-  // question's issues and session; any other question reads what it names, else the selection.
-  const followUp = isFollowUp(asked.text, prior) && prior !== undefined;
-  const parsed = followUp
-    ? { ...asked, sessions: prior.sessions, sessionHost: prior.sessionHost }
-    : asked;
-  const focus = followUp ? prior.focus : parsed.focus;
+  const { parsed, focus } = withPrior(asked, prior);
   checkQuestion(parsed, selection, {
     issues: inSelection(deps.model, selection),
     sessions: sessionsInSelection(deps.model, selection, focus, parsed.sessionHost),

@@ -450,6 +450,34 @@ test("only a verified evidence follow-up inherits the previous question's issue"
   expect(await focusOf("Show the evidence.", true)).toEqual(["NEXT-3"]);
 });
 
+// Fails if a follow-up reads a carried issue that is no longer in the selection (the issue tree
+// changed between the two questions) instead of refusing it like a named one.
+test("a follow-up checks its carried issue against the selection", async () => {
+  const model = await readModel();
+  const store: StoreReader = async function* () {};
+  const follow = (question: string, focus: string[]) =>
+    answer(
+      { model, store, sources: createSources({}, store) },
+      {
+        type: "run",
+        id: "07859af4-4b77-4007-9390-d7017aaabe11",
+        input: { question },
+        selection: { scope: { kind: "roots", roots: ["DEMO-1", "NEXT-2"] }, window },
+        prior: { question: "Earlier.", focus, sessions: [], sessionHost: null, verified: true },
+        deadline: Date.now() + 60_000,
+      },
+      () => undefined,
+      async (run) => {
+        throw new Error(`Fixture stop: ${run.focus.join(",")}`);
+      }
+    );
+  await expect(follow("Show the transcript.", ["OTHER-4"])).rejects.toMatchObject({
+    code: "scope_conflict",
+    message: expect.stringContaining("OTHER-4 is not in the selected scope"),
+  });
+  await expect(follow("Show the evidence.", ["NEXT-3"])).rejects.toThrow("Fixture stop: NEXT-3");
+});
+
 // Fails if a named-session question over stale session spans answers "not linked", a fact Ask
 // does not know, instead of failing as unknown (review-final B7).
 test("a named session over stale session spans fails as unknown", async () => {

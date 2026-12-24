@@ -140,9 +140,30 @@ const transcriptRequest = /^(?:show|open|give)(?: me)? (?:the |its |a )?transcri
 const sessionWork =
   /^(?:what did|show(?: me)? what) session [0-9a-f-]{36}(?: on (?:host )?[A-Za-z0-9][A-Za-z0-9._-]*)? (?:do|did|work on)[.!?]?$/i;
 
-/** Whether the question is a bare evidence or transcript request about the previous answer. */
-export function isFollowUp(text: string, prior: Pick<Prior, "verified"> | undefined) {
+/** Whether the question is a bare evidence or transcript request after a verified answer. Such a
+ * follow-up reads the previous answer's issues and session. */
+function isFollowUp(text: string, prior: Pick<Prior, "verified"> | undefined) {
   return prior?.verified === true && (evidenceRequest.test(text) || transcriptRequest.test(text));
+}
+
+/** The question as Ask reads it: a follow-up reads the previous answer's issues and session, and
+ * names those issues so the selection check covers them; any other question reads what it names,
+ * else the whole selection. */
+export function withPrior(
+  asked: ParsedQuestion,
+  prior: Prior | undefined
+): { parsed: ParsedQuestion; focus: string[] } {
+  if (prior === undefined || !isFollowUp(asked.text, prior))
+    return { parsed: asked, focus: asked.focus };
+  return {
+    parsed: {
+      ...asked,
+      named: prior.focus,
+      sessions: prior.sessions,
+      sessionHost: prior.sessionHost,
+    },
+    focus: prior.focus,
+  };
 }
 
 function fixedPlan(
@@ -158,14 +179,14 @@ function fixedPlan(
     return { read: "pulls", mergedOnly: pull[1] !== undefined, number };
   }
   if (shape !== null && focus.length === 1 && focus[0] === shape) return { read: "investigate" };
-  // An evidence or transcript read shows the sources of the previous answer's population, which
-  // is that answer's only when the answer was verified; after an exploratory answer it is not.
-  // Evidence follows an investigation of one issue; a transcript follows one issue or one session.
-  // After a count or a session question, "the evidence" names no population Ask can read.
-  if (isFollowUp(text, prior) && evidenceRequest.test(text))
-    return prior?.focus.length ? { read: "evidence" } : undefined;
-  if (isFollowUp(text, prior))
-    return prior?.focus.length || prior?.sessions.length === 1 ? { read: "transcript" } : undefined;
+  // A verified follow-up shows the sources of an answer about one issue (an investigation, or a
+  // count under it), or the transcript of one about one issue or one session. Any other evidence
+  // or transcript request runs as exploratory SQL over the carried issues, which shows what it read.
+  if (isFollowUp(text, prior) && prior !== undefined) {
+    const one = prior.focus.length === 1;
+    if (evidenceRequest.test(text)) return one ? { read: "evidence" } : undefined;
+    return one || prior.sessions.length === 1 ? { read: "transcript" } : undefined;
+  }
   if (sessions.length === 1 && sessionWork.test(text)) return { read: "transcript" };
 }
 

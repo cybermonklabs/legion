@@ -91,7 +91,7 @@ ORDER BY i.issue_key`,
     sessions: statement(
       "sessions",
       `SELECT m.issue_key AS issueKey, m.host, m.session_id AS sessionId, m.title, m.role,
-  m.from_at AS startedAt, m.to_at AS endedAt, m.evidence, count(*) OVER () AS total
+  m.from_at AS belongingFrom, m.to_at AS belongingTo, m.evidence, count(*) OVER () AS total
 FROM ${linksInWindow("selected")} m
 WHERE (json_array_length($sessions) = 0 OR lower(m.session_id) IN (SELECT value FROM json_each($sessions)))
   AND ($sessionHost IS NULL OR m.host = $sessionHost)
@@ -128,8 +128,8 @@ const sessionRow = z.object({
   sessionId: z.string().min(1),
   title: z.string().nullable(),
   role: z.string().nullable(),
-  startedAt: z.int(),
-  endedAt: z.int().nullable(),
+  belongingFrom: z.int(),
+  belongingTo: z.int(),
   evidence: z.string(),
   total: z.int().positive(),
 });
@@ -207,10 +207,10 @@ export function sessionsEvidence(statement: ReadStatement, result: Result): Evid
       "Activity snapshot: issue–session links",
       statement,
       result,
-      rows.map(({ startedAt, endedAt, ...row }) => ({
+      rows.map(({ belongingFrom, belongingTo, ...row }) => ({
         ...row,
-        startedAt: iso(startedAt),
-        endedAt: endedAt === null ? null : iso(endedAt),
+        belongingFrom: iso(belongingFrom),
+        belongingTo: iso(belongingTo),
       }))
     ),
     text: count

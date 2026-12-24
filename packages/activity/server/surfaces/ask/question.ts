@@ -103,7 +103,7 @@ const asksAbout =
 // A clause with one of these words may leave a named issue out, compare it, relate it to other
 // issues, or limit the read.
 const negative =
-  /\b(?:\w*n['’]t|not|no|never|none|nor|neither|without|w\/o|wo|except\w*|exc|exception|excl\w*|omit\w*|skip\w*|besides?|apart|aside|others?|minus|ignor\w*|disregard\w*|leav\w*|left|but|beyond|outside|remov\w*|drop\w*|less|only|just|rest|compar\w*|versus|vs|sans|discount\w*|barr\w*|bar|save|short|unrelated|addition|regardless|independent\w*|free|lieu|instead|place|rather|unlike|than|siblings?|parents?|ancestors?|similar|like|next|near|depend\w*|block\w*|related|duplicat\w*|plus|also|too|either|whether)\b/i;
+  /\b(?:\w*n['’]t|(?:did|do|does|is|are|was|were|has|have|had|ca|wo|would|should|could|must|need)nt|cannot|not|no|never|none|nor|neither|without|w\/o|wo|except\w*|exc|exception|excl\w*|omit\w*|skip\w*|besides?|apart|aside|others?|minus|net|ignor\w*|disregard\w*|leav\w*|left|but|beyond|outside|remov\w*|drop\w*|less|only|just|rest|compar\w*|versus|vs|sans|discount\w*|barr\w*|bar|save|short|unrelated|addition|regardless|independent\w*|free|lieu|instead|place|rather|unlike|than|siblings?|parents?|ancestors?|epics?|roots?|origin\w*|spun|response|repl(?:y|ies)|projects?|similar|like|next|near|depend\w*|block\w*|related|duplicat\w*|plus|also|too|either|whether)\b/i;
 const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
 // The host after a session ID: "on host H", or "on H" when H is not an article. An issue key there
 // names the issue, not a host; parseQuestion checks that against the snapshot's projects.
@@ -130,7 +130,7 @@ const projectToken = /\b([A-Z][A-Z0-9]*)\b(?!-[A-Za-z0-9])/g;
 const rolling =
   /\b(?:last|past|trailing|recent)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
 const vague =
-  /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|last night|this morning|this afternoon|this evening|(?:over|during|on|at)?\s*(?:the|this|last)\s+weekend)\b/i;
+  /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|(?:minutes?|hours?|days?|weeks?|months?)\s+or\s+(?:\d+|two|three|four|five|so|more|less)|last night|this morning|this afternoon|this evening|(?:over|during|on|at)?\s*(?:the|this|last)\s+weekend)\b/i;
 // Named periods that the rules above and chrono-node miss. Each names a span outside the URL's
 // window, so Ask refuses it rather than answer over the selected window.
 // "previous", "prior" and "preceding" name the span before another one, not the selected window.
@@ -145,18 +145,23 @@ const insideWindow =
 const windowPhrase =
   /\b(?:during|in|within|over|throughout|across|for|of|inside)\s+(?:the|this)\s+(?:selected\s+)?(?:window|selection|range)\b/gi;
 // A closed set of words that name or move a span of time. Any of them left after the recognized
-// periods means the question may ask about a span other than the window, so it is refused.
+// periods means the question may ask about a span other than the window, so it is refused. A bare
+// year counts too; an issue key's or a pull request's number is not a year.
 const timeWord = new RegExp(
-  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|sprints?|releases?|deploys?|deployments?|holidays?|half|${monthNames
+  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|(?:last|next|other)\\s+(?:one|window|period|time|span)|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
     .flat()
     .filter((name) => name !== "may")
-    .join("|")}|sept|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\\b`,
+    .join(
+      "|"
+    )}|sept|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\\b|(?<![-#.\\w])(?:19|20)\\d{2}(?!-|\\.\\d|\\w)`,
   "i"
 );
 const capitalMay = /\bMay\b/;
-// A closed set of words that widen a question beyond the selection ("overall", "the rest").
+const pullNumber = /(?:pull\s+requests?|prs?)\s*(?:number\s*|#)\s*\d+/gi;
+// A closed set of words that widen a question beyond the selection ("overall", "the rest",
+// "each project"). A match inside an all-projects phrase is left to that phrase and its negation.
 const scopeWord =
-  /\b(?:overall|totals?|altogether|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide)\b/gi;
+  /\b(?:overall|totals?|altogether|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project)\b/gi;
 // One-issue questions that Ask answers with the verified investigation, each only as the whole
 // question: "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?",
 // "Where is X?", "Investigate X.".
@@ -226,7 +231,9 @@ function periodsOf(question: string, now: number): Period[] {
     if (at < 0) break;
     text = blank(text, at, next.phrase.length);
   }
-  const rest = text.replace(windowPhrase, (phrase) => " ".repeat(phrase.length));
+  const rest = text
+    .replace(windowPhrase, (phrase) => " ".repeat(phrase.length))
+    .replace(pullNumber, (phrase) => " ".repeat(phrase.length));
   const left = timeWord.exec(rest) ?? capitalMay.exec(rest);
   if (left) found.push({ phrase: left[0], vague: true });
   return found;
@@ -379,13 +386,19 @@ export function parseQuestion(
   }
 
   const scope: ParsedQuestion["scope"] = [];
+  const phrases: [number, number][] = [];
   for (const pattern of [allProjects, otherProjects, scopeWord])
-    for (const match of text.matchAll(pattern))
+    for (const match of text.matchAll(pattern)) {
+      const end = match.index + match[0].length;
+      if (pattern === scopeWord && phrases.some(([from, to]) => match.index < to && end > from))
+        continue;
+      if (pattern !== scopeWord) phrases.push([match.index, end]);
       scope.push({
         phrase: match[0],
         negated: pattern !== scopeWord && negation.test(before(text, match.index)),
         target: { kind: "all" },
       });
+    }
   const seen = new Set<number>();
   for (const pattern of projectPhrases) {
     for (const match of text.matchAll(pattern)) {

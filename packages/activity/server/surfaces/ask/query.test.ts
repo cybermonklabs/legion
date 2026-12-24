@@ -11,7 +11,7 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import type { StoreTrace } from "./evidence";
 import { gatewayModel } from "./gateway";
 import { routes } from "./index";
-import { createQuery, isFollowUp, type Prior, type QueryRun } from "./query";
+import { createQuery, type Prior, type QueryRun, withPrior } from "./query";
 import { parseQuestion } from "./question";
 import { ReaderError, type ReadRequest, readModel } from "./read";
 import { recordedDispatchEvent, recordedTreeKeys } from "./recorded-fixture";
@@ -159,10 +159,7 @@ function ask(deps: SurfaceDependencies, question: string, options: Options = {})
     verified: true,
     ...options.prior,
   };
-  const followUp = isFollowUp(asked.text, prior) && prior !== undefined;
-  const parsed = followUp
-    ? { ...asked, sessions: prior.sessions, sessionHost: prior.sessionHost }
-    : asked;
+  const { parsed, focus } = withPrior(asked, prior);
   const traces: StoreTrace[] = [];
   const store: StoreReader = (sql, params, decode, signal, budget) => {
     const queryId = `fixture-${traces.length + 1}`;
@@ -174,7 +171,7 @@ function ask(deps: SurfaceDependencies, question: string, options: Options = {})
     input: { question, mode: options.mode },
     parsed,
     selection,
-    focus: followUp ? prior.focus : parsed.focus,
+    focus,
     prior,
     store,
     sources: createSources({}, store),
@@ -540,8 +537,8 @@ test("a count within a selected root reads that root, not the selection", async 
 });
 
 // Fails if a bare follow-up of an exploratory answer reads the previous population as verified
-// evidence (review-final B5).
-test("an evidence follow-up of an exploratory or session answer goes to the planner", async () => {
+// evidence (review-final B5), or if verified evidence follows an answer about two issues.
+test("an evidence follow-up of an exploratory, session or two-issue answer goes to the planner", async () => {
   const { deps } = fixture();
   for (const prior of [
     { question: "Which issues are blocked?", focus: [], verified: false },
@@ -551,6 +548,7 @@ test("an evidence follow-up of an exploratory or session answer goes to the plan
       sessions: ["1b4e28ba-2fa1-11d2-883f-0016d3cca427"],
       verified: true,
     },
+    { question: "How many issues are under DEMO-16 and DEMO-17?", focus: ["DEMO-16", "DEMO-17"] },
   ]) {
     const systems: string[] = [];
     await ask(deps, "Show me the evidence.", {

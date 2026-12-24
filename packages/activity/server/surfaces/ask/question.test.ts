@@ -629,3 +629,34 @@ test("reads keys written without a hyphen and refuses other key wordings with a 
     );
   expect(check("Show pull request #16.")).not.toThrow();
 });
+
+// Fails if a wording the reviewer's and tester's rechecks found still passes: another span named
+// without a period word, a period the rules cannot read, a cross-project question, or a word that
+// leaves out or relates a named issue.
+test("refuses the wordings the final rechecks found", () => {
+  for (const question of [
+    "How does the current window compare to the last one?",
+    "How many sessions ran in the last day or two?",
+    "What happened over lunch?",
+    "What happened on Hanukkah?",
+    "In the last 24 hours, compare with 2025.",
+    "What happened in the run-up to the window?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "Count issues regardless of project.",
+    "How many issues does each project have?",
+    "Which projects have the most issues?",
+    "Count the issues net of DEMO-11.",
+    "How many sessions didnt work on DEMO-16?",
+    "Count issues that arent under DEMO-16.",
+    "Count issues in the epic of DEMO-16.",
+    "Count issues in the root of DEMO-16.",
+    "How many issues are in DEMO-16's project?",
+    "How many issues were spun out of DEMO-16?",
+    "How many issues were opened in response to DEMO-16?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  for (const question of ["Merged pull request number 2025", "Investigate DEMO-2025."])
+    expect(parseQuestion(question, projects, now).periods).toEqual([]);
+});
