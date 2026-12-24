@@ -91,7 +91,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			}
 		}
 
-		handler := &failFirstDaemonGrantHandler{}
+		handler := &failFirstDaemonGrantHandler{redelivered: make(chan struct{})}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
 
@@ -102,21 +102,11 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			t.Fatalf("flush the role-lane exception: %v", err)
 		}
 
-		var got []byte
-		testwait.Eventually(t, "the daemon receiving the role-lane exception", func() bool {
-			select {
-			case got = <-exception:
-				return true
-			default:
-				return false
-			}
-		})
+		got := testwait.Receive(t, "the daemon receiving the role-lane exception", exception)
 		if string(got) != "retry this notice" {
 			t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
 		}
-		testwait.Eventually(t, "the daemon naking one delivery and applying its redelivery with every event type", func() bool {
-			return handler.calls.Load() >= 4
-		})
+		testwait.Receive(t, "the daemon naking one delivery and applying its redelivery with every event type", handler.redelivered)
 		requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer)
 		if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
 			t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
@@ -227,10 +217,10 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				t.Fatalf("lag of %s on fresh names under the daemon grant = %+v, want its one event waiting with its time and nothing unavailable", lag.Name, lag)
 			}
 		}
-		handler := &failFirstDaemonGrantHandler{}
+		handler := &failFirstDaemonGrantHandler{redelivered: make(chan struct{})}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
-		testwait.Eventually(t, "the daemon applying every event kind on fresh names", func() bool { return handler.calls.Load() >= 4 })
+		testwait.Receive(t, "the daemon applying every event kind on fresh names", handler.redelivered)
 		requireDaemonGrantAcknowledged(t, stream, currents...)
 		if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
 			t.Fatalf("the daemon logged a permission refusal on fresh names other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
@@ -474,11 +464,17 @@ func runDaemonGrantConsumers(t *testing.T, w *workflowRuntime, handlers ...intak
 	}
 }
 
-type failFirstDaemonGrantHandler struct{ calls atomic.Int32 }
+type failFirstDaemonGrantHandler struct {
+	calls       atomic.Int32
+	redelivered chan struct{}
+}
 
 func (h *failFirstDaemonGrantHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
-	if h.calls.Add(1) == 1 {
+	switch h.calls.Add(1) {
+	case 1:
 		return intake.Result{}, errors.New("exercise the daemon consumer's NAK path")
+	case 4:
+		close(h.redelivered)
 	}
 	return intake.Result{}, nil
 }

@@ -162,6 +162,13 @@ func proofPluginsDir() string {
 	return ""
 }
 
+func proofClaudePluginDir() string {
+	if runfile := os.Getenv("LEGION_TEST_CHAIN_CLAUDE_PLUGIN"); runfile != "" {
+		return filepath.Join(os.Getenv("TEST_SRCDIR"), runfile)
+	}
+	return ""
+}
+
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)

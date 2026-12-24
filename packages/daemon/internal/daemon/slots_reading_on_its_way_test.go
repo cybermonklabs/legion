@@ -31,7 +31,7 @@ type onItsWayRig struct {
 func newOnItsWayRig(t *testing.T) *onItsWayRig {
 	t.Helper()
 	r := &onItsWayRig{seeding: newSeeding(t), now: time.Now().UTC().Truncate(time.Second),
-		cfg: apifixture.LoadSettings(t, apiSettings(t, "settingsFixtureFile"))}
+		cfg: apifixture.LoadSettings(t, apifixture.SettingsFile)}
 	holder := record.Issue{Key: onItsWayHolder, Tree: onItsWayHolder, Project: "LEGION", Title: onItsWayHolder, Phase: phase.Implementing,
 		Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, LastDispatchSeq: 4,
 		Repo: "sjawhar/legion-smoke", DefaultBranch: "main", GitHubRepo: "sjawhar/legion-smoke", HandedOver: true}

@@ -64,6 +64,7 @@ bun_output(
         "bash",
         "packages/claude-envoy/tests/built.sh",
     ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 bun_script_test(
