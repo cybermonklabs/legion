@@ -1,0 +1,64 @@
+name: INFRA-8088 line 229 linux-sandbox control
+
+# Starts only on a push to its scratch branch, whose one commit on top of the measured head adds this
+# file and .github/infra-8088-l229/. setup-bazel gets no remote cache input, so the job reads no
+# secret.
+
+on:
+  push:
+    branches: ['infra-8088/l229-linux-sandbox']
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    # setup-bazel restores the shared repository cache; this run saves none.
+    cache-mode: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: control
+          fetch-depth: 2
+          sparse-checkout: .github/infra-8088-l229
+          persist-credentials: false
+
+      - id: parent
+        name: Read this commit's parent, the line 229 head
+        run: printf 'sha=%s\n' "$(git -C control rev-parse HEAD^)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.parent.outputs.sha }}
+          path: head
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 38780959cf3187c903c58efbc7a52bbd38f24b5c
+          path: base
+          persist-credentials: false
+
+      # setup-bazel reads .bazelversion, and names its own local actions, from the workspace's root.
+      - name: Give setup-bazel the head's .bazelversion and actions at the workspace's root
+        run: |
+          cp head/.bazelversion .bazelversion
+          ln -s head/.github .github
+
+      - uses: ./head/.github/actions/setup-bazel
+
+      - name: Run three rounds a side under linux-sandbox
+        env:
+          HEAD_ROOT: ${{ github.workspace }}/head
+          BASE_ROOT: ${{ github.workspace }}/base
+          OUT: ${{ runner.temp }}/l229-control
+        run: bash control/.github/infra-8088-l229/control.sh
+
+      - name: Upload the control's output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: l229-linux-sandbox-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/l229-control/
