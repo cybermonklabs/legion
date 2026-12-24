@@ -42,22 +42,25 @@ const (
 // fixture writes are not work the measured process needs to handle between
 // samples. With the driver started first, the turn after the 50 MiB write took
 // 7.6 s in both modes on a CI node (12a7), against 0.3-0.5 s for the other two.
-// The three turns are one measured span.
+// The three turns are one measured span. Each turn's idle reading waits for the
+// harness's own idle report, which came 10 s apart in a run on the dev pod, so the turns get most
+// of the rig's time and the fixtures are stored with COPY (--copy, as in the
+// deep test; historyfixture/sink_test.go holds them to the log's own rows).
 func TestDriverMemoryA10(t *testing.T) {
 	sizes := []int{20, 50, 200}
-	fixtureShare := map[int]float64{20: 0.03, 50: 0.07, 200: 0.3}
+	fixtureShare := map[int]float64{20: 0.02, 50: 0.03, 200: 0.1}
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
 		sids := map[int]uuid.UUID{}
 		history := map[int]int64{}
 		for _, size := range sizes {
-			sids[size], history[size] = r.fixture(size, fixtureShare[size])
+			sids[size], history[size] = r.fixture(size, fixtureShare[size], "--copy")
 		}
 		r.startAll()
 		driver := r.proc(r.driverRole())
 		c := r.dial()
 		read := map[int]int64{}
-		s := r.measure("a turn on each history", 0.5)
+		s := r.measure("a turn on each history", 0.7)
 		for _, size := range sizes {
 			if loaded := c.load(t, sids[size], r.workDir); !loaded.FromCheckpoint {
 				t.Fatalf("session/load of the %d MiB history did not start from its checkpoint: %+v", size, loaded)
