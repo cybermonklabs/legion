@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 84ed953ff9..b7a62d1079 100644
+index 9e38a7f9f4..7d085fde73 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -860,12 +860,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
+@@ -509,12 +509,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
  			}
  			payload = decoded
  		}
@@ -14,6 +14,6 @@ index 84ed953ff9..b7a62d1079 100644
 -		}
 +		// Mutant l4i-message-refused: a telling whose message the listener refused is neither written
 +		// on its issue nor alerted.
- 		// Nobody else is told, and the line is what says the message is lost. It is at Error, since
- 		// the daemon built a message the listener will never take.
  		told := func() {
+ 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
+ 		}

@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index ab1cddd93a9..a20b6176dc2 100644
+index 6e336526bc..b646b28a9a 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -258,7 +258,9 @@ const heldRefreshWarnLine = "supervise: the telling of a held stale-plugin refre
- // supervision that neither queues a telling (plan.enqueueDecided) nor keeps a hold in the daemon's
- // own store (the supervisor's), which a test builds by hand over the pass alone, tells nothing.
+@@ -183,7 +183,9 @@ func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, hel
+ const heldRefreshWarnLine = "supervise: the telling of a held stale-plugin refresh could not be written; nothing was told, and the next decision or sweep tries again"
+ 
  func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.Claim) {
 -	if s.plan.enqueueDecided == nil && (s.supervisor == nil || s.supervisor.store == nil) {
 +	// Mutant sweep-no-workflow: a supervision that queues no telling tells nothing at the sweep,

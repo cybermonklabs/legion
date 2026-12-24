@@ -1,9 +1,9 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index af645e961e..3d15a9c3a5 100644
+index 6e336526bc..93d8e6ef68 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -382,9 +382,9 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
- // workflow (logHeldRefresh).
+@@ -272,9 +272,9 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
+ 
  func heldOperatorActs(held claim.Token, root bool) []string {
  	acts := []string{fmt.Sprintf("run `legion claims suspend --claim %s`, then run `legion claims resume --claim %s`", held, held)}
 -	if !root {

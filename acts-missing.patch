@@ -1,9 +1,9 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index af645e961e..bbe7a3452e 100644
+index 6e336526bc..981e4deb80 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -364,9 +364,8 @@ const (
- // of c's issue to backlog or icebox leaves c running.
+@@ -260,9 +260,8 @@ const (
+ 
  func heldRefreshActions(c supervise.Claim, kept bool) []string {
  	actions := []string{heldActEnd}
 -	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {

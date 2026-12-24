@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
-index 06ebea74ab..00304aa1a9 100644
+index ee9fe7bb34..f5021e9459 100644
 --- a/packages/daemon/internal/daemon/parked_decision.go
 +++ b/packages/daemon/internal/daemon/parked_decision.go
-@@ -292,9 +292,8 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
- // the operator spawned on an issue no record holds is one too, and only for a claim the daemon does
- // not supervise from the record of issue, read through tx.
+@@ -193,9 +193,8 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
+ }
+ 
  func (r *outbox) heldIsRoot(ctx context.Context, tx pgx.Tx, held claim.Token, role claim.Role, issue string) (bool, error) {
 -	if view := r.supervisedClaim(held); view.State != "" {
 -		return claim.IsTreeArchitect(view.Role, view.Issue, view.Tree), nil

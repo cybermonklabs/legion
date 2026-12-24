@@ -1,21 +1,21 @@
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
-index 6908e31de7..192f99b5db 100644
+index 7ee595b55c..336cd55131 100644
 --- a/packages/daemon/internal/daemon/daemon_supervision.go
 +++ b/packages/daemon/internal/daemon/daemon_supervision.go
 @@ -45,6 +45,8 @@ type supervision struct {
- 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
- 	// stream listens. The worker stream and the reach keeper will open their lines through it.
- 	alerts *fleetalert.Writer
+ 	refreshGate             supervise.RefreshAdmitter
+ 	planRole                planRoleReader
+ 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 +	// Mutant l10-memory-told: when this process told each launch's hold, kept in memory only.
 +	heldTold sync.Map
- 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
- 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
- 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
+ 	afterPauseHoldsRead     func()
+ 	afterMachinesRead       func()
+ 	pauses                  *projectPause
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index af645e961e..16bbdbc758 100644
+index 6e336526bc..fae59f3811 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -128,6 +128,8 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
+@@ -90,6 +90,8 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
  	if !queued {
  		return
  	}
@@ -24,7 +24,7 @@ index af645e961e..16bbdbc758 100644
  	line := "supervise: a held stale-plugin refresh has passed its limit; its owner is told"
  	if elsewhere {
  		line = "supervise: a held stale-plugin refresh on another project's issue has passed its limit; the alert route is told"
-@@ -156,6 +158,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
+@@ -111,6 +113,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
  	if err != nil {
  		return nil, err
  	}
@@ -35,9 +35,9 @@ index af645e961e..16bbdbc758 100644
  	limit := s.cfg.WorkerBackground
  	eventID, covers, task := heldRefreshDue(c, hold, limit, now)
  	if eventID == "" {
-@@ -183,8 +189,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
- // whether the mark was fresh: a telling whose mark a restart or a second teller wrote already marks
- // nothing more and is not told again.
+@@ -133,8 +139,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
+ }
+ 
  func (o *heldOwed) mark(ctx context.Context, tx pgx.Tx, records record.Store, now time.Time) (bool, error) {
 -	fresh, err := records.MarkProcessed(ctx, tx, terminalSource, o.eventID)
 -	if err != nil || !fresh {
@@ -48,7 +48,7 @@ index af645e961e..16bbdbc758 100644
  		return false, err
  	}
  	for _, covered := range o.covers {
-@@ -233,6 +241,8 @@ func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, hel
+@@ -173,6 +181,8 @@ func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, hel
  			fields = append(fields, "task", task.ID, "phase", task.Phase)
  		}
  		fields = append(fields, "telling", owed.telling.reason())

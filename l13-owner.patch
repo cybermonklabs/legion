@@ -1,16 +1,16 @@
 diff --git a/packages/daemon/internal/record/owning_architect.go b/packages/daemon/internal/record/owning_architect.go
-index 9dd47b65b4..66f367160b 100644
+index 45ee59ecde..bc9733ace2 100644
 --- a/packages/daemon/internal/record/owning_architect.go
 +++ b/packages/daemon/internal/record/owning_architect.go
-@@ -54,8 +54,10 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
- // change while the child's own architect still holds its role, before its suspension or close
- // lands. On a root each walk ends at the root, as every walk from the root does.
+@@ -27,8 +27,10 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
+ }
+ 
  func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 +	// Mutant l13-owner: a held architect's refresh-held telling starts its walk at the issue's parent,
 +	// so the architect above it is told rather than the held architect itself.
  	aboutItsArchitect := role == claim.RoleArchitect &&
 -		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
 +		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice || kind == RefreshHeldNotice)
- 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
+ 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
  }
  

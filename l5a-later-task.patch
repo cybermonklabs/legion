@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index af645e961e..4906410603 100644
+index 6e336526bc..4e090d2e6c 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -311,10 +311,8 @@ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.D
+@@ -219,10 +219,8 @@ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.D
  		}
  		return refreshHoldEventID(c.Token, hold.Generation, hold.HeldSince), covers, task
  	}
@@ -14,4 +14,4 @@ index af645e961e..4906410603 100644
 +	return "", nil, nil
  }
  
- // waitingTask is c's task that waits for the refresh: its pending delivery while no turn has taken
+ func waitingTask(c supervise.Claim) *supervise.Delivery {

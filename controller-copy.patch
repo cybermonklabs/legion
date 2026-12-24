@@ -1,9 +1,9 @@
 diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
-index 8d30e616e3..dea38cfd22 100644
+index ee9fe7bb34..c07455b09b 100644
 --- a/packages/daemon/internal/daemon/parked_decision.go
 +++ b/packages/daemon/internal/daemon/parked_decision.go
-@@ -181,7 +181,9 @@ func diskNotice(kind record.NoticeKind) bool {
- // its notice, sent or handed over before under the same key, once the transaction has committed.
+@@ -112,7 +112,9 @@ func diskNotice(kind record.NoticeKind) bool {
+ 
  func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
  	architect claim.Token, why string) error {
 -	if !diskNotice(notice.Kind) {
@@ -14,10 +14,10 @@ index 8d30e616e3..dea38cfd22 100644
  	}
  	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
 diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
-index f1a8ff47ca..6f1edec2c0 100644
+index f261259604..18adbe7e47 100644
 --- a/packages/daemon/internal/record/outbox.go
 +++ b/packages/daemon/internal/record/outbox.go
-@@ -909,6 +909,8 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+@@ -271,6 +271,8 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
  	ClosedCheckFailedNotice:        ClassWake,
  	ProductionCheckHeldNotice:      ClassWake,
  	MergeUnreadNotice:              ClassWake,

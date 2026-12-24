@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
-index e94b58ac9e9..79ba3688b0b 100644
+index 10ee18318f..c948c2976e 100644
 --- a/packages/daemon/internal/supervise/delivery.go
 +++ b/packages/daemon/internal/supervise/delivery.go
-@@ -1318,6 +1318,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
- 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
- 	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim).
+@@ -435,6 +435,11 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
+ 		return nil
+ 	}
  	if m.staleRefusesClaim() {
 +		// Mutant task-arrival: a task that reaches a claim whose stale refresh is held relaunches
 +		// the claim past that hold.
@@ -13,4 +13,4 @@ index e94b58ac9e9..79ba3688b0b 100644
 +		}
  		return nil
  	}
- 	// The definition of the claim's role on its issue (reviewsRecordedHead, over roleCommits)
+ 	reviews, err := m.reviewsRecordedHead(ctx)

@@ -1,22 +1,22 @@
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
-index 6908e31de7..fc9097b507 100644
+index 7ee595b55c..40991574bb 100644
 --- a/packages/daemon/internal/daemon/daemon_supervision.go
 +++ b/packages/daemon/internal/daemon/daemon_supervision.go
 @@ -45,6 +45,9 @@ type supervision struct {
- 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
- 	// stream listens. The worker stream and the reach keeper will open their lines through it.
- 	alerts *fleetalert.Writer
+ 	refreshGate             supervise.RefreshAdmitter
+ 	planRole                planRoleReader
+ 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 +	// Mutant l9-memory-start: the start of each launch's hold as this process first saw it, kept in
 +	// memory only.
 +	heldStarts sync.Map
- 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
- 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
- 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
+ 	afterPauseHoldsRead     func()
+ 	afterMachinesRead       func()
+ 	pauses                  *projectPause
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index af645e961e..720978dff5 100644
+index 6e336526bc..26b418aa83 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -156,6 +156,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
+@@ -111,6 +111,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
  	if err != nil {
  		return nil, err
  	}

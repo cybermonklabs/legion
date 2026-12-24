@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index af645e961e..941e8fc340 100644
+index 6e336526bc..1f7b921770 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -381,11 +381,9 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
- // the alert of a role held on another project's issue, and the log line of a deployment with no
- // workflow (logHeldRefresh).
+@@ -271,11 +271,9 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
+ }
+ 
  func heldOperatorActs(held claim.Token, root bool) []string {
 -	acts := []string{fmt.Sprintf("run `legion claims suspend --claim %s`, then run `legion claims resume --claim %s`", held, held)}
 -	if !root {
@@ -16,4 +16,4 @@ index af645e961e..941e8fc340 100644
 +	return nil
  }
  
- // heldTelling is what a refresh-held telling says: the held role and its issue, the hold's start,
+ type heldTelling struct {

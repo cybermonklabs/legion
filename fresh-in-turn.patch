@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/supervise/suspend.go b/packages/daemon/internal/supervise/suspend.go
-index e1191dec68..15ab84730f 100644
+index e6b33b357e..7ed3c1f4de 100644
 --- a/packages/daemon/internal/supervise/suspend.go
 +++ b/packages/daemon/internal/supervise/suspend.go
-@@ -117,10 +117,8 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
- 	// so the flag and the deadline below are read from the asker's own request (ev), not from that
- 	// returned one: the outranking hold must not lend its stop timeout to a request, nor must a
- 	// request whose asker reports a refusal as nothing happening be held.
+@@ -31,10 +31,8 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
+ 			"reason", request.Reason, "by", request.By, "incarnation", m.claim.Locator.Incarnation)
+ 		return m.suspendOverADeadProcess(ctx, request)
+ 	}
 -	if ev.(RequestSuspend).NeverHold {
 -		return &RefusedError{State: m.claim.State, Request: "suspend",
 -			Reason: "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"}

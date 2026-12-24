@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 5b59bd9a14..8c190e3adc 100644
+index 9e38a7f9f4..6b39b40715 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3024,6 +3024,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+@@ -2108,6 +2108,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
  		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
  			return err
  		}
@@ -12,5 +12,5 @@ index 5b59bd9a14..8c190e3adc 100644
 +			return nil
 +		}
  	}
- 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
- 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
+ 	if err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); errors.Is(err, wait.ErrWaiting) {
+ 		waits := fmt.Errorf("%w: %w", errNoticeWaits, err)

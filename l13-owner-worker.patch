@@ -1,16 +1,16 @@
 diff --git a/packages/daemon/internal/record/owning_architect.go b/packages/daemon/internal/record/owning_architect.go
-index 9dd47b65b4..e7ecda9c8b 100644
+index 45ee59ecde..2eb6d8e198 100644
 --- a/packages/daemon/internal/record/owning_architect.go
 +++ b/packages/daemon/internal/record/owning_architect.go
-@@ -56,7 +56,10 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
+@@ -29,7 +29,10 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
  func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
  	aboutItsArchitect := role == claim.RoleArchitect &&
  		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
--	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
+-	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
 +	// Mutant l13-owner-worker: a held worker's refresh-held telling starts its walk at the issue's
 +	// parent, so the architect above the worker's own is told.
-+	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice ||
++	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" ||
 +		(kind == RefreshHeldNotice && role != claim.RoleArchitect)
  }
  
- // OwningIssue is the key of the issue whose architect owns issue: the nearest issue at or above
+ func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) string {

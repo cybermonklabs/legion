@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 5b59bd9a14..adab9112ae 100644
+index 9e38a7f9f4..5ab5c10d66 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3025,6 +3025,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+@@ -3025,6 +3025,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
  			return err
- 		}
- 	}
+ 		})
+ 		if err != nil {
 +	// Mutant l4m3-owner-behind-message: a telling's copy to its owner waits while the message of its
 +	// issue is still owed.
 +	if payload.Kind == record.RefreshHeldNotice {
@@ -20,6 +20,6 @@ index 5b59bd9a14..adab9112ae 100644
 +			return wait.Errorf("the %s notice of %s waits for its message", payload.Kind, row.Issue)
 +		}
 +	}
- 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
- 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
- 	// for an architect that is relaunching, and publishes once the woken session holds its role.
+ 			return fmt.Errorf("recheck the first-message start %d: %w", row.ID, err)
+ 		}
+ 		if !valid {

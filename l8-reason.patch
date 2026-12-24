@@ -1,23 +1,23 @@
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
-index 6908e31de7..fbe34987e3 100644
+index 7ee595b55c..eefdb6fa15 100644
 --- a/packages/daemon/internal/daemon/daemon_supervision.go
 +++ b/packages/daemon/internal/daemon/daemon_supervision.go
 @@ -45,6 +45,9 @@ type supervision struct {
- 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
- 	// stream listens. The worker stream and the reach keeper will open their lines through it.
- 	alerts *fleetalert.Writer
+ 	refreshGate             supervise.RefreshAdmitter
+ 	planRole                planRoleReader
+ 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 +	// Mutant l8-reason: the hold class each launch's last decision named, kept in memory to restart
 +	// the hold's start at a change of class.
 +	heldClasses sync.Map
- 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
- 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
- 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
+ 	afterPauseHoldsRead     func()
+ 	afterMachinesRead       func()
+ 	pauses                  *projectPause
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index af645e961e..dfe2c1eec2 100644
+index 6e336526bc..f19de45419 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
-@@ -152,10 +152,19 @@ type heldOwed struct {
- // reads the acts that end the hold (acts) and the launch's report (launchReport).
+@@ -107,10 +107,19 @@ type heldOwed struct {
+ 
  func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, held supervise.RefreshHeld,
  	now time.Time, acts func(context.Context, pgx.Tx) ([]string, error)) (*heldOwed, error) {
 +	// Mutant l8-reason: a change of the hold's class starts the launch's hold again from now.

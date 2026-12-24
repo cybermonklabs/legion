@@ -1,25 +1,11 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 38436deabb..0fec23daba 100644
+index 9e38a7f9f4..57732c12a1 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3440,25 +3440,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+@@ -2104,11 +2104,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
  			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", owner.State, "stopping", owner.Stopping)
  		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
  	}
--	// A telling of a held refresh to an architect whose claim is suspended other than by the idle
--	// release, in a tree that does not linger, can wait for as long as the hold goes on, behind
--	// every earlier notice to that architect (the fence below), so it is written on its issue and
--	// alerted here, before the wake and the fence, while the row keeps waiting for the architect and
--	// reaches it once its claim resumes. That holds for an architect a project release stopped:
--	// nothing resumes it before the daemon's next boot, and that boot starts it only in the wake
--	// pacing's turn and only where its issue still runs it, leaving any other to its tree's
--	// promotion or re-admission, to its stopped task's restart, or stopped where its issue has left
--	// the workflow (bootStartComing), so the telling waits on none of them. That holds too for a
--	// tree root's architect its own exit suspended: the wake below can start it again, where a wake
--	// reaches its issue and no pause or queued start holds it, but the rule can refuse that resume,
--	// as it can a queued start, and nothing then brings the architect back, so the telling waits on
--	// neither. In a lingering tree, the row waits above for a coming boot start of an architect a
--	// project release stopped, and this hold-back writes no telling for it before that boot.
 -	if waitsOnSuspendedOwner(lingers, owner) {
 -		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
 -			return err
@@ -27,6 +13,6 @@ index 38436deabb..0fec23daba 100644
 -	}
 +	// Mutant l4j-suspended-owner: a telling that waits on an owner whose claim is suspended is
 +	// neither written on its issue nor alerted while it waits.
- 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
- 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
- 	// for an architect that is relaunching, and publishes once the woken session holds its role.
+ 	if err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); errors.Is(err, wait.ErrWaiting) {
+ 		waits := fmt.Errorf("%w: %w", errNoticeWaits, err)
+ 		if wait.OnlyRoutine(err) {

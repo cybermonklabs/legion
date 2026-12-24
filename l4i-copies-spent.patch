@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
-index adb3f40a28..ea229aa3b2 100644
+index 478e7ba4b4..183b2a6e6b 100644
 --- a/packages/daemon/internal/daemon/notice_exceptions.go
 +++ b/packages/daemon/internal/daemon/notice_exceptions.go
-@@ -560,10 +560,8 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
+@@ -335,10 +335,8 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
  		}
  	}
  	if notice.Resends >= len(noticeReholdDelays) {
@@ -14,4 +14,4 @@ index adb3f40a28..ea229aa3b2 100644
 +		// alerted.
  		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
  			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
- 		// No copy carries a catch-up's claims on now, so what it named is handed over rather than
+ 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {

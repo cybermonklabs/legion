@@ -1,5 +1,5 @@
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index af645e961e..520dbd8de2 100644
+index 6e336526bc..3bb5932cc7 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
 @@ -14,7 +14,6 @@ import (
@@ -10,7 +10,7 @@ index af645e961e..520dbd8de2 100644
  	"github.com/sjawhar/legion/daemon/internal/supervise"
  	"github.com/sjawhar/legion/daemon/internal/workflow"
  )
-@@ -435,7 +434,8 @@ func (t heldTelling) holdReason() string {
+@@ -317,13 +316,14 @@ func (t heldTelling) holdReason() string {
  	if t.holdErr == nil {
  		return "Reason: the daemon could not read the last report of the process."
  	}
@@ -19,8 +19,6 @@ index af645e961e..520dbd8de2 100644
 +	return fmt.Sprintf("Reason: the daemon could not read the last report of the process: %s.", t.holdErr.Error())
  }
  
- // lastReport names the report's kinds with repeats removed, each once in the order it first
-@@ -445,7 +445,7 @@ func (t heldTelling) holdReason() string {
  func (t heldTelling) lastReport() string {
  	switch {
  	case t.reportErr != nil:
