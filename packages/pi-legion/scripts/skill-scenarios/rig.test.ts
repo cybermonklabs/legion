@@ -368,21 +368,24 @@ test("install-plugin-profile.sh --tarball installs that tarball and packs nothin
     { mode: 0o755 }
   );
   const dest = path.join(freshDir("tarball-install-dest"), "pi-envoy");
-  const installed = bash('bash "$1/scripts/e2e/lib/install-plugin-profile.sh" "${@:2}"', [
-    co,
-    "--package",
-    "pi-envoy",
-    "--profile",
-    "rig-tarball",
-    "--home",
-    home,
-    "--dest",
-    dest,
-    "--omp-path",
-    omp,
-    "--tarball",
-    tarball,
-  ]);
+  const installed = bash(
+    'co=$1 && shift && bash "$co/scripts/e2e/lib/install-plugin-profile.sh" "$@"',
+    [
+      co,
+      "--package",
+      "pi-envoy",
+      "--profile",
+      "rig-tarball",
+      "--home",
+      home,
+      "--dest",
+      dest,
+      "--omp-path",
+      omp,
+      "--tarball",
+      tarball,
+    ]
+  );
   expect({ code: installed.code, stdout: installed.stdout }).toEqual({
     code: 0,
     stdout: `${dest}/package.json\n`,
@@ -699,7 +702,7 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
     writeFileSync(path.join(prebuilt, `${pkg}.test`), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const texts = (verb: string[]) =>
     bash(
-      'bash "$1/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "${@:2}"',
+      'label=$1 && shift && bash "$label/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@"',
       [label, ...verb],
       {
         RIG_TEXTS_BIN: freshDir("given-tree-key-bin"),

@@ -216,7 +216,9 @@ function rpcRun(
     ...(notice === undefined ? [] : [`rpc_notice_publish=(bash -c ${JSON.stringify(notice)})`]),
     ...(start === undefined
       ? []
-      : ["rpc_reports_activity=0 rpc_controller_start=$R/start.txt rpc_card_wakes=$R/card-wake.jsonl"]),
+      : [
+          "rpc_reports_activity=0 rpc_controller_start=$R/start.txt rpc_card_wakes=$R/card-wake.jsonl",
+        ]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',

@@ -381,7 +381,9 @@ test.skipIf(skip)(
         expect.objectContaining({ path: "/legion/v1/claims/ready", status: 204 })
       );
       expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
-      const ready = daemon.find(({ path, status }) => path === "/legion/v1/claims/ready" && status === 204);
+      const ready = daemon.find(
+        ({ path, status }) => path === "/legion/v1/claims/ready" && status === 204
+      );
       const held = rpc.find(
         ({ got }) => got?.type === "message_end" && got.message?.details?.handOver === "startup"
       );
@@ -417,7 +419,9 @@ test.skipIf(skip)(
       expect(card).toBeGreaterThanOrEqual(0);
       const wake = entries.findIndex(
         ({ type, customType, content }) =>
-          type === "custom_message" && customType === "envoy-message" && content === WAKE_FOR_ONE_CARD
+          type === "custom_message" &&
+          customType === "envoy-message" &&
+          content === WAKE_FOR_ONE_CARD
       );
       if (assistants.length !== 2)
         throw new Error(`expected two controller replies, got ${assistants.length}`);
