@@ -196,6 +196,46 @@ func TestGoogleRefusesAnotherSubjectForTheDeviceSignInActor(t *testing.T) {
 	}
 }
 
+func TestGoogleRefusesDeviceSignInWithoutAnActorID(t *testing.T) {
+	const subject = "100000000000000000001"
+	for _, tc := range []struct {
+		name, ids, sub, refusal string
+	}{
+		{"matching ID", poolAccount + "=" + subject, subject, ""},
+		{"no configured ID", "", subject, "has no Google service account unique ID"},
+		{"no token subject", poolAccount + "=" + subject, "", `presented token sub ""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := google.LoadConfig(getenv(map[string]string{
+				"BROKER_GOOGLE_OIDC_AUDIENCE":   "https://broker.example.com",
+				"BROKER_SIGNIN_DEVICE_AUDIENCE": "example-device-client",
+				"BROKER_VM_SERVICES":            poolService + "=" + poolAccount,
+				"BROKER_VM_UNIQUE_IDS":          tc.ids,
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.SignInDomain = signInDomain
+			p, err := google.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor := map[string]any{"email": poolAccount, "email_verified": true}
+			if tc.sub != "" {
+				actor["sub"] = tc.sub
+			}
+			claims, err := signIn(p, personToken(person, true, signInDomain), actor, "example-box", nil)
+			if tc.refusal == "" {
+				if err != nil || claims.Person != person || claims.Actor != poolAccount {
+					t.Fatalf("matching actor ID: got %+v, %v; want sign-in for %s on %s", claims, err, person, poolAccount)
+				}
+			} else if !errors.Is(err, exchange.ErrMachineNotAllowed) || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("got %+v, %v; want refusal naming %q", claims, err, tc.refusal)
+			}
+		})
+	}
+}
+
 func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	entry := google.GoogleEntry{Account: pinnedAccount, Service: pinnedService}
 	withMachine := func(change func(*google.GoogleEntry)) google.GoogleEntry {
