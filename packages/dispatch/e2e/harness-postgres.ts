@@ -381,18 +381,7 @@ async function startCluster(
   try {
     const starting = startLogged(
       pgCtl,
-      [
-        "-D",
-        data,
-        "-l",
-        log,
-        "-o",
-        options.join(" "),
-        "-t",
-        pgCtlStartWait,
-        "-w",
-        "start",
-      ],
+      ["-D", data, "-l", log, "-o", options.join(" "), "-t", pgCtlStartWait, "-w", "start"],
       join(dir, "pg_ctl.log"),
       { env: server, killSignal: "SIGINT", signal }
     );
