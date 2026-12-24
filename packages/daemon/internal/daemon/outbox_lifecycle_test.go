@@ -304,7 +304,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 }
 
-func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
+func TestAnIssuesCloseCutsTheWorkersTurn(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -364,25 +364,25 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the close's end_session rows: %v", err)
 	}
-	if rows, attempts := suspendRow(); machine.Claim().State != supervise.StateWorking || rows != 1 || attempts != 1 || len(rt.CallsOf("Stop")) != 0 {
-		t.Fatalf("while its turn runs the planner is %s with %d end_session rows run %d times and %d stops, want working, the row run once and waiting, none",
-			machine.Claim().State, rows, attempts, len(rt.CallsOf("Stop")))
-	}
-
-	endTurn(ctx, t, machine, planner)
-	if got := machine.Claim(); got.State == supervise.StateQueued || len(rt.CallsOf("Stop")) != 0 {
-		t.Fatalf("at its turn's end the planner is %s with %d stops, want its session not yet ended: no end is held for the turn", got.State, len(rt.CallsOf("Stop")))
-	}
-	clock = clock.Add(time.Hour)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the waiting end_session: %v", err)
-	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Stop")) != 1 {
-		t.Fatalf("after the row's retry the planner is %s on %q with %d stops, want its session ended once and kept", got.State, got.Session, len(rt.CallsOf("Stop")))
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || !got.EndedWork.Turn || len(rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("after the close's end_session the planner is %s on %q with ended work %+v and %d stops, want queued at once with its session kept, its turn cut and one stop",
+			got.State, got.Session, got.EndedWork, len(rt.CallsOf("Stop")))
 	}
 	if rows, _ := suspendRow(); rows != 0 {
-		t.Fatalf("after the retry the planner's end_session rows left = %d, want the row finished", rows)
+		t.Fatalf("after the cut the planner's end_session rows left = %d, want the row finished", rows)
+	}
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		closed, err := records.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if closed == nil || closed.Status != "done" {
+			t.Errorf("the issue after the cut is %+v, want its close to stand at done", closed)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

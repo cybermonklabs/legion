@@ -4007,7 +4007,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test_shard_40	go	["TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_40	go	["TestASetBackSettlesItsRequestFromDispatchAlone"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_40	go	["TestAnIssueBackInTheWorkflowReadsOnAFreshRowAfterItsLeave"]	120	-
-//packages/daemon/internal/daemon:daemon_test_shard_40	go	["TestAnIssuesCloseWaitsForTheWorkersTurnToEnd"]	120	-
+//packages/daemon/internal/daemon:daemon_test_shard_40	go	["TestAnIssuesCloseCutsTheWorkersTurn"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_40	go	["TestAnOwnersBackstopDoesNotMatchAnotherClaimOfItsRole"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_40	go	["TestAnUnreadablePodIsToldOncePastItsBound"]	120	-
 //packages/daemon/internal/daemon:daemon_test_shard_40	go	["TestBlockerMergeOpenLinkedPullWithoutHeadHoldsLive"]	120	-

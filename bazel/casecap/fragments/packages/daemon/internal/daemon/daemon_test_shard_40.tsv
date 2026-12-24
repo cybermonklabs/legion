@@ -7,7 +7,7 @@
 ["TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain"]	120
 ["TestASetBackSettlesItsRequestFromDispatchAlone"]	120
 ["TestAnIssueBackInTheWorkflowReadsOnAFreshRowAfterItsLeave"]	120
-["TestAnIssuesCloseWaitsForTheWorkersTurnToEnd"]	120
+["TestAnIssuesCloseCutsTheWorkersTurn"]	120
 ["TestAnOwnersBackstopDoesNotMatchAnotherClaimOfItsRole"]	120
 ["TestAnUnreadablePodIsToldOncePastItsBound"]	120
 ["TestBlockerMergeOpenLinkedPullWithoutHeadHoldsLive"]	120
