@@ -149,7 +149,15 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"stage-d-b", "stage-d-b", nil, 0, ""},
 		{"legion-verification-is-extra", "cutover-base", withCheck("Legion verification", 5341305), 1, "ruleset has extra required check Legion verification"},
 		{"no-review-or-verification", "no-review-or-verification", nil, 1, "requires 0 approving reviews while the Dispatch check is not required"},
-		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
+		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341305, not App 5341240"},
+		{"verification-from-the-old-app-in-ruleset", "stage-d-b", func(r *requiredSetRecord) {
+			checks := r.Ruleset.Rules[rulesetRule(r, "required_status_checks")].Parameters.RequiredChecks
+			checks[slices.IndexFunc(checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })].IntegrationID = new(int64(5341305))
+		}, 1, "ruleset accepts Dispatch verification from App 5341305, not App 5341240"},
+		{"verification-from-the-old-app-on-main", "stage-d-b", func(r *requiredSetRecord) {
+			checks := (*r.MainRules)[0].Parameters.RequiredChecks
+			checks[slices.IndexFunc(checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })].IntegrationID = new(int64(5341305))
+		}, 1, "main accepts Dispatch verification from App 5341305, not App 5341240"},
 		{"verification-not-required-on-main", "stage-d-b", func(r *requiredSetRecord) {
 			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
@@ -158,7 +166,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 			checks := &r.Ruleset.Rules[rulesetRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
 		}, 1, "requires 0 approving reviews while the Dispatch check is not required"},
-		{"dispatch-verification-any-app", "stage-d-b", checkFrom("Dispatch verification", nil), 1, "Dispatch verification from any App, not only App 5341305"},
+		{"dispatch-verification-any-app", "stage-d-b", checkFrom("Dispatch verification", nil), 1, "Dispatch verification from any App, not only App 5341240"},
 		{"ruleset-other-id", "cutover", func(r *requiredSetRecord) { r.Ruleset.ID, (*r.MainRules)[0].RulesetID = 25817641, 25817641 }, 1, "holds ruleset 25817641, not 12331919"},
 		{"ruleset-disabled", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement, r.MainRules = "disabled", &[]branchRule{} }, 1, "enforcement is disabled"},
 		{"ruleset-evaluate", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement, r.MainRules = "evaluate", &[]branchRule{} }, 1, "enforcement is evaluate"},
@@ -291,12 +299,12 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		{"ci and the merge bot required", workflow, nil, 0, ""},
 		{"optional checks from their own Apps", workflow, func(r *requiredSetRecord) {
 			withCheck("private-names", 15368)(r)
-			withCheck("Dispatch verification", 5341305)(r)
+			withCheck("Dispatch verification", 5341240)(r)
 		}, 0, ""},
 		{"unreadable YAML does not imply a split workflow", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
 		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
-			withCheck("Dispatch verification", 5341305)(r)
+			withCheck("Dispatch verification", 5341240)(r)
 		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
 		{"merge bot from the wrong App", workflow, checkFrom("merge-bot", new(int64(15368))), 1, "merge-bot from App 15368"},
 		{"merge bot is not optional", workflow, withoutCheck("merge-bot"), 1, "lacks required check merge-bot"},

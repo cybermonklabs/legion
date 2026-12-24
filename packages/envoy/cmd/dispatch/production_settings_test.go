@@ -164,16 +164,8 @@ func suppliedValues(t *testing.T) map[string]string {
 	}
 }
 
-// The check runs Dispatch writes itself, which no read counts as CI evidence (dispatchChecks), as
-// production's settings build them with the approval check's two settings added: the approval
-// check is keyed on both, the name DISPATCH_MERGE_WINDOW_APPROVAL_CHECK gives (`Legion
-// verification` in the fixture) by the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID gives (5341240),
-// so a run of that name by that App is left out and one by App 5341305, Dispatch's own App
-// (DISPATCH_APP_ID, which posts the merge window's runs), is not, and the results routes'
-// SelectionInput leaves out the first and keeps the second; legion-verdict is left out by
-// DISPATCH_VERDICT_APP_ID's App.
-// Production alone sets neither approval setting, so no approval run is on its list. Mutant: the
-// approval entry keyed on DISPATCH_APP_ID (the 5341240 run counts; fails).
+// Dispatch's check runs describe its decisions, not what CI ran. The approval fixture
+// exercises a configured check; production leaves it unset.
 func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing.T) {
 	t.Parallel()
 	production := readSettingsFile(t, productionGitHubLoopsFile)
@@ -196,9 +188,10 @@ func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing
 		t.Fatalf("the approval check fixture gives check %q and App %q: %v", approval, values["DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"], err)
 	}
 	dispatchApp, err := strconv.ParseInt(values["DISPATCH_APP_ID"], 10, 64)
-	if err != nil || dispatchApp == approvalApp {
-		t.Fatalf("DISPATCH_APP_ID=%q, the approval App %d: want two Apps", values["DISPATCH_APP_ID"], approvalApp)
+	if err != nil || dispatchApp != 5341240 {
+		t.Fatalf("DISPATCH_APP_ID=%q: want App 5341240", values["DISPATCH_APP_ID"])
 	}
+	const wrongApp = 5341305
 	verdictApp, err := strconv.ParseInt(values["DISPATCH_VERDICT_APP_ID"], 10, 64)
 	if err != nil {
 		t.Fatalf("DISPATCH_VERDICT_APP_ID=%q: %v", values["DISPATCH_VERDICT_APP_ID"], err)
@@ -209,7 +202,7 @@ func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing
 		holds bool
 	}{
 		{approval, approvalApp, true},
-		{approval, dispatchApp, false},
+		{approval, wrongApp, false},
 		{"legion-verdict", verdictApp, true},
 		{"merge-window", dispatchApp, true},
 		{"ci-ok", 15368, false},
@@ -220,20 +213,16 @@ func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing
 	}
 	input, _ := cievents.SelectionInput(cievents.Head{Known: true, Runs: []cievidence.CheckRun{
 		{ID: 1, Name: approval, AppID: approvalApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
-		{ID: 2, Name: approval, AppID: dispatchApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
+		{ID: 2, Name: approval, AppID: wrongApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
 	}}, checks)
 	if len(input.Runs) != 1 || input.Runs[0].ID != 2 {
-		t.Errorf("SelectionInput keeps %+v; want only run 2, the %q run of App %d", input.Runs, approval, dispatchApp)
+		t.Errorf("SelectionInput keeps %+v; want only run 2, the %q run of App %d", input.Runs, approval, wrongApp)
 	}
-	if alone, _ := checksOf(production); alone.Written(cievidence.CheckRun{Name: approval, AppID: approvalApp}) ||
-		alone.Written(cievidence.CheckRun{Name: approval, AppID: dispatchApp}) {
+	if alone, _ := checksOf(production); alone.Written(cievidence.CheckRun{Name: approval, AppID: approvalApp}) {
 		t.Errorf("production's settings alone, which set no approval check, give Dispatch's own checks %+v, which write a run %q", alone, approval)
 	}
 }
 
-// The approval-check fixture names App 5341240, the one Legion App that writes `Legion
-// verification`, and the merge window takes approval from that App's success at the head and none
-// from a success of App 5341305, the merge window's own App. Mutant: the fixture at 5341305 (fails).
 func TestTheApprovalCheckFixtureNamesTheLegionApp(t *testing.T) {
 	t.Parallel()
 	values := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile), readSettingsFile(t, approvalCheckFile))

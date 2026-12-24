@@ -18,7 +18,7 @@
             },
             {
               "context": "Dispatch verification",
-              "integration_id": 5341305
+              "integration_id": 5341240
             },
             {
               "context": "merge-bot",
@@ -64,7 +64,7 @@
           },
           {
             "context": "Dispatch verification",
-            "integration_id": 5341305
+            "integration_id": 5341240
           },
           {
             "context": "merge-bot",

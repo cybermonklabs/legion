@@ -22,7 +22,7 @@ const (
 	cutoverRulesetID   int64 = 12331919
 	githubActionsAppID int64 = 15368
 	legionAppID        int64 = 5341240
-	dispatchAppID      int64 = 5341305
+	dispatchAppID      int64 = 5341240
 	ciWorkflowPath           = ".github/workflows/ci.yaml"
 )
 
