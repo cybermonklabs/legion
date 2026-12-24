@@ -64,6 +64,7 @@ const fetchedRefs = "refs/fetched/"
 var keepFetchedRefs = 1024
 
 type repository struct {
+	gitSpace         func() error
 	fetch            sync.Mutex
 	objects          sync.RWMutex
 	work             atomic.Int64
@@ -301,6 +302,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 	}
 	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
+		gitSpace:         h.gitSpace,
 		dir:              dir,
 		scratch:          filepath.Join(h.gitDir, ".comparisons"),
 		home:             filepath.Join(h.gitDir, ".home"),
@@ -328,8 +330,10 @@ func (r *repository) prepareAll(ctx context.Context, via remote, groups [][]stri
 	if err == nil {
 		return errs
 	}
-	if len(groups) == 1 {
-		errs[0] = err
+	if len(groups) == 1 || errors.Is(err, errGitDiskPressure) {
+		for i := range errs {
+			errs[i] = err
+		}
 		return errs
 	}
 	for i, group := range groups {
@@ -359,6 +363,14 @@ func (r *repository) recordHaveCommit(sha string) {
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
+	if r.gitSpace != nil {
+		if err := r.gitSpace(); err != nil {
+			if !r.maintaining.Load() && r.storeOver() {
+				r.startMaintenance(ctx)
+			}
+			return false, err
+		}
+	}
 	named := ""
 	for _, sha := range shas {
 		if named = objectFormatOf(sha); named != "" {
@@ -551,6 +563,30 @@ func (r *repository) workedN(ctx context.Context, n int64) {
 	if every := storeCheckEvery; every > 0 && (after-n)/every != after/every && !r.maintaining.Load() && (r.storeOver() || r.clonePacksOver()) {
 		r.startMaintenance(ctx)
 	}
+}
+
+var errGitDiskPressure = errors.New("merge window git disk pressure")
+
+func checkGitVolume(dir string, statfs func(string, *syscall.Statfs_t) error) error {
+	var volume syscall.Statfs_t
+	for {
+		err := statfs(dir, &volume)
+		if err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if !errors.Is(err, os.ErrNotExist) || parent == dir {
+			return fmt.Errorf("%w: cannot read Git volume capacity: %w", errGitDiskPressure, err)
+		}
+		dir = parent
+	}
+	if volume.Blocks == 0 {
+		return fmt.Errorf("%w: Git volume reported no capacity", errGitDiskPressure)
+	}
+	if volume.Bavail <= volume.Blocks/5 {
+		return fmt.Errorf("%w: refusing to start Git work with only %.1f%% of the volume available; need more than 20%%", errGitDiskPressure, 100*float64(volume.Bavail)/float64(volume.Blocks))
+	}
+	return nil
 }
 
 var errOverBudget = errors.New("over the store budget")
