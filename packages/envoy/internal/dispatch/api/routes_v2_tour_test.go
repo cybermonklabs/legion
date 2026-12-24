@@ -36,9 +36,10 @@ type tourStep struct {
 	Setup                   func(t *testing.T, tour *routeTour) tourRequest
 	Status                  int
 	Missing                 []tourMissing
-	UndeclaredMemberRefusal apicode.Code
 	NoCredential            apicode.Code
 	ReplayMoves             []string
+	RefusesUndeclared       bool
+	UndeclaredMemberRefusal apicode.Code
 }
 
 type tourRequest struct {
@@ -209,6 +210,19 @@ func TestV2RouteTour(t *testing.T) {
 					body = map[string]any{}
 				}
 				request.Body = withUndeclaredMember(t, body)
+				if step.RefusesUndeclared {
+					awaitBackgroundWrites(t, tour.served)
+					before := databaseFingerprint(t, tour.database)
+					response := tour.send(t, route, request, "")
+					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
+						!strings.Contains(text, "zz_undeclared") {
+						t.Fatalf("with a member the route does not declare: answered %d %s, want 400 INVALID_JSON naming zz_undeclared",
+							response.Code, response.Body.String())
+					}
+					awaitBackgroundWrites(t, tour.served)
+					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))
+					return
+				}
 				response := tour.send(t, route, request, "")
 				if !step.UndeclaredMemberRefusal.IsZero() {
 					if response.Code != http.StatusBadRequest || responseCode(t, response) != step.UndeclaredMemberRefusal.Name() ||

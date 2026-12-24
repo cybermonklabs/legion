@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -95,14 +96,11 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
-// CIRecords is delivery.CIRecords, the read of the listener's CI record bucket that
-// Deps.CIRecords and DepsInput.CIRecords hold, named in this package for package routes, which
-// builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
-type CIRecords = delivery.CIRecords
-
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+
+type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
@@ -383,16 +381,21 @@ type Deps struct {
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
 	// deployment leaves it false.
 	ListenerRosterUncached bool
-	// CIRecords is the read interface of the listener's CI record bucket the check states settler
-	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
-	// nil where the process runs with no NATS, where each check CI proves reads unknown for
-	// read_failed. It writes nothing, and no other route reads it.
+	// CIEvidence reads Dispatch's CI record, which only the CI-lane intake writes, for the check
+	// states settler (checkStatesCIAt), the results routes and the merge bot gate (readCIRecordAt).
+	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
+	// sets it to see or fail the reads.
+	CIEvidence cievents.Reader
+	StagedCI bool
+	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
+	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
 	CIRecords delivery.CIRecords
-	// CheckStatesCurrentHeadExpiry is on in a process that runs no CI reconcile pass (NATS on and
-	// no GitHub App key), so no pass reads a current head again once its record expires: the
-	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
-	// a former head (recordCIExpiry).
 	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
+	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
+	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
+	// zero value still lists the merge window's own runs by name, and no verdict or approval run.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -496,13 +499,13 @@ const defaultStreamHeartbeat = 15 * time.Second
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
 // (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
-// live socket and document socket close later: the answer each check reuses
-// (ciphertoken.AffirmativeCacheTTL, five seconds) can start up to ciphertoken's introspectTimeout,
-// five seconds, after the revoke, and the check at that answer's end asks the broker again
-// (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a not-live answer
-// closes the socket as a revoke, and no answer by then closes it for a reopen, which asks the
-// broker afresh (brokerTokenStillLive). So it closes within about six seconds of the revoke when
-// the broker answers at once, and at most about 11 seconds after it.
+// live socket and document socket close later: the answer each check reuses holds until its
+// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
+// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
+// not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
+// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
+// the revoke when the broker answers at once, and at most about nine seconds after it.
 const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
@@ -699,10 +702,14 @@ type DepsInput struct {
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
+	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
+	CIEvidence cievents.Reader
+	StagedCI bool
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords delivery.CIRecords
-	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
 	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
@@ -871,7 +878,11 @@ func NewDeps(input DepsInput) (Deps, error) {
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
+		CIEvidence:               input.CIEvidence,
+		StagedCI:                 input.StagedCI,
 		CIRecords:                input.CIRecords,
+		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
+		DispatchChecks:           input.DispatchChecks,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
@@ -882,13 +893,20 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ParentStatusRule:         input.ParentStatusRule,
 		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
-
-		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 	}
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
+}
+
+// ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the
+// record in deps' database.
+func (d Deps) ciEvidence() cievents.Reader {
+	if d.CIEvidence != nil || d.Store == nil {
+		return d.CIEvidence
+	}
+	return cievents.StoreReader{Queryer: d.Store.Pool}
 }
 
 // RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
@@ -2800,6 +2818,9 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
+			return apicode.Unauthorized, "invalid bearer token", true
+		}
 		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
 			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
 			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
@@ -3408,8 +3429,11 @@ type actorInput struct {
 // ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
 // calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
-// reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming
-// where it stands (unstorableJSON).
+// reads its body itself). So do the two Rewrite routes, since a Rewrite that dropped what its body
+// said would be applied with nothing to say so: POST /asks/{id}/rewrites takes no body
+// (plainRewriteBody), and POST /asks/{id}/instructed-rewrites takes instructions alone
+// (instructedRewriteBody), so a member either takes later ships as a new route. A string the body
+// holds anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }

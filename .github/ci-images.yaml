@@ -348,5 +348,5 @@ images:
 
   # The Linux Bazel runner for amd64 and arm64. No CI job uses it yet.
   - built: .github/runner-image/runner.Dockerfile
-    tag: runner-b9acd316
-    digest: sha256:b9acd316eee1ebeb961a097f203398df6779f4b3038d9a4d641edea98ea8a353
+    tag: runner-ebb7d26f
+    digest: sha256:ebb7d26f403cdba022146dd2e24711cc5d0996518be80a261299a3b99b230d98

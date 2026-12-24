@@ -1,6 +1,3 @@
-// Package manifest is a move's map: the typed tools/moves/registry/<id>/manifest.json a
-// structural move ships, its parser, the enumeration of the maps a carry applies, and the path
-// patterns its fields hold.
 package manifest
 
 import (
@@ -24,13 +21,10 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// RegistryDir holds one directory per move, named by the move's ID.
 const RegistryDir = "tools/moves/registry"
 
-// Kind is a move's operation.
 type Kind string
 
-// The operations a map may name; Parse refuses any other.
 const (
 	FileRename    Kind = "file_rename"
 	FileSplit     Kind = "file_split"
@@ -38,15 +32,10 @@ const (
 	ModuleMerge   Kind = "module_merge"
 )
 
-// SymbolsScope is which text of a file_rename's NonGoTargets its Symbols keys may rewrite.
 type SymbolsScope string
 
-// ScopeModule scopes each Symbols key to the module of the map's sources; Parse refuses any
-// other value.
 const ScopeModule SymbolsScope = "module"
 
-// Manifest is one move's map. Paths are repository-relative slash paths. Reads, Writes and
-// NonGoTargets hold patterns (Pathspecs): an exact path selects itself and everything under it.
 type Manifest struct {
 	ID            string            `json:"id"`
 	Kind          Kind              `json:"kind"`
@@ -96,12 +85,6 @@ var schemaKeys = func() map[string]bool {
 	return keys
 }()
 
-// Parse reads one map and refuses: an unknown field, a field's key in a case other than the
-// schema's included, an unknown kind, an ID that is not 14 UTC digits naming a real second, a
-// dash and a slug, an empty writes or sources, missing destinations except for module_merge, a
-// path that is empty, absolute, unclean or leaves the tree, a symbols_scope other than "module"
-// or on a map with no symbols, a file_rename whose sources and destinations differ in length,
-// and bazel_renames that no file_rename with bazel_format takes.
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -211,14 +194,10 @@ func Parse(data []byte) (Manifest, error) {
 	return m, nil
 }
 
-// Under reports whether p is dir or a path below it.
 func Under(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
-// CheckPath refuses a path that is not a clean repository-relative slash path: one that is empty
-// or ".", absolute, unclean, or leaves the tree. Any bytes are a path's name, as git's tree holds
-// them: a path need not be valid UTF-8.
 func CheckPath(p string) error {
 	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
 		return fmt.Errorf("%s is not a clean repository-relative path", refuse.Path(p))
@@ -226,7 +205,6 @@ func CheckPath(p string) error {
 	return nil
 }
 
-// Read reads and parses the map id from rev's tree, returning it with the directory that held it.
 func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Loaded, error) {
 	dir := RegistryDir + "/" + id
 	file := dir + "/manifest.json"
@@ -252,14 +230,11 @@ func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Loaded, error) {
 	return Loaded{Manifest: m, Dir: dir}, nil
 }
 
-// Loaded is a parsed map with the repository-relative registry directory it came from. Dir is
-// display and tree-edit data; callers use it instead of reconstructing a path from the map ID.
 type Loaded struct {
 	Manifest
 	Dir string
 }
 
-// RegistryIDs lists the registry directories rev's tree holds, none where it has no registry.
 func RegistryIDs(ctx context.Context, r *gitx.Repo, rev string) ([]string, error) {
 	out, err := r.Run(ctx, nil, "ls-tree", "-d", "-z", "--full-name", "--name-only", rev, "--", RegistryDir+"/")
 	if err != nil {
@@ -274,9 +249,6 @@ func RegistryIDs(ctx context.Context, r *gitx.Repo, rev string) ([]string, error
 	return ids, nil
 }
 
-// Enumerate lists the maps a carry over base..target applies: the registry directories target's
-// tree holds and base's does not, each read and parsed from target (never from the branch), in
-// the order target's first-parent history adds them (ordered).
 func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded, error) {
 	atTarget, err := RegistryIDs(ctx, r, target)
 	if err != nil {
@@ -292,7 +264,6 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 	})
 }
 
-// AddedIDs finds target's new registry directories in tree order.
 func AddedIDs(atBase, atTarget []string) []string {
 	var added []string
 	for _, id := range atTarget {
@@ -303,8 +274,6 @@ func AddedIDs(atBase, atTarget []string) []string {
 	return added
 }
 
-// ReadOrdered reads and validates the added maps from tree. log reads Git's NUL-delimited
-// first-parent additions log; a sandboxed caller can supply the same log as declared data.
 func ReadOrdered(ctx context.Context, r *gitx.Repo, tree, target, base string, added []string, log func(tip, stop string) ([]byte, error)) ([]Loaded, error) {
 	if len(added) == 0 {
 		return nil, nil
@@ -391,9 +360,6 @@ func unordered(commit string, ids []string, why string) error {
 		Next:   "each move lands its map in a commit of its own (tools/moves/README.md, \"Make a move\"); carry onto a target whose history adds them one by one"}
 }
 
-// Pathspecs expresses the map's patterns in git's dialect: a pattern with no *, ? or [ is a
-// literal path, which selects itself and everything under it; every other pattern is a glob.
-// A backslash is not a glob character.
 func Pathspecs(patterns []string) []string {
 	specs := make([]string, len(patterns))
 	for i, p := range patterns {
@@ -406,11 +372,8 @@ func Pathspecs(patterns []string) []string {
 	return specs
 }
 
-// IsGlob reports whether p holds a glob character, *, ? or [, so that Pathspecs reads it as a glob.
 func IsGlob(p string) bool { return strings.ContainsAny(p, "*?[") }
 
-// Select returns which paths the patterns select. An empty pattern list or path list selects
-// nothing and runs no git command.
 func Select(ctx context.Context, r *gitx.Repo, patterns, paths []string) (map[string]bool, error) {
 	if len(patterns) == 0 || len(paths) == 0 {
 		return nil, nil
