@@ -146,22 +146,43 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 	}
 }
 
+const legacyStepRunsPrefix = "legion_workflow_step_runs_upgrade"
+
+var legacyStepRuns struct {
+	template testdb.Template
+	pending  int
+}
+
 func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool, int) {
 	t.Helper()
 	ctx := context.Background()
-	dsn := testdb.Database(t, "legion_workflow_step_runs_upgrade")
+	dsn := legacyStepRuns.template.Clone(t, legacyStepRunsPrefix)
 	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the database of the release before the step runs: %v", err)
 	}
 	t.Cleanup(st.Close)
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open a pool on the database of the release before: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return st, pool, legacyStepRuns.pending
+}
+
+func prepareBeforeStepRuns(ctx context.Context, dsn string) error {
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("open the template of the release before the step runs: %w", err)
+	}
+	defer st.Close()
 	all, err := migrations.All()
 	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+		return fmt.Errorf("read the embedded migrations: %w", err)
 	}
 	from := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version >= stepRunsMigration })
 	if from < 0 || all[from].Version != stepRunsMigration {
-		t.Fatalf("the embedded migrations hold no %d", stepRunsMigration)
+		return fmt.Errorf("the embedded migrations hold no %d", stepRunsMigration)
 	}
 	widened := false
 	for _, migration := range all[:from] {
@@ -178,15 +199,11 @@ func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool, int) {
 			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
 			return err
 		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
+			return fmt.Errorf("apply %s: %w", migration.Name, err)
 		}
 	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open a pool on the database of the release before: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return st, pool, len(all) - from
+	legacyStepRuns.pending = len(all) - from
+	return nil
 }
 
 func legacyTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {

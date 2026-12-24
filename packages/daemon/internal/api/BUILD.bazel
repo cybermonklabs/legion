@@ -73,13 +73,14 @@ go_test(
         "//packages/daemon/cmd/legion:main_test.go",  # keep
         "//packages/daemon/internal/projection:project.go",  # keep
         "//packages/daemon/internal/projection:project_test.go",  # keep
-        "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
     ],
     deadline = 300,  # keep
     embed = [":api"],
     services = ["postgres"],
     shards = 12,  # keep
     tags = [
+        "cpu:8",
+        "resources:memory:1280",
         "x86_64",
     ],  # keep
     tools = ["jj"],  # keep
@@ -175,16 +176,6 @@ go_test_part(
     tags = ["x86_64"],
     tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
-)
-
-# keep
-exports_files(
-    [
-        "state_golden_test.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
 )
 
 # keep

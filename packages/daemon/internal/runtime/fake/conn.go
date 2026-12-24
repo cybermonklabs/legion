@@ -40,6 +40,7 @@ type Conn struct {
 	prompts       []Prompt
 	compactions   []Compaction
 	compactGate   chan struct{}
+	compactAsked  chan struct{}
 	compactsHeld  int
 	workReads     []WorkspaceWorkRead
 	work          *runtime.WorkspaceWork
@@ -108,6 +109,10 @@ func (c *Conn) Compact(ctx context.Context, customInstructions string, bound tim
 	if gate != nil {
 		c.compactsHeld++
 	}
+	if c.compactAsked != nil {
+		close(c.compactAsked)
+		c.compactAsked = nil
+	}
 	c.mu.Unlock()
 	if gate != nil {
 		defer func() {
@@ -142,6 +147,21 @@ func (c *Conn) HoldCompact() func() {
 	c.compactGate = gate
 	c.mu.Unlock()
 	return sync.OnceFunc(func() { close(gate) })
+}
+
+// CompactionAsked closes after this connection records its first compaction.
+func (c *Conn) CompactionAsked() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.compactions) != 0 {
+		recorded := make(chan struct{})
+		close(recorded)
+		return recorded
+	}
+	if c.compactAsked == nil {
+		c.compactAsked = make(chan struct{})
+	}
+	return c.compactAsked
 }
 
 func (c *Conn) RefuseCompact(reason string) {

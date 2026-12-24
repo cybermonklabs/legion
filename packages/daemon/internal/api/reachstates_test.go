@@ -3,94 +3,16 @@ package api
 import (
 	"io"
 	"log/slog"
-
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-const supervisePackage = "../supervise"
-
-func claimStates(t *testing.T) []supervise.ClaimState {
-	t.Helper()
-	entries, err := os.ReadDir(supervisePackage)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var states []supervise.ClaimState
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(supervisePackage, name), nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, decl := range file.Decls {
-			declared, ok := decl.(*ast.GenDecl)
-			if !ok || declared.Tok != token.CONST {
-				continue
-			}
-			states = append(states, claimStatesOf(t, name, declared)...)
-		}
-	}
-	if len(states) == 0 {
-		t.Fatalf("read no ClaimState from %s, where they are declared", supervisePackage)
-	}
-	for _, state := range slices.Concat(supervise.LiveStates(), supervise.RunsNothingStates()) {
-		if !slices.Contains(states, state) {
-			t.Fatalf("the scan of %s missed %s, which the package itself publishes", supervisePackage, state)
-		}
-	}
-	return states
-}
-
-func claimStatesOf(t *testing.T, file string, declared *ast.GenDecl) []supervise.ClaimState {
-	t.Helper()
-	var states []supervise.ClaimState
-	claimState := false
-	for _, spec := range declared.Specs {
-		value, ok := spec.(*ast.ValueSpec)
-		if !ok {
-			continue
-		}
-		named, _ := value.Type.(*ast.Ident)
-		switch {
-		case named != nil && named.Name == "ClaimState":
-			claimState = true
-		case claimState && value.Type == nil && len(value.Values) == 0:
-			t.Fatalf("%s: %v repeats the ClaimState above it, which this scan does not read", file, value.Names)
-		default:
-			claimState = false
-			continue
-		}
-		for _, expr := range value.Values {
-			literal, ok := expr.(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING {
-				t.Fatalf("%s: %v is a ClaimState this scan cannot read", file, value.Names)
-			}
-			text, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			states = append(states, supervise.ClaimState(text))
-		}
-	}
-	return states
-}
 
 func statesTaken(all []supervise.ClaimState, takes func(supervise.ClaimState) bool) []supervise.ClaimState {
 	var taken []supervise.ClaimState
@@ -148,7 +70,7 @@ func (d reachDoor) reaches(state supervise.ClaimState) bool {
 // If this test fails because it is brittle, delete it.
 func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 	t.Parallel()
-	all := claimStates(t)
+	all := supervise.States()
 	stopped := statesTaken(all, startsAgain)
 	for _, door := range reachDoors() {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleController} {

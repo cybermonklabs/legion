@@ -1,7 +1,7 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
 load("//bazel/bun:defs.bzl", "bun_output")
-load("//bazel/go:defs.bzl", "anchored", "go_tagged_inner", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _PLUGIN_PACK = [
@@ -28,13 +28,33 @@ _STEP_MODELS_CHAIN = [
 ]
 
 _PROJECT_MOVE = [
-    "TestAProjectMovesToAnotherClusterAndBack",
+    ("daemon_project_move_test", "TestAProjectMovesToAnotherClusterAndBack"),
+    ("daemon_project_move_recovery_test", "TestAProjectReleaseRecoversASuspendedWorkerAndRestartsInPlace"),
+    ("daemon_project_move_interruption_test", "TestAProjectRestartDistinguishesAnInterruptedReleaseFromHandDeletion"),
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
+_CAUSAL_REQUESTS = [
+    ("architect", "TestEveryOrderOfTwoStatusRequestsFromArchitectKeepsItsInitiatingRequest"),
+    ("controller", "TestEveryOrderOfTwoStatusRequestsFromControllerKeepsItsInitiatingRequest"),
+    ("person", "TestEveryOrderOfTwoStatusRequestsFromPersonKeepsItsInitiatingRequest"),
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + [test for _, test in _PROJECT_MOVE + _CAUSAL_REQUESTS]
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    for role, test in _CAUSAL_REQUESTS:
+        go_test_part(
+            name = "daemon_causal_status_requests_" + role + "_test",
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = ["-test.run", anchored([test])],
+            deadline = 60,
+            shared = True,
+            tools = ["jj", "tmux"],
+        )
+
     go_test_part(
         name = "daemon_kept_property_test",
         size = "medium",
@@ -51,28 +71,32 @@ def daemon_test_parts(daemon_test_env):
         ],
         shared = True,
         tags = [
-            "cpu:16",
-            "exclusive-if-local",
+            "cpu:4",
+            "resources:memory:768",
             "x86_64",
         ],
         tools = ["jj"],
     )
 
-    go_test_part(
-        name = "daemon_project_move_test",
-        size = "medium",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_PROJECT_MOVE),
-        ],
-        deadline = 120,
-        shared = True,
-        tools = [
-            "jj",
-            "tmux",
-        ],
-    )
+    for name, test in _PROJECT_MOVE:
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = ["-test.run", anchored([test])],
+            deadline = 60,
+            shared = True,
+            tags = [
+                "cpu:8",
+                "resources:memory:2048",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
 
     go_test_part(
         name = "daemon_nats_grant_servers_test",
@@ -99,21 +123,9 @@ def daemon_test_parts(daemon_test_env):
     )
 
     plugin_sources = [
-        "//:bun.lock",
-        "//:package.json",
-        "//packages/cipher-client:tree",
-        "//packages/contracts:files_all",
-        "//packages/envoy-client:tree",
-        "//packages/pi-envoy:tree",
-        "//packages/pi-legion:tree",
-        "//packages/pi-shared:tree",
-        "//patches:tree",
-        "//scripts:bundled-dependencies.ts",
-        "//scripts:daemon-contract.sh",
+        "//packages/pi-envoy:pack_inputs",
+        "//packages/pi-legion:pack_inputs",
         "//scripts/e2e/lib:pack-plugin.sh",
-        "//scripts:pi-plugin-prepack.sh",
-        "//scripts:third-party-notices.ts",
-        "//skills:tree",
     ]
 
     go_test_part(
@@ -124,12 +136,17 @@ def daemon_test_parts(daemon_test_env):
             "-test.run",
             anchored(_PLUGIN_PACK),
         ],
-        data = native.glob(["testdata/**"]) + plugin_sources,
+        data = native.glob(["testdata/**"]) + plugin_sources + [":daemon_step_models_chain_plugins"],
         deadline = 120,
-        env = {},
+        env = {"LEGION_TEST_PACKED_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)"},
         env_inherit = [],
+        package_test_files = False,
         services = [],
-        tags = ["x86_64"],
+        tags = [
+            "cpu:10",
+            "resources:memory:3072",
+            "x86_64",
+        ],
         tools = [
             "bun",
             "bun_checkout",
@@ -140,18 +157,9 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    go_tagged_inner(
-        name = "daemon_step_models_chain_test_inner",
-        of = "daemon_plugin_pack_test",
-        tag = "e2e",
-    )
-
     bun_output(
         name = "daemon_step_models_chain_plugins",
-        srcs = plugin_sources + [
-            "//:bazel_pins",
-            "//packages/claude-envoy:tree",
-        ],
+        srcs = plugin_sources,
         command = [
             "bash",
             "-ec",
@@ -161,7 +169,6 @@ for package in pi-envoy pi-legion; do
     mv "$tarball" "$1/$package.tgz"
     rmdir "$1/$package"
 done
-bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
 """,
             "build-chain-plugins",
         ],
@@ -172,16 +179,16 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
         name = "daemon_step_models_chain_test",
         size = "medium",
         args = [
-            "$(rootpath :daemon_step_models_chain_test_inner)",
+            "$(rootpath :rig_binary)",
             "-test.run",
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = native.glob(["testdata/**"]) + plugin_sources + [
-            ":daemon_step_models_chain_test_inner",
+        data = native.glob(["testdata/**"]) + [
+            ":rig_binary",
             ":daemon_step_models_chain_plugins",
-            ":test_files",
             "//:go_work",
+            "//packages/claude-envoy:built",
             "//packages/daemon/cmd/legion",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//scripts:e2e/step-models-check.sh",
@@ -192,6 +199,7 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
             "LEGION_TEST_BUILD_BAZEL": "1",
+            "LEGION_TEST_CHAIN_CLAUDE_PLUGIN": "$(rlocationpath //packages/claude-envoy:built)/plugin",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
             "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
             "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)",
