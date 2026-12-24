@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// The publisher rig holds only the verifier's cache and address-bucket clock between exhaustion
-// and the publisher's first response. Proof acceptance and broker-dated expiry stay on real time.
 var publisherBrokerClock = rolePublishersAuthClock{at: time.Now()}
 
 type rolePublishersAuthClock struct {
@@ -57,8 +55,6 @@ func registerBrokerTokenClock(mux *http.ServeMux) {
 				http.Error(w, "the broker clock is not held", http.StatusConflict)
 				return
 			}
-			// Give the emptied bucket at least one refill before following real time again.
-			// Preserve any earlier offset so no reading can go backwards.
 			real := time.Now()
 			next := real.Add(c.offset)
 			if minimum := c.at.Add(ciphertoken.DefaultAddressLimit.Every); next.Before(minimum) {
