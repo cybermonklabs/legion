@@ -24,6 +24,7 @@ import {
   REWRITE_PROMPT,
   REWRITTEN,
   RUN_LINK,
+  rewriteCalls,
   rewriteEditOf,
   rewriteRule,
   rewriteText,
@@ -35,12 +36,7 @@ import {
   tester,
 } from "./ask-card";
 import type { FakeModelRule } from "./fake-model";
-import {
-  modelRequests,
-  releaseModelCalls,
-  resetFakeModel,
-  setModelRules,
-} from "./fake-model-helpers";
+import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
@@ -437,10 +433,6 @@ async function refiningRules(askId: string): Promise<FakeModelRule[]> {
     }),
     rewriteRule(await keptRewrite(askId)),
   ];
-}
-
-async function rewriteCalls() {
-  return (await modelRequests()).filter((request) => request.text.includes(REWRITE_PROMPT));
 }
 
 async function sideQuestions(): Promise<string[]> {

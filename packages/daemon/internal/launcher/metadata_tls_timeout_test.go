@@ -44,8 +44,9 @@ func TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Cleanup(cancel)
 	server := newMetadataServer(ctx, MetadataConfig{
 		WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider, tokenFile: tokenFile,
-		tokenURL:    "https://" + host + "/v1/token",
-		tlsTimeouts: tlstimeout.Recorder{Stderr: &stderr, Bound: time.Second, StampDir: filepath.Join(dir, "stamps"), Curl: curl},
+		tokenURL:            "https://" + host + "/v1/token",
+		tlsHandshakeTimeout: 100 * time.Millisecond,
+		tlsTimeouts:         tlstimeout.Recorder{Stderr: &stderr, Bound: time.Second, StampDir: filepath.Join(dir, "stamps"), Curl: curl},
 	}, start, func(format string, args ...any) { _, _ = fmt.Fprintf(logged, format+"\n", args...) })
 	endpoint := httptest.NewServer(server)
 	t.Cleanup(endpoint.Close)

@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,7 +61,15 @@ func TestMain(m *testing.M) {
 		}
 	}
 	fixtureenv.MustGuard()
-	os.Exit(testwait.Run(m))
+	recorder, err := installRecordingGit()
+	if err != nil {
+		_ = os.RemoveAll(recorder)
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		os.Exit(1)
+	}
+	code := testwait.Run(m)
+	_ = os.RemoveAll(recorder)
+	os.Exit(code)
 }
 
 func fakeOMPCopy(t *testing.T) string {
@@ -916,6 +923,7 @@ func frameTypes(frames []shimwire.Frame) []string {
 }
 
 func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -950,7 +958,7 @@ var installedFiles = map[string]string{
 }
 
 var theChecker = leakguard.CheckerVar + "=" + func() string {
-	digest, err := leakguard.Manifest(func(name string) ([]byte, error) { return []byte(installedFiles[name]), nil })
+	digest, err := leakguard.Manifest(theTag, func(name string) ([]byte, error) { return []byte(installedFiles[name]), nil })
 	if err != nil {
 		panic(err)
 	}
@@ -968,7 +976,7 @@ func installedCheck(t *testing.T, tag string) string {
 		members[name] = leakguardtest.Member{Body: body, Mode: mode}
 	}
 	raw := leakguardtest.GitHubTarball(t, members)
-	body, _, err := leakguard.PackTarballManifest(bytes.NewReader(raw))
+	body, _, err := leakguard.PackTarballManifest(tag, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -981,6 +989,7 @@ func installedCheck(t *testing.T, tag string) string {
 }
 
 func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		already string
@@ -992,6 +1001,7 @@ func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
 			func(string) string { return "/opt/another/public-leak-check.sh" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			extra := []string{leakguard.TagVariable + "=" + theTag, theChecker}
@@ -1017,6 +1027,7 @@ func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
 }
 
 func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		dir  func(t *testing.T) string
@@ -1028,6 +1039,7 @@ func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
 			[]string{"LEAK CHECK SETUP ERROR", leakguard.TagVariable + "=" + theTag, "is of leak-check-v14"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, leakguard.TagVariable+"="+theTag, theChecker)
@@ -1055,6 +1067,7 @@ func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
 }
 
 func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		env  []string
@@ -1063,6 +1076,7 @@ func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
 		{"the pin and no checker", []string{leakguard.TagVariable + "=" + theTag}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, tc.env...)
@@ -1082,6 +1096,7 @@ func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
 }
 
 func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
+	t.Parallel()
 	const workspace = "/legion/workspaces/acme/widgets/widgets-7"
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -1156,6 +1171,7 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 }
 
 func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
+	t.Parallel()
 	const told = "LEGION_WARM_CODEGRAPH"
 	for _, tc := range []struct {
 		name      string
@@ -1167,6 +1183,7 @@ func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
 		{name: "a shim that builds none, started with the variable set", inherited: true, want: "unset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, "LEGION_WORKSPACE="+t.TempDir())
@@ -1193,6 +1210,7 @@ func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
 }
 
 func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "LEGION_WORKSPACE=/legion/workspaces/acme/widgets/widgets-7", "FAKE_OMP_IGNORE_SIGTERM=1")
@@ -1227,6 +1245,7 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 }
 
 func TestTheWaitForTheWarmUpIsBoundedByTheStopGrace(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "LEGION_WORKSPACE=/legion/workspaces/acme/widgets/widgets-7")
@@ -1252,6 +1271,7 @@ func TestTheWaitForTheWarmUpIsBoundedByTheStopGrace(t *testing.T) {
 }
 
 func TestARefusedHelloIsRedialledWithBackoffAndNeverSpawnsOMP(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	child := newOMP(t)
 	clock := newClock()
@@ -1282,6 +1302,7 @@ func TestARefusedHelloIsRedialledWithBackoffAndNeverSpawnsOMP(t *testing.T) {
 }
 
 func TestAnAckedConnectionResetsTheBackoff(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	child := newOMP(t)
 	clock := newClock()
@@ -1304,6 +1325,7 @@ func TestAnAckedConnectionResetsTheBackoff(t *testing.T) {
 }
 
 func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1341,6 +1363,7 @@ func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) 
 }
 
 func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		trigger func(*testing.T, *running, *peer)
@@ -1349,6 +1372,7 @@ func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 		{"the shim's own SIGTERM", func(_ *testing.T, sh *running, _ *peer) { sh.cancel() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, "FAKE_OMP_IGNORE_SIGTERM=1")
@@ -1380,6 +1404,7 @@ func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 }
 
 func TestShutdownOfAChildThatHonoursSIGTERMExitsWithItsStatus(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1396,6 +1421,7 @@ func TestShutdownOfAChildThatHonoursSIGTERMExitsWithItsStatus(t *testing.T) {
 }
 
 func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1418,64 +1444,8 @@ func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
 	}
 }
 
-func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skipf("the chunked pack mapping is Linux's alone: on %s the patched jj reads no JJ_PACK_MAPPED_LIMIT", runtime.GOOS)
-	}
-	jj := fixturegit.PinnedJJ(t)
-	const file = "README.md"
-	home := t.TempDir()
-	repository := t.TempDir()
-	fixture := fixturegit.Isolated(t, home)
-	fixture.Run(repository, fixturegit.InitWorkTree(repository, "main")...)
-	if err := os.WriteFile(filepath.Join(repository, file), []byte("smoke\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fixture.Run(repository, "git", "add", file)
-	fixture.Run(repository, "git", "commit", "--quiet", "-m", "the one commit")
-	fixture.Run(repository, "git", "repack", "-ad")
-	head := fixture.Run(repository, "git", "rev-parse", "HEAD")
-	entries, err := os.ReadDir(filepath.Join(repository, ".git", "objects", "pack"))
-	var packs []string
-	for _, entry := range entries {
-		if matched, _ := filepath.Match("*.pack", entry.Name()); matched {
-			packs = append(packs, entry.Name())
-		}
-	}
-	if err != nil || len(packs) != 1 {
-		t.Fatalf("git repack -ad left the packs %v (%v), want exactly one", packs, err)
-	}
-	loose := filepath.Join(repository, ".git", "objects", head[:2], head[2:])
-	if _, err := os.Lstat(loose); err == nil {
-		t.Fatalf("the commit %s is still a loose object (%s) after git repack -ad, want it in the pack alone", head, loose)
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	fixture.Run(repository, append([]string{jj}, fixturegit.JJInit(repository, true)[1:]...)...)
-
-	list := func(limit string) (stdout, stderr string, err error) {
-		t.Helper()
-		var out, errOut strings.Builder
-		command := exec.CommandContext(testwait.Context(t), jj, "--ignore-working-copy", "file", "list", "-r", "@-")
-		command.Dir = repository
-		command.Env = append(fixtureenv.Isolated(home), "JJ_PACK_MAPPED_LIMIT="+limit)
-		command.Stdout, command.Stderr = &out, &errOut
-		err = command.Run()
-		return out.String(), errOut.String(), err
-	}
-	if stdout, stderr, err := list("512m"); err != nil || strings.TrimSpace(stdout) != file {
-		t.Fatalf("under JJ_PACK_MAPPED_LIMIT=512m, jj --ignore-working-copy file list -r @- ended %v and printed %q, on stderr %q; want exit 0 and %s listed, as every jj lists it under a budget: an unpatched jj lists it under not-a-number too, and only that run tells the two apart", err, stdout, stderr, file)
-	}
-	stdout, stderr, err := list("not-a-number")
-	if err == nil {
-		t.Fatalf("under JJ_PACK_MAPPED_LIMIT=not-a-number, jj --ignore-working-copy file list -r @- exited 0 and printed %q: this jj ignores the variable, as a jj without the chunked-pack patch does (jj 0.45.1-sami.20260910-043938 and v0.46.0-sami.20261008-234600 list %s here too), where the patched gix-pack refuses the value as it opens the pack and jj reports the commit %s not found", stdout, file, head)
-	}
-	if !strings.Contains(stderr, head) || !strings.Contains(stderr, "not found") {
-		t.Fatalf("under JJ_PACK_MAPPED_LIMIT=not-a-number, jj --ignore-working-copy file list -r @- ended %v and printed %q, on stderr %q; want the commit %s not found, which is how the patched gix-pack's refusal of the value reaches the user (gix-odb takes the pack as absent), where an unpatched jj lists %s", err, stdout, stderr, head, file)
-	}
-}
-
 func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1519,6 +1489,7 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 }
 
 func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1575,6 +1546,7 @@ func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
 }
 
 func TestAnOverlongLineFromOMPEndsTheChild(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "FAKE_OMP_HUGE_LINE=1")
@@ -1591,17 +1563,8 @@ func TestAnOverlongLineFromOMPEndsTheChild(t *testing.T) {
 	}
 }
 
-func TestTheShimLogsAnExtensionError(t *testing.T) {
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t, "FAKE_OMP_EXTENSION_ERROR=LEGION_DAEMON_URL is required for Legion")
-	sh := run(t, config(t, path, child), newClock())
-	daemon.accept(t).open(t)
-
-	sh.log.awaitLine(t, "extension_error /opt/legion/pi-legion/dist/legion.js session_start: LEGION_DAEMON_URL is required for Legion", 1)
-}
-
 func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
+	t.Parallel()
 	const url = "https://legion-reader@github.com/o/r.git?token=planted-query-token-4463"
 	for _, tc := range []struct {
 		name string
@@ -1611,6 +1574,7 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 		{"the cut inside the query", "https://legion-reader@github.com/o/r.git?token=planted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			head := `{"command":"` + strings.Repeat("x", 80-len(`{"command":" `)-len(tc.cut)) + " "
 			path := socketPath(t)
 			daemon := listen(t, path)

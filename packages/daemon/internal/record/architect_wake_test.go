@@ -13,6 +13,7 @@ import (
 )
 
 func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
+	t.Parallel()
 	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
 	}
@@ -22,7 +23,7 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	reason := ArchitectTookNothing.Words() + ": the task of phase entry 3 was first queued to the architect's claim of LEGION-208"
 	if _, err := NewOutboxRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err != nil {
-		t.Fatalf("the wake the daemon writes is refused: %v", err)
+		t.Fatalf("the previously queued controller notice is refused: %v", err)
 	}
 	if _, err := NewOutboxRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, at); err == nil {
 		t.Fatalf("a wake carrying no reason is taken, and a controller reading it would learn nothing of which arm raised it")
@@ -33,6 +34,7 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 }
 
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
+	t.Parallel()
 	said := map[string]ArchitectStallArm{}
 	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
 		words := arm.Words()
@@ -43,13 +45,14 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 			t.Fatalf("the %s arm says %q, which carries the punctuation the reason puts after it", arm, words)
 		}
 		if other, twice := said[words]; twice {
-			t.Fatalf("the %s arm says what the %s arm says, %q: two arms a controller cannot tell apart", arm, other, words)
+			t.Fatalf("the %s arm says what the %s arm says, %q: two arms the reader cannot tell apart", arm, other, words)
 		}
 		said[words] = arm
 	}
 }
 
 func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -96,6 +99,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 }
 
 func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

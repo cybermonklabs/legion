@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The daemon's test skip message names the pgvector-textsearch image of `.github/ci-images.yaml`'s
+    row in its `docker run` line, the same image CI's `services:` Postgres runs, instead of an older
+    build of it.
+time: 2026-12-23T02:11:51Z
+custom:
+    Issue: INFRA-8091

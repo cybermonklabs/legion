@@ -16,6 +16,7 @@ import (
 )
 
 func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -136,7 +137,8 @@ func TestTheMergeHistoryOfAnIssueWithTwoCheckRowsReadsTheNewestMergesCheck(t *te
 	})
 }
 
-func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
+func TestAMergeIntoAnyBaseIsTheIssuesMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -148,13 +150,15 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 			base = "legion/ACME-9"
 		}
 		return PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, Base: base, HeadSHA: head, MergeSHA: sha,
-			MergedAt: at, State: PullRequestMerged, MergedIntoIssueBase: stacked}
+			MergedAt: at, State: PullRequestMerged, MergedAsOwn: true}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for i, key := range []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-6"} {
 			seedAt(t, tx, closedIssueFixture(key, 2), phase.Done)
 			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, i%2 == 0)))
 		}
+		_, err := tx.Exec(ctx, `update pull_requests set merged_into_issue_base = true where base = 'legion/ACME-9'`)
+		must(t, err)
 		for _, key := range []string{"ACME-3", "ACME-4"} {
 			_, err := records.ClearGeneration(ctx, tx, closedIssueFixture(key, 2), forgetNothing)
 			must(t, err)
@@ -177,30 +181,30 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 			snapshots[history.Key] = issue.Merge
 		}
 	})
+	if len(histories) != 6 {
+		t.Fatalf("UNKNOWN: the read answered %d issues, want the 6 seeded", len(histories))
+	}
 	for _, tc := range []struct {
 		key      string
-		class    MergeHistoryClass
 		snapshot int
 	}{
-		{"ACME-1", MergeHistoryPartial, 0}, {"ACME-2", MergeHistoryAnswered, 0},
-		{"ACME-3", MergeHistoryPartial, 0}, {"ACME-4", MergeHistoryAnswered, 14},
-		{"ACME-5", MergeHistoryPartial, 0}, {"ACME-6", MergeHistoryAnswered, 0},
+		{"ACME-1", 0}, {"ACME-2", 0}, {"ACME-3", 13}, {"ACME-4", 14}, {"ACME-5", 0}, {"ACME-6", 0},
 	} {
 		history := histories[tc.key]
-		if history.Class != tc.class {
-			t.Errorf("the merge history of %s = %s (evidence %+v), want %s", tc.key, history.Class, history.Evidence, tc.class)
+		if history.Class != MergeHistoryAnswered {
+			t.Errorf("the merge history of %s = %s (evidence %+v), want %s", tc.key, history.Class, history.Evidence, MergeHistoryAnswered)
 		}
 		if got := snapshots[tc.key].Number; got != tc.snapshot {
 			t.Errorf("the merge snapshot of %s names #%d, want #%d", tc.key, got, tc.snapshot)
 		}
 	}
-	if stacked := histories["ACME-1"].Evidence; stacked.MergedRow || !stacked.OtherRows || stacked.Merge.Merged() ||
-		stacked.PullRequest == nil || !stacked.PullRequest.MergedIntoIssueBase {
-		t.Errorf("the evidence of ACME-1 = %+v, want its merged row into another issue's branch as another row, with no known merge", stacked)
+	if stacked := histories["ACME-1"].Evidence; !stacked.MergedRow || stacked.OtherRows || stacked.Merge.Number != 11 || stacked.Merge.Base != "legion/ACME-9" {
+		t.Errorf("the evidence of ACME-1 = %+v, want its merged row into legion/ACME-9 as its known merge, #11", stacked)
 	}
 }
 
 func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -209,7 +213,7 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 	head, sha, carried := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	merged := func(key string, number int, base string) PullRequest {
 		return PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, Base: base, HeadSHA: head, MergeSHA: sha,
-			MergedAt: at, State: PullRequestMerged, MergedIntoIssueBase: base != "main"}
+			MergedAt: at, State: PullRequestMerged}
 	}
 	check := func(key, repo string, number int, mergeSHA string) ProductionCheck {
 		return ProductionCheck{Issue: key, Project: "ACME", Tree: key, Repo: repo, Number: number, MergeSHA: mergeSHA, OpenedAt: at,
@@ -223,17 +227,15 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 		carrier := merged("ACME-9", 30, "main")
 		carrier.MergeSHA = carried
 		must(t, records.PutPullRequest(ctx, tx, carrier))
-		for i, key := range []string{"ACME-1", "ACME-2", "ACME-3"} {
-			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, "legion/ACME-9")))
-		}
-		must(t, records.PutPullRequest(ctx, tx, merged("ACME-4", 14, "main")))
-		_, err := records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-2", 2), forgetNothing)
+		must(t, records.PutPullRequest(ctx, tx, merged("ACME-3", 13, "legion/ACME-9")))
+		_, err := tx.Exec(ctx, `update pull_requests set merged_into_issue_base = true where number = 13`)
 		must(t, err)
+		must(t, records.PutPullRequest(ctx, tx, merged("ACME-4", 14, "main")))
 		_, err = tx.Exec(ctx, `insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
-			values ('acme/widgets', 15, 'ACME-5', $1, $1)`, at)
+			values ('acme/widgets', 31, 'ACME-9', $1, $1), ('acme/widgets', 15, 'ACME-5', $1, $1)`, at)
 		must(t, err)
 		must(t, records.PutProductionCheck(ctx, tx, check("ACME-1", "Acme/Widgets", 30, carried)))
-		must(t, records.PutProductionCheck(ctx, tx, check("ACME-2", "acme/widgets", 30, carried)))
+		must(t, records.PutProductionCheck(ctx, tx, check("ACME-2", "acme/widgets", 31, carried)))
 		must(t, records.PutProductionCheck(ctx, tx, check("ACME-3", "acme/widgets", 13, sha)))
 		must(t, records.PutProductionCheck(ctx, tx, check("ACME-4", "acme/widgets", 14, sha)))
 		must(t, records.PutProductionCheck(ctx, tx, check("ACME-5", "acme/widgets", 15, sha)))
@@ -258,8 +260,9 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 		check      MergeEvidenceCheck
 	}{
 		{"ACME-1", MergeHistoryPartial, false, Merge{}, MergeEvidenceCheck{Repo: "Acme/Widgets", Number: 30, MergeSHA: carried}},
-		{"ACME-2", MergeHistoryPartial, false, Merge{}, MergeEvidenceCheck{Repo: "acme/widgets", Number: 30, MergeSHA: carried}},
-		{"ACME-3", MergeHistoryPartial, false, Merge{}, MergeEvidenceCheck{Repo: "acme/widgets", Number: 13, MergeSHA: sha}},
+		{"ACME-2", MergeHistoryPartial, false, Merge{}, MergeEvidenceCheck{Repo: "acme/widgets", Number: 31, MergeSHA: carried}},
+		{"ACME-3", MergeHistoryAnswered, true, Merge{Number: 13, Head: head, SHA: sha, Base: "legion/ACME-9", Repo: "acme/widgets"},
+			MergeEvidenceCheck{Repo: "acme/widgets", Number: 13, MergeSHA: sha}},
 		{"ACME-4", MergeHistoryAnswered, true, Merge{Number: 14, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets"},
 			MergeEvidenceCheck{Repo: "acme/widgets", Number: 14, MergeSHA: sha}},
 		{"ACME-5", MergeHistoryAnswered, true, Merge{Number: 15, SHA: sha, Repo: "acme/widgets"}, MergeEvidenceCheck{Repo: "acme/widgets", Number: 15, MergeSHA: sha}},
@@ -277,12 +280,13 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 			t.Errorf("the production check of %s = %+v, want it kept as %+v", tc.key, evidence.Check, tc.check)
 		}
 	}
-	if got, want := histories["ACME-2"].Evidence.Clocks, []MergeEvidenceClock{{Repo: "acme/widgets", Number: 12}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("the clocks of ACME-2 = %+v, want %+v", got, want)
+	if got := histories["ACME-2"].Evidence.Clocks; len(got) != 0 {
+		t.Errorf("the clocks of ACME-2 = %+v, want none: the clock of #31 names ACME-9", got)
 	}
 }
 
 func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -332,6 +336,7 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 }
 
 func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

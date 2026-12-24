@@ -237,15 +237,15 @@ func TestAnAskIsSentWhileARefusalRecordNamesAPendingRequest(t *testing.T) {
 	if !live {
 		t.Fatalf("session A's approved grant %q is not live", grant)
 	}
-	code, stdout, stderr := rig.as("session-a", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", otherTTL, "--json")
+	code, stdout, stderr := rig.as("session-b", "request", "TEST_SECRET", "--reason", "read the receipts", "--ttl", otherTTL, "--json")
 	var blocker RequestResult
-	if code != exitPending || json.Unmarshal([]byte(stdout), &blocker) != nil || blocker.RecordID == nil {
+	if code != exitPending || json.Unmarshal([]byte(stdout), &blocker) != nil || blocker.RecordID == nil || blocker.RequestID == rig.first.RequestID {
 		t.Fatalf("session B's request for another lifetime: exit %d, stdout %q, stderr %q; want %d, pending with its record", code, stdout, stderr, exitPending)
 	}
 	writeRefusalRecord(t, rig, "session-a", firstTTL, blocker.RequestID)
 	before := rig.asks.Load()
 	code, stdout, stderr = rig.as("session-a", useTestSecret(firstTTL, "0s")...)
-	if code != 0 || !ranWithTheValue(stdout) {
+	if code != 0 || !ranWithTheValue(stdout) || strings.Contains(stderr, blocker.RequestID) {
 		t.Fatalf("session A's use command beside its live grant %s and a refusal record naming B's pending request %s: exit %d, stdout %q, stderr %q; want its child run on its grant", grant, blocker.RequestID, code, stdout, stderr)
 	}
 	if asked := rig.asks.Load() - before; asked != 1 {
@@ -468,6 +468,7 @@ func newHeldGitHub(t *testing.T) *heldGitHub {
 
 func newAppPendingRig(t *testing.T, g *heldGitHub) *pendingRig {
 	t.Helper()
+	app := secrets.GitHubApp{Base: g.server.URL, HTTP: g.server.Client()}
 	return newPendingRigOf(t, "APP_KEY", func(rig *renewalRig) {
 		_, appKey := githubtest.Key(t)
 		value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": appKey})
@@ -480,7 +481,7 @@ func newAppPendingRig(t *testing.T, g *heldGitHub) *pendingRig {
 		}
 	},
 		ciphertest.WithProfiles(policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
-		ciphertest.WithMinters(map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: g.server.URL, HTTP: g.server.Client()}.Mint}),
+		ciphertest.WithMinters(map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}),
 	)
 }
 
