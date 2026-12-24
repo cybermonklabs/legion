@@ -1421,7 +1421,7 @@ Read it with the daemon's log:
 - **`api: refused a call from a process on another plugin contract`** at Warn, with `session=` and `route=`, reports a refused call of the operator-managed controller recorded at another contract.
   A claim's calls and its registration are served on any contract, below its work's minimum as well, with one exception: a plugin that reads only Legion's six roles is refused the registration of a role outside those six.
 
-- **`supervise: the ready process cannot take the work it owes; the work stays owed`** at Warn, with `claim=`, `delivery=`, `registered=`, `required=` and the reason under `error=`, reports a ready process whose work needs a newer contract than a relaunch can bring, for example a relaunched process that registered below the work's minimum again.
+- **`supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent`** at Warn, with `claim=`, `delivery=`, `pluginContract=`, `required=` and the reason under `why=`, reports a process whose work needs a newer contract than a relaunch can bring, for example a relaunched process that registered below the work's minimum again.
 
 - **`supervise: an event failed`** at Error, with `claim=`, the `event` and the refusal under `error=`, reports a refused attempt.
   A refused sweep post names `event=supervise.StalePlugin`.

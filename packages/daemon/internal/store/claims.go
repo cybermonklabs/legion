@@ -388,9 +388,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
 		return rowWritten{}, fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
 	}
-	if c.Start.MinPluginContract < 0 {
-		return rowWritten{}, fmt.Errorf("put claim %s: negative start plugin contract floor %d", c.Token, c.Start.MinPluginContract)
-	}
 	if c.Start.Obligation != (supervise.StartObligation{}) || c.Start.MinPluginContract != 0 {
 		if startObligation, err = json.Marshal(storedStartWork{
 			StartObligation: c.Start.Obligation, MinPluginContract: c.Start.MinPluginContract,
@@ -1479,9 +1476,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	var start storedStartWork
 	if err := json.Unmarshal(startObligation, &start); err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim %s start work: %w", token, err)
-	}
-	if start.MinPluginContract < 0 {
-		return supervise.Claim{}, fmt.Errorf("read claim %s: negative start plugin contract floor %d", token, start.MinPluginContract)
 	}
 	c.Start = supervise.StartWork{
 		Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask,

@@ -15,13 +15,13 @@ body: |-
   relaunches it once onto the current plugin with that work, at the end of any turn it is in, and
   the new process gets the work in the same prompt as the record of the relaunch. The work never
   goes to the older plugin: where the daemon cannot install a plugin at the minimum, the work
-  stays owed and the session keeps running. Such work held over a daemon restart also raises the
-  relaunch when the runtime cannot read the old process, rather than waiting for its shim to
-  reconnect or a live reading. A registration below the minimum is accepted, a launch's included,
-  and a relaunched process that still registers below it is not relaunched again for that work:
-  its ready logs `supervise: the ready process cannot take the work it owes; the work stays owed`
-  with `registered` and `required`, and the work stays owed. The boot and the sweep relaunch only
-  a ready session that holds such work, and `claimsToRefresh` counts those sessions. The separate
+  stays owed and the session keeps running. A registration below the minimum is accepted, a
+  launch's included, and a relaunched process that still registers below it is not relaunched
+  again for that work: it logs `supervise: the pending task needs a newer plugin than this
+  session registered, and no relaunch of this daemon can bring one, so the task stays owed and is
+  not sent` with `pluginContract` and `required`, and the work stays owed. The boot and the sweep
+  relaunch only a ready session that holds such work, and `claimsToRefresh` counts those
+  sessions. The separate
   stale-plugin refresh gate and its credits are removed. The relaunches are paced only where a
   rate is set, and the controller is exempt. A daemon that cannot install a plugin at a ready
   session's minimum, or whose relaunch onto its plugin already ran for that work, logs, at boot,

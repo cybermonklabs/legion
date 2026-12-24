@@ -188,35 +188,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			name: "idle with no connection and a task held from before the boot, an uncertain reading",
-			drive: func(t *testing.T) {
-				h := newHarness(t)
-				h.reach(StateIdle)
-				sent := len(h.prompts())
-				h.conns.Remove(h.token)
-				if err := h.insideDecision(h.m, func() error {
-					return h.m.queue(h.ctx, RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
-				}); err != nil {
-					t.Fatal(err)
-				}
-				h.wantNoStaleRelaunch(0)
-				h.deps.PluginContract, h.deps.PluginRelaunchable = refreshContract, true
-				h.restart()
-
-				h.observe(runtime.Uncertain)
-
-				if lines := h.logs.lines(staleRelaunchLine, "trigger=task"); len(lines) != 1 {
-					t.Fatalf("relaunch lines = %q, want one, naming the task as its trigger", lines)
-				}
-				h.wantCalls("Resume", 1)
-				h.relaunched()
-				ended := h.claim().EndedWork
-				if got, want := h.wantPrompts(sent + 1)[sent], relaunchSentence(ended, true)+"\n\n"+next; got.Message != want {
-					t.Fatalf("the new process's first prompt is %+v, want %q", got, want)
-				}
-			},
-		},
-		{
 			name: "idle reviewer whose head moved, a task",
 			drive: func(t *testing.T) {
 				h, recorded := newReviewerHarness(t, "head-1")

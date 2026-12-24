@@ -168,10 +168,6 @@ func (m *Machine) raiseStaleTaskRelaunchUnheard(ctx context.Context, p Delivery)
 }
 
 func (m *Machine) raiseStaleTaskRelaunch() {
-	if m.staleTaskRaising {
-		return
-	}
-	m.staleTaskRaising = true
 	ev := StaleTask{Claim: m.claim.Token, Generation: m.claim.Generation}
 	m.goroutines++
 	go func() {
@@ -190,7 +186,7 @@ func (m *Machine) raiseStaleTaskRelaunch() {
 func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 	p := m.claim.Pending
 	if ev.(StaleTask).Generation != m.claim.Generation || m.launchWaits() || m.processGone ||
-		m.send != nil || p == nil || !p.ConfirmedAt.IsZero() || !m.claim.NeedsPluginContract(p.MinPluginContract) {
+		p == nil || !p.ConfirmedAt.IsZero() || !m.claim.NeedsPluginContract(p.MinPluginContract) {
 		return nil
 	}
 	if _, holds := m.pauseHolds(); holds {

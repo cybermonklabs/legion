@@ -560,7 +560,6 @@ type Machine struct {
 	reviewRaising         bool
 	reviewRaisedFor       reviewAt
 	reviewRefused         string
-	staleTaskRaising      bool
 	committing            rolePhase
 	refusedEarlierRelease uint64
 	outstanding           *awaitedPrompt
@@ -851,9 +850,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if _, moved := ev.(ReviewHeadMoved); moved {
 		defer func() { m.reviewRaising = false }()
-	}
-	if _, raised := ev.(StaleTask); raised {
-		defer func() { m.staleTaskRaising = false }()
 	}
 	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
 		m.bootRelaunching = true
@@ -3048,13 +3044,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		m.claim.UncertainStreak++
 		m.log.Warn("supervise: process uncertain", "streak", m.claim.UncertainStreak, "detail", observation.Detail)
 		m.arm(again, after, "")
-		if err := m.persist(ctx); err != nil {
-			return err
-		}
-		if m.claim.PluginRefreshWanted() {
-			return m.sendPending(ctx)
-		}
-		return nil
+		return m.persist(ctx)
 	}
 	return fmt.Errorf("supervise: an observation of kind %q", observation.Kind)
 }

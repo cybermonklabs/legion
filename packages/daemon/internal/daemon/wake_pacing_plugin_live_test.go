@@ -866,12 +866,12 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 		}
 		return false
 	})
-	const owedLine = "supervise: the ready process cannot take the work it owes; the work stays owed"
+	const owedLine = "supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent"
 	var owed []loggedRecord
 	wakePluginAwait(r, "owed-work-line-names-both-contracts", paneReady, func() bool {
 		owed = nil
 		for _, line := range wakePluginLines(r, mark, owedLine) {
-			if line.Attrs["claim"] == string(token) && fmt.Sprint(line.Attrs["registered"]) == fmt.Sprint(oldContract) &&
+			if line.Attrs["claim"] == string(token) && fmt.Sprint(line.Attrs["pluginContract"]) == fmt.Sprint(oldContract) &&
 				fmt.Sprint(line.Attrs["required"]) == fmt.Sprint(api.DaemonAPIVersion()) {
 				owed = append(owed, line)
 			}

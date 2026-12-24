@@ -195,7 +195,7 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 }
 
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || !claim.KeyOfProject(w.dispatchProject, c.Issue) || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+	if c.Issue == "" || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
