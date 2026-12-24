@@ -154,11 +154,15 @@ private theorem eligibleBeforeFence (merge : OpaqueMerge.State) (i : Nat) (known
   · exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
   · exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ (recordedParentOpen merge)
 
-private theorem eligibleAfterFence (merge : OpaqueMerge.State) (j i : Nat) (sample : j ≤ 3) (known : i ≤ 2) :
+private theorem proposalFleet (merge : OpaqueMerge.State) (j : Nat) :
+    (proposed merge j).fleet = (ordinary merge 5).fleet := by
+  induction j with
+  | zero => rfl
+  | succ j ih => exact ih
+
+private theorem eligibleAfterFence (merge : OpaqueMerge.State) (j i : Nat) (known : i ≤ 2) :
     NativeDutyDrain.eligible (proposed merge j).fleet 0 (proposedDuty i) = some (proposedDebt i) := by
-  have fleetEquals : (proposed merge j).fleet = (proposed merge 3).fleet := by
-    rcases j with _ | _ | _ | _ | j <;> first | rfl | omega
-  rw [fleetEquals]
+  rw [proposalFleet]
   rcases i with _ | _ | _ | i <;> try omega
   · exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
   · exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
@@ -168,7 +172,7 @@ private theorem proposedEdge (merge : OpaqueMerge.State) (j : Nat) (known : j < 
     RuleRunner.Step Original (proposed merge j) .dispatch
       (.dutyDrain 0 0 (proposedDuty j) (proposedRecord j)) (proposed merge (j + 1)) := by
   have old := eligibleBeforeFence merge j (by omega)
-  have now := eligibleAfterFence merge j j (by omega) (by omega)
+  have now := eligibleAfterFence merge j j (by omega)
   have stored : (proposed merge j).native.dutyDrain.snapshots (0, 0, proposedDuty j) = some (proposedDebt j) := by
     rcases j with _ | _ | _ | j <;> try omega
     all_goals
@@ -224,7 +228,7 @@ private theorem typedCovered (merge : OpaqueMerge.State) :
         | parent key =>
           by_cases same : key = parentDuty
           · exact .inr (.inr (congrArg NativeDuties.Duty.parent same))
-          · change (put (fun _ => none) parentDuty (some ⟨1, 2⟩) key).map _ = some saved at source
+          · change (put (fun _ => none) parentDuty (some (⟨1, 2⟩ : ParentDuty)) key).map _ = some saved at source
             simp [put, same] at source
         | work id =>
           by_cases four : id = 4
@@ -244,7 +248,7 @@ private theorem typedCovered (merge : OpaqueMerge.State) :
       · exact .inr (.inr parent)
       simp [put, four, seven, parent] at found
   have clears (i : Nat) (known : i ≤ 2) : (s.native.dutyDrain.resolve s.fleet 0 0 (proposedDuty i)).isSome := by
-    have eligible := eligibleAfterFence merge 3 i (Nat.le_refl _) known
+    have eligible := eligibleAfterFence merge 3 i known
     have resolved : s.native.dutyDrain.resolve s.fleet 0 0 (proposedDuty i) = some (proposedRecord i) := by
       rcases i with _ | _ | _ | i <;> try omega
       all_goals apply NativeDutyDrain.State.resolveCarry rfl rfl (by intro h; exact h rfl) ?_ eligible
@@ -280,7 +284,7 @@ private theorem finishEdge (merge : OpaqueMerge.State) :
   .drain _ rfl (.finishSwitch _ _ 0 {rootRow with modeEpoch := 1} .a2 .a1 1
     rfl (by intro h; cases h) rfl rfl rfl (ordinaryCovered merge))
     (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
-    (Or.inr (Or.inr ⟨typedCovered merge, by intro _ _ h; cases h⟩))
+    (Or.inr (Or.inr (typedCovered merge)))
 
 private def suffixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
   if n = 0 then parentRecorded merge else
@@ -323,7 +327,10 @@ private def frozenPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix O
         · have cut : n + 1 = 24 := by omega
           rw [cut, parentRecordedPrefixEndsAt]
           rfl
-      simpa only [early, ite_true, same] using (parentRecordedPrefix merge).valid n early
+      have edge : ComposedStep Original ((parentRecordedPrefix merge).state n) {}
+          ((parentRecordedPrefix merge).owner n) ((parentRecordedPrefix merge).event n) none
+          ((parentRecordedPrefix merge).state (n + 1)) {} := (parentRecordedPrefix merge).valid n early
+      simpa only [early, ite_true, same] using edge
     · have after : ¬ n + 1 < 24 := by omega
       have next : n + 1 - 24 = n - 24 + 1 := by omega
       simpa only [early, after, ite_false, next] using suffixEdge merge (n - 24) (by omega)
