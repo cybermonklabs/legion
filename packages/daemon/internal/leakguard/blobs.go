@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const binaryHead = 8000
@@ -21,7 +22,47 @@ type gitBatch struct {
 	pipe     *io.PipeReader
 	stop     context.CancelFunc
 	ran      chan error
-	stderr   bytes.Buffer
+	stderr   batchStderr
+}
+
+type batchStderr struct {
+	mu    sync.Mutex
+	said  bytes.Buffer
+	asked string
+	pipe  *io.PipeReader
+}
+
+func (s *batchStderr) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.said.Write(p)
+	if s.lackedAsked() {
+		_ = s.pipe.CloseWithError(errors.New("git died for want of the object asked"))
+	}
+	return len(p), nil
+}
+
+func (s *batchStderr) ask(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = id
+}
+
+func (s *batchStderr) lacked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lackedAsked()
+}
+
+func (s *batchStderr) lackedAsked() bool {
+	lacked, ok := diedLacking(s.said.String())
+	return ok && lacked == s.asked
+}
+
+func (s *batchStderr) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.said.String()
 }
 
 func (g *Guard) startGit(ctx context.Context, dir string, args ...string) (*gitBatch, error) {
@@ -32,8 +73,9 @@ func (g *Guard) startGit(ctx context.Context, dir string, args ...string) (*gitB
 	ctx, stop := context.WithCancel(ctx)
 	pipe, into := io.Pipe()
 	batch := &gitBatch{program: args[0], in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
+	batch.stderr.pipe = pipe
 	go func() {
-		_, err := g.gitFed(ctx, child{dir: dir, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
+		_, err := g.gitFed(ctx, child{dir: dir, env: untranslated, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
 		_ = into.CloseWithError(err)
 		batch.ran <- err
 	}()
@@ -79,10 +121,14 @@ type blobBatch struct {
 
 func (b *blobBatch) ask(id, kind string) (size int64, err error) {
 	b.id, b.kind = id, kind
+	b.stderr.ask(id)
 	if _, err := io.WriteString(b.in, id+"\n"); err != nil {
 		return 0, err
 	}
 	header, err := b.out.ReadSlice('\n')
+	if err != nil && b.stderr.lacked() {
+		header, err = []byte(id+" missing\n"), nil
+	}
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
 		return 0, err
 	}

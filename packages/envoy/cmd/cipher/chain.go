@@ -121,6 +121,13 @@ func keyDirSource(dir string) signerSource {
 			if freshMarker(clock.Real(), dir) {
 				return "", nil, fmt.Errorf("%s holds %s and no key.pem yet: the launcher that wrote it is still enrolling this process", keyDirName(), pendingMarker)
 			}
+			why, err := unfinishedEnrollment(dir)
+			if err != nil {
+				return "", nil, err
+			}
+			if why != "" {
+				return "", nil, fmt.Errorf("%s holds no key.pem, and its launcher's enrollment did not finish (%s): this process acts as no other identity until the launcher enrolls it", keyDirName(), why)
+			}
 			return "", nil, absent("no key.pem in %s (a launcher puts one there for a box or a pod)", keyDirName())
 		}
 		key, err := loadKey(keyPath, keyDirFile(keyFile))
@@ -147,6 +154,26 @@ func keyDirSource(dir string) signerSource {
 	}}
 }
 
+func unfinishedEnrollment(dir string) (string, error) {
+	if os.Getenv("AGENT_SECRETS_KEY_DIR") == "" {
+		return "", nil
+	}
+	for _, file := range []struct{ name, why string }{
+		{pendingMarker, "a stale " + pendingMarker},
+		{enrollmentErrorFile, enrollmentErrorFile},
+		{enrollmentFile, "an " + enrollmentFile + " with no key.pem"},
+		{keyFile, "a " + keyFile + " that cannot be read"},
+	} {
+		_, err := os.Lstat(filepath.Join(dir, file.name))
+		switch {
+		case err == nil:
+			return file.why, nil
+		case !errors.Is(err, os.ErrNotExist):
+			return "", fmt.Errorf("look for a launcher's files in %s: %w", keyDirName(), redact.File(err))
+		}
+	}
+	return "", nil
+}
 func readEnrollment(path, file string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

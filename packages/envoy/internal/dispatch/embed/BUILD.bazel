@@ -42,6 +42,7 @@ go_test(
         "ratelimit_test.go",
         "windows_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embed/embed_test.tsv",
     embed = [":embed"],
     deps = [
         "//packages/envoy/internal/clock",

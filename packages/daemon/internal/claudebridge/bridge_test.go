@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/signal"
@@ -691,7 +692,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 		_ = inW.Close()
 		select {
 		case <-r.done:
-		case <-time.After(waitBound(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Error("the bridge did not end before its testwait bound expired")
 		}
 	})
@@ -1520,9 +1521,11 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	logged := &lockedBuffer{}
 	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged, TempDir: tmp}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	done := make(chan int, 1)
 	go func() {
-		code, err := Run(context.Background(), cfg)
+		code, err := Run(ctx, cfg)
 		if err != nil {
 			t.Errorf("Run: %v", err)
 		}
@@ -1533,10 +1536,15 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 		if code != 128+int(syscall.SIGTERM) {
 			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", code, 128+int(syscall.SIGTERM), logged)
 		}
-	case <-time.After(waitBound(t)):
+	case <-testwait.Context(t).Done():
+		stop()
 		if match := regexp.MustCompile(`\(pid (\d+)\)`).FindStringSubmatch(logged.String()); match != nil {
 			pid, _ := strconv.Atoi(match[1])
 			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		select {
+		case <-done:
+		case <-time.After(cleanupBound(t)):
 		}
 		t.Fatalf("the bridge did not end after Claude Code no longer read, before its testwait bound expired:\n%s", logged)
 	}
@@ -1562,12 +1570,107 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // each row sets TMPDIR with t.Setenv.
+func TestTheInboxOpensUnderATMPDIROfAnyLength(t *testing.T) {
+	limit := testtmp.MaxSocketPath
+	for _, row := range []struct {
+		bytes       int
+		opens       int
+		underTMPDIR bool
+	}{
+		{bytes: limit - 36, opens: 1, underTMPDIR: true},
+		{bytes: limit - 35, opens: 32},
+		{bytes: limit - 26, opens: 1},
+		{bytes: 200, opens: 1},
+	} {
+		t.Run(fmt.Sprintf("%d bytes", row.bytes), func(t *testing.T) {
+			for _, explicit := range []bool{false, true} {
+				name := "TMPDIR"
+				if explicit {
+					name = "explicit directory"
+				}
+				t.Run(name, func(t *testing.T) {
+					tmp := tmpDirOfLength(t, row.bytes)
+					tempDir := ""
+					if explicit {
+						tempDir = tmp
+						t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
+					} else {
+						t.Setenv("TMPDIR", tmp)
+					}
+					for range row.opens {
+						stop := make(chan struct{})
+						in, err := listenInbox(tempDir, make(chan event), stop, wallClock{}, log.New(io.Discard, "", 0))
+						if err != nil {
+							t.Fatalf("under a temporary directory of %d bytes: %v", len(tmp), err)
+						}
+						dir := filepath.Dir(in.path)
+						answer, answerErr := answerToALineWithNoID(in.path, waitBound(t))
+						info, statErr := os.Stat(dir)
+						close(stop)
+						in.close()
+						if answerErr != nil || !strings.Contains(answer, malformedDelivery) {
+							t.Errorf("the inbox %s answered a line with no id %q, %v; want its refusal", in.path, answer, answerErr)
+						}
+						if statErr != nil {
+							t.Errorf("the inbox's directory: %v", statErr)
+						} else if perm := info.Mode().Perm(); perm != 0o700 {
+							t.Errorf("the inbox's directory %s has mode %v, want 0700: this user's alone", dir, perm)
+						}
+						if row.underTMPDIR && filepath.Dir(dir) != tmp {
+							t.Errorf("the inbox %s is not in the requested temporary directory %s, which has room for it", in.path, tmp)
+						}
+						if !row.underTMPDIR && filepath.Dir(dir) != "/tmp" {
+							t.Errorf("the inbox %s is not under /tmp when the requested temporary directory %s leaves no room for it", in.path, tmp)
+						}
+						if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+							t.Errorf("the inbox's directory %s is still there after close (%v)", dir, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func tmpDirOfLength(t *testing.T, n int) string {
+	t.Helper()
+	base := testtmp.Dir(t, strings.Repeat("x", max(testtmp.MaxSocketPath+1-n, 0)))
+	dir := filepath.Join(base, strings.Repeat("x", n-len(base)-1))
+	if len(dir) != n {
+		t.Fatalf("the directory %s is %d bytes, not %d: the test's TMPDIR is not in clean form", dir, len(dir), n)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func answerToALineWithNoID(path string, bound time.Duration) (string, error) {
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(bound)); err != nil {
+		return "", err
+	}
+	if _, err := conn.Write([]byte("{}\n")); err != nil {
+		return "", err
+	}
+	return bufio.NewReader(conn).ReadString('\n')
+}
+
 type lockedBuffer = testlog.Buffer
 
 const deadlineMargin = 30 * time.Second
 
 func waitBound(t *testing.T) time.Duration {
 	return testwait.Remaining(t)
+}
+
+func cleanupBound(t *testing.T) time.Duration {
+	return testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
 }
 
 func gateWait(t *testing.T) time.Duration {
