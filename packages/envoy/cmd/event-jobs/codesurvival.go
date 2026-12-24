@@ -508,19 +508,28 @@ func commitsToRead(chain []codesurvival.Commit, index map[string]int, stored []s
 	for _, message := range messages {
 		merged[message.MergeCommit] = true
 	}
+	recovered := map[string]bool{}
 	for _, answer := range answers {
-		if answer.PullRequest == 0 && !merged[answer.Commit] {
+		switch {
+		case answer.PullRequest != 0:
+		case merged[answer.Commit]:
+			recovered[answer.Commit] = true
+		default:
 			settled[answer.Commit] = true
 		}
 	}
+	var removers []int
 	for i, commit := range chain {
 		if commit.CommittedAt.After(start) && !now.Before(codesurvival.Mark(commit.CommittedAt).Add(dueWait)) && !settled[commit.SHA] {
 			candidates = append(candidates, i)
+			if recovered[commit.SHA] {
+				removers = append(removers, i)
+			}
 		}
 	}
-	if changed {
+	if changed || len(removers) > 0 {
 		for _, row := range stored {
-			if i, onChain := index[row.MergeCommit]; onChain {
+			if i, onChain := index[row.MergeCommit]; onChain && (changed || withinMark(chain, i, removers)) {
 				candidates = append(candidates, i)
 			}
 		}
@@ -537,6 +546,11 @@ func commitsToRead(chain []codesurvival.Commit, index map[string]int, stored []s
 		}
 	}
 	return candidates, needed
+}
+
+func withinMark(chain []codesurvival.Commit, cohort int, removers []int) bool {
+	mark := codesurvival.Mark(chain[cohort].CommittedAt)
+	return slices.ContainsFunc(removers, func(i int) bool { return i > cohort && !chain[i].CommittedAt.After(mark) })
 }
 
 func latestMark(chain []codesurvival.Commit, indexes []int) time.Time {
