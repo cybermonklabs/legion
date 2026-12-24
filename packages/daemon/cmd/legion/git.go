@@ -47,7 +47,7 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 			}
 		}
 		if !commit {
-			return execWrapped("legion git", args[1], gitArgs, env, nil, stderr)
+			return runWatchedGit(args[1], gitArgs, env, stderr)
 		}
 		route := stashThroughDescriptor
 		if isScript(args[1]) {
@@ -62,7 +62,7 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	}
 	env = withVariable(env, wrappedGitAt, pick.chain.String())
 	if !commit || pick.reentry {
-		return execWrapped("legion git", pick.run, gitArgs, env, nil, stderr)
+		return runWatchedGit(pick.run, gitArgs, env, stderr)
 	}
 	helper := pick.helper()
 	if helper == "" {

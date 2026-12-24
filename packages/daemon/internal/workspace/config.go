@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -159,6 +160,7 @@ type execRunner struct {
 	podGitConfig bool
 	enter        func(*syscall.SysProcAttr)
 	graceNow     func() time.Time
+	refusals     io.Writer
 }
 
 func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]string) Runner {
@@ -259,6 +261,11 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
+	refusals := r.refusals
+	if refusals == nil {
+		refusals = os.Stderr
+	}
+	recordGitRefusals(refusals, command.Argv, stderr.Bytes())
 	result := Result{Stderr: stderr.String()}
 	if limited != nil {
 		if limited.tooLarge {

@@ -506,7 +506,7 @@ Where that send's answer is lost, or GitHub answers it with a 5xx, the call fail
 The `worker-image.yaml`, `docs-pages.yaml`, `release.yaml` and `release-envoy-listener.yaml` dispatches declare `request_id` and carry it in their run names.
 Dispatch `release.yaml` for production on `main` and `release-envoy-listener.yaml` for branch candidates.
 
-In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
+In a pod, each call writes JSON lines to the `roles` container's log, and none of them to the caller. The `roles` container's launcher puts no role prefix before a whole JSON line whose `msg` starts `legion_gh_` or `github_quota_`, so Cloud Logging keeps it as a JSON entry; it prefixes every other line of a role.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
 `session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
 `guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, or for the shared check's visibility read or fork-parent lookup, where no counts file names the call that runs the guard.
@@ -561,8 +561,8 @@ was given a caller's token, or Legion cannot read the binding or the shim's root
 not carry the credential, body, path, repository, or arbitrary headers. The secrets broker's
 airlock path does not use these direct-relay receipts.
 
-The pod's `roles` container log is the collection point. A collector strips the role prefix
-before parsing these JSON objects. To publish response quota gauges, group receipts with a tuple by
+The pod's `roles` container log is the collection point, where these JSON objects stand as whole
+lines. To publish response quota gauges, group receipts with a tuple by
 installation, resource and exact reset value; keep the highest `used / limit` with its original
 tuple and observation time, and track the latest observation separately. Keep a bounded slot for
 each retained reset; do not use the reset, request ID or command's process ID as a metric label.
@@ -579,6 +579,19 @@ The relay does not wait for log space. A gap with `unwritten` counts receipts th
 take, if the log is reachable when the command ends. A killed command or unavailable log can
 leave no gap record. Host panes have no shim pipe; neither plain `gh`, the guard's curl fallback,
 nor the permanent daemon's own GitHub client is covered here.
+
+In a role's pod, `legion git` also records git's HTTP 429s, which git keeps from any relay. Where
+it finds the worker shim's log pipe and its own standard error is not a terminal, it runs git as
+its child, hands git's standard error to the caller as it comes, and reads it for git's wording
+of a 429: `The requested URL returned error: 429`, `RPC failed; HTTP 429`, `rate limited,
+waiting <n> seconds before retry` and `rate limited by '<url>'`. For each such line it writes
+`msg: "github_quota_refusal"` with `class: "git_transport"`, `source` and `resource` `"git"`,
+`status: 429` and `observed_timestamp_seconds`; where the line names the URL, it adds `owner`,
+`repository` and the `installation` of the owner's gh directory. A line that names a host other
+than `github.com` is no receipt. Elsewhere `legion git` runs git in its own place, as before. The
+workspace runner writes the same line to its process's standard error for each such 429 of a git
+or jj it runs, except for a command that names a remote URL other than GitHub's, such as the git
+cache's; it names no installation.
 
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
