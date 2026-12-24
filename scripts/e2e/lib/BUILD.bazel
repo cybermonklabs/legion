@@ -15,6 +15,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tools = ["tar"],
 )
 
 bun_test(
@@ -28,6 +29,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tools = ["tar"],
 )
 
 bun_test(
