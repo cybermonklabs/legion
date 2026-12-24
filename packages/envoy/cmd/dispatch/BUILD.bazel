@@ -27,6 +27,7 @@ workspace_sources(name = "tree")
 # keep
 EVENT_STORE = [
     "TestDispatchAppliesTheEventStoreAtBoot",
+    "TestDispatchEventsReachTheEventStore",
     "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
     "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
 ]
