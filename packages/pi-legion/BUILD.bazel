@@ -38,7 +38,7 @@ _PLUGIN_FIXTURES = glob(
 _SCENARIO_DATA = glob(
     ["scripts/skill-scenarios/**"],
     exclude = ["**/*.test.ts"],
-)
+) + ["//packages/pi-legion/scripts/skill-scenarios/run-names:srcs"]
 
 _PACK_DATA = _PLUGIN_SOURCES + [
     "//packages/contracts:daemon_api_fixtures",
@@ -374,6 +374,7 @@ bun_script_test(
     ]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:srcs",
+        "//packages/pi-legion/scripts/skill-scenarios/run-names:all_files",
         "//packages/pi-shared:srcs",
     ],
     tags = ["resources:memory:1800"],
@@ -402,6 +403,29 @@ filegroup(
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "reads_run_names",
+    srcs = [
+        ".env.test",
+        "bunfig.toml",
+        "scripts/skill-scenarios/deployment-roles.ts",
+        "scripts/skill-scenarios/json-text.ts",
+        "scripts/skill-scenarios/label-features-contracts.ts",
+        "scripts/skill-scenarios/owner-cases-contracts.ts",
+        "scripts/skill-scenarios/plan-refusal.ts",
+        "scripts/skill-scenarios/plan-tasks.ts",
+        "scripts/skill-scenarios/record-values.ts",
+        "scripts/skill-scenarios/scored-runs-contracts.ts",
+        "scripts/skill-scenarios/scored-scenarios.ts",
+        "scripts/skill-scenarios/test-limit.ts",
+        "scripts/skill-scenarios/testdata/owner-cases.json",
+        "test-timeout-preload.ts",
+        "test/omp-logs.ts",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/pi-legion/scripts/skill-scenarios/run-names:__pkg__"],
 )
 
 filegroup(

@@ -39,7 +39,7 @@ import {
   TASK,
   useOwnerCaseRig,
 } from "./owner-cases-rig-fixtures";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 import { clauseOf, planOf } from "./scored-run-fixtures";
 import { ReplayRunRow, RunRow } from "./scored-runs-contracts";
 import { SCRIPT_RUN } from "./test-limit";

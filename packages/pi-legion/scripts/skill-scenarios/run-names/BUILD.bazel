@@ -1,0 +1,27 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = ["run-names.test.ts"],
+    bun_args = ["scripts/skill-scenarios/run-names/run-names.test.ts"],
+    data = [
+        ":srcs",
+        "//packages/contracts:srcs",
+        "//packages/pi-legion:reads_run_names",
+        "//packages/test-fixtures:srcs",
+    ],
+    # Bun reads pi-legion's bunfig.toml preloads and its .env.test, which selects the fixture
+    # case list, only when it runs in that directory.
+    directory = "packages/pi-legion",
+    script = None,
+)
+
+filegroup(
+    name = "srcs",
+    srcs = ["run-names.ts"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+all_files()

@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { OWNER_CASES_ARMS, type OwnerCase, OwnerCases } from "./owner-cases-contracts";
+import { OWNER_CASES_ARMS, type OwnerCase, OwnerCases } from "../owner-cases-contracts";
 import {
   FAMILIES,
   type FORWARD_SCENARIOS,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
   SEPARATE_POD_KINDS,
-} from "./scored-runs-contracts";
-import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "./scored-scenarios";
+} from "../scored-runs-contracts";
+import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "../scored-scenarios";
 
 export const BATCH_SCENARIOS = [
   "ask-on-message",
@@ -28,7 +28,7 @@ const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
 );
 const OWNER_CASES_LIST =
   process.env.SKILL_SCENARIOS_OWNER_CASES_LIST ||
-  path.join(import.meta.dir, "worlds", "owner-cases", "cases.json");
+  path.join(import.meta.dir, "..", "worlds", "owner-cases", "cases.json");
 export const OWNER_CASES: readonly OwnerCase[] = OwnerCases.parse(
   JSON.parse(readFileSync(OWNER_CASES_LIST, "utf8"))
 );

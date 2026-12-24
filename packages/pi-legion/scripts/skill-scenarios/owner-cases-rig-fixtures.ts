@@ -10,7 +10,7 @@ import { LABEL_FEATURES_FIXTURE, OWNER_CASES_FIXTURE } from "./owner-cases-fixtu
 import { caseWorldReads, PLANS_ROUTE } from "./planning-capture";
 import { cutWhoami } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 import { RIG_STEP, VCS_COMMAND } from "./test-limit";
 
 const SCENARIO_ROW_GUARD_MS = 300_000;
