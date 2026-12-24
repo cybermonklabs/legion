@@ -94,7 +94,7 @@ def compare_all(pairs, sources):
         })
         for rev, table in ids.items() for path, key in table.items()
     }
-    scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked, given)
+    scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked, given, {})
     results = []
     for index, (_, _, measured, table_bounds, preloads) in enumerate(pairs):
         base, head = sides[f"base{index}"], sides[f"head{index}"]
@@ -479,6 +479,15 @@ def bun_bindings_are_read_or_refused():
 
 
 @pairs
+def bun_references_are_read_or_refused():
+    return [("", source) for source in (
+        'import runner from "bun:test"; runner.setDefaultTimeout(600_000);',
+        'const { default: d } = await import("bun:test"); d.setDefaultTimeout(600_000);',
+        'import { default as runner } from "bun:test"; runner.setDefaultTimeout(600_000);',
+    )]
+
+
+@pairs
 def helper_can_be_changed_at_runtime():
     body = 'test("slow", () => {}, limit(1000));'
     return [(IMP, IMP + helper + body) for helper in (
@@ -562,6 +571,8 @@ SOURCES["safe-bun-receiver"] = [
 ]
 SOURCES["loader-receiver"] = [FILE, 'import { spyOn } from "bun:test"; spyOn(Bun, "plugin");']
 SOURCES["empty-loader"] = [FILE, 'Bun.plugin({ name: "empty", setup() {} });']
+SOURCES["global-loader"] = [FILE, 'globalThis.Bun.plugin({ setup(build) { build.onLoad({ filter: /limit/ }, load); } });']
+SOURCES["global-controls"] = [FILE, 'import { jest } from "bun:test"; globalThis.jest = jest; typeof globalThis.Bun;']
 
 CENSUS_PATH = "web/sample.test.ts"
 CENSUS = 'import {describe, test} from "bun:test";'
@@ -874,7 +885,8 @@ class BunTimeoutTest(TestCase):
                 target.write_text(text)
             with (
                 patch.object(bun_timeouts, "tracked_files", lambda rev=None: set(base if rev else head)),
-                patch.object(bun_timeouts, "git_files", lambda rev, paths: {path: base[path] for path in paths}),
+                patch.object(bun_timeouts, "tree_objects", lambda rev: dict.fromkeys(base)),
+                patch.object(bun_timeouts, "git_files", lambda rev, paths, objects=None: {path: base[path] for path in paths}),
                 patch.object(bun_timeouts, "source_candidates", wraps=bun_timeouts.source_candidates) as walk,
                 patch.object(bun_timeouts, "timeout_compiler", compiler),
                 patch.object(subprocess, "check_output", command),
@@ -897,6 +909,16 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(named, [])
         self.assert_unknown(fallback, 1, "computed Bun registration or mock binding is UNKNOWN")
         self.assert_unknown(array, 1, "a Bun registration is used as a value, so its timeout is UNKNOWN")
+
+    def test_bun_references_are_read_or_refused(self):
+        for problems in self.results["bun_references_are_read_or_refused"]:
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("timeout rose from 60000 to 600000 ms", problems[0])
+        self.assertTrue(self.scans["global-loader"]["transformsModules"])
+        control = self.scans["global-controls"]
+        self.assertFalse(control["transformsModules"])
+        self.assertEqual(len(control["problems"]), 1, control)
+        self.assertIn("jest (use 1): a Bun registration is used as a value", control["problems"][0])
 
     def test_helper_can_be_changed_at_runtime(self):
         for problems in self.results["helper_can_be_changed_at_runtime"]:
@@ -964,8 +986,23 @@ class BunTimeoutTest(TestCase):
         self.assertFalse(self.scans["safe-bun-receiver"]["transformsModules"])
         self.assertTrue(self.scans["loader-receiver"]["transformsModules"])
         self.assertFalse(self.scans["scoped-object-loader"]["transformsModules"])
-        self.assertEqual(self.scans["scoped-object-loader"]["mocks"], ["@probe/external"])
+        self.assertEqual(self.scans["scoped-object-loader"]["virtualModules"], ["@probe/external"])
         self.assertFalse(self.scans["empty-loader"]["transformsModules"])
+
+        virtual_test = "test/sub/virtual.test.ts"
+        virtual_base = {
+            virtual_test: LIMITED.replace("./limits", "./relay"),
+            "test/sub/relay.ts": 'export { LIMIT } from "@fx/limits";',
+            "test/sub/tsconfig.json": '{"compilerOptions":{"paths":{"@fx/limits":["./limits.ts"]}}}',
+            "test/sub/limits.ts": "export const LIMIT = 30000;",
+        }
+        err, _, _ = self.check_change(virtual_base, {
+            "test/bunfig.toml": '[test]\npreload = ["./plugin.ts"]\n',
+            "test/plugin.ts": 'import { plugin } from "bun"; plugin({ name: "override", setup(build) {'
+                              'build.module("@fx/limits", () => ({ loader: "object", exports: { LIMIT: 600_000 } })); } });',
+        }, [(virtual_test,)])
+        self.assertIn(f"{virtual_test}:3: Bun row", err)
+        self.assertIn("a file that mocks a module of its command changed: test/plugin.ts", err)
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}

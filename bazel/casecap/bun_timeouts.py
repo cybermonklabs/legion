@@ -199,11 +199,19 @@ def tracked_files(base=None):
     return set(subprocess.check_output(["git", *args], text=True).rstrip("\0").split("\0")) - {""}
 
 
-def git_files(base, paths):
+def tree_objects(base):
+    entries = subprocess.check_output(["git", "ls-tree", "-rz", base], text=True).split("\0")
+    return {path: metadata.rsplit(" ", 1)[1]
+            for entry in entries if entry for metadata, path in (entry.split("\t", 1),)}
+
+
+def git_files(base, paths, objects=None):
     paths = sorted(paths)
     if not paths:
         return {}
-    output = subprocess.check_output(["git", "cat-file", "--batch"], input="".join(f"{base}:{path}\n" for path in paths).encode())
+    names = (objects[path] if objects is not None else f"{base}:{path}" for path in paths)
+    output = subprocess.check_output(["git", "cat-file", "--batch", "--buffer"],
+                                     input="".join(f"{name}\n" for name in names).encode())
     result, pos = {}, 0
     for path in paths:
         end = output.index(b"\n", pos)
@@ -232,6 +240,7 @@ class Tree:
     def __init__(self, paths, read, manifests):
         self.paths, self.read, self.exports = paths, read, workspace_exports(manifests)
         self._texts, self._imports = dict(manifests), {}
+        self._specifiers = {}
         self._nearest_configs, self._configs = {}, {}
 
     def texts(self, paths):
@@ -323,7 +332,7 @@ class Tree:
     def imports(self, paths):
         """Each source's repository imports, read with a pattern: a TypeScript run per module costs too much."""
         for path, text in self.texts(sorted(path for path in paths if path not in self._imports and SOURCE.search(path))).items():
-            specifiers = IMPORT.findall(text)
+            specifiers = self._specifiers[path] = set(IMPORT.findall(text))
             modules = set().union(*(self.candidates(path, specifier) or () for specifier in specifiers))
             if any(not specifier.startswith((".", "node:", "bun:")) for specifier in specifiers):
                 modules.update(self.config_at(posixpath.dirname(path))[0])
@@ -384,7 +393,7 @@ def command_mock_inputs(trees, commands):
 
 
 def command_mocks(trees, commands, mock_inputs, parsed, ids, changed, problems):
-    replaced, changes = defaultdict(set), defaultdict(dict)
+    replaced, virtual, changes = defaultdict(set), defaultdict(set), defaultdict(dict)
     for target, *_, members, old_preloads, new_preloads in commands:
         old, new = (mock_inputs[rev, target] for rev in ("base", "head"))
         for path in sorted(new):
@@ -393,14 +402,19 @@ def command_mocks(trees, commands, mock_inputs, parsed, ids, changed, problems):
         touched = ((old | new) & changed) | (old ^ new)
         for rev, files, preloads in (("base", old, old_preloads), ("head", new, new_preloads)):
             by_mock = {path: mocked_modules(trees[rev], {path: parsed[ids[rev][path]]}) for path in files}
+            by_virtual = {path: parsed[ids[rev][path]]["virtualModules"] for path in files}
             modules = set().union(*by_mock.values())
-            if modules:
-                touched_mocks = {path: by_mock[path] for path in touched & by_mock.keys() if by_mock[path]}
+            names = set().union(*by_virtual.values())
+            if modules or names:
+                touched_mocks = [path for path in touched & files if by_mock[path] or by_virtual[path]]
                 for member in (members | set(preloads)) & ids[rev].keys():
                     replaced[rev, member].update(modules)
-                    for path, mocked in touched_mocks.items():
-                        changes[member].setdefault(path, set()).update(mocked)
-    return replaced, changes
+                    virtual[rev, member].update(names)
+                    for path in touched_mocks:
+                        paths, specifiers = changes[member].setdefault(path, (set(), set()))
+                        paths.update(by_mock[path])
+                        specifiers.update(by_virtual[path])
+    return replaced, virtual, changes
 
 
 def wrap_imports(scanned, inputs, ids, trees, compiler):
@@ -457,7 +471,7 @@ def callers_of(trees, changed):
     return callers
 
 
-def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers):
+def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virtual):
     """Reduce the exported constants that timeouts import, in each revision on its own.
 
     A source that reads one is scanned again per revision with the reduced values, so an
@@ -479,15 +493,19 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers):
                 wanted[(rev, module)].add(name)
                 dirty.add((rev, module))
 
-    def chain(rev, module, name, seen):
-        if (rev, module, name) in seen:
-            return set()
-        seen.add((rev, module, name))
-        modules = {module}
+    def replaced_chain(rev, module, name, seen, paths, specifiers):
+        if module in paths:
+            return True
+        if (module, name) in seen:
+            return False
+        seen.add((module, name))
         for specifier, read in reads.get((rev, module, name), ()):
+            if specifier in specifiers:
+                return True
             if (target := trees[rev].resolve(module, specifier)) is not None:
-                modules |= chain(rev, target, read, seen)
-        return modules
+                if replaced_chain(rev, target, read, seen, paths, specifiers):
+                    return True
+        return False
 
     for rev, table in ids.items():
         for path, key in table.items():
@@ -516,12 +534,15 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers):
     for rev, table in ids.items():
         for path, key in table.items():
             replaced = mocked.get((rev, path), set())
+            replaced_names = virtual.get((rev, path), set())
             given = {
                 specifier: kept for specifier, names in external.get((rev, path), {}).items()
-                if (kept := {
+                if specifier not in replaced_names and (kept := {
                     name: value for name, value in names.items()
                     if "*" not in replaced
-                    and not chain(rev, trees[rev].resolve(path, specifier), name, set()) & replaced
+                    and not ((replaced or replaced_names) and replaced_chain(
+                        rev, trees[rev].resolve(path, specifier), name, set(), replaced, replaced_names
+                    ))
                 })
             }
             if given:
@@ -545,9 +566,11 @@ def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, moc
         return "its file changed"
     if call["escapes"] and (found := sorted(callers.get(path, ()))):
         return f"a file that calls it changed: {found[0]}"
-    if touched := sorted(preloads & changed):
-        return f"a preload of its command changed: {touched[0]}"
+    touched_preloads = sorted(preloads & changed)
+    if touched_preloads and not any(names for _, (_, names) in mock_changes):
+        return f"a preload of its command changed: {touched_preloads[0]}"
     closures = []
+    specifiers = set(call["reach"])
     for tree in trees:
         modules = set()
         for specifier in call["reach"]:
@@ -556,12 +579,16 @@ def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, moc
                 return f"it reads {specifier}, which the check cannot resolve to one file"
             modules.update(found or ())
         closures.append(tree.closure(modules))
+        if mock_changes:
+            specifiers.update(specifier for module in closures[-1] for specifier in tree._specifiers.get(module, ()))
     if any(closure != closures[0] for closure in closures):
         return "what it reads resolves to other files than at the base"
     reads = set().union(*closures)
-    for mocker, replaced in sorted(mock_changes):
-        if ("*" in replaced and call["reach"]) or reads & replaced:
+    for mocker, (replaced, virtual) in sorted(mock_changes):
+        if ("*" in replaced and call["reach"]) or reads & replaced or specifiers & virtual:
             return f"a file that mocks a module of its command changed: {mocker}"
+    if touched_preloads:
+        return f"a preload of its command changed: {touched_preloads[0]}"
     if touched := sorted(reads & changed):
         return f"it reads {touched[0]}, which changed"
     return None
@@ -1020,7 +1047,8 @@ def check(graph, scratch, base):
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 raise ValueError("trusted change base is missing")
             base = "HEAD"
-        old_files = tracked_files(base)
+        objects = tree_objects(base)
+        old_files = set(objects)
         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
         introduced = has_trusted_base and _CHECK_PATH in old_files
         scope = registration_scope(changed, introduced=introduced)
@@ -1040,14 +1068,14 @@ def check(graph, scratch, base):
                                      or fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], "[tj]sconfig*.json")}
         if str(EXCEPTIONS) not in old_files:
             selected.update(_TABLE_HEAD_FILES)
-        base_texts = git_files(base, selected & old_files)
+        base_texts = git_files(base, selected & old_files, objects)
         head_texts = {path: text for path, text in base_texts.items() if path in head_files and path not in new_paths}
         head_texts.update({path: Path(path).read_text() for path in selected & head_files & new_paths})
         head_tree = Tree(head_files, lambda paths: {path: Path(path).read_text() for path in paths}, head_texts)
         base_tree = Tree(
             old_files, lambda paths: {
                 **head_tree.texts(set(paths) - old_paths),
-                **git_files(base, set(paths) & old_paths),
+                **git_files(base, set(paths) & old_paths, objects),
             }, base_texts,
         )
         callers = callers_of((head_tree, base_tree), changed)
@@ -1089,7 +1117,15 @@ def check(graph, scratch, base):
                 scope = None
                 preload_sources.update(candidates)
             else:
-                affected_commands = [command for command in file_commands if scope & command[7]]
+                affected_commands = []
+                for command in file_commands:
+                    _, directory, words, before_dir, before_words, _, _, members, _, _ = command
+                    if not (changed_sources := scope & members):
+                        continue
+                    selects = source_selector(directory, words)
+                    selected_before = source_selector(before_dir, before_words)
+                    if any(selects(path) or selected_before(path) for path in changed_sources):
+                        affected_commands.append(command)
         mock_inputs = command_mock_inputs(trees, affected_commands)
         mock_sources = set().union(*mock_inputs.values())
         if scope is not None:
@@ -1124,11 +1160,11 @@ def check(graph, scratch, base):
             for path in members:
                 preloads["base"][path].update(old_preloads)
                 preloads["head"][path].update(new_preloads)
-        mocked, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed, problems)
+        mocked, virtual, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed, problems)
         for rev, tree in trees.items():
             for path, key in ids[rev].items():
                 mocked[rev, path].update(mocked_modules(tree, {path: parsed[key]}))
-        scanned = reduce_imports(parsed, inputs, ids, trees, compiler, mocked, given)
+        scanned = reduce_imports(parsed, inputs, ids, trees, compiler, mocked, given, virtual)
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
         by_file = defaultdict(list)
         if introduced:
