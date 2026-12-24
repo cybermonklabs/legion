@@ -15,6 +15,8 @@ test.use({ trace: "off" });
 declare global {
   interface Window {
     __conversationLongTasks?: { duration: number; startTime: number }[];
+    __conversationClicks?: { duration: number; startTime: number }[] | null;
+    __conversationPressedAt?: number;
     __conversationDraw?: {
       every?: number;
       inBound?: { at: number; ids: string[] };
@@ -82,6 +84,24 @@ async function watchPage(page: Page, key: string): Promise<PageWatch> {
         tasks.push({ duration: entry.duration, startTime: entry.startTime });
       }
     }).observe({ buffered: true, type: "longtask" });
+    if (!PerformanceObserver.supportedEntryTypes.includes("event")) {
+      window.__conversationClicks = null;
+      return;
+    }
+    const clicks: { duration: number; startTime: number }[] = [];
+    window.__conversationClicks = clicks;
+    const clickEntries: PerformanceObserverInit & { durationThreshold: number } = {
+      buffered: true,
+      durationThreshold: 16,
+      type: "event",
+    };
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (entry.name === "click") {
+          clicks.push({ duration: entry.duration, startTime: entry.startTime });
+        }
+      }
+    }).observe(clickEntries);
   });
   const errors: { at: number; text: string }[] = [];
   page.on("pageerror", (error) => {
@@ -117,13 +137,16 @@ async function openIssue(page: Page, seed: LargeConversation): Promise<void> {
   );
 }
 
-function pressConversation(page: Page, expected: readonly string[] = []): Promise<number> {
-  return page.getByRole("tab", { name: "Conversation" }).evaluate(
-    (tab: HTMLElement, { bound, expected, watch }) => {
-      const pressed = Promise.withResolvers<number>();
-      setTimeout(() => {
-        const at = performance.now();
-        if (expected.length > 0) {
+async function pressConversation(page: Page, expected: readonly string[] = []): Promise<number> {
+  const tab = page.getByRole("tab", { name: "Conversation" });
+  await tab.evaluate(
+    (element: HTMLElement, { bound, expected, watch }) => {
+      element.addEventListener(
+        "click",
+        (event) => {
+          const at = event.timeStamp;
+          window.__conversationPressedAt = at;
+          if (expected.length === 0) return;
           const want = new Set(expected);
           const record: NonNullable<Window["__conversationDraw"]> = {};
           window.__conversationDraw = record;
@@ -153,14 +176,16 @@ function pressConversation(page: Page, expected: readonly string[] = []): Promis
             record.last ??= turns();
             record.done = true;
           }, watch);
-        }
-        pressed.resolve(at);
-        tab.click();
-      });
-      return pressed.promise;
+        },
+        { capture: true, once: true }
+      );
     },
     { bound: DRAW_BOUND_MS, expected, watch: DRAW_WATCH_MS }
   );
+  await tab.click();
+  const pressedAt = await page.evaluate(() => window.__conversationPressedAt);
+  if (pressedAt === undefined) throw new Error("the Conversation tab heard no click");
+  return pressedAt;
 }
 
 function drawnTurns(page: Page): Promise<{ at: number; ids: string[] }> {
@@ -286,7 +311,20 @@ async function longTasksFrom(
     return window.__conversationLongTasks ?? null;
   }, AFTER_DRAW_MS);
   if (tasks === null) throw new Error("the page's long-task observer never started");
-  return tasks.filter((task) => task.startTime >= pressedAt);
+  return tasks.filter((task) => task.startTime + task.duration > pressedAt);
+}
+
+async function pressTiming(page: Page, pressedAt: number): Promise<number> {
+  const clicks = await page.evaluate(() => window.__conversationClicks);
+  if (clicks === undefined) throw new Error("the page's Event Timing observer never started");
+  if (clicks === null) throw new Error("this browser reports no Event Timing for the click");
+  const click = clicks.find(({ startTime }) => Math.abs(startTime - pressedAt) < 1);
+  if (click === undefined) {
+    throw new Error(
+      `no Event Timing entry starts at the press (${clicks.length} click entries): the instrument did not see it`
+    );
+  }
+  return click.duration;
 }
 
 async function drawsEveryCardInBounds(
@@ -371,6 +409,7 @@ async function drawsEveryCardInBounds(
     await expect(last).not.toHaveAttribute("data-turn-deferred", "");
     await expect(last).not.toBeEmpty();
     const tasks = await longTasksFrom(page, pressedAt);
+    const pressed = await pressTiming(page, pressedAt);
     const pages = await watch.pages();
 
     const { extra, missing } = differ(drawn.last, expected);
@@ -407,6 +446,10 @@ async function drawsEveryCardInBounds(
         type: "long tasks from the press on",
       },
       {
+        description: `${Math.round(pressed)} ms from the click to its next paint`,
+        type: "the press",
+      },
+      {
         description: `${pages.length} pages, ${walked.size} threads`,
         type: "pages of the paged comments route",
       },
@@ -432,6 +475,9 @@ async function drawsEveryCardInBounds(
         longest.duration,
         `from the press on the page ran ${tasks.length} long tasks, ${over.length} of them over ${LONG_TASK_MS} ms, ${held} ms in all; the longest ran ${Math.round(longest.duration)} ms from ${Math.round(longest.startTime - pressedAt)} ms after the press`
       )
+      .toBeLessThanOrEqual(LONG_TASK_MS);
+    expect
+      .soft(pressed, `the click on Conversation ran ${Math.round(pressed)} ms to its next paint`)
       .toBeLessThanOrEqual(LONG_TASK_MS);
     expect
       .soft(
