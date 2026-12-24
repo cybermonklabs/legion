@@ -48,6 +48,7 @@ go_sdk_tool(
 
 go_stdlib_cache(
     name = "go_stdlib_cache",
+    visibility = ["//tools/moves:__subpackages__"],
 )
 
 go_sdk_command(
