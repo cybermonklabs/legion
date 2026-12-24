@@ -1006,8 +1006,6 @@ private theorem terminalDaemonTimedOffer {merge n e t event}
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
       | exact terminalDaemonTimedQuiet (by assumption) selected
       | contradiction
-  case acceptReady => cases label; exact selected
-  case recoverReady => cases label; exact selected
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> cases label
     exact selected

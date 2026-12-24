@@ -326,4 +326,109 @@ private theorem workCausalArrivals (merge : OpaqueMerge.State) (arm : WorkArm) (
 #print axioms workRecoveryOutside
 #print axioms workTapeMatches
 
+private theorem workBoots (merge : OpaqueMerge.State) (arm : WorkArm) : Boots (workRecoveryRun merge arm) := by
+  cases arm <;>
+    exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
+
+private theorem workSharedCut (merge : OpaqueMerge.State) (arm : WorkArm) :
+    let a := workRecoveryRun merge .original
+    let b := workRecoveryRun merge arm
+    (∀ n ≤ 15, a.state n = b.state n ∧ a.sender n = b.sender n) ∧
+    ∀ n < 15, a.owner n = b.owner n ∧ a.event n = b.event n ∧ a.senderEvent n = b.senderEvent n := by
+  refine ⟨?_, ?_⟩
+  · intro n before
+    obtain ⟨a, am⟩ := (workRecoveryBefore merge .original).1 n (by omega)
+    obtain ⟨b, bm⟩ := (workRecoveryBefore merge arm).1 n (by omega)
+    cases arm <;> work_cases n <;> first | exact ⟨a.trans b.symm, am.trans bm.symm⟩ | omega
+  · intro n before
+    obtain ⟨p, e, s⟩ := (workRecoveryBefore merge .original).2 n (by omega)
+    obtain ⟨q, f, t⟩ := (workRecoveryBefore merge arm).2 n (by omega)
+    cases arm <;> work_cases n <;> first | exact ⟨p.trans q.symm, e.trans f.symm, s.trans t.symm⟩ | omega
+
+private theorem mutantNoEpochExit (merge : OpaqueMerge.State) (arm : WorkArm) (faulty : arm ≠ .original) (m : Nat)
+    (later : 14 ≤ m) : ¬ IssueReplaced (workRecoveryRun merge arm) m root := by
+  intro replaced
+  obtain ⟨row, found, exit⟩ := replaced
+  have original := workMutantStillCurrent merge arm faulty m later
+  have same := Option.some.inj (original.symm.trans found)
+  subst row
+  rcases exit with closed | ⟨stop, stopped, _⟩ | changed
+  · cases closed
+  · cases stopped
+  · exact changed rfl
+
+private theorem splitNoWorkRow (merge : OpaqueMerge.State) (n : Nat) :
+    (world ((workRecoveryRun merge .splitsIntent).state n)).dispatch.work 0 probe.decision.request = none := by
+  by_cases before : n < 30
+  · rw [((workRecoveryBefore merge .splitsIntent).1 n (by omega)).1]
+    work_cases n <;> first | omega | rfl
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 30 ≤ n by omega)
+    rw [workRecoveryAfterState]
+    rfl
+
+private theorem splitNoWorkIntent (merge : OpaqueMerge.State) (n : Nat) :
+    ¬ (project (workRecoveryRun merge .splitsIntent) (workRecoveryOutside .splitsIntent)).actionIntent
+      n 0 (.worker probe.decision.request) := by
+  rintro ⟨_, written⟩
+  exact written (splitNoWorkRow merge (n + 1))
+
+private theorem splitHasProvenance (merge : OpaqueMerge.State) :
+    (project (workRecoveryRun merge .splitsIntent) (workRecoveryOutside .splitsIntent)).actionOf
+      0 4 (.worker probe.decision.request) :=
+  ⟨16, probe.decision, rfl, rfl, rfl⟩
+
+private theorem splitFaultOnly : SingleFault WorkArm.splitsIntent.rules := by
+  unfold SingleFault
+  refine Or.inl ⟨by decide, ?_⟩
+  intro q member
+  simp [WorkArm.rules] at member
+  exact member
+
+theorem splitIntentOfMatchedTemporal (original : CertifiedOriginal Temporal DurableLife) (merge : OpaqueMerge.State)
+    (goodFair : Temporal (workRecoveryRun merge .original)) (badFair : Temporal (workRecoveryRun merge .splitsIntent)) :
+    r12_19_decisionIntent WorkArm.splitsIntent.rules := by
+  let good := workRecoveryRun merge .original
+  let bad := workRecoveryRun merge .splitsIntent
+  let i := workRecoveryOutside .original
+  let j := workRecoveryOutside .splitsIntent
+  have goodInput := workRecoveryFitsInputs merge .original
+  have badInput := workRecoveryFitsInputs merge .splitsIntent
+  have same := workSharedCut merge .splitsIntent
+  have trigger (arm : WorkArm) :
+      (∃ reboot < 15, AtReboot (workRecoveryRun merge arm) reboot ∧
+        ∀ m, reboot ≤ m → m ≤ 15 → probe.pending ((workRecoveryRun merge arm).state m)) ∧
+      (DispatchDuty.commit probe.obligation probe.decision).effect.ready (world ((workRecoveryRun merge arm).state 15)) := by
+    refine ⟨⟨14, by decide, ?_, ?_⟩, ?_⟩
+    · unfold AtReboot Seen
+      rw [(labels merge arm 14).2.1]
+      rfl
+    · intro m lo hi
+      have atCut : m = 14 ∨ m = 15 := by omega
+      rcases atCut with rfl | rfl <;> cases arm <;>
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · cases arm <;> exact ⟨probe.clock, _, _, rfl, rfl, rfl, rfl,
+        ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ absent => by cases absent⟩, rfl, rfl⟩
+  refine ⟨splitFaultOnly, original, good, bad, i, j, 15, probe, workBoots merge .original, workBoots merge .splitsIntent,
+    goodInput, badInput, rfl, workTapeMatches .splitsIntent 15 (by decide), workCausalArrivals merge .splitsIntent (by decide),
+    same.1, same.2, goodFair, badFair, ⟨(trigger .original).1, (trigger .original).2, ?_⟩,
+    ⟨(trigger .splitsIntent).1, (trigger .splitsIntent).2, fun m _ => splitNoWorkIntent merge m⟩,
+    ⟨rfl, rfl, rfl, rfl, by intro absent; cases absent⟩,
+    ⟨rfl, rfl, rfl, rfl, splitHasProvenance merge, ?_⟩,
+    original good i (workBoots merge .original) goodInput goodFair, ?_⟩
+  · intro m before intent
+    work_cases m <;> first | omega | exact intent.2 rfl
+  · intro m after
+    exact ⟨mutantNoEpochExit merge .splitsIntent (by decide) m (by omega), splitNoWorkIntent merge m⟩
+  · intro claims
+    have reaches := claims.2.2.2.1
+    rcases reaches 16 0 4 probe.clock (.worker probe.decision.request)
+      rfl rfl (by intro missing; cases missing) (splitHasProvenance merge) with prior | future
+    · obtain ⟨m, _, intent⟩ := prior
+      exact splitNoWorkIntent merge m intent
+    · obtain ⟨m, after, intent | replaced⟩ := future
+      · exact splitNoWorkIntent merge m intent
+      · exact mutantNoEpochExit merge .splitsIntent (by decide) m (by omega) replaced
+
+#print axioms splitIntentOfMatchedTemporal
+
 end Engine.V7.Proofs.R12b.RecoveredDecision

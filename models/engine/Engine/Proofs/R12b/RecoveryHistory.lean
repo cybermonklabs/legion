@@ -20,7 +20,7 @@ def WorkArm.rules : WorkArm → Rules
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
-private def probe : DecisionIntentProbe := ⟨5, 4, ⟨key, 0, 1⟩, ⟨0, 3, key, 0, ⟨0, 1⟩, ⟨1, 9⟩⟩⟩
+def probe : DecisionIntentProbe := ⟨5, 4, ⟨key, 0, 1⟩, ⟨0, 3, key, 0, ⟨0, 1⟩, ⟨1, 9⟩⟩⟩
 private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
 
 private theorem liftFleet (arm : WorkArm) {s t : RuleRunner.State} {p e}
@@ -1133,5 +1133,39 @@ theorem workRecoveryTailLabels (merge : OpaqueMerge.State) (arm : WorkArm) (n : 
 #print axioms workRecoveryRun
 #print axioms workRecoveryBefore
 #print axioms workRecoveryTailLabels
+
+theorem workRecoveryAfterState (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
+    (workRecoveryRun merge arm).state (30 + n) =
+      match arm with
+      | .original => (committedClockTail merge false).state n
+      | .dropsDecision => (recoveryDecisionTail merge).state n
+      | .splitsIntent => (committedClockTail merge true).state n := by
+  cases arm
+  · exact (recoveryGoodPrefix merge).joinStateAtTail (committedClockTail merge false) rfl
+      (recoveryGoodPrefixEnds merge).1.symm (recoveryGoodPrefixEnds merge).2.symm n
+  · exact (recoveryDecisionPrefix merge).joinStateAtTail (recoveryDecisionTail merge) rfl
+      (recoveryDecisionPrefixEnds merge).1.symm (recoveryDecisionPrefixEnds merge).2.symm n
+  · exact (recoverySplitPrefix merge).joinStateAtTail (committedClockTail merge true) rfl
+      (recoverySplitPrefixEnds merge).1.symm (recoverySplitPrefixEnds merge).2.symm n
+
+theorem workMutantStillCurrent (merge : OpaqueMerge.State) (arm : WorkArm) (mutant : arm ≠ .original)
+    (n : Nat) (later : 14 ≤ n) :
+    (world ((workRecoveryRun merge arm).state n)).dispatch.issues 0 = some row := by
+  by_cases early : n < 30
+  · rw [((workRecoveryBefore merge arm).1 n (by omega)).1]
+    cases arm
+    · exact (mutant rfl).elim
+    all_goals rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+      | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest <;> first | omega | rfl
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 30 ≤ n by omega)
+    rw [workRecoveryAfterState]
+    cases arm
+    · exact (mutant rfl).elim
+    · rfl
+    · rfl
+
+#print axioms probe
+#print axioms workRecoveryAfterState
+#print axioms workMutantStillCurrent
 
 end Engine.V7.Proofs.R12b.RecoveredDecision
