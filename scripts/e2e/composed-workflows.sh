@@ -82,7 +82,12 @@ db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its own databases' ||
   refuse_input "$db_host"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-builds.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+driver_tmpdir=
+clean_builds() {
+  rm -rf -- "$scratch"
+  if [[ -n "$driver_tmpdir" ]]; then rm -rf -- "$driver_tmpdir"; fi
+}
+trap clean_builds EXIT
 if [[ -z "$evidence" ]]; then evidence=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-evidence.XXXXXXXX"); fi
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
@@ -132,6 +137,7 @@ elif [[ -n "$writer" ]] || composed_has_case readers; then
   . "$root/scripts/e2e/lib/composed-archive.sh"
 fi
 if composed_has_case views; then
+  driver_tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/v.XXXXXX")
   web_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-$(git -C "$root" rev-parse HEAD)}
   web_dist="$root/packages/dispatch/web/dist"
   web_build=(bun --bun run build:web)
@@ -168,7 +174,7 @@ if [[ -n "$writer" ]]; then composed_label='composed workflow writer capture'; f
 composed_started=$SECONDS
 finish() {
   local status=$?
-  rm -rf -- "$scratch"
+  clean_builds
   run_verdict "$status" \
     "$composed_label cases: PASS in $((SECONDS - composed_started))s (evidence: $evidence)" \
     "$composed_label cases: FAIL at $check after $((SECONDS - composed_started))s (evidence: $evidence)"
@@ -198,6 +204,9 @@ set +e
 )
 run_status=$?
 set -e
+if composed_has_case views && grep -Fq 'falling back to /tmp' "$evidence/proof.log"; then
+  fail "a socket fell back to /tmp; see $evidence/proof.log"
+fi
 if [[ "$control" == views-legacy-steps ]]; then
   assertion='ASSERT child-steps-retry-agrees FAIL'
   if [[ "$run_status" -ne 1 ]] || ! grep -qF -- "$assertion" "$evidence/views-browser.log"; then

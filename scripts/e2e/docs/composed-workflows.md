@@ -65,6 +65,8 @@ The handler fixture producer separately exercises the manifests at 16, at 17 and
 
 The `views` case builds the checkout's web app (`DISPATCH_BUILD=<revision> bun --bun run build:web` in `packages/dispatch`, logged to `web-build.log`), which its Dispatch serves.
 It runs in a separate project, `VIEWS`, and `views-browser.json` records the Chromium path and the build.
+Use a short `TMPDIR` so both the daemon's worker socket and Chromium's profile socket fit.
+The case prints both socket lengths and refuses a fallback to `/tmp`.
 The operator sets the project's default mode to `a2` with the real `dispatch project-update`.
 Public admission launches the A2 architect of the parent and of the child, and each registers on the session its launch reserved.
 Each architect claims its own issue through Dispatch's claim route on a broker session credential.
