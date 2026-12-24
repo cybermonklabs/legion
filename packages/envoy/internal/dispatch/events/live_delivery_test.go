@@ -14,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,15 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deliverySeries is what LiveDeliveryMetric holds for one path: its count, its sum, and the
-// cumulative count at each bound, "+Inf" among them.
 type deliverySeries struct {
 	count   int64
 	sum     float64
 	buckets map[string]int64
 }
 
-// deliverySeriesOf reads path's series of LiveDeliveryMetric off registry's exposition text.
 func deliverySeriesOf(t *testing.T, registry *metrics.Registry, path DeliveryPath) deliverySeries {
 	t.Helper()
 	series := deliverySeries{buckets: map[string]int64{}}
@@ -94,7 +91,6 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	send := func(ctx context.Context, payloads []string) error {
 		return store.NotifyCommits(ctx, database.Pool, payloads)
 	}
-	// A probe stamp from a third process says the framing process's LISTEN is up.
 	probe := NewLiveDelivery(metrics.New(), fake)
 	runSender(t, probe, send)
 	const probeID = -1
@@ -131,7 +127,6 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	}
 }
 
-// runSender runs d's sender with exec until the test ends.
 func runSender(t *testing.T, d *LiveDelivery, exec func(ctx context.Context, payloads []string) error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -204,7 +199,6 @@ func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 	}
 }
 
-// stampLate stamps id as a notification of another process would, at the delivery clock's now.
 func (d *LiveDelivery) stampLate(id int64) {
 	now := d.clock.Now()
 	d.mu.Lock()
@@ -261,9 +255,6 @@ func TestEveryStampOfABigCommitIsSentWithinTheNotificationBound(t *testing.T) {
 	}
 }
 
-// listeningProcess is a serving process's timer of live deliveries on c, nil being the real clock,
-// with the stamp listener cmd/dispatch holds, a LISTEN on store.CommitsChannel on database, which a
-// probe stamp sent on that channel has reached.
 func listeningProcess(t *testing.T, database *store.Store, c clock.Clock) (*LiveDelivery, *metrics.Registry) {
 	t.Helper()
 	registry := metrics.New()
@@ -292,8 +283,6 @@ func listeningProcess(t *testing.T, database *store.Store, c clock.Clock) (*Live
 	return framing, registry
 }
 
-// loggedStore is a store on database's own database whose connections keep the shared pool's
-// tracer, commit hooks included, and also report every statement to log.
 func loggedStore(t *testing.T, database *store.Store, log *statementLog) *store.Store {
 	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -301,8 +290,6 @@ func loggedStore(t *testing.T, database *store.Store, log *statementLog) *store.
 	})
 }
 
-// commitEvents appends events through broker in one transaction on database and commits it, and
-// publishes none of them.
 func commitEvents(t *testing.T, database *store.Store, broker *Broker, events ...model.Event) []model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -323,7 +310,6 @@ func commitEvents(t *testing.T, database *store.Store, broker *Broker, events ..
 	return appended
 }
 
-// priorityUpdated is an event with no owner row, which any database at the newest schema takes.
 func priorityUpdated(id string) model.Event {
 	return model.Event{
 		Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -411,5 +397,4 @@ func TestAnEventATimedBrokerCommitsIsStampedThoughNeverPublished(t *testing.T) {
 	}
 }
 
-// eventWithID is an event that carries id alone.
 func eventWithID(id int64) model.Event { return model.Event{ID: id} }

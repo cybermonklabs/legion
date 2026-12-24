@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -285,7 +285,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 		<-release
 		requests.Advance(20 * time.Second)
 		_, _ = w.Write([]byte("done"))
-	}, requests, nil))
+	}, requests, nil, nil))
 	rig := startStopRig(t, storetest.Open(t), registry, nil, handler, func() {}, nil)
 	_ = testwait.Until(t, "the server to accept a connection", func() (error, bool) {
 		conn, err := net.Dial("tcp", strings.TrimPrefix(rig.url, "http://"))
@@ -305,8 +305,6 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	}()
 	testwait.Receive(t, "the request to reach its handler", entered)
 	rig.cancel()
-	// Released once the stop has closed the listener, so the request ends inside the shutdown's
-	// drain, after the signal and after anything the stop did before it began to drain.
 	_ = testwait.Until(t, "the stop to close the listener", func() (error, bool) {
 		conn, err := net.Dial("tcp", strings.TrimPrefix(rig.url, "http://"))
 		if err == nil {

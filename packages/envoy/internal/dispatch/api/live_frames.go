@@ -28,51 +28,82 @@ const (
 	liveAgentView  = "agent"
 )
 
-type (
-	DeliveryLiveWindow      = live.DeliveryLiveWindow
-	DeliveryLiveView        = live.DeliveryLiveView
-	DeliveryLiveRevs        = live.DeliveryLiveRevs
-	DeliveryLiveRevChanges  = live.DeliveryLiveRevChanges
-	LiveView                = live.LiveView
-	LiveSubscribe           = live.LiveSubscribe
-	DeliveryLiveResume      = live.DeliveryLiveResume
-	EventsLiveResume        = live.EventsLiveResume
-	LiveUnsubscribe         = live.LiveUnsubscribe
-	DeliveryLiveSnapshot    = live.DeliveryLiveSnapshot
-	DeliveryLiveItemChanges = live.DeliveryLiveItemChanges
-	DeliveryLiveDelta       = live.DeliveryLiveDelta
-	LiveEventsStart         = live.LiveEventsStart
-	LiveEnded               = live.LiveEnded
-	LiveError               = live.LiveError
-	LiveHeartbeat           = live.LiveHeartbeat
-)
+// DeliveryLiveWindow is live.DeliveryLiveWindow: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveWindow = live.DeliveryLiveWindow
 
-// DeliveryLiveFreshness goes to every subscriber when the freshness row's verdict changes, and to
-// a subscription right after its first answer, so a page that was not subscribed at a change still
-// learns it; never otherwise. It carries the freshness object and the sources past their threshold
-// ("prs", "runs", "ci", "events").
+// DeliveryLiveView is live.DeliveryLiveView: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveView = live.DeliveryLiveView
+
+// DeliveryLiveRevs is live.DeliveryLiveRevs: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveRevs = live.DeliveryLiveRevs
+
+// DeliveryLiveRevChanges is live.DeliveryLiveRevChanges: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveRevChanges = live.DeliveryLiveRevChanges
+
+// LiveView is live.LiveView: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveView = live.LiveView
+
+// LiveSubscribe is live.LiveSubscribe: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveSubscribe = live.LiveSubscribe
+
+// DeliveryLiveResume is live.DeliveryLiveResume: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveResume = live.DeliveryLiveResume
+
+// EventsLiveResume is live.EventsLiveResume: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type EventsLiveResume = live.EventsLiveResume
+
+// LiveUnsubscribe is live.LiveUnsubscribe: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveUnsubscribe = live.LiveUnsubscribe
+
+// DeliveryLiveSnapshot is live.DeliveryLiveSnapshot: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveSnapshot = live.DeliveryLiveSnapshot
+
+// DeliveryLiveItemChanges is live.DeliveryLiveItemChanges: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveItemChanges = live.DeliveryLiveItemChanges
+
+// DeliveryLiveDelta is live.DeliveryLiveDelta: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveDelta = live.DeliveryLiveDelta
+
 type DeliveryLiveFreshness struct {
 	Type      string                         `json:"type"`
 	Freshness delivery.DeliveryFreshnessView `json:"freshness"`
 	Stale     []string                       `json:"stale"`
 }
 
-// LiveEventFrame is one event of the feed: its decimal id and the event's own JSON encoding, byte
-// for byte, which is what a page reads every event as. It encodes as live.LiveEventFrame, and is
-// no alias of it because the socket's queue reads the frame's epoch and position in it.
-type LiveEventFrame struct {
-	Type  string          `json:"type"`
-	Sub   string          `json:"sub"`
-	ID    string          `json:"id"`
-	Event json.RawMessage `json:"event"`
+// LiveEventsStart is live.LiveEventsStart: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveEventsStart = live.LiveEventsStart
 
-	epoch     <-chan struct{}
-	position  int64
-	createdAt time.Time
-}
+// LiveEventFrame is live.LiveEventFrame: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveEventFrame = live.LiveEventFrame
 
-// LiveAgentFrame is one message of a session's agent stream: Event names it ("responder",
-// "replay" or "frame"), and Data is the session's own JSON. Only live output gets a relay stamp.
 type LiveAgentFrame struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`
@@ -81,6 +112,11 @@ type LiveAgentFrame struct {
 	timing agentFrameTiming
 }
 
+// LiveEnded is live.LiveEnded: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveEnded = live.LiveEnded
+
 const liveEndedBehind = "behind"
 
 const liveEndedDropped = "dropped"
@@ -88,6 +124,16 @@ const liveEndedDropped = "dropped"
 func liveEnded(sub, reason string) LiveEnded {
 	return LiveEnded{Type: "ended", Sub: sub, Reason: reason}
 }
+
+// LiveError is live.LiveError: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveError = live.LiveError
+
+// LiveHeartbeat is live.LiveHeartbeat: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveHeartbeat = live.LiveHeartbeat
 
 var liveHeartbeat = LiveHeartbeat{Type: "heartbeat"}
 

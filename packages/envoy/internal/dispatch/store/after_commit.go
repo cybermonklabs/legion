@@ -9,9 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 )
 
-// commitHooksKey is where a connection's CustomData keeps what its open transaction added to
-// commit hooks (pendingCommit), and hookedKey whether the connection's tracer runs them
-// (hookedConnection).
 const (
 	commitHooksKey = "dispatch.store.commitHooks"
 	hookedKey      = "dispatch.store.commitHooks.hooked"
@@ -73,9 +70,6 @@ func (h *CommitHook[V]) Add(conn *pgx.Conn, value V) {
 	pending.hooks = append(pending.hooks, &addedValues[V]{hook: h, values: []V{value}})
 }
 
-// hookedConnection reports whether conn's tracer runs commit hooks (commitHooks, alone or among a
-// multitracer's), read from its configuration once and kept on the connection; the read that finds
-// it does not logs that hook's values are lost on conn, and on every later transaction of conn.
 func hookedConnection(conn *pgx.Conn, hook string) bool {
 	custom := conn.PgConn().CustomData()
 	if hooked, ok := custom[hookedKey].(bool); ok {
@@ -90,8 +84,6 @@ func hookedConnection(conn *pgx.Conn, hook string) bool {
 	return hooked
 }
 
-// runsCommitHooks reports whether tracer is commitHooks, or a multitracer or a pool's tracer
-// (poolTracer) that holds it.
 func runsCommitHooks(tracer pgx.QueryTracer) bool {
 	switch tracer := tracer.(type) {
 	case commitHooks:
@@ -108,15 +100,11 @@ func runsCommitHooks(tracer pgx.QueryTracer) bool {
 	return false
 }
 
-// pendingCommit is what one open transaction added to commit hooks: each hook's values, in the
-// order of each hook's first Add, and whether a pipeline answered its COMMIT
-// (commitHooks.TraceBatchQuery).
 type pendingCommit struct {
 	hooks           []pendingHook
 	pipelineCommits bool
 }
 
-// pendingHook is one hook's values on a transaction (addedValues), of whatever type the hook takes.
 type pendingHook interface {
 	name() string
 	count() int
@@ -147,8 +135,6 @@ func (a *addedValues[V]) commit(ctx context.Context, conn *pgx.Conn) {
 	}
 }
 
-// lostInPipeline logs, naming each hook and its count of values, that a pipeline committed the
-// transaction, so none of its hooks ran.
 func (p *pendingCommit) lostInPipeline(conn *pgx.Conn) {
 	for _, hook := range p.hooks {
 		slog.Warn("dispatch: commit hook values are lost: their transaction committed inside a pipeline, where no hook can run a statement",
@@ -156,21 +142,8 @@ func (p *pendingCommit) lostInPipeline(conn *pgx.Conn) {
 	}
 }
 
-// commitHooks is the tracer that runs a connection's commit hooks (CommitHook) once its COMMIT is
-// answered COMMIT, and drops them once its transaction ends any other way: a ROLLBACK, a COMMIT
-// Postgres answers ROLLBACK for a transaction a failed statement aborted, or a COMMIT that fails.
-// A transaction that ends inside a pipeline runs no hook: Dispatch commits each transaction with
-// its own COMMIT statement (pgx.Tx.Commit), and a hook cannot run a statement on a connection
-// whose pipeline is still being read; one a pipeline committed logs the hooks it lost.
-//
-// A connection with no value added costs a read of its CustomData at the end of each statement
-// and at each statement of a pipeline. Open installs it on the shared pool's configuration
-// (withCommitHooks), last, so a request's line times the COMMIT apart from what its hooks send;
-// every pool opened from a copy of that configuration has it too.
 type commitHooks struct{}
 
-// withCommitHooks returns tracer with commitHooks after it: commitHooks alone when tracer is nil,
-// otherwise both through pgx's multitracer.
 func withCommitHooks(tracer pgx.QueryTracer) pgx.QueryTracer {
 	if tracer == nil {
 		return commitHooks{}

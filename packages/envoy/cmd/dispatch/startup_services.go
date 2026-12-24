@@ -8,12 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -159,6 +161,7 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
@@ -204,7 +207,6 @@ func (startup *startupState) configureRuntime() {
 	database.Pool.ObserveAcquires(met)
 	liveDelivery := events.NewLiveDelivery(met, clock.Real())
 	broker.TimeDelivery(liveDelivery)
-	// Stamps must survive context cancellation and pool closure until the final metrics are written.
 	stamps, stopStamps := context.WithCancel(context.Background())
 	sender := &commitStampSender{pool: database.Pool}
 	var stamping sync.WaitGroup
@@ -215,6 +217,8 @@ func (startup *startupState) configureRuntime() {
 		stamping.Wait()
 		sender.close()
 	}
+	shares := accesslog.NewShares(met, clock.Real())
+	built.Shares = shares
 	api.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
@@ -227,6 +231,7 @@ func (startup *startupState) configureRuntime() {
 	startup.built = built
 	startup.liveDelivery = liveDelivery
 	startup.stopCommitStamps = stopCommitStamps
+	startup.shares = shares
 }
 
 func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {
@@ -244,6 +249,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
 	built.TestHooks = boot.TestHooksEnabled
+	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -258,10 +264,13 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentTokens = boot.AgentTokens
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts
+	built.PrivacyStores = boot.PrivacyStores
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
 	built.FormerOrigins = boot.FormerOrigins
+	built.PushPublicKey = boot.Push.publicKey
+	built.PushEndpointOrigins = boot.Push.endpointOrigins
 	built.ConversationFrameOrigins = boot.ConversationFrameOrigins
 	built.TrustedProxyRanges = boot.TrustedProxyRanges
 	built.InsecureCookie = boot.InsecureCookie
@@ -287,6 +296,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.TestRouteHooks = boot.TestRouteHooks
+	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck

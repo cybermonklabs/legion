@@ -559,7 +559,6 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	var unscheduled []string
 	for _, hour := range hoursToCount {
 		name := "schedule-" + hour.Format("2006-01-02T15") + ".json"
-		// An earlier run's file of this hour must not outlive a count that fails or finds no line.
 		if err := os.Remove(filepath.Join(*out, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

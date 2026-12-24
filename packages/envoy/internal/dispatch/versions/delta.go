@@ -152,8 +152,6 @@ func mapInsertsOf(ctx context.Context, tx pgx.Tx, artifactIDs []string, insert f
 			base = nil
 			continue
 		}
-		// The form row's shape check holds a delta, its base, a SHA-256 and a length on every row
-		// of text_form 2.
 		before, ok := decodeDelta(*delta)
 		if !ok {
 			base = nil
@@ -174,7 +172,6 @@ func mapInsertsOf(ctx context.Context, tx pgx.Tx, artifactIDs []string, insert f
 			}
 		}
 		base = built
-		// A broken chain must retain its digest so reads still refuse its corrupt text.
 		recorded := sum
 		if built != nil {
 			mappedSum := sha256.Sum256([]byte(built.after))

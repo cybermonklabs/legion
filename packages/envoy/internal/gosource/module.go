@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-func BackgroundStarts(root, module, dir string, classes []string) ([]Start, error) {
+func BackgroundStarts(root, module, dir string) ([]Start, error) {
 	fset := token.NewFileSet()
 	files, err := ParseDir(fset, dir, BuildSelected)
 	if err != nil {
@@ -26,7 +26,7 @@ func BackgroundStarts(root, module, dir string, classes []string) ([]Start, erro
 		}
 		imports[file] = names
 	}
-	return Starts(fset, files, StartOptions{Classes: classes, Goroutines: true, reaches: func(file *ast.File, call *ast.CallExpr) (string, error) {
+	return Starts(fset, files, StartOptions{Goroutines: true, reaches: func(file *ast.File, call *ast.CallExpr) (string, error) {
 		return calls.reaches(imports[file], call)
 	}})
 }
@@ -185,9 +185,6 @@ func (m *moduleCalls) startsWork(dir, name string) (string, error) {
 	return where, err
 }
 
-// joined reports whether body, after start, waits for the goroutine start begins: a Wait on the
-// group whose Go starts it or whose Done it calls, or a plain receive from a channel it closes or
-// sends on. A receive inside a select can return on another case, so it proves no join.
 func joined(body *ast.BlockStmt, start ast.Node) bool {
 	groups, channels := map[string]bool{}, map[string]bool{}
 	switch start := start.(type) {

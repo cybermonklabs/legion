@@ -19,13 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// poolSeries is what PoolAcquireMetric holds for one pool.
 type poolSeries struct {
 	count int64
 	sum   float64
 }
 
-// poolSeriesOf reads PoolAcquireMetric's series by pool name off registry's exposition text.
 func poolSeriesOf(t *testing.T, registry *metrics.Registry) map[string]poolSeries {
 	t.Helper()
 	read := map[string]poolSeries{}
@@ -62,10 +60,6 @@ func poolSeriesOf(t *testing.T, registry *metrics.Registry) map[string]poolSerie
 	return read
 }
 
-// poolConstructorNames is every pool name pool.go and store.go open a pool under: SharedPoolName
-// for Open's, and the name each call of separate, openSeparateLocked and openPoolLocked passes. A
-// pgxpool opened anywhere else in the two files fails t, naming where: it would be a pool with no
-// name of its own in the series.
 func poolConstructorNames(t *testing.T) []string {
 	t.Helper()
 	files := token.NewFileSet()
@@ -92,7 +86,7 @@ func poolConstructorNames(t *testing.T) []string {
 				switch selector.Sel.Name {
 				case "separate", "openSeparateLocked", "openPoolLocked":
 					if function.Name.Name == "separate" || function.Name.Name == "openSeparateLocked" {
-						return true // each passes its own name on
+						return true
 					}
 					literal, ok := call.Args[2].(*ast.BasicLit)
 					if !ok || literal.Kind != token.STRING {

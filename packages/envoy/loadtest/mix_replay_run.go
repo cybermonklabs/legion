@@ -477,10 +477,11 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 					minute.offered.Add(1)
 				}
 			}
-			d.sockets.replace(ctx, &d.done, func(start, end int64, status int, wrote bool, err error) {
-				if minute != nil && wrote {
+			d.sockets.replace(ctx, &d.done, func() {
+				if minute != nil {
 					minute.sent.Add(1)
 				}
+			}, func(start, end int64, status int, err error) {
 				if !in {
 					return
 				}

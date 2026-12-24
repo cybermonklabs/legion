@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// assertEveryIssueOpensWithItsCreate holds the seeded log to the creates production's log holds,
-// one `issue.created` with every issue the create route writes: each issue's first event, at seq
-// 1, is its `issue.created`, and it has no second; every project that holds issues holds their
-// creates, which is how the load test's copy census counts the log's writes, by type and project;
-// each create is by the seed's person, whom the issue's row names as its creator, or by a session
-// where the issue has a stored filing; and each payload decodes as the create route's, with no
-// field the type does not know, naming its issue under the row's title, in triage, open, at
-// last_seq 1.
 func assertEveryIssueOpensWithItsCreate(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

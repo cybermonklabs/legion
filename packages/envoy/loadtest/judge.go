@@ -95,6 +95,7 @@ type judgeInput struct {
 	HubStore                *hubStoreRecord
 	AttributionPasses       *attributionPassesRecord
 	BusStream               *busStreamReading
+	CILane                  *ciLaneRecord
 	NamedChanges            []heldChange
 	DatabaseBytes           *int64
 	SharedBuffersBytes      *int64
@@ -227,6 +228,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, attributionMeasures(in)...)
 	if in.BusStream != nil {
 		measures = append(measures, busStreamMeasure(*in.BusStream))
+	}
+	if in.CILane != nil {
+		measures = append(measures, ciLaneMeasure(*in.CILane))
 	}
 	measures = append(measures, standInMeasures(in)...)
 	measures = append(measures, prewindowMeasures(in.Background)...)
@@ -1949,6 +1953,7 @@ type judgeInputJSON struct {
 	HubStore                *hubStoreRecord          `json:"hub_store,omitempty"`
 	AttributionPasses       *attributionPassesRecord `json:"attribution_passes,omitempty"`
 	BusStream               *busStreamReading        `json:"bus_stream,omitempty"`
+	CILane                  *ciLaneRecord            `json:"ci_lane,omitempty"`
 	DatabaseBytes           *int64                   `json:"database_bytes,omitempty"`
 	SharedBuffersBytes      *int64                   `json:"shared_buffers_bytes,omitempty"`
 	Extensions              []pgExtension            `json:"extensions,omitempty"`
@@ -2014,6 +2019,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		HubStore:                j.HubStore,
 		AttributionPasses:       j.AttributionPasses,
 		BusStream:               j.BusStream,
+		CILane:                  j.CILane,
 		FixturePreparation:      j.FixturePreparation,
 		DatabaseBytes:           j.DatabaseBytes,
 		SharedBuffersBytes:      j.SharedBuffersBytes,

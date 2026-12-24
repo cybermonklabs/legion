@@ -14,7 +14,6 @@ type Start struct {
 }
 
 type StartOptions struct {
-	Classes    []string
 	Goroutines bool
 	reaches    func(*ast.File, *ast.CallExpr) (string, error)
 }
@@ -22,11 +21,6 @@ type StartOptions struct {
 func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Start, error) {
 	var starts []Start
 	for _, file := range files {
-		comments := map[int]string{}
-		for _, group := range file.Comments {
-			lines := strings.Split(strings.TrimSpace(group.Text()), "\n")
-			comments[fset.Position(group.End()).Line] = lines[len(lines)-1]
-		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -79,31 +73,6 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 							add(key, node.Pos(), via, err)
 						}
 					}
-				case *ast.BlockStmt:
-					for _, stmt := range node.List {
-						if options.Goroutines && holdsStart(stmt) {
-							continue
-						}
-						comment := comments[fset.Position(stmt.Pos()).Line-1]
-						selected := false
-						for _, class := range options.Classes {
-							selected = selected || strings.HasPrefix(comment, class)
-						}
-						if !selected {
-							continue
-						}
-						call := firstCall(stmt)
-						if call == nil {
-							add("", stmt.Pos(), "", fmt.Errorf("%q statement calls nothing", comment))
-							break
-						}
-						if taken[call] {
-							continue
-						}
-						taken[call] = true
-						key, err := startKey(call)
-						add(key, stmt.Pos(), "", err)
-					}
 				}
 				return failed == nil
 			})
@@ -118,31 +87,6 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 func methodGo(call *ast.CallExpr) bool {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
 	return ok && selector.Sel.Name == "Go"
-}
-
-func holdsStart(node ast.Node) bool {
-	found := false
-	ast.Inspect(node, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.GoStmt:
-			found = true
-		case *ast.CallExpr:
-			found = methodGo(node)
-		}
-		return !found
-	})
-	return found
-}
-
-func firstCall(node ast.Node) *ast.CallExpr {
-	var call *ast.CallExpr
-	ast.Inspect(node, func(node ast.Node) bool {
-		if candidate, ok := node.(*ast.CallExpr); ok && call == nil {
-			call = candidate
-		}
-		return call == nil
-	})
-	return call
 }
 
 func startKey(call *ast.CallExpr) (string, error) {
@@ -211,8 +155,6 @@ func callee(expr ast.Expr) (string, error) {
 	return "", fmt.Errorf("cannot name %T", expr)
 }
 
-// takeLiteralCall marks the call a started function literal is named by (literalCall) as taken, so
-// the walk into the literal does not count that call as a second start at the same place.
 func takeLiteralCall(taken map[*ast.CallExpr]bool, fn ast.Expr) {
 	if lit, ok := fn.(*ast.FuncLit); ok {
 		if call := literalCall(lit); call != nil {
@@ -221,9 +163,6 @@ func takeLiteralCall(taken map[*ast.CallExpr]bool, fn ast.Expr) {
 	}
 }
 
-// literalCall is the call a function literal's start is named by: its last call at the top level,
-// or, for a literal whose whole work is a loop, such as a retry loop, its loop's first call, the
-// work each round tries. It is nil where the literal holds neither.
 func literalCall(lit *ast.FuncLit) *ast.CallExpr {
 	var last *ast.CallExpr
 	for _, stmt := range lit.Body.List {
@@ -246,8 +185,6 @@ func literalCall(lit *ast.FuncLit) *ast.CallExpr {
 	return nil
 }
 
-// statementCall is the call stmt makes at its top level - an expression, the right side of an
-// assignment or an if's initialiser - or nil for none, or for a call of close or panic.
 func statementCall(stmt ast.Stmt) *ast.CallExpr {
 	var call *ast.CallExpr
 	switch stmt := stmt.(type) {

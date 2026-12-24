@@ -34,6 +34,8 @@ var serverStartLoops = map[string]string{
 	"startOutbox: running.Run":                                           "outbox publisher",
 	"prepareServer: textversions.Run":                                    "keyword fill",
 	"prepareServer: embedqueue.RunCounts":                                "search coverage counts",
+	"prepareServer: state.shares.Run":                                    "database time shares",
+	"startPush: push.NewSender().Run":                                    "push sender",
 	"startEmbeddingQueue: embedqueue.Run":                                "embedding queue",
 	"startSearchIndexBuild: api.RunSearchIndexBuild":                     "search index build",
 	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":            "search index build",
@@ -43,7 +45,8 @@ var serverStartLoops = map[string]string{
 	"startStoreLoops: api.RunMeaningVectorsFill":                         "meaning vectors fill",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":       "meaning vector index build",
 	"startStoreLoops: api.RunSearchItemsWorker":                          "search items worker",
-	"startStoreLoops: api.RunSearchItemsFill":                            "search items fill",
+	"startStoreLoops: api.RunFileTextExtractor":                          "file text extractor",
+	"startStoreLoops: api.RunBM25CountsFill":                             "search items fill",
 	"startStoreLoops: api.RunPriorityMembersFill":                        "priority members fill",
 	"startStoreLoops: api.RunIssueResolvedFill":                          "issue_resolved fill",
 	"startStoreLoops: api.RunPriorityMembersFieldsFill":                  "priority members fields fill",
@@ -61,6 +64,7 @@ var serverStartLoops = map[string]string{
 	"startStoreLoops: hnswfreeze.Worker.Run":                             "HNSW freeze",
 	"startStoreLoops: documentService.RunEditNotices":                    "edit notices",
 	"startStoreLoops: documentService.RunBlockIndexReconciliation":       "block index reconciliation",
+	"startStoreLoops: documentService.RunBlockIndexReconciliationOnWake": "block index reconciliation",
 	"startStoreLoops: documentService.RunRefsFormsReconciliation":        "refs forms reconciliation",
 	"startStoreLoops: decisionStep.Run":                                  "decision step",
 	"serve: decisionStep.Run":                                            "decision step",
@@ -72,8 +76,9 @@ var serverStartLoops = map[string]string{
 	"startPrivateProjects: privateprojects.Writer.Run":                   "private projects bucket",
 	"startGitHubLoops: gitHubReadCopy.Run":                               "GitHub reads copy",
 	"startGitHubLoops: sweeper.Run":                                      "webhook redelivery sweep",
-	"startGitHubLoops: duty.RunLeased(reconciler.Pass)":                  "CI reconcile",
-	"startGitHubLoops: duty.RunWoken(reconciler.Verify)":                 "CI verify",
+	"startGitHubLoops: startup.runLegacyCIPolling":                       "CI serving mode watch",
+	"runLegacyCIPolling: duty.RunLeased(r.Pass)":                         "CI reconcile",
+	"runLegacyCIPolling: duty.RunWoken(r.Verify)":                        "CI verify",
 	"startGitHubLoops: duty.RunWoken(mergeReads)":                        "merge-state reader",
 	"startGitHubLoops: window.Run":                                       "merge window reconcile",
 	"startGitHubLoops: bot.Run":                                          "merge bot",
@@ -81,20 +86,19 @@ var serverStartLoops = map[string]string{
 	"startGitHubLoops: mergecancel.Worker.Run":                           "merge-group cancel",
 	"startGitHubLoops: architecture.Run":                                 "architecture import",
 	"startGitHubLoops: runRateReading":                                   "GitHub rate reading",
-	"startGitHubLoops: githubRatePass().Run":                             "GitHub rate messages",
+	"startGitHubLoops: githubRatePass().RunEvery":                        "GitHub rate messages",
 	"startDelivery: reconcile.Run":                                       "delivery reconcile",
 	"startDelivery: delivery.RunDeployFanOut":                            "deploy fan-out",
 	"startDelivery: delivery.StartIntakes":                               "delivery intakes",
 	"startDelivery: legion.StartIntake":                                  "Legion state intake",
-	"startDelivery: delivery.StartCIIntake":                              "CI intake",
+	"startDelivery: delivery.StartDedicatedCIIntake":                     "CI intake",
 	"startLateBackgroundLoops: background.RunGitHubSnippetEvictions":     "GitHub snippet evictions",
 	"startLateBackgroundLoops: api.RunSuggestionOutcomeSweep":            "suggestion outcome sweep",
 	"startLateBackgroundLoops: background.RunCheckStates":                "check states settler",
 	"startLateBackgroundLoops: legionfacts.Run":                          "Legion facts",
 	"startLateBackgroundLoops: api.RunMaintenanceSweep":                  "maintenance sweep",
 	"startLateBackgroundLoops: refs.KeptCounts.Run":                      "kept backlink counts",
-	"startEventStoreMigrations: telemetry.Run":                           "ClickHouse migrations",
-	"startLateBackgroundLoops: goingrun.WithRecordLogger":                "maintenance sweep",
+	"startEventStoreMigrations: runEventStore":                           "ClickHouse event store",
 	"joinRegistry: processes.Register":                                   "registry heartbeat",
 	"prepareServer: routes.New":                                          "test hook listener",
 	"newDocumentService: docs.New":                                       "compaction sweep",
@@ -105,6 +109,8 @@ var serverStartLoops = map[string]string{
 	"startDelivery: bus.Connect":                                         "NATS connection upkeep",
 	"startPrivateProjects: envoybus.ConnectPrivateProjects":              "NATS connection upkeep",
 	"redeliverWebhooks: bus.Connect":                                     "NATS connection upkeep",
+	"runCIBackfill: bus.Connect":                                         "NATS connection upkeep",
+	"ciLaneControl: bus.Connect":                                         "NATS connection upkeep",
 	"ciReconciler: cistore.OpenWriter":                                   "NATS connection upkeep",
 	"webhookSweeper: redeliver.OpenState":                                "NATS connection upkeep",
 }
@@ -141,7 +147,7 @@ func inventoryClasses() map[string][]string {
 
 func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 	t.Parallel()
-	starts, err := gosource.BackgroundStarts("..", envoyModule, serverCommand, backgroundStartClasses)
+	starts, err := gosource.BackgroundStarts("..", envoyModule, serverCommand)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,8 +248,6 @@ func main() {
 	starter.Start()
 	starter.Indirect()
 	starter.Read()
-	// Woken loop.
-	starter.Marked()
 }
 
 func pump()  {}
@@ -264,8 +268,6 @@ func Read() {
 	<-done
 }
 
-func Marked() {}
-
 func loop() {}
 `,
 	} {
@@ -276,7 +278,7 @@ func loop() {}
 			t.Fatal(err)
 		}
 	}
-	starts, err := gosource.BackgroundStarts(root, envoyModule, filepath.Join(root, "cmd", "server"), backgroundStartClasses)
+	starts, err := gosource.BackgroundStarts(root, envoyModule, filepath.Join(root, "cmd", "server"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +287,7 @@ func loop() {}
 		keys = append(keys, s.Key)
 	}
 	slices.Sort(keys)
-	want := []string{"main: drain", "main: pump", "main: serve", "main: starter.Indirect", "main: starter.Marked", "main: starter.Start"}
+	want := []string{"main: drain", "main: pump", "main: serve", "main: starter.Indirect", "main: starter.Start"}
 	if !slices.Equal(keys, want) {
 		t.Errorf("the reading found the starts %q, want %q", keys, want)
 	}
@@ -294,5 +296,3 @@ func loop() {}
 var codeCited = regexp.MustCompile(`(?:cmd|internal)/[a-z0-9_/]+\.go`)
 
 const envoyModule = "github.com/sjawhar/envoy"
-
-var backgroundStartClasses = []string{"Woken loop", "Timer that stays", "Held dut", "Per-process worker"}

@@ -23,9 +23,12 @@ go_test(
     embed = [":bootwork"],
     services = ["postgres"],  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/gosource",

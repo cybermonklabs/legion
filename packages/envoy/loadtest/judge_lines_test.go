@@ -491,6 +491,68 @@ func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	}
 }
 
+func TestTheCILaneLineNamesTheModeTheSwitchAndTheBackfill(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partCILane}})
+	line := func(raw string) measure {
+		t.Helper()
+		_ = os.Remove(filepath.Join(dir, ciLaneFile))
+		if raw != "" {
+			if err := os.WriteFile(filepath.Join(dir, ciLaneFile), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		readAssembledInput(t, dir)
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := runJudgeMeasures(in)
+		if _, named := reportExit(ms); slices.Contains(named, measureCILaneMode) {
+			t.Errorf("the verdict names the CI lane line: %v", named)
+		}
+		return measureByID(t, ms, measureCILaneMode)
+	}
+	const window = `"window":{"at":"2026-12-24T10:30:00Z","mode":"serving","check_runs":true}`
+	const why = "--ci-lane serve, and the copy serves the CI lane as restored, from its latest control, generation 3"
+	const backfill = `"backfill":{"started_at":"2026-12-24T09:12:00Z","ended_at":"2026-12-24T10:02:30Z","heads_listed":1300,"heads_written":1234,"objects_published":5678,` +
+		`"last_line":"ci-backfill: started 2026-12-24T09:12:00Z","spacing":"50ms","fake_core_limit":250000,"fake_core_limit_after":15000}`
+	m := line(`{"copied":{"generation":3,"op":"activate","serving":true},"switched":true,"why":"` + why + `","suspended":4,"activated":5,` + backfill + `,` + window + `}`)
+	want := "serving at the window (2026-12-24T10:30:00Z); the run switched it (" + why + "): suspended the copy's activation at generation 4, " +
+		"activated generation 5, ran the full backfill from 2026-12-24T09:12:00Z to 2026-12-24T10:02:30Z (50m30s, counted in run.ready_to_start_hours), " +
+		"each installation's calls at least 50ms apart against the GitHub fake's core rate limit of 250000 (15000 again after it), " +
+		"which wrote 1234 heads of the 1300 it listed (5678 objects published), and served it"
+	if m.Gated || m.State != measurePass || m.Reason != want || m.Value == nil || *m.Value != 1234 || m.Unit != unitCount {
+		t.Errorf("from a run that switched the lane the line is %+v, want reported, its value the 1234 heads written: %q", m, want)
+	}
+	for _, c := range []struct{ raw, want string }{
+		{`{"copied":{"generation":3,"op":"activate","serving":false},"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"legacy","check_runs":false}}`,
+			"legacy at the window (2026-12-24T10:30:00Z); the run did not switch it: the copy's latest control as restored is generation 3 (activate), serving false"},
+		{`{"copied":null,"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"legacy","check_runs":null}}`,
+			"legacy at the window (2026-12-24T10:30:00Z); the run did not switch it: the build holds no CI lane (no ci_lane_serving), so its results routes read GitHub"},
+	} {
+		if m := line(c.raw); m.Gated || m.State != measurePass || m.Reason != c.want || m.Value != nil {
+			t.Errorf("from %s the line is %+v, want reported with no value: %q", c.raw, m, c.want)
+		}
+	}
+	for _, c := range []struct{ raw, want string }{
+		{`{"unread":"run lt-x's database is outside the pod, where cluster.sh reads no table"}`, "the run did not read the copy's CI lane: run lt-x's database is outside the pod"},
+		{"", ciLaneFile},
+		{`{"copied":null,"switched":false}`, "holds no read of the lane as the window opened"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + window + `}`, "holds no reason, activation or backfill with its start and end"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(backfill, `"spacing":"50ms",`, "", 1) + `,` + window + `}`,
+			"holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(backfill, `"fake_core_limit":250000,`, "", 1) + `,` + window + `}`,
+			"holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it"},
+		{`{"copied":null,"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"event"}}`, `"event", neither legacy nor serving`},
+	} {
+		if m := line(c.raw); m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, c.want) {
+			t.Errorf("from %q the line is %+v, want reported unmeasured saying %q", c.raw, m, c.want)
+		}
+	}
+}
+
 func TestUnreadEvidenceProducesNamedLines(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -513,6 +575,7 @@ func TestUnreadEvidenceProducesNamedLines(t *testing.T) {
 		{partStandIns, standInsFileName, "part.stand_ins", `{"broken":`},
 		{partBusStream, busStreamFile, measureBusStream, `{"broken":`},
 		{partBusStream, busStreamFile, measureBusStream, `{"state":{"messages":4}}`},
+		{partCILane, ciLaneFile, measureCILaneMode, `{"broken":`},
 	} {
 		t.Run(c.part, func(t *testing.T) {
 			dir := judgeInputFixture(t)

@@ -15,7 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -142,8 +142,7 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 			continue
 		}
 		raw := delivery.RawPullRequest{Repo: repo, Number: number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
-		window := delivery.TimeWindow{Start: from.Add(-time.Hour), End: from.Add(time.Hour)}
-		if member, err := delivery.IsPopulationPR(raw, settings, window); err != nil || !member {
+		if member, err := delivery.IsPopulationPR(raw, settings); err != nil || !member {
 			t.Errorf("the server's population rule read #%d by %q with labels %v as a member %t, %v; want a member", number, fetched.Author, fetched.Labels, member, err)
 		}
 	}
@@ -277,8 +276,7 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 			t.Fatalf("the server read %s#%d unmerged after the driver told the fake of its merge", m.head.Repo, m.head.Number)
 		}
 		raw := delivery.RawPullRequest{Repo: m.head.Repo, Number: m.head.Number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
-		window := delivery.TimeWindow{Start: at.Add(-time.Hour), End: at.Add(time.Hour)}
-		if member, err := delivery.IsPopulationPR(raw, settings, window); err != nil || !member {
+		if member, err := delivery.IsPopulationPR(raw, settings); err != nil || !member {
 			t.Errorf("the server's population rule read %s#%d by %q as a member %t, %v; want a member of the seed's copy's population %v",
 				m.head.Repo, m.head.Number, fetched.Author, member, err, settings.PopulationAuthors)
 		}

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
@@ -65,6 +65,7 @@ go_library(
         "dashboard.go",
         "delivery.go",
         "delivery_settings.go",
+        "durable_probe.go",
         "editors.go",
         "effects.go",
         "events.go",
@@ -74,6 +75,7 @@ go_library(
         "graph_walkable.go",
         "guard.go",
         "hnsw.go",
+        "hold_check.go",
         "job_files.go",
         "judge.go",
         "judge_changes.go",
@@ -242,11 +244,11 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
@@ -378,12 +380,14 @@ go_test(
         "copy_vocabulary_test.go",
         "copyinv_search_kinds_test.go",
         "credential_file_test.go",
+        "durable_probe_test.go",
         "editors_test.go",
         "effects_test.go",
         "events_test.go",
         "github_fake_window_test.go",
         "go_source_test.go",
         "help_test.go",
+        "hold_check_test.go",
         "job_files_test.go",
         "judge_changes_test.go",
         "judge_delivery_paths_test.go",
@@ -444,6 +448,10 @@ go_test(
         "testmain_test.go",
         "webhooks_test.go",
     ],
+    args = [
+        "-test.skip",
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+    ],  # keep
     data = glob([
         "testdata/**",
         "cluster/manifests/*",
@@ -507,6 +515,7 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
@@ -975,8 +984,8 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -1053,11 +1062,11 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cistore",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -1197,6 +1206,18 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@org_golang_google_api//option",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_postgres_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+    ],
+    env = {"LOADTEST_PG_TESTS": "required"},
+    services = ["postgres_commit_ts"],
 )
 
 # keep
@@ -1394,24 +1415,67 @@ go_test(
     ],
 )
 
-# If this test fails because it is brittle, delete it.
 # keep
-tool_harness_test(
-    name = "cluster_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = glob(
+filegroup(
+    name = "cluster_harness_data",
+    srcs = glob(
         ["cluster/**"],
         exclude = ["cluster/*.test.sh"],
     ) + [
+        "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "cluster_copy_test",
+    size = "small",
+    src = "cluster/cluster.test.sh",
+    data = [":cluster_harness_data"],
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts",
-    shard_count = 99,
+    parts = "--parts=copy",
+    shard_count = 38,
+    tags = ["x86_64"],
+    tools = [
+        "helm",
+        "tar",
+    ],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "cluster_run_test",
+    size = "small",
+    src = "cluster/cluster.test.sh",
+    data = [":cluster_harness_data"],
+    deadline = 60,
+    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+    parts = "--parts=run",
+    shard_count = 31,
+    tags = ["x86_64"],
+    tools = [
+        "helm",
+        "tar",
+    ],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "cluster_cloudsql_test",
+    size = "small",
+    src = "cluster/cluster.test.sh",
+    data = [":cluster_harness_data"],
+    deadline = 60,
+    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+    parts = "--parts=cloudsql",
+    shard_count = 31,
     tags = ["x86_64"],
     tools = [
         "helm",

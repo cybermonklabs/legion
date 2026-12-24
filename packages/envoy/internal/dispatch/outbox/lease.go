@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -185,11 +185,7 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
-	// unsent is the holder's read of its oldest owed event, which OldestUnsentMetric serves:
-	// read on a ticker of its own beside serve's loop (oldestUnsent.readEvery), at once and then
-	// at most every oldestUnsentReadEvery, so a send waiting for its acknowledgement does not stop
-	// the read. A test may replace its clock, which that ticker runs on, before Run starts.
-	unsent *oldestUnsent
+	unsent     *oldestUnsent
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -646,14 +642,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	var disconnectedFor, retryDue <-chan time.Time
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
-	// The oldest owed event is read on a goroutine of its own, at once and then at most every
-	// oldestUnsentReadEvery (oldestUnsent.readEvery), and not on this loop: a scan returns only
-	// once every batch it started has, so a send waiting for its acknowledgement would hold the
-	// read back for as long as it waits. The reader runs beside the batches' statements, not
-	// between them, so it reads on a hold mark of its own (poolguard.ForConcurrentWorker), and through
-	// Deps.UnsentReads rather than the outbox's pool. Deferred calls run last first: the reader is
-	// stopped and waited for before serve(false), so no read of this hold ends after it, nor after
-	// the next hold's serve(true).
 	o.unsent.serve(true)
 	defer o.unsent.serve(false)
 	var reader sync.WaitGroup
@@ -871,14 +859,8 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	}
 }
 
-// sentBatchMessage is the line of each batch a scan sent anything of.
 const sentBatchMessage = "dispatch outbox: sent batch"
 
-// sentBatchAttrs are the sent batch line's fields of batch, sent by instance: the process's
-// instance, the span of event ids it sent, how many events it sent at least one envelope of (sent)
-// and how many it marked published (published), when its first send started, and the slowest of
-// its bus deliveries from the commit (commitToAck.logAttrs). The slowest rides this line, which is
-// written once a batch already, so timing the commits adds no line to production's log.
 func sentBatchAttrs(instance uuid.UUID, batch batchResult) []any {
 	return append([]any{"instance", instance, "sent", batch.sent, "published", batch.published,
 		"first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started}, batch.commitToAck.logAttrs()...)

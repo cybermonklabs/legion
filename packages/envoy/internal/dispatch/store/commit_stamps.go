@@ -13,12 +13,8 @@ import (
 // carries it to every process that listens.
 const CommitsChannel = "dispatch_event_commits"
 
-// notifyCommits is the one statement NotifyCommits sends each batch of stamps in: one notification
-// on CommitsChannel for each of its payloads.
 const notifyCommits = `select pg_notify('` + CommitsChannel + `', payload) from unnest($1::text[]) as payload`
 
-// execer is what NotifyCommits sends its statement on: a Pool, or a connection outside any
-// transaction (*pgx.Conn).
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }

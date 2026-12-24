@@ -83,7 +83,6 @@ func TestASecondReadOfTheSameEventsWritesTheSameOutcomes(t *testing.T) {
 	}
 }
 
-// readEveryOutcome is each suggestion's outcome, detail and the moment it was judged, by id.
 func readEveryOutcome(t *testing.T, srv *server) map[string]string {
 	t.Helper()
 	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select id::text, outcome, coalesce(outcome_detail, ''), outcome_at from write_suggestions`)

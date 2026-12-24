@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -43,33 +43,24 @@ const (
 var DeliveryPaths = []DeliveryPath{DeliveredSocket, DeliveredBus}
 
 const (
-	// stampKeep and stampKeepEvents bound the commit times a process keeps: an hour of them, or
-	// the newest 262,144, whichever is fewer. A frame comes long before either.
 	stampKeep       = time.Hour
 	stampKeepEvents = 1 << 18
 	// StampWait is how long a delivery waits for its event's commit time: one whose time has not
 	// come by then is observed in the top bucket (unstampedSeconds), so a commit time that never
 	// arrives can fail the live line and never pass it.
-	StampWait = 60 * time.Second
-	// stampPayloadBytes bounds one notification on store.CommitsChannel, below Postgres's 8,000.
+	StampWait         = 60 * time.Second
 	stampPayloadBytes = 7000
-	// unstampedLogEvery is how often, at most, the unstamped total is logged.
 	unstampedLogEvery = time.Second
-	// stampSendRetry is how long the sender waits before it sends again stamps whose send failed.
-	stampSendRetry = time.Second
-	// stampSendTimeout bounds one statement that sends stamps.
-	stampSendTimeout = 5 * time.Second
+	stampSendRetry    = time.Second
+	stampSendTimeout  = 5 * time.Second
 )
 
 // UnstampedMessage is the line that gives the running total of deliveries observed in the top
 // bucket for want of their commit time, as total.
 const UnstampedMessage = "dispatch: live delivery unstamped"
 
-// unstampedSeconds is what a delivery whose commit time never came is observed as: the least value
-// past the histogram's last bound, 60 s, so it lands in +Inf and keeps the sum finite.
 var unstampedSeconds = math.Nextafter(StampWait.Seconds(), math.Inf(1))
 
-// newestEventSQL is the newest committed event's id, 0 for none (HearFrom).
 const newestEventSQL = `select coalesce(max(id), 0) from public.events`
 
 // LiveDelivery times every live delivery this process makes, from the commit time of its event,
@@ -88,21 +79,19 @@ const newestEventSQL = `select coalesce(max(id), 0) from public.events`
 //
 // Every method of a nil *LiveDelivery does nothing, so a Broker built without one times nothing.
 type LiveDelivery struct {
-	clock       clock.Clock
-	paths       map[DeliveryPath]*metrics.HistogramSeries
-	beforeStart *metrics.Counter
-	mu          sync.Mutex
-	stamps      map[int64]time.Time
-	kept        []keptStamp
-	keptFrom    int
-	waiting     map[int64][]*waitingDelivery
-	order       []*waitingDelivery
-	orderFrom   int
-	expiry      clock.Timer
-	resolved    chan struct{}
-	unstamped   int64
-	// hearsFrom is the newest event committed once the stamp listener first listened, set once
-	// (hearing) by HearFrom.
+	clock          clock.Clock
+	paths          map[DeliveryPath]*metrics.HistogramSeries
+	beforeStart    *metrics.Counter
+	mu             sync.Mutex
+	stamps         map[int64]time.Time
+	kept           []keptStamp
+	keptFrom       int
+	waiting        map[int64][]*waitingDelivery
+	order          []*waitingDelivery
+	orderFrom      int
+	expiry         clock.Timer
+	resolved       chan struct{}
+	unstamped      int64
 	hearsFrom      int64
 	hearing        bool
 	logged         int64
@@ -110,18 +99,14 @@ type LiveDelivery struct {
 	logArmed       bool
 	outgoing       []commitStamp
 	outgoingSignal chan struct{}
-	// logger writes the UnstampedMessage line: the process's default logger, or a test's own.
-	logger func() *slog.Logger
+	logger         func() *slog.Logger
 }
 
-// keptStamp is one kept commit time, in the order it arrived, so the oldest is dropped first.
 type keptStamp struct {
 	id      int64
 	arrived time.Time
 }
 
-// waitingDelivery is a delivery made before its event's commit time arrived; created is its
-// event's created_at as its caller gave it, zero for none.
 type waitingDelivery struct {
 	id      int64
 	path    DeliveryPath
@@ -130,7 +115,6 @@ type waitingDelivery struct {
 	done    bool
 }
 
-// commitStamp is one commit of this process, its events and when Postgres answered its COMMIT.
 type commitStamp struct {
 	at  time.Time
 	ids []int64
@@ -162,7 +146,6 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 	}
 }
 
-// rowQuerier is what HearFrom reads the newest event on: a store.Pool.
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -204,28 +187,13 @@ func (d *LiveDelivery) Now() time.Time {
 	return d.clock.Now()
 }
 
-// commitStamps is the stamp every append adds to its transaction (Broker.QueueAppend), which runs
-// once the transaction commits (store.CommitHook, stampCommit), whichever broker appended the event
-// and whether or not its writer ever publishes it.
 var commitStamps = store.NewCommitHook("events: commit stamps", stampCommit)
 
-// appendedEvent is one event an append added to its transaction's commit stamp: its id, and the
-// timer of the broker that appended it, nil for a broker given none.
 type appendedEvent struct {
 	id       int64
 	delivery *LiveDelivery
 }
 
-// stampCommit stamps the events of one transaction, just after Postgres answered its COMMIT on conn. An
-// event of a broker with the process's timer is stamped on that timer, at its clock's moment, which
-// queues the stamp for the process's sender (committed, SendCommits). Every other event, such as
-// the boot's throwaway broker's or a maintenance command's, which starts no sender, is sent here at
-// the real clock's moment, in one notification statement on conn for the transaction.
-//
-// A broker with a timer leaves the sending to the sender, which sends a burst of commits in one
-// statement: pg_notify gives the notifying transaction a transaction id (Postgres's
-// PreCommit_Notify calls GetCurrentTransactionId), so a notification of its own for each commit
-// would add a transaction id and a WAL commit record to every event write.
 func stampCommit(ctx context.Context, conn *pgx.Conn, appended []appendedEvent) error {
 	var unsent []int64
 	for len(appended) > 0 {
@@ -255,8 +223,6 @@ func stampCommit(ctx context.Context, conn *pgx.Conn, appended []appendedEvent) 
 	return store.NotifyCommits(bounded, conn, encodeStamps([]commitStamp{{at: time.Now(), ids: unsent}}))
 }
 
-// committed stamps ids, the events of one transaction this process committed just now through a
-// broker with d as its timer (stampCommit), and queues the stamp for every process (SendCommits).
 func (d *LiveDelivery) committed(ids []int64) {
 	if d == nil || len(ids) == 0 {
 		return
@@ -299,13 +265,10 @@ func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, at time.T
 	return 0, false
 }
 
-// series is the histogram series path's deliveries are observed on.
 func (d *LiveDelivery) series(path DeliveryPath) *metrics.HistogramSeries {
 	return d.paths[path]
 }
 
-// pathSeries is one series of histogram for each of DeliveryPaths, so the paths the server
-// observes are the paths the list names.
 func pathSeries(histogram *metrics.Histogram) map[DeliveryPath]*metrics.HistogramSeries {
 	out := make(map[DeliveryPath]*metrics.HistogramSeries, len(DeliveryPaths))
 	for _, path := range DeliveryPaths {
@@ -314,14 +277,10 @@ func pathSeries(histogram *metrics.Histogram) map[DeliveryPath]*metrics.Histogra
 	return out
 }
 
-// observeLocked observes one delivery that took took, a negative time (the two clocks a step
-// apart) as none.
 func (d *LiveDelivery) observeLocked(path DeliveryPath, took time.Duration) {
 	d.series(path).Observe(max(took, 0).Seconds())
 }
 
-// stampLocked keeps commit as id's commit time, arrived at arrived, unless one is kept already,
-// and observes every delivery that waited for it.
 func (d *LiveDelivery) stampLocked(id int64, commit, arrived time.Time) {
 	if _, ok := d.stamps[id]; ok {
 		return
@@ -349,8 +308,6 @@ func (d *LiveDelivery) stampLocked(id int64, commit, arrived time.Time) {
 	d.resolved = make(chan struct{})
 }
 
-// expire gives up on every delivery that has waited StampWait for its stamp (giveUpLocked), and
-// arms the expiry of the next.
 func (d *LiveDelivery) expire() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -368,10 +325,6 @@ func (d *LiveDelivery) expire() {
 	d.compactOrderLocked()
 }
 
-// giveUpLocked gives up on delivery, unless its stamp came. One of an event at or below hearsFrom,
-// committed before the stamp listener first listened, is observed from its event's created_at and
-// counted in LiveDeliveryBeforeStartMetric, when the caller gave a created_at; any other is
-// observed in the top bucket and counted unstamped.
 func (d *LiveDelivery) giveUpLocked(delivery *waitingDelivery) {
 	if delivery.done {
 		return
@@ -407,8 +360,6 @@ func (d *LiveDelivery) compactOrderLocked() {
 	}
 }
 
-// logUnstampedLocked writes the unstamped total now, or once a second has passed since the last
-// line, whichever is later.
 func (d *LiveDelivery) logUnstampedLocked() {
 	if d.logArmed {
 		return
@@ -570,8 +521,6 @@ func (d *LiveDelivery) SendCommits(ctx context.Context, exec func(ctx context.Co
 	}
 }
 
-// sendQueued sends every queued stamp and reports whether it did; a failed send puts them back,
-// ahead of what was queued meanwhile, and logs the failure when log is set.
 func (d *LiveDelivery) sendQueued(ctx context.Context, exec func(ctx context.Context, payloads []string) error, log bool) bool {
 	d.mu.Lock()
 	queued := d.outgoing
@@ -594,9 +543,6 @@ func (d *LiveDelivery) sendQueued(ctx context.Context, exec func(ctx context.Con
 	return true
 }
 
-// encodeStamps writes stamps as store.CommitsChannel payloads of at most stampPayloadBytes each: groups
-// `<commit time in Unix microseconds>:<id>,<id>…` joined by `;`, one commit's ids split over
-// several groups where a payload fills.
 func encodeStamps(stamps []commitStamp) []string {
 	var payloads []string
 	var payload strings.Builder

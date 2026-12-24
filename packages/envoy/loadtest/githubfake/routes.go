@@ -113,9 +113,7 @@ var routes = compile([]route{
 		return jsonAnswer(http.StatusOK, commitPayload(sha))
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/check-runs", sample: checkRunsClass, answer: (*call).checkRuns},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/check-suites", answer: func(*call) answer {
-		return jsonAnswer(http.StatusOK, map[string]any{"total_count": 0, "check_suites": []any{}})
-	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/check-suites", answer: (*call).checkSuites},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/status", answer: func(c *call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{"state": "success", "sha": c.params["sha"], "total_count": 0, "statuses": []any{}})
 	}},
@@ -235,6 +233,18 @@ var routes = compile([]route{
 			"performed_via_github_app": map[string]int{"id": appID},
 		})
 	}},
+	{method: "POST", pattern: "/repos/{owner}/{repo}/issues/{number}/labels", answer: func(c *call) answer {
+		var added struct {
+			Labels []string `json:"labels"`
+		}
+		_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&added)
+		labels := make([]map[string]string, len(added.Labels))
+		for i, name := range added.Labels {
+			labels[i] = map[string]string{"name": name}
+		}
+		return jsonAnswer(http.StatusOK, labels)
+	}},
+	{method: "DELETE", pattern: "/repos/{owner}/{repo}/issues/{number}/labels/{name}", answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/check-runs/{id}", answer: func(c *call) answer {
 		id, err := strconv.ParseInt(c.params["id"], 10, 64)
 		if err != nil {
@@ -264,8 +274,15 @@ var routes = compile([]route{
 		return jsonAnswer(http.StatusOK, map[string]any{"id": id, "app": map[string]int{"id": appID}})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows", answer: emptyListOf("workflows")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}", answer: func(c *call) answer {
+		path := c.params["workflow"]
+		if !strings.Contains(path, "/") {
+			path = ".github/workflows/" + path
+		}
+		return jsonAnswer(http.StatusOK, map[string]any{"path": path})
+	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", answer: (*call).workflowRuns},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs", answer: emptyListOf("workflow_runs")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs", answer: (*call).commitWorkflowRuns},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}", answer: func(c *call) answer {
 		return c.workflowRun("1")
 	}},
@@ -528,6 +545,7 @@ func (c *call) rateLimit() answer {
 		if c.budgets != nil {
 			c.fake.mu.Lock()
 			counter := c.budgets[resource]
+			limit = counter.answeredLimit()
 			if last := len(counter.windows) - 1; last >= 0 && counter.windows[last].Start.Equal(start) {
 				used = counter.windows[last].Used
 			}
@@ -538,29 +556,12 @@ func (c *call) rateLimit() answer {
 	return jsonAnswer(http.StatusOK, map[string]any{"resources": resources, "rate": resources[core]})
 }
 
-func headCheckRuns(counts []int, repository, sha string) []CheckRun {
-	count := drawCount(counts, sha)
-	seed := sha256.Sum256([]byte(sha))
-	base := int64(binary.BigEndian.Uint64(seed[:8]) >> 24)
-	runs := make([]CheckRun, 0, count)
-	for i := range count {
-		name := "check-" + strconv.Itoa(i+1)
-		at := recorded.Add(time.Duration(i) * time.Minute)
-		runs = append(runs, CheckRun{
-			ID: base*1000 + int64(i+1), Name: name, Status: "completed", Conclusion: "success",
-			StartedAt: at, CompletedAt: at.Add(time.Minute),
-			URL:          "https://github.com/" + repository + "/actions/runs/" + strconv.FormatInt(base, 10),
-			CheckSuiteID: base, AppID: actionsAppID, AppSlug: actionsAppSlug, Title: name,
-		})
-	}
-	return runs
-}
-
 func (c *call) checkRuns() answer {
 	sha := c.params["sha"]
 	query := c.request.URL.Query()
+	ci := c.fake.headCI(c.repository(), sha)
 	runs := []any{}
-	for _, run := range headCheckRuns(c.fake.checkRuns, c.repository(), sha) {
+	for _, run := range ci.runs {
 		if wanted := query.Get("check_name"); wanted != "" && wanted != run.Name {
 			continue
 		}
@@ -573,7 +574,7 @@ func (c *call) checkRuns() answer {
 			"details_url":   run.URL,
 			"output":        map[string]any{"title": run.Title, "summary": run.Summary, "text": nil, "annotations_count": 0},
 			"check_suite":   map[string]int64{"id": run.CheckSuiteID},
-			"app":           map[string]any{"id": run.AppID, "slug": run.AppSlug, "name": "GitHub Actions"},
+			"app":           actionsApp(),
 			"pull_requests": []any{},
 		})
 	}

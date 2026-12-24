@@ -10,9 +10,10 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -50,6 +51,11 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	}
 	if flags.NArg() != 0 || len(readings) == 0 {
 		fmt.Fprintln(errOut, "ci-backfill: give --steady-hour <owner>=<core_used> for each installation, and no other argument")
+		return 2
+	}
+	pace, err := newBackfillPace(env, clk, window, out)
+	if err != nil {
+		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
 		return 2
 	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
@@ -111,11 +117,15 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	}
 	publisher := &lanerepair.Publisher{Bus: natsClient}
 	run := &ciBackfillRun{
-		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
+		pool: database.Pool, github: github, wire: wire, pace: pace,
 		readings: readings, statusesOnly: *statusesOnly, calls: calls.Load, out: out, err: errOut,
 		lane: backfillLane{
-			durable: bus.DispatchCIDurable,
-			boundary: func(ctx context.Context) (uint64, int64, error) {
+			durable: bus.DispatchCINotificationsDurable,
+			copyBoundary: func(ctx context.Context) (uint64, int64, error) {
+				stream, err := natsClient.CIStreamInfo(ctx, cievidence.CopiesStream)
+				return stream.LastSeq, stream.Epoch, err
+			},
+			answerBoundary: func(ctx context.Context) (uint64, int64, error) {
 				stream, err := natsClient.NotificationStreamInfo(ctx)
 				return stream.LastSeq, stream.Epoch, err
 			},

@@ -175,6 +175,8 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 	subscribersFound = keepOptionalJudgePart(unread, partPRSubscribers, &subscribers, err) && subscribersFound
 	busStream, err := readStepBusStream(step)
 	keepOptionalJudgePart(unread, partBusStream, &busStream, err)
+	ciLane, err := readStepCILane(step)
+	keepOptionalJudgePart(unread, partCILane, &ciLane, err)
 	attribution, attributionFound, err := readStepFile[attributionPassesRecord](filepath.Join(step, attributionPassesFile), "attribution passes", "an attribution passes record", true)
 	attributionFound = keepOptionalJudgePart(unread, partAttribution, &attribution, err) && attributionFound
 	disturbed, err := readStepDisturbedPods(step, stepSpansBefore(meta, prewindow, bgStart, ws), ws, we)
@@ -255,6 +257,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 		j.HubStore = &hubStore
 	}
 	j.BusStream = busStream
+	j.CILane = ciLane
 	if attributionFound {
 		attribution.withSentBatches(sentBatches)
 		j.AttributionPasses = &attribution

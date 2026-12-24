@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/gosource"
@@ -384,6 +385,38 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	unread := func(context.Context, []string) (map[string]bool, error) { return nil, errors.New("answered 500") }
 	if _, err := drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, unread, wait); err == nil || !strings.Contains(err.Error(), "read which projects the reader sees: answered 500") {
 		t.Errorf("step 1 whose read of the projects the reader sees failed answered %v, want a stop naming that read", err)
+	}
+}
+
+func TestTheCIVerifyDrainRunsOnlyWhileTheCILaneServesNone(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	conn := openBackgroundConn(t, c)
+	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
+	defs := withBound([]backgroundLoopDef{loopDef(t, "CI verify")}, "CI verify", 200*time.Millisecond)
+	kv, err := c.js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put("verify.acme.app.41."+strings.Repeat("a", 40), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	read := func(context.Context, string) (int, error) { return http.StatusOK, nil }
+	seen := seesAllBut(new(atomic.Int64))
+	drained, err := drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 50*time.Millisecond, read, seen, wait)
+	if err == nil || !strings.Contains(err.Error(), "CI verify (1 requests left") || len(drained) != 1 || drained[0].Skipped != "" {
+		t.Errorf("step 1 in legacy mode with one verify request no loop answers gave %+v, %v; want the drain run and a stop naming the request left", drained, err)
+	}
+	c.exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+		values (1, 'activate', 'test-serving', 'test', now(), 1, 1, 'lane-control:1:test-serving', '{}', now(), true)`)
+	drained, err = drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 50*time.Millisecond, read, seen, wait)
+	if err != nil || len(drained) != 1 || drained[0].Skipped != ciLaneServingSkip || drained[0].Loop != "CI verify" {
+		t.Errorf("step 1 with the CI lane serving gave %+v, %v; want the CI verify drain skipped, saying why", drained, err)
+	}
+	debts, err := drainSetupDebts(ctx, conn, c.js, defs, read, seen, 50*time.Millisecond, time.Now, wait)
+	if err != nil || len(debts) != 1 || debts[0].Skipped != ciLaneServingSkip {
+		t.Errorf("step 0 with the CI lane serving gave %+v, %v; want the CI verify drain skipped, saying why", debts, err)
 	}
 }
 

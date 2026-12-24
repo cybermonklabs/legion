@@ -156,9 +156,6 @@ func streams(status int, header http.Header) bool {
 		headerValueIs(header, "Content-Disposition", "attachment")
 }
 
-// lastsLong reports whether a response answered status under header holds its connection for as
-// long as its reader stays, so it is observed as its first byte is sent: an upgrade's 101, or an
-// event stream.
 func lastsLong(status int, header http.Header) bool {
 	return status == http.StatusSwitchingProtocols || headerValueIs(header, "Content-Type", "text/event-stream")
 }

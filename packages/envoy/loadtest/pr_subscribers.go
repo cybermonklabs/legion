@@ -180,7 +180,7 @@ func startPRSubscribers(ctx context.Context, natsURL string, listener *listenerc
 		return nil, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
 	}
 	ns := &natsSessions{conns: []*nats.Conn{nc}, receipts: newCollector[receipt](1 << 10),
-		envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}, relay: newRelaySessions(len(sessions), 1)}
+		envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}, relay: newRelaySessions(len(sessions), 1, os.Getenv("LOADTEST_NO_RESUME") == "1")}
 	p := &prSubscriberSessions{ns: ns, reg: &registrar{listener: listener, bodies: make([]listenerwire.SubscribeRequest, len(sessions)), relay: ns.relay}}
 	for i, s := range sessions {
 		if _, err := nc.Subscribe(bus.DeliverSubject(s.Session), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(s.Session), 0)); err != nil {

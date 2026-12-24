@@ -10,18 +10,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// settle runs on database the boot work a server does on a migrated database that holds nothing
-// yet, with the server's own functions: the fills, the meaning vector partitions and graphs, the
-// search indexes, the index retirement, a pass of the display tree fill and the coverage counts'
-// fill. It fails naming each Work the database owes after them.
 func settle(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -30,6 +29,7 @@ func settle(t *testing.T, database *store.Store) {
 		database.FillSessionTitles, database.FillIssueSessions,
 		database.FillEmbeddingProjectKeys, database.FillSearchItems, database.FillPriorityMembers,
 		database.FillIssueResolved, database.FillPriorityMembersFields, database.FillPriorityMembersOrder,
+		func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, nil) },
 	} {
 		if _, err := fill(ctx); err != nil {
 			t.Fatal(err)
@@ -68,12 +68,20 @@ func settle(t *testing.T, database *store.Store) {
 	if err := embedqueue.FillCoverage(ctx, database); err != nil {
 		t.Fatal(err)
 	}
+	for {
+		batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1000, text.Origins{}, clock.Real())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if batch.Done {
+			break
+		}
+	}
 	if debts, err := Owed(ctx, database.Pool); err != nil || len(debts) != 0 {
 		t.Fatalf("UNKNOWN: the database owes %v (%v) after the server's boot work ran on it", debts, err)
 	}
 }
 
-// workNamed is the Work of Works named name.
 func workNamed(t *testing.T, name string) Work {
 	t.Helper()
 	for _, work := range Works {
@@ -85,8 +93,6 @@ func workNamed(t *testing.T, name string) Work {
 	return Work{}
 }
 
-// plantedByTheServer are the Works whose debt needs a document or an item the server indexed,
-// with the test that plants it on a real server's rows and holds Owed's caller to it.
 var plantedByTheServer = map[string]string{
 	"block_index_documents":   "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
 	"comment_block_index":     "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
@@ -99,7 +105,6 @@ var plantedByTheServer = map[string]string{
 	"doc_settlements_pending": "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
 }
 
-// owe makes each Work owed on a settled database, by the row or the state its read finds owed.
 var owe = map[string][]string{
 	"document_search_backfill":        {`update document_search_backfill set done = false`},
 	"session_titles_backfill":         {`insert into session_titles_backfill default values`},
@@ -107,6 +112,7 @@ var owe = map[string][]string{
 	"embeddings_project_key_backfill": {`update embeddings_project_key_backfill set done = false`},
 	"meaning_vectors":                 {`update meaning_vectors_fill set done = false, paused = false`},
 	"search_items_fill":               {`update search_items_fill set done = false`},
+	"search_items_bm25_terms_fill":    {`update search_items_bm25_terms_fill set done = false`},
 	"search_text_versions_fill": {`insert into events (seq, type, actor, payload, notify)
 		values (1, 'bootwork.planted', '{"kind":"user","id":"alice"}', '{}', false)`},
 	"priority_members_fill":        {`update priority_members_fill set done = false`},
@@ -125,6 +131,9 @@ var owe = map[string][]string{
 	"refs_decisions_forms_seed_owed": {`insert into refs_decisions_forms_seed_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"refs_store_forms_owed":          {`insert into refs_store_forms_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"refs_result_forms_owed":         {`insert into refs_result_forms_owed (kind, id) values ('comment', gen_random_uuid())`},
+	"refs_one_source_seed_cursor":    {`update refs_one_source_seed_cursor set done_at = null`},
+	"refs_one_source_owed":           {`insert into refs_one_source_owed (kind, id) values ('comment', gen_random_uuid())`},
+	"refs_one_source_seed_owed":      {`insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"refs_grammar_owed":              {`insert into refs_grammar_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"block_grammar_owed":             {`insert into block_grammar_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"reference_excerpt_owed":         {`insert into reference_excerpt_owed (artifact_id, version) values (gen_random_uuid(), 1)`},
@@ -170,7 +179,7 @@ func TestOwedNamesEachBootWorkTheDatabaseStillOwes(t *testing.T) {
 func TestABuildWithoutAWorksTableOwesNoneOfIt(t *testing.T) {
 	t.Parallel()
 	for _, table := range []string{
-		"text_tree_rebuild", "document_search_backfill", "embeddings_project_key_backfill", "search_items_fill",
+		"text_tree_rebuild", "document_search_backfill", "embeddings_project_key_backfill", "search_items_fill", "search_items_bm25_terms_fill",
 		"priority_members_fill", "issue_resolved_fill", "priority_members_fields_fill", "priority_members_order_fill",
 	} {
 		t.Run(table, func(t *testing.T) {
@@ -230,7 +239,7 @@ func TestOwedAnswersTheErrorOfAReadThatFails(t *testing.T) {
 func TestAFillWhoseRecordIsMissingOrNullStillOwes(t *testing.T) {
 	t.Parallel()
 	for _, table := range []string{
-		"document_search_backfill", "embeddings_project_key_backfill", "search_items_fill",
+		"document_search_backfill", "embeddings_project_key_backfill", "search_items_fill", "search_items_bm25_terms_fill",
 		"priority_members_fill", "issue_resolved_fill", "priority_members_fields_fill", "priority_members_order_fill",
 	} {
 		for _, state := range []struct{ name, prepare string }{

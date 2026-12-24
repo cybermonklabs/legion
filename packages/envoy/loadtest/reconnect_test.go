@@ -5,8 +5,17 @@ import (
 	"io"
 	"log"
 	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestSocketJitterRepeatsNoScheduleDraws: under one -rng-seed, each live socket's reconnect
@@ -61,4 +70,117 @@ func TestSocketJitterRepeatsNoScheduleDraws(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestALiveOpenIsSentOnceItsUpgradeIsWritten: an open whose upgrade request the server reads and
+// holds unanswered until a later open of its viewer slot has subscribed, which cancels it, counts
+// as sent once and records no request outcome, and the later open counts as sent once and records
+// its 101; an open whose dial is refused before it writes the request counts as not sent and
+// records its failure. Neither set of sockets is given a dialer that marks the write.
+func TestALiveOpenIsSentOnceItsUpgradeIsWritten(t *testing.T) {
+	t.Parallel()
+	type openCalls struct{ sent, dialed, status atomic.Int64 }
+	replace := func(ctx context.Context, s *liveSockets, wg *sync.WaitGroup, c *openCalls) {
+		s.replace(ctx, wg, func() { c.sent.Add(1) }, func(_, _ int64, status int, _ error) {
+			c.dialed.Add(1)
+			c.status.Store(int64(status))
+		}, func(int) {})
+	}
+	ended := func(t *testing.T, what string, wg *sync.WaitGroup) {
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		testwait.Receive(t, what, done)
+	}
+
+	t.Run("an upgrade held until a later open of its slot subscribes", func(t *testing.T) {
+		t.Parallel()
+		held, release := make(chan struct{}), make(chan struct{})
+		var upgrades atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if upgrades.Add(1) == 1 {
+				close(held)
+				<-release
+				return
+			}
+			conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			for _, frame := range []string{
+				`{"type":"events_start","sub":"events","since":"","replay_complete":true}`,
+				`{"type":"event","sub":"events","id":"1","event":{"id":1}}`,
+			} {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+					return
+				}
+			}
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}))
+		defer srv.Close()
+		releaseHeld := sync.OnceFunc(func() { close(release) })
+		defer releaseHeld()
+		url, err := liveSocketURL(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		framed := make(chan struct{})
+		onFrame := sync.OnceFunc(func() { close(framed) })
+		sockets := &liveSockets{url: url, retry: time.Second, standing: 1, frame: func(liveFrame) { onFrame() }}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var wg sync.WaitGroup
+		var cancelled, later openCalls
+		replace(ctx, sockets, &wg, &cancelled)
+		testwait.Receive(t, "the server to read the first open's upgrade and hold it", held)
+		replace(ctx, sockets, &wg, &later)
+		testwait.Receive(t, "the later open of the slot to subscribe and read a frame", framed)
+		releaseHeld()
+		cancel()
+		ended(t, "both opens to end", &wg)
+		if got := cancelled.sent.Load(); got != 1 {
+			t.Errorf("the open whose written upgrade a later open of its slot cancelled counts as sent %d times, want once", got)
+		}
+		if got := cancelled.dialed.Load(); got != 0 {
+			t.Errorf("the cancelled open recorded %d request outcomes, the last %d, want none", got, cancelled.status.Load())
+		}
+		if later.sent.Load() != 1 || later.dialed.Load() != 1 || later.status.Load() != http.StatusSwitchingProtocols {
+			t.Errorf("the later open counts as sent %d times and recorded %d outcomes, the last %d; want once, one and 101",
+				later.sent.Load(), later.dialed.Load(), later.status.Load())
+		}
+	})
+
+	t.Run("a dial refused before it writes", func(t *testing.T) {
+		t.Parallel()
+		refusing, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		url, err := liveSocketURL("http://" + refusing.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := refusing.Close(); err != nil {
+			t.Fatal(err)
+		}
+		sockets := &liveSockets{url: url, retry: time.Second, standing: 1, frame: func(liveFrame) {}}
+		var wg sync.WaitGroup
+		var refused openCalls
+		replace(t.Context(), sockets, &wg, &refused)
+		ended(t, "the refused open to end", &wg)
+		if refused.sent.Load() != 0 || refused.dialed.Load() != 1 || refused.status.Load() != 0 {
+			t.Errorf("the refused open counts as sent %d times and recorded %d outcomes, the last %d; want none, one and no status",
+				refused.sent.Load(), refused.dialed.Load(), refused.status.Load())
+		}
+	})
 }

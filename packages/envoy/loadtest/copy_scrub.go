@@ -170,10 +170,6 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, seed *uint64) 
 	}
 }
 
-// copyIssueReferences are the JSON paths of model.IssueEventPayload that hold issue keys. The scrub
-// keeps a key there in a private issue's whole-issue event, where asof's issue shadows and api's
-// parent history read the issue's relations back, so the private key rename and each replica's key
-// map rewrite it as they rewrite the issue's own key; the same name anywhere else is prose.
 var copyIssueReferences = map[string]bool{
 	"parent": true, "blocked_by": true, "needs": true, "priority_from": true, "ancestors": true,
 	"components.inherited_from": true, "forced.past": true,

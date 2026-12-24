@@ -11,13 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// newestEvent stands in for the database HearFrom reads the newest committed event on.
 type newestEvent int64
 
 func (n newestEvent) QueryRow(context.Context, string, ...any) pgx.Row { return n }
@@ -27,8 +26,6 @@ func (n newestEvent) Scan(dest ...any) error {
 	return nil
 }
 
-// beforeStartOf reads path's count of LiveDeliveryBeforeStartMetric off registry's exposition text,
-// failing when the series is absent.
 func beforeStartOf(t *testing.T, registry *metrics.Registry, path DeliveryPath) int64 {
 	t.Helper()
 	prefix := LiveDeliveryBeforeStartMetric + `{path="` + string(path) + `"} `

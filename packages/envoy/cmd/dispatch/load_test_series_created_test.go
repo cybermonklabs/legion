@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -45,7 +45,6 @@ func TestTheStampListenerTimesADeliveryOfAnEarlierEventFromItsCreatedAt(t *testi
 	go commitStampListener(framing, database.Pool).Run(stamps)
 	heardOn(t, framing, database.Pool)
 
-	// On the socket path: heardOn's probe is a bus delivery, timed from its own stamp.
 	framing.Delivered(events.DeliveredSocket, event.ID, created, framing.Now())
 	deliveries.Advance(events.StampWait)
 	text := string(registry.Text(events.LiveDeliveryMetric, events.LiveDeliveryBeforeStartMetric))

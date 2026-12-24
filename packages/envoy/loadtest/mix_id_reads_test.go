@@ -420,7 +420,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	}{
 		{read(accesslog.KindSharedToken), accesslog.KindSharedToken, ""},
 		{read(accesslog.KindToken), accesslog.KindToken, ""},
-		{read(accesslog.KindBrokerToken), accesslog.KindBrokerToken, ""},
+		{read(accesslog.KindBrokerToken), accesslog.KindSession, accesslog.KindBrokerToken + ":" + person},
 		{read(accesslog.KindService), accesslog.KindService, ""},
 		{write(accesslog.KindSharedToken), accesslog.KindSession, accesslog.KindSharedToken},
 		{write(accesslog.KindToken), accesslog.KindSession, accesslog.KindToken + ":" + person},

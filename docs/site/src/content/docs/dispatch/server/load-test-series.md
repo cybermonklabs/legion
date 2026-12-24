@@ -32,10 +32,10 @@ It scrapes every `envoy_dispatch_` series of each process, and the final lines c
   `path` is `socket` for a fresh frame of it written to a live socket (a replayed or caught-up frame is not observed, nor is a write that failed), and `bus` for its publish acknowledged by Envoy's bus, once, after its retries.
   The commit time is the moment Postgres answered the committing transaction's `COMMIT`.
   Every event append stamps it once its transaction commits (`events.Broker.QueueAppend`'s commit stamp, a `store.CommitHook`), whether or not its writer calls `Publish`.
-  A process whose broker has its timer sends the stamps queued since its last send in one statement, `select pg_notify('dispatch_event_commits', …)`, on a connection of its own (`store.listenerConnections` counts it) that the shutdown's close of the pools leaves open until the final lines are written.
+  A process whose broker has its timer sends the stamps queued since its last send in one statement, `select pg_notify('dispatch_event_commits', …)`, on a connection of its own (`store.ListenerConnections` counts it) that the shutdown's close of the pools leaves open until the final lines are written.
   A broker with no timer (the boot's owner fallback, a maintenance command) sends each transaction's stamps in one such statement on the committing connection, right after the `COMMIT`.
   Each notification holds at most 7,000 bytes.
-  Every process listens on `dispatch_event_commits` on a connection of its own from its start until its final lines (`store.listenerConnections`), and keeps each stamp an hour or 262,144 events.
+  Every process listens on `dispatch_event_commits` on a connection of its own from its start until its final lines (`store.ListenerConnections`), and keeps each stamp an hour or 262,144 events.
   It times a delivery made before its stamp once the stamp arrives, on its own clock less the committing process's: the pods' clocks are taken to agree.
   A delivery whose stamp has not come within 60 s is observed in `+Inf`, unless its event was committed before the process's stamp listener first listened.
   Once that listener's first `LISTEN` is answered, the process reads the newest committed event's id (`select coalesce(max(id), 0) from public.events`), and every event committed before that `LISTEN` is at or below it.

@@ -8,7 +8,8 @@
 // It answers the X-RateLimit-* headers the server's counter (githubrate.Counter) reads, with the
 // limits of production's installation, to each token that spends a budget of its own: an
 // installation token it minted, on that installation's counters, and a user access token, on its
-// user's. So the server's own counts and the fake's agree. A path
+// user's. So the server's own counts and the fake's agree. While a run switches them (LimitsPath),
+// an installation token's answers name the limits the run set in place of production's. A path
 // no route names, and a GraphQL query of a field the fake does not hold, is answered 501 and
 // counted unhandled, so a call the fake misses shows in a run as a count rather than as nothing.
 //
@@ -22,8 +23,11 @@
 // (MergeCommitSHA), and is found by that search; a comparison of two commits answers from where the
 // heads put them (compare); a head's check runs, and so its GraphQL rollup, are drawn from the
 // sample's check-run counts with the head's sha as the seed (Sample.CheckRunCount), as the copy's
-// seed of heads draws them; and a pull request's reviews are drawn from its head's sha
-// (ReviewCount).
+// seed of heads draws them; a head's check runs are those of one completed GitHub Actions check
+// suite and of its workflow run's one attempt, which the head's check-suites and workflow-runs
+// lists answer, all made, and run in parallel for a minute, a minute before the fake was last told
+// to make every head's CI (CIMadePath), or at 2026-12-01 until it is; and a pull request's reviews
+// are drawn from its head's sha (ReviewCount).
 //
 // It shares no code with internal/githubtest, whose server lives and closes with one test.
 package githubfake
@@ -44,14 +48,26 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // CountsPath is where the fake answers its counts (Counts) as JSON, and MergesPath where it is told
-// of a merge (Merge). GitHub has neither path, so no request of the server's reaches them.
+// of a merge (Merge). LimitsPath switches the limits it answers each installation's token: a PUT of
+// {"core": N, "graphql": N}, either alone, each a positive count, answers each named counter's limit
+// as N from the next answer on, its remaining count N less the hour's calls; a DELETE answers
+// production's again; each answers 200 with the limits answered now, as {"core": N, "graphql": N}.
+// The counts keep production's limits. A POST to CIMadePath makes every head's CI anew: each of a
+// head's check suites, check runs and workflow runs is made (created_at, started_at and
+// run_started_at) a minute before the fake's clock, in whole seconds, which it answers as
+// {"made_at": T}, and completed (completed_at and updated_at) at that clock, so no time it answers
+// is after the call, and the same on every read from then on. GitHub has none of these paths, so
+// no request of the server's reaches them, and the fake counts no request to them.
 const (
 	CountsPath = "/_githubfake/counts"
 	MergesPath = "/_githubfake/merges"
+	LimitsPath = "/_githubfake/limits"
+	CIMadePath = "/_githubfake/ci-made"
 )
 
 // The token classes a request is counted under, one for each credential kind githubrate's
@@ -125,6 +141,7 @@ type Fake struct {
 	types         map[string]*graphQLObject
 	headsMu       sync.RWMutex
 	heads         map[string]*repositoryHeads
+	ciMade        atomic.Int64
 
 	mu        sync.Mutex
 	draws     *rand.Rand
@@ -152,10 +169,13 @@ type installation struct {
 }
 
 type budget struct {
-	limit   int
-	charged int
-	windows []Window
+	limit    int
+	answered int
+	charged  int
+	windows  []Window
 }
+
+func (b *budget) answeredLimit() int { return cmp.Or(b.answered, b.limit) }
 
 const drawSeed = 1
 
@@ -186,6 +206,7 @@ func New(options Options) (*Fake, error) {
 		tokenApps: map[string]string{},
 		apps:      map[string]int{},
 	}
+	fake.ciMade.Store(recorded.Unix())
 	fake.seedHeads(options.Heads)
 	if fake.log == nil {
 		fake.log = io.Discard
@@ -231,7 +252,8 @@ func ownerOf(repository string) (string, error) {
 }
 
 // ServeHTTP answers r as GitHub would, in the shape the server reads, after the sample's time,
-// counted; or answers the counts at CountsPath, or takes a merge at MergesPath.
+// counted; or answers the counts at CountsPath, takes a merge at MergesPath, switches the limits
+// it answers at LimitsPath, or makes every head's CI anew at CIMadePath.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == CountsPath {
 		writeAnswer(w, jsonAnswer(http.StatusOK, f.Counts()))
@@ -239,6 +261,14 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost && r.URL.Path == MergesPath {
 		writeAnswer(w, f.takeMerge(r))
+		return
+	}
+	switch r.URL.Path {
+	case LimitsPath:
+		writeAnswer(w, f.switchLimits(r))
+		return
+	case CIMadePath:
+		writeAnswer(w, f.makeCI(r))
 		return
 	}
 	matched, params, ok := match(r)
@@ -296,6 +326,64 @@ func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
 }
 
+func (f *Fake) switchLimits(r *http.Request) answer {
+	production := 0
+	set := map[string]*int{core: &production, graphql: &production}
+	switch r.Method {
+	case http.MethodDelete:
+	case http.MethodPut:
+		var asked struct {
+			Core    *int `json:"core"`
+			GraphQL *int `json:"graphql"`
+		}
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&asked); err != nil {
+			return jsonAnswer(http.StatusBadRequest, map[string]string{"message": `githubfake: the limits are no {"core": N, "graphql": N}: ` + err.Error()})
+		}
+		set = map[string]*int{core: asked.Core, graphql: asked.GraphQL}
+		if asked.Core == nil && asked.GraphQL == nil {
+			return jsonAnswer(http.StatusBadRequest, map[string]string{"message": "githubfake: the limits name neither core nor graphql"})
+		}
+		for resource, limit := range set {
+			if limit != nil && *limit <= 0 {
+				return jsonAnswer(http.StatusBadRequest, map[string]string{"message": fmt.Sprintf("githubfake: the %s limit %d is no positive count", resource, *limit)})
+			}
+		}
+	default:
+		return methodNotAllowed(http.MethodPut, http.MethodDelete)
+	}
+	f.mu.Lock()
+	for _, held := range f.installations {
+		for resource, limit := range set {
+			if limit != nil {
+				held.budgets[resource].answered = *limit
+			}
+		}
+	}
+	first := f.installations[0].budgets
+	answered := map[string]int{core: first[core].answeredLimit(), graphql: first[graphql].answeredLimit()}
+	f.mu.Unlock()
+	_, _ = fmt.Fprintf(f.log, "githubfake: each installation's token is answered the limits core %d, graphql %d\n", answered[core], answered[graphql])
+	return jsonAnswer(http.StatusOK, answered)
+}
+
+func (f *Fake) makeCI(r *http.Request) answer {
+	if r.Method != http.MethodPost {
+		return methodNotAllowed(http.MethodPost)
+	}
+	made := time.Now().UTC().Truncate(time.Second).Add(-ciTook)
+	f.ciMade.Store(made.Unix())
+	_, _ = fmt.Fprintf(f.log, "githubfake: every head's CI is made at %s\n", made.Format(time.RFC3339))
+	return jsonAnswer(http.StatusOK, map[string]time.Time{"made_at": made})
+}
+
+func methodNotAllowed(allowed ...string) answer {
+	refused := jsonAnswer(http.StatusMethodNotAllowed, map[string]string{"message": "githubfake: this path takes " + strings.Join(allowed, " or ")})
+	refused.header.Set("Allow", strings.Join(allowed, ", "))
+	return refused
+}
+
 func (f *Fake) tokenOf(r *http.Request) (string, *installation, budgets) {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || token == "" || (!strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token")) {
@@ -342,7 +430,7 @@ func (f *Fake) charge(spends budgets, resource string, charged bool) (used, limi
 	if last >= 0 && counter.windows[last].Start.Equal(start) {
 		used = counter.windows[last].Used
 	}
-	return used, counter.limit, reset
+	return used, counter.answeredLimit(), reset
 }
 
 func (f *Fake) wait(ctx context.Context, class string) {
@@ -382,9 +470,10 @@ type InstallationCounts struct {
 	GraphQL Budget `json:"graphql"`
 }
 
-// Budget is one counter of an installation: its limit in an hour, every call the fake charged it
-// since it started (a judge takes the difference of two reads for a window of its own), and the
-// calls of each hour that held one, as GitHub's X-RateLimit-Used named them.
+// Budget is one counter of an installation: its limit in an hour, production's even while the fake
+// answers a switched limit (LimitsPath), every call the fake charged it since it started (a judge
+// takes the difference of two reads for a window of its own), and the calls of each hour that held
+// one, as GitHub's X-RateLimit-Used named them.
 type Budget struct {
 	Limit   int      `json:"limit"`
 	Charged int      `json:"charged"`

@@ -322,7 +322,16 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			}},
 		{name: "a head's check suites", class: "GET /repos/{owner}/{repo}/commits/{sha}/check-suites", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/check-suites?per_page=100&page=1", token: "installation", status: 200,
-			check: hasList("check_suites")},
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				page := decode[struct {
+					TotalCount  int         `json:"total_count"`
+					CheckSuites []fakeSuite `json:"check_suites"`
+				}](t, body)
+				if page.TotalCount != 1 || len(page.CheckSuites) != 1 || page.CheckSuites[0].App.ID != 15368 ||
+					page.CheckSuites[0].Status != "completed" || page.CheckSuites[0].LatestCheckRunsCount != 5 || page.CheckSuites[0].CreatedAt.IsZero() {
+					t.Errorf("the head's suites are %s; want GitHub Actions' one completed suite of the 5 runs the sample gives, with its created_at", body)
+				}
+			}},
 		{name: "a head's commit statuses", class: "GET /repos/{owner}/{repo}/commits/{sha}/status", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/status?per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("statuses")},
@@ -485,6 +494,17 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the comment answered %+v; want an id and the body posted", comment)
 				}
 			}},
+		{name: "a label's add", class: "POST /repos/{owner}/{repo}/issues/{number}/labels", method: "POST", path: "/repos/acme/widgets/issues/7/labels", token: "installation",
+			body: map[string][]string{"labels": {"merge-window:held"}}, status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				labels := decode[[]struct {
+					Name string `json:"name"`
+				}](t, body)
+				if len(labels) != 1 || labels[0].Name != "merge-window:held" {
+					t.Errorf("the add answered %s; want the label added", body)
+				}
+			}},
+		{name: "a label's removal", class: "DELETE /repos/{owner}/{repo}/issues/{number}/labels/{name}", method: "DELETE", path: "/repos/acme/widgets/issues/7/labels/merge-window:held", token: "installation", status: 200, check: emptyList},
 		{name: "a check run", class: "GET /repos/{owner}/{repo}/check-runs/{id}", method: "GET", path: "/repos/acme/widgets/check-runs/42", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				run := decode[struct {
@@ -509,11 +529,28 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 		{name: "a check run's output", class: "PATCH /repos/{owner}/{repo}/check-runs/{id}", method: "PATCH", path: "/repos/acme/widgets/check-runs/42", token: "installation",
 			body: map[string]any{"output": map[string]string{"title": "t", "summary": "s"}}, status: 200},
 		{name: "the workflows", class: "GET /repos/{owner}/{repo}/actions/workflows", method: "GET", path: "/repos/acme/widgets/actions/workflows?per_page=1", token: "installation", status: 200, check: hasList("workflows")},
+		{name: "a workflow", class: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}", method: "GET", path: "/repos/acme/widgets/actions/workflows/ci.yaml", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				if path := decode[struct {
+					Path string `json:"path"`
+				}](t, body).Path; path != ".github/workflows/ci.yaml" {
+					t.Errorf("workflow ci.yaml answered the path %q; want .github/workflows/ci.yaml", path)
+				}
+			}},
 		{name: "a workflow's runs", class: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs", method: "GET",
 			path: "/repos/acme/widgets/actions/workflows/ci.yaml/runs?created=2026-12-01T00:00:00Z..2026-12-02T00:00:00Z&per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("workflow_runs")},
 		{name: "a commit's workflow runs", class: "GET /repos/{owner}/{repo}/actions/runs", method: "GET", path: "/repos/acme/widgets/actions/runs?head_sha=" + headSHA, token: "installation", status: 200,
-			check: hasList("workflow_runs")},
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				page := decode[struct {
+					TotalCount   int               `json:"total_count"`
+					WorkflowRuns []fakeWorkflowRun `json:"workflow_runs"`
+				}](t, body)
+				if page.TotalCount != 1 || len(page.WorkflowRuns) != 1 || page.WorkflowRuns[0].HeadSHA != headSHA ||
+					page.WorkflowRuns[0].CheckSuiteID <= 0 || page.WorkflowRuns[0].RunAttempt != 1 || page.WorkflowRuns[0].RunStartedAt.IsZero() {
+					t.Errorf("the head's workflow runs are %s; want its suite's one attempt, with its start", body)
+				}
+			}},
 		{name: "a workflow run", class: "GET /repos/{owner}/{repo}/actions/runs/{run}", method: "GET", path: "/repos/acme/widgets/actions/runs/77", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				run := decode[struct {
@@ -625,6 +662,9 @@ const ciRecordRead = "no GitHub route: it reads Dispatch's CI record from Postgr
 var wholeRepositoryHoles = map[string]string{
 	"cmd/dispatch.openMergeBotWriter": "each repository the merge bot writes to (DISPATCH_MERGE_BOT_MODES), whose " +
 		"whole name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
+	"cmd/dispatch.startupState.startGitHubLoops": "each repository of the merge window's CI gate " +
+		"(DISPATCH_MERGE_WINDOW_CI_GATE), which newMergeWindowLabels hands to brokertokens.Probe and whose whole " +
+		"name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
 }
 
 const proxyREST = "internal/dispatch/githubapi.proxyREST"

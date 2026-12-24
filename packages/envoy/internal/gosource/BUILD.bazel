@@ -4,6 +4,7 @@ go_library(
     name = "gosource",
     srcs = [
         "module.go",
+        "program.go",
         "source.go",
         "starts.go",
     ],

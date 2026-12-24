@@ -318,7 +318,7 @@ Other environment:
 	boxBusyGate := fs.String("box-busy-gate", "", "the readings of the box's busy fraction that run-step.sh's quiet-box gate took before the step (loadgen box-busy), comma separated, the last the one the step started on; default: no gate ran")
 	boxBusyGateMax := fs.Float64("box-busy-gate-max", -1, "the busy fraction the quiet-box gate held its readings to (LOADTEST_MAX_BUSY_BEFORE); required with -box-busy-gate")
 	xactInterval := fs.Duration("xact-interval", defaultXactInterval, "interval of the transaction-id hold sampler (0 turns it off). For a hold shorter than the interval, the chance of seeing it is about its length divided by the interval")
-	editors := fs.Int("editors", 0, "browser editors on document websockets (0: none)")
+	editors := fs.Int("editors", 0, "browser editors on document websockets, dialled before the warm-up, which waits up to "+seconds(editorConnectWait)+" for every one to sync (0: none)")
 	editorRate := fs.Float64("editor-rate", 2, "updates per second per editor")
 	editorDocs := fs.Int("editor-docs", 10, "documents the editors share: the first N seeded specs in key order")
 	copyMetaPath := fs.String("copy-meta", "", "JSON object file that describes the copy a foreign run measures, recorded verbatim in meta.json under copy")
@@ -1021,6 +1021,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	st.startHeartbeat(ctx, reg)
 	lp := st.startLoopSessions(ctx, ns)
 
+	ed := st.startEditors(ctx)
 	st.openWindow(time.Now())
 	go st.warm.watch(ctx)
 	go st.windowEnd.watch(ctx)
@@ -1065,7 +1066,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs.recs))
 		mixSockets = st.startDocSockets(ctx)
 	}
-	ed := st.startEditors(ctx)
+	if ed != nil {
+		ed.startTyping(ctx, st)
+	}
 	pr := st.startProbes(ctx, winCtx, ns.pulls)
 
 	// A window known at the start is set already, and read by goroutines running since.
@@ -1620,7 +1623,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 	}
 	d.sockets = &liveSockets{
 		url:    url,
-		dialer: markUpgradeWrites(&websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}),
+		dialer: websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true},
 		nonce:  st.nonce, retry: time.Second, seed: st.cfg.rngSeed,
 		resume: st.cfg.liveResume, stale: st.cfg.liveStale, standing: st.cfg.live,
 		head:         d.head.read,
