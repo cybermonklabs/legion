@@ -1199,7 +1199,7 @@ go_test_part(
         anchored(EVENT_STORE[:1]),
     ],
     data = _LISTENER_TEST_DATA,
-    deadline = 95,
+    deadline = 86,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },

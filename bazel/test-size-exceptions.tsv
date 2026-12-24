@@ -734,14 +734,14 @@
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	medium	moderate	180
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	medium	moderate	120
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	medium	moderate	120
-//packages/envoy/cmd/listener:event_store_containers_test_part_1	medium	moderate	95	//packages/envoy/cmd/listener:event_store_containers_test
-//packages/envoy/cmd/listener:event_store_containers_test_part_2	medium	moderate	95	//packages/envoy/cmd/listener:event_store_containers_test
-//packages/envoy/cmd/listener:event_store_containers_test_part_3	medium	moderate	95	//packages/envoy/cmd/listener:event_store_containers_test
-//packages/envoy/cmd/listener:event_store_containers_test_part_4	medium	moderate	95	//packages/envoy/cmd/listener:event_store_containers_test
-//packages/envoy/cmd/listener:event_store_containers_test_part_5	medium	moderate	95	//packages/envoy/cmd/listener:event_store_containers_test
-//packages/envoy/cmd/listener:event_store_containers_test_part_6	medium	moderate	95	//packages/envoy/cmd/listener:event_store_containers_test
-//packages/envoy/cmd/listener:event_store_containers_test_part_7	medium	moderate	95	//packages/envoy/cmd/listener:event_store_containers_test
-//packages/envoy/cmd/listener:event_store_containers_test_part_8	medium	moderate	95	//packages/envoy/cmd/listener:event_store_containers_test
+//packages/envoy/cmd/listener:event_store_containers_test_part_1	medium	moderate	86	//packages/envoy/cmd/listener:event_store_containers_test
+//packages/envoy/cmd/listener:event_store_containers_test_part_2	medium	moderate	86	//packages/envoy/cmd/listener:event_store_containers_test
+//packages/envoy/cmd/listener:event_store_containers_test_part_3	medium	moderate	86	//packages/envoy/cmd/listener:event_store_containers_test
+//packages/envoy/cmd/listener:event_store_containers_test_part_4	medium	moderate	86	//packages/envoy/cmd/listener:event_store_containers_test
+//packages/envoy/cmd/listener:event_store_containers_test_part_5	medium	moderate	86	//packages/envoy/cmd/listener:event_store_containers_test
+//packages/envoy/cmd/listener:event_store_containers_test_part_6	medium	moderate	86	//packages/envoy/cmd/listener:event_store_containers_test
+//packages/envoy/cmd/listener:event_store_containers_test_part_7	medium	moderate	86	//packages/envoy/cmd/listener:event_store_containers_test
+//packages/envoy/cmd/listener:event_store_containers_test_part_8	medium	moderate	86	//packages/envoy/cmd/listener:event_store_containers_test
 //packages/envoy/cmd/listener:listener_group1_test	medium	moderate	270
 //packages/envoy/cmd/listener:listener_group1_test_shard_2	medium	moderate	270
 //packages/envoy/cmd/listener:listener_group1_test_shard_3	medium	moderate	270
