@@ -547,10 +547,10 @@ var touchedItemIndexes = []string{
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
 // events only by the ids of the touched items (touchedItemIndexes), the event of each of their
-// intents by its id (isOwnWriteProbe) and, in the reach, the events after the cursor up to the
-// horizon along the primary key (isReceiptWalk), never the session's window through its rows, and
-// every relation under an index condition. Each failure names subject and prints the plan through
-// t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+// intents by its id (isOwnWriteProbe) and, in the reach, the receipts of the touched posts at or
+// below the cursor by their posts (isReceiptLookup), never the session's window through its rows,
+// and every relation under an index condition. Each failure names subject and prints the plan
+// through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -559,7 +559,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 		if node.Index == "" || !onEvents {
 			continue
 		}
-		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) && !isReceiptWalk(node) {
+		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) && !isReceiptLookup(node) {
 			t.Errorf("%s reads events by %s, want a read by the touched items' ids through one of %v:\n%s",
 				subject, node, touchedItemIndexes, plan)
 		}
@@ -567,22 +567,26 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 	requireKeyedAnswersPlan(t, plan, subject)
 }
 
-// isReceiptWalk is whether node is the reach's walk of the events after the cursor up to the
-// horizon (reachStatement's receipts): a read of events_pkey bounded from below and from above.
-func isReceiptWalk(node explaintest.Node) bool {
-	return node.Alias == "receipt_walk" && node.Type == "Index Scan" && node.Index == eventsKey &&
-		strings.Contains(node.IndexCond, "id >") && strings.Contains(node.IndexCond, "id <=")
+// receiptsIndex is the index the reach reads the touched posts' receipts through: by the post the
+// receipt's attempt delivers, then the receipt's id.
+const receiptsIndex = "events_delivery_receipts"
+
+// isReceiptLookup is whether node is the reach's read of the touched posts' receipts at or below
+// the cursor (reachStatement's receipts_at_cursor): a read of receiptsIndex whose condition names
+// the post and bounds the id from above.
+func isReceiptLookup(node explaintest.Node) bool {
+	return node.Index == receiptsIndex && strings.Contains(node.IndexCond, "COALESCE") && strings.Contains(node.IndexCond, "id <=")
 }
 
 // An after read renders the items it touched by their ids, so its cost follows what changed
 // rather than the session's window: under the generic plan a prepared statement settles on and
 // under the plan made for its values, both run, the render and the reach read events only through
 // the indexes of the touched items' payload ids, and the event of each of their intents by its id,
-// and the reach the events after its cursor, as far back as an after read walks, along the primary
-// key (readsTheTouchedItemsByID), over the answers fixture, whose window holds 4,000 events
-// delivered to other sessions and the reader's own deliveries of a week. The control is the full
-// read (query), which reads the session's window through its rows of event_recipients and each
-// row's event by its primary key: the same check must fail on it.
+// and the reach the receipts of the touched posts at or below its cursor by their posts
+// (readsTheTouchedItemsByID), over the answers fixture, whose window holds 4,000 events delivered
+// to other sessions and the reader's own deliveries of a week. The control is the full read
+// (query), which reads the session's window through its rows of event_recipients and each row's
+// event by its primary key: the same check must fail on it.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -600,13 +604,12 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
 		serverVisibility,
 	}
-	horizon := f.newest(t)
-	reached := append(slices.Clone(touched), horizon-maxAfterEvents, horizon)
+	reached := append(slices.Clone(touched), f.newest(t))
 	full := []any{answersReader, since, serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
-		control, walks  bool
+		control, reach  bool
 	}{
 		{"an after read's render", renderQuery, touched, false, false},
 		{"an after read's render with command outcomes", commandRenderQuery, touched, false, false},
@@ -631,9 +634,9 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 				continue
 			}
 			readsTheTouchedItemsByID(t, plan.plan, subject)
-			if text.walks && !slices.ContainsFunc(explaintest.Nodes(t, plan.plan), isReceiptWalk) {
-				t.Errorf("%s walks the events after its cursor by no read of %s bounded from below and from above:\n%s",
-					subject, eventsKey, plan.plan)
+			if text.reach && !slices.ContainsFunc(explaintest.Nodes(t, plan.plan), isReceiptLookup) {
+				t.Errorf("%s reads the touched posts' receipts by no read of %s that names the post and bounds the id:\n%s",
+					subject, receiptsIndex, plan.plan)
 			}
 		}
 	}

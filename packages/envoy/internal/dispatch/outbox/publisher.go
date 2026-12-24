@@ -742,6 +742,13 @@ type outcome struct {
 	recipients []eventRecipient
 }
 
+// lookupPathRecipients is the rows of event_recipients that the record of an event an older build
+// wrote with no rows (an unmarked event) adds, one for each destination of its list with a reason
+// that the event reached: one an earlier batch reached (pendingEvent.destinations, its
+// published_destinations) or this batch did (outcome.reached, which settleEvent set). A row
+// records a copy that reached its addressee, so a session's full read lists the event from the
+// row's write: a send that failed, was held back or waits on a mention writes no row of its
+// addressee until a later batch reaches it, and a destination NATS refused for good never does.
 func lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
@@ -749,6 +756,9 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
 		if dest.intent != nil || dest.reason == "" {
+			continue
+		}
+		if !slices.Contains(event.destinations, dest.subject) && !slices.Contains(event.outcome.reached, dest.subject) {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Place: index + 1}
@@ -1094,12 +1104,13 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // - and each is repeat-safe under the store's two partial repeat keys, which is what a record
 // that is retried needs.
 //
-// The lookup path's recipient rows of an event are written only where this statement's update
-// recorded that event (recorded), and so only while it is unpublished, a guard the update re-checks
-// on the row it locks: a former holder's late row for an event another holder published would
-// follow the catch-up pass's read of that event, so the session's full read would list it and its
-// after read never would. The rows are inserted in the catch-up pass's (event_id, addressee_kind,
-// addressee) order, so two writers of one event's rows cannot deadlock.
+// The lookup path's recipient rows of an event, one for each destination the event reached
+// (lookupPathRecipients), are written only where this statement's update recorded that event
+// (recorded), and so only while it is unpublished, a guard the update re-checks on the row it
+// locks: a former holder's late row for an event another holder published would follow the
+// catch-up pass's read of that event, so the session's full read would list it and its after read
+// never would. The rows are inserted in the catch-up pass's (event_id, addressee_kind, addressee)
+// order, so two writers of one event's rows cannot deadlock.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write

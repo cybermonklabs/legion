@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -254,6 +255,65 @@ func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T
 		if !slices.Equal(got, check.want) {
 			t.Errorf("the %s has the rows %+v, want %+v", check.event.Type, got, check.want)
 		}
+	}
+}
+
+// The lookup path writes a session's row of an event an older build wrote once the event reached
+// that session: a batch that reaches one follower of the ask and fails to reach the other backs the
+// event off with the reached follower's row alone, and the next batch, which reaches the other,
+// publishes the event and adds that follower's row.
+func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	ask := seedAsk(t, database, "T-1", alice, "Ship it?")
+	seedFollower(t, database, ask, "session-reached")
+	seedFollower(t, database, ask, "session-later")
+	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
+		Payload: map[string]any{"id": ask}}).ID
+	reached, later := contracts.LegacyAgentSubject("session-reached"), contracts.LegacyAgentSubject("session-later")
+	publisher := &countingPublisher{failTopics: map[string]error{later: errors.New("the stream answered that its storage is full")}}
+	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
+	instance := holding(t, deps).instance
+	rows := func() []storetest.RecipientRow {
+		var rows []storetest.RecipientRow
+		for _, row := range storetest.ReadRecipientRows(t, database, []int64{event})[event] {
+			rows = append(rows, storetest.RecipientRow{Kind: row.Kind, Addressee: row.Addressee, Reason: row.Reason})
+		}
+		slices.SortFunc(rows, func(a, b storetest.RecipientRow) int { return strings.Compare(a.Addressee, b.Addressee) })
+		return rows
+	}
+
+	if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
+		t.Fatalf("scan the first batch: %v", err)
+	}
+	if row := readEventRow(t, database, event); row.publishedAt != nil || row.attempts != 1 ||
+		!slices.Contains(row.destinations, reached) || slices.Contains(row.destinations, later) {
+		t.Fatalf("after the first batch the event is %+v, want it backed off once, having reached %s and not %s", row, reached, later)
+	}
+	want := []storetest.RecipientRow{{Kind: "session", Addressee: "session-reached", Reason: "follower"}}
+	if got := rows(); !slices.Equal(got, want) {
+		t.Fatalf("the backed-off event has the rows %+v, want the reached follower's alone, %+v", got, want)
+	}
+
+	publisher.mu.Lock()
+	publisher.failTopics = nil
+	publisher.mu.Unlock()
+	if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1`, event); err != nil {
+		t.Fatalf("make the backed-off event due: %v", err)
+	}
+	if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
+		t.Fatalf("scan the second batch: %v", err)
+	}
+	if row := readEventRow(t, database, event); row.publishedAt == nil || !slices.Contains(row.destinations, later) {
+		t.Fatalf("after the second batch the event is %+v, want it published, having reached %s", row, later)
+	}
+	want = append(want, storetest.RecipientRow{Kind: "session", Addressee: "session-later", Reason: "follower"})
+	slices.SortFunc(want, func(a, b storetest.RecipientRow) int { return strings.Compare(a.Addressee, b.Addressee) })
+	if got := rows(); !slices.Equal(got, want) {
+		t.Fatalf("the published event has the rows %+v, want both followers', %+v", got, want)
 	}
 }
 
