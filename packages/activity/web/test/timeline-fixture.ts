@@ -1,0 +1,169 @@
+const issue = "TEST-1";
+const role = "architect";
+const host = "fixture-host";
+const sessionId = "fixture-session-00a1b2";
+const generation = "fixture-generation";
+const buckets = [0, 1, 2, 1, 0, 1, 1, 0];
+const timeByState = { model: 3_600_000, tool_work: 1_800_000, stalled: 720_000 };
+const timeByPart = {
+  work: 5_400_000,
+  waiting: 0,
+  stalled: 720_000,
+  interrupted: 0,
+  outsideClassifier: 0,
+  residualGap: 0,
+  unknown: 0,
+};
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: Number(process.argv[2]),
+  fetch(request) {
+    const { pathname, searchParams: params } = new URL(request.url);
+    const from = params.get("from");
+    const to = params.get("to");
+    if (!from || !to) return invalid("Supply the selected window.");
+    const start = Date.parse(from);
+    const end = Date.parse(to);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
+      return invalid("Supply a valid selected window.");
+    const bucketMs = Math.ceil((end - start) / buckets.length);
+    const root = params.get("root");
+    const large = root === "TEST-500";
+    if (root !== issue && root !== "TEST-999" && !large) return invalid("Supply a fixture root.");
+    if (root === issue && params.getAll("related").join() !== "TEST-2")
+      return invalid("Supply the related root.");
+    const activityThrough = new Date(start + Math.floor((end - start) / 2)).toISOString();
+    const measures = { timeByState, timeByPart, activityThrough, partialWorkSessions: 1 };
+    const receipt = {
+      scope: { kind: "roots", roots: root === issue ? [issue, "TEST-2"] : [root] },
+      window: { from, to },
+      label: root === issue ? "TEST-1 + TEST-2" : root,
+      generation,
+      publishedAt: "2026-01-02T03:04:00.000Z",
+      coverage: [
+        {
+          source: "intervals",
+          host,
+          through: activityThrough,
+          state: "partial",
+          detail:
+            "The host is not current. Classifier versions in this generation: r6-2026-12-22.2.",
+          classifierVersions: ["r6-2026-12-22.2"],
+        },
+      ],
+      refreshError: "Fixture refresh failed.",
+    };
+    if (large && pathname === "/api/timeline") {
+      const cursor = params.get("cursor");
+      if (cursor !== null && (cursor !== "next-issue" || params.get("generation") !== generation)) {
+        return invalid("Use the cursor and generation from the first issue page.");
+      }
+      const rows = Array.from({ length: cursor ? 1 : 50 }, (_, i) => ({
+        key: `TEST-${cursor ? 551 : 501 + i}`,
+        title: null,
+        status: "todo",
+        sessions: 1,
+        buckets,
+        ...measures,
+        marks: [],
+      }));
+      return Response.json({
+        receipt,
+        totals: { ...measures, issues: 51, sessions: 51, partialWorkSessions: 51 },
+        bucketMs,
+        density: buckets,
+        issues: { rows, next: cursor ? null : "next-issue" },
+      });
+    }
+    if (pathname === "/api/timeline")
+      return Response.json({
+        receipt,
+        totals: {
+          issues: root === issue ? 1 : 0,
+          sessions: root === issue ? 2 : 0,
+          ...(root === issue
+            ? measures
+            : { timeByState: null, timeByPart: null, activityThrough: to, partialWorkSessions: 0 }),
+        },
+        bucketMs,
+        density: root === issue ? buckets : buckets.map(() => 0),
+        issues: {
+          rows:
+            root !== issue
+              ? []
+              : [
+                  {
+                    key: issue,
+                    title: "Measure browser activity",
+                    status: "in_progress",
+                    sessions: 2,
+                    buckets,
+                    ...measures,
+                    marks: [{ bucket: 2, kind: "compaction" }],
+                  },
+                ],
+          next: null,
+        },
+      });
+    if (params.get("generation") !== generation || params.get("issue") !== issue)
+      return invalid("Use the issue's generation.");
+    if (pathname === "/api/timeline/roles")
+      return Response.json({ receipt, roles: [{ role, sessions: 2, buckets, ...measures }] });
+    if (pathname === "/api/timeline/sessions" && params.get("role") === role)
+      return Response.json({
+        receipt,
+        sessions: {
+          rows: [
+            {
+              host,
+              sessionId,
+              title: "Review browser evidence",
+              startedAt: from,
+              endedAt: null,
+              evidence: ["title"],
+              buckets,
+              ...measures,
+            },
+          ],
+          next: null,
+        },
+      });
+    if (pathname === "/api/timeline/markers") {
+      if (
+        params.has("host") &&
+        (params.get("host") !== host || params.get("session") !== sessionId)
+      )
+        return invalid("Use the full session identity.");
+      return Response.json({
+        receipt,
+        markers: {
+          rows: [
+            { id: "m1", kind: "compaction", at: from, label: "Fixture compaction", href: null },
+          ],
+          next: null,
+        },
+      });
+    }
+    if (
+      pathname === "/api/timeline/transcript" &&
+      params.get("host") === host &&
+      params.get("session") === sessionId
+    )
+      return Response.json({
+        receipt,
+        entries: {
+          rows: [
+            { id: "t1", kind: "assistant", at: from, text: "A transcript entry from the fixture." },
+          ],
+          next: null,
+        },
+      });
+    return invalid("Unknown fixture request.");
+  },
+});
+console.log(`Fixture API at ${server.url}`);
+
+function invalid(message: string) {
+  return Response.json({ error: { code: "fixture_request", message } }, { status: 400 });
+}

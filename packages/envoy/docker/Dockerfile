@@ -13,6 +13,7 @@ RUN set -eu; \
 
 COPY package.json bun.lock ./
 COPY patches patches
+COPY packages/activity/package.json packages/activity/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/cipher-client/package.json packages/cipher-client/package.json
 COPY packages/envoy-client/package.json packages/envoy-client/package.json

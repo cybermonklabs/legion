@@ -64,6 +64,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends jq \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
 COPY patches patches
+COPY packages/activity/package.json packages/activity/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/cipher-client/package.json packages/cipher-client/package.json
 COPY packages/envoy-client/package.json packages/envoy-client/package.json

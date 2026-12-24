@@ -1,0 +1,171 @@
+import { z } from "zod";
+import { issueKeySchema, pageSchema, receiptSchema, timestampSchema } from "./contract";
+
+export const activityResolutionMs = 60_000;
+
+const count = z.int().nonnegative();
+const buckets = z.array(count).max(168);
+const timePartsSchema = z.strictObject({
+  work: count,
+  waiting: count,
+  stalled: count,
+  interrupted: count,
+  outsideClassifier: count,
+  residualGap: count,
+  unknown: count,
+});
+export type TimeParts = z.infer<typeof timePartsSchema>;
+
+export interface WorkStateDuration {
+  state: string;
+  classifier: string | null;
+  ms: number;
+}
+
+export const workTimeClassification: {
+  readonly classifierVersion: string;
+  readonly stateToPart: Readonly<Partial<Record<string, keyof TimeParts>>>;
+} = {
+  classifierVersion: "r6-2026-12-22.2",
+  stateToPart: {
+    model: "work",
+    tool_work: "work",
+    message_wait: "waiting",
+    poll_loop: "waiting",
+    parked: "waiting",
+    stalled: "stalled",
+    interrupted: "interrupted",
+  },
+};
+
+export function workTimeParts(rows: readonly WorkStateDuration[]): TimeParts | null {
+  if (rows.length === 0) return null;
+  const parts: TimeParts = {
+    work: 0,
+    waiting: 0,
+    stalled: 0,
+    interrupted: 0,
+    outsideClassifier: 0,
+    residualGap: 0,
+    unknown: 0,
+  };
+  const { classifierVersion, stateToPart } = workTimeClassification;
+  for (const { state, classifier, ms } of rows) {
+    if (classifier === null && state === "outside_classifier") {
+      parts.outsideClassifier += ms;
+    } else if (classifier === null && state === "residual_gap") {
+      parts.residualGap += ms;
+    } else {
+      const part =
+        classifier === classifierVersion && Object.hasOwn(stateToPart, state)
+          ? stateToPart[state]
+          : undefined;
+      parts[part ?? "unknown"] += ms;
+    }
+  }
+  return parts;
+}
+
+const measures = {
+  timeByState: z.record(z.string().min(1), count).nullable(),
+  timeByPart: timePartsSchema.nullable(),
+  partialWorkSessions: count,
+  activityThrough: timestampSchema.nullable(),
+};
+const evidence = z.enum(["title", "folder", "parent", "claim"]);
+const sourceLink = z
+  .string()
+  .refine((text) => {
+    try {
+      return ["https:", "http:", "dispatch:"].includes(new URL(text).protocol);
+    } catch {
+      return false;
+    }
+  })
+  .nullable();
+
+export const issueRowSchema = z.strictObject({
+  key: issueKeySchema,
+  title: z.string().nullable(),
+  status: z.string().nullable(),
+  href: sourceLink.optional(),
+  sessions: count,
+  buckets,
+  ...measures,
+  marks: z.array(z.strictObject({ bucket: count.max(167), kind: z.string().min(1) })),
+});
+export const roleRowSchema = z.strictObject({
+  role: z.string().min(1),
+  sessions: count,
+  buckets,
+  ...measures,
+});
+export const sessionRowSchema = z.strictObject({
+  host: z.string().min(1),
+  sessionId: z.string().min(1),
+  title: z.string().nullable(),
+  startedAt: timestampSchema,
+  endedAt: timestampSchema.nullable(),
+  evidence: z.array(evidence).min(1),
+  buckets,
+  ...measures,
+  partialWorkSessions: count.max(1),
+});
+export const markerSchema = z.strictObject({
+  id: z.string().min(1),
+  at: timestampSchema,
+  kind: z.string().min(1),
+  label: z.string().min(1),
+  href: sourceLink,
+});
+export const entrySchema = z.strictObject({
+  id: z.string().min(1),
+  at: timestampSchema,
+  kind: z.string().min(1),
+  text: z.string(),
+});
+export const summarySchema = z.strictObject({
+  receipt: receiptSchema,
+  totals: z.strictObject({ issues: count, sessions: count, ...measures }),
+});
+export const timelineSchema = summarySchema
+  .safeExtend({
+    bucketMs: z.int().positive(),
+    density: buckets,
+    issues: pageSchema(issueRowSchema),
+  })
+  .refine(({ density, issues }) =>
+    issues.rows.every(
+      (row) =>
+        row.buckets.length === density.length &&
+        row.marks.every((mark) => mark.bucket < density.length)
+    )
+  );
+export const rolesSchema = z.strictObject({
+  receipt: receiptSchema,
+  roles: z.array(roleRowSchema),
+});
+export const sessionsSchema = z.strictObject({
+  receipt: receiptSchema,
+  sessions: pageSchema(sessionRowSchema),
+});
+export const markersSchema = z.strictObject({
+  receipt: receiptSchema,
+  markers: pageSchema(markerSchema),
+});
+export const transcriptSchema = z.strictObject({
+  receipt: receiptSchema,
+  entries: pageSchema(entrySchema),
+});
+
+export type IssueRow = z.infer<typeof issueRowSchema>;
+export type RoleRow = z.infer<typeof roleRowSchema>;
+export type SessionRow = z.infer<typeof sessionRowSchema>;
+export type Marker = z.infer<typeof markerSchema>;
+export type Entry = z.infer<typeof entrySchema>;
+export type Summary = z.infer<typeof summarySchema>;
+export type Timeline = z.infer<typeof timelineSchema>;
+export type Roles = z.infer<typeof rolesSchema>;
+export type Sessions = z.infer<typeof sessionsSchema>;
+export type Markers = z.infer<typeof markersSchema>;
+export type Transcript = z.infer<typeof transcriptSchema>;

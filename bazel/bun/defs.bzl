@@ -69,6 +69,7 @@ _INSTALL_ARCHIVE = "@bun_checkout//:install.tar"
 _MANIFESTS = {
     ".": "//:package.json",
     "docs/site": "//docs/site:package.json",
+    "packages/activity": "//packages/activity:package.json",
     "packages/cipher-client": "//packages/cipher-client:package.json",
     "packages/claude-envoy": "//packages/claude-envoy:package.json",
     "packages/contracts": "//packages/contracts:package.json",

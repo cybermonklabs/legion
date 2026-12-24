@@ -1,0 +1,1241 @@
+import { expect, spyOn, test } from "bun:test";
+import type { Receipt } from "../../../shared/contract";
+import {
+  markersSchema,
+  rolesSchema,
+  sessionsSchema,
+  summarySchema,
+  timelineSchema,
+  transcriptSchema,
+  workTimeClassification,
+} from "../../../shared/timeline";
+import { createHandler } from "../../http";
+import { openModel } from "../../model";
+import { TranscriptObservationError } from "../../sources";
+import type { Sources } from "../../sources/types";
+import { migrations, refresh, routes } from "./index";
+
+const t = Date.parse("2025-01-01T00:00:00Z");
+const minute = 60_000;
+const span = { from: t, to: t + 4 * minute, observedAt: t + 4 * minute + 1_000 };
+const header = { "Tailscale-User-Login": "operator@example.com" };
+const window = "from=2025-01-01T00:01:00.000Z&to=2025-01-01T00:03:00.000Z";
+const { classifierVersion } = workTimeClassification;
+const classifiedParts = {
+  work: 60_017,
+  waiting: 0,
+  stalled: 59_983,
+  interrupted: 0,
+  outsideClassifier: 0,
+  residualGap: 0,
+  unknown: 0,
+};
+
+function fixture(): Sources {
+  return {
+    async *issues() {
+      yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+      yield { key: "DEMO-2", project: "DEMO", title: "Child", status: null, ancestors: ["DEMO-1"] };
+      yield { key: "ELSE-1", project: "ELSE", title: null, status: null, ancestors: [] };
+      for (let i = 100; i < 160; i++)
+        yield {
+          key: `DEMO-${i}`,
+          project: "DEMO",
+          title: null,
+          status: null,
+          ancestors: ["DEMO-1"],
+        };
+    },
+    async *memberships() {
+      yield {
+        issueKey: "DEMO-1",
+        host: "good",
+        sessionId: "same",
+        title: null,
+        role: "lead",
+        startedAt: t,
+        endedAt: span.to,
+        evidence: ["title"],
+      };
+      yield {
+        issueKey: "DEMO-2",
+        host: "good",
+        sessionId: "same",
+        title: null,
+        role: "lead",
+        startedAt: t,
+        endedAt: span.to,
+        evidence: ["parent"],
+      };
+      yield {
+        issueKey: "DEMO-2",
+        host: "lag",
+        sessionId: "same",
+        title: null,
+        role: "worker",
+        startedAt: t,
+        endedAt: span.to,
+        evidence: ["folder"],
+      };
+      yield {
+        issueKey: "ELSE-1",
+        host: "good",
+        sessionId: "exclusive",
+        title: null,
+        role: "worker",
+        startedAt: t,
+        endedAt: null,
+        evidence: ["claim"],
+      };
+      for (let i = 0; i < 2050; i++)
+        yield {
+          issueKey: "DEMO-2",
+          host: "good",
+          sessionId: `worker-${i}`,
+          title: null,
+          role: "worker",
+          startedAt: t + 2 * minute,
+          endedAt: null,
+          evidence: ["title"],
+        };
+      yield {
+        issueKey: "DEMO-2",
+        host: "good",
+        sessionId: "outside",
+        title: null,
+        role: "worker",
+        startedAt: t,
+        endedAt: t + minute,
+        evidence: ["title"],
+      };
+      yield {
+        issueKey: "DEMO-2",
+        host: "good",
+        sessionId: "old-open",
+        title: null,
+        role: "worker",
+        startedAt: t,
+        endedAt: null,
+        evidence: ["title"],
+      };
+      yield {
+        issueKey: "DEMO-2",
+        host: "good",
+        sessionId: "upper",
+        title: null,
+        role: "worker",
+        startedAt: t + 3 * minute,
+        endedAt: null,
+        evidence: ["title"],
+      };
+    },
+    async *activity() {
+      for (const [host, sessionId] of [
+        ["good", "same"],
+        ["lag", "same"],
+        ["good", "exclusive"],
+      ] as const) {
+        yield { host, sessionId, at: t + minute, count: 5 };
+      }
+      yield { host: "good", sessionId: "same", at: t + minute + 10, count: 1 };
+      yield { host: "good", sessionId: "same", at: t + 2 * minute, count: 3 };
+      yield { host: "good", sessionId: "same", at: t + 3 * minute, count: 9 };
+    },
+    async *intervalRevisions() {
+      yield { host: "good", sessionId: "same", revision: "1", certified: true };
+      yield { host: "lag", sessionId: "same", revision: "1", certified: false };
+    },
+    async *intervals() {
+      yield {
+        host: "good",
+        sessionId: "same",
+        from: t + 1,
+        to: t + 2 * minute + 17,
+        state: "model",
+        classifier: classifierVersion,
+        revision: "1",
+      };
+      yield {
+        host: "good",
+        sessionId: "same",
+        from: t + 2 * minute + 17,
+        to: t + 4 * minute,
+        state: "stalled",
+        classifier: classifierVersion,
+        revision: "1",
+      };
+      yield {
+        host: "lag",
+        sessionId: "same",
+        from: t,
+        to: t + 4 * minute,
+        state: "tool",
+        classifier: classifierVersion,
+        revision: "1",
+      };
+    },
+    async *markers() {
+      yield {
+        issueKey: "DEMO-2",
+        id: "issue-mark",
+        at: t + minute,
+        kind: "comment",
+        label: "Recorded comment",
+        href: null,
+      };
+      yield {
+        issueKey: "DEMO-2",
+        id: "session-mark",
+        at: t + minute,
+        kind: "compaction",
+        label: "Recorded compaction",
+        href: null,
+        host: "good",
+        sessionId: "same",
+      };
+      for (let i = 0; i < 50; i++) {
+        yield {
+          issueKey: "DEMO-2",
+          id: `z-${String(i).padStart(2, "0")}`,
+          at: t + minute,
+          kind: "comment",
+          label: "Recorded comment",
+          href: null,
+        };
+      }
+    },
+    async coverage() {
+      return [
+        { source: "intervals", host: "good", through: span.to, state: "complete", detail: null },
+        { source: "transcripts", host: "good", through: span.to, state: "complete", detail: null },
+        {
+          source: "intervals",
+          host: "lag",
+          through: span.from,
+          state: "partial",
+          detail: "Import is behind.",
+        },
+      ];
+    },
+    async transcript(host, id, from, to, after, limit, _signal, observedAt) {
+      expect(observedAt).toBe(span.observedAt);
+      if (
+        host !== "good" ||
+        id !== "same" ||
+        from !== t + minute ||
+        to !== t + 3 * minute ||
+        limit !== 51
+      )
+        throw new Error("Transcript request escaped its scope.");
+      if (after) {
+        expect(after).toEqual({ at: t + minute, id: "line-49" });
+        return [{ at: t + minute, id: "line-50", kind: "text", text: "Recorded text" }];
+      }
+      return Array.from({ length: 51 }, (_, i) => ({
+        at: t + minute,
+        id: `line-${String(i).padStart(2, "0")}`,
+        kind: "text",
+        text: "Recorded text",
+      }));
+    },
+  };
+}
+
+test("scopes Timeline and detail coverage to complete overlapping membership populations", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const baseMemberships = sources.memberships;
+  sources.memberships = async function* (cut, signal) {
+    yield* baseMemberships(cut, signal);
+    for (let i = 100; i < 160; i++) {
+      yield {
+        issueKey: `DEMO-${i}`,
+        host: i === 159 ? "late-page" : "good",
+        sessionId: `no-events-${i}`,
+        role: "late",
+        title: null,
+        startedAt: t,
+        endedAt: null,
+        evidence: ["title"],
+      };
+    }
+    yield {
+      issueKey: "DEMO-2",
+      host: "late-session",
+      sessionId: "late-worker",
+      role: "worker",
+      title: null,
+      startedAt: t + 2 * minute + 1,
+      endedAt: null,
+      evidence: ["title"],
+    };
+    for (const [issueKey, host, startedAt, endedAt] of [
+      ["ELSE-1", "other-project", t, null],
+      ["DEMO-2", "ends-at-from", t, t + minute],
+      ["DEMO-2", "starts-at-to", t + 3 * minute, null],
+    ] as const) {
+      yield {
+        issueKey,
+        host,
+        startedAt,
+        endedAt,
+        sessionId: "s",
+        title: null,
+        role: null,
+        evidence: ["title"],
+      };
+    }
+  };
+  const baseCoverage = sources.coverage;
+  sources.coverage = async (cut, signal) => [
+    ...(await baseCoverage(cut, signal)),
+    ...["other-project", "ends-at-from", "starts-at-to", "not-in-memberships"].map((host) => ({
+      source: "transcripts",
+      host,
+      through: span.to,
+      state: "complete" as const,
+      detail: null,
+    })),
+    { source: "markers", host: null, through: span.to, state: "complete", detail: null },
+    { source: "markers", host: "good", through: span.to, state: "complete", detail: null },
+  ];
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const get = (path: string, query = "root=DEMO-1") =>
+      handle(new Request(`http://localhost/api/${path}?${window}&${query}`, { headers: header }));
+    const hostFacts = ({ coverage }: Receipt) =>
+      coverage
+        .flatMap(({ source, host, state }) => (host === null ? [] : [`${source}/${host}/${state}`]))
+        .sort();
+    const selected = [
+      "intervals/good/complete",
+      "intervals/lag/partial",
+      "intervals/late-page/unknown",
+      "intervals/late-session/unknown",
+      "transcripts/good/complete",
+      "transcripts/lag/unknown",
+      "transcripts/late-page/unknown",
+      "transcripts/late-session/unknown",
+    ];
+    const first = timelineSchema.parse(await (await get("timeline")).json());
+    expect(first.issues.rows).toHaveLength(50);
+    expect(first.issues.rows.some(({ key }) => key === "DEMO-159")).toBe(false);
+    expect(hostFacts(first.receipt)).toEqual(selected);
+    expect(first.receipt.coverage).toContainEqual({
+      source: "markers",
+      host: null,
+      through: "2025-01-01T00:04:00.000Z",
+      state: "complete",
+      detail: null,
+    });
+    const second = timelineSchema.parse(
+      await (await get("timeline", `root=DEMO-1&cursor=${first.issues.next}`)).json()
+    );
+    expect(second.issues.rows.some(({ key }) => key === "DEMO-159")).toBe(true);
+    expect(second.receipt).toEqual(first.receipt);
+    const summary = summarySchema.parse(await (await get("timeline/summary")).json());
+    expect(summary.receipt).toEqual(first.receipt);
+    const all = timelineSchema.parse(await (await get("timeline", "scope=all")).json());
+    expect(hostFacts(all.receipt)).toEqual(
+      [...selected, "intervals/other-project/unknown", "transcripts/other-project/complete"].sort()
+    );
+    const project = timelineSchema.parse(await (await get("timeline", "project=DEMO")).json());
+    expect(hostFacts(project.receipt)).toEqual(selected);
+    const wrong = timelineSchema.parse(await (await get("timeline", "root=DEMO-999")).json());
+    expect(hostFacts(wrong.receipt)).toEqual([]);
+    expect(wrong.receipt.coverage.map(({ source }) => source)).toEqual(["markers", "read model"]);
+
+    const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}`;
+    const issueFacts = [
+      "intervals/good/complete",
+      "intervals/lag/partial",
+      "intervals/late-session/unknown",
+      "transcripts/good/complete",
+      "transcripts/lag/unknown",
+      "transcripts/late-session/unknown",
+    ];
+    const goodFacts = ["intervals/good/complete", "transcripts/good/complete"];
+    const roles = rolesSchema.parse(await (await get("timeline/roles", detail)).json());
+    expect(hostFacts(roles.receipt)).toEqual(issueFacts);
+    const sessions = sessionsSchema.parse(
+      await (await get("timeline/sessions", `${detail}&role=lead`)).json()
+    );
+    expect(hostFacts(sessions.receipt)).toEqual(goodFacts);
+    const workers = sessionsSchema.parse(
+      await (await get("timeline/sessions", `${detail}&role=worker`)).json()
+    );
+    expect(workers.sessions.rows.some(({ host }) => host === "late-session")).toBe(false);
+    expect(hostFacts(workers.receipt)).toEqual(issueFacts);
+    const issueMarkers = markersSchema.parse(await (await get("timeline/markers", detail)).json());
+    expect(hostFacts(issueMarkers.receipt)).toEqual(issueFacts);
+    const target = `${detail}&host=good&session=same`;
+    const sessionMarkers = markersSchema.parse(
+      await (await get("timeline/markers", target)).json()
+    );
+    expect(hostFacts(sessionMarkers.receipt)).toEqual(goodFacts);
+    const transcript = transcriptSchema.parse(
+      await (await get("timeline/transcript", target)).json()
+    );
+    expect(hostFacts(transcript.receipt)).toEqual(goodFacts);
+    expect(
+      (await get("timeline/transcript", `${detail}&host=other-project&session=s`)).status
+    ).toBe(404);
+  } finally {
+    model.close();
+  }
+});
+
+test("serves SQLite-backed pages, exact measured time, and scoped expansion through checked HTTP routes", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  try {
+    const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
+    let sourceReads = 0;
+    const onDemand = new Proxy(sources, {
+      get(target, field) {
+        sourceReads++;
+        if (field !== "transcript")
+          throw new Error(`Unexpected request-time source read: ${String(field)}`);
+        return target.transcript;
+      },
+    });
+    const handle = createHandler(
+      routes({ model, sources: onDemand, dispatchOrigin: "https://dispatch.example.com" })
+    );
+    const get = (path: string, query = "", root = "DEMO-1") =>
+      handle(
+        new Request(`http://localhost/api/${path}?root=${root}&${window}&${query}`, {
+          headers: header,
+        })
+      );
+    const first = timelineSchema.parse(await (await get("timeline")).json());
+    expect(first).toMatchObject({
+      totals: {
+        issues: 62,
+        sessions: 2053,
+        timeByState: { model: 60017, stalled: 59983 },
+        timeByPart: classifiedParts,
+        partialWorkSessions: 2052,
+      },
+      density: [2, 1],
+    });
+    expect(first.issues.rows).toHaveLength(50);
+    expect(first.issues.rows[0]?.key).toBe("DEMO-2");
+    expect(first.issues.rows[0]).toMatchObject({
+      href: "https://dispatch.example.com/issues/DEMO-2",
+    });
+    const next = encodeURIComponent(first.issues.next ?? "missing");
+    const second = timelineSchema.parse(await (await get("timeline", `cursor=${next}`)).json());
+    expect(second.issues.rows).toHaveLength(12);
+    expect(new Set([...first.issues.rows, ...second.issues.rows].map(({ key }) => key)).size).toBe(
+      62
+    );
+    expect((await get("timeline", `cursor=${next}`, "DEMO-2")).status).toBe(400);
+    const summary = summarySchema.parse(await (await get("timeline/summary")).json());
+    expect(summary.totals).toEqual(first.totals);
+    expect(sourceReads).toBe(0);
+    const wrong = timelineSchema.parse(await (await get("timeline", "", "DEMO-999")).json());
+    expect(wrong).toMatchObject({
+      totals: {
+        issues: 0,
+        sessions: 0,
+        timeByState: null,
+        timeByPart: null,
+        partialWorkSessions: 0,
+        activityThrough: "2025-01-01T00:03:00.000Z",
+      },
+      density: [0, 0],
+      issues: { rows: [], next: null },
+    });
+    const detail = `issue=DEMO-2&generation=${generation.id}`;
+    const roles = rolesSchema.parse(await (await get("timeline/roles", detail)).json());
+    expect(roles.roles).toEqual([
+      {
+        role: "lead",
+        sessions: 1,
+        buckets: [1, 1],
+        timeByState: { model: 60017, stalled: 59983 },
+        timeByPart: classifiedParts,
+        partialWorkSessions: 0,
+        activityThrough: "2025-01-01T00:04:00.000Z",
+      },
+      {
+        role: "worker",
+        sessions: 2052,
+        buckets: [1, 0],
+        timeByState: null,
+        timeByPart: null,
+        partialWorkSessions: 2052,
+        activityThrough: null,
+      },
+    ]);
+    const workerPage = sessionsSchema.parse(
+      await (await get("timeline/sessions", `${detail}&role=worker`)).json()
+    );
+    expect(workerPage.sessions.rows).toHaveLength(50);
+    expect(workerPage.sessions.rows[0]).toMatchObject({
+      host: "good",
+      sessionId: "old-open",
+      endedAt: null,
+    });
+    const nextWorkers = encodeURIComponent(workerPage.sessions.next ?? "missing");
+    const moreWorkers = sessionsSchema.parse(
+      await (await get("timeline/sessions", `${detail}&role=worker&cursor=${nextWorkers}`)).json()
+    );
+    expect(moreWorkers.sessions.rows).toHaveLength(50);
+    expect(
+      new Set(
+        [...workerPage.sessions.rows, ...moreWorkers.sessions.rows].map(
+          ({ sessionId }) => sessionId
+        )
+      ).size
+    ).toBe(100);
+    expect(
+      (await get("timeline/sessions", `${detail}&role=lead&cursor=${nextWorkers}`)).status
+    ).toBe(400);
+    const markers = markersSchema.parse(
+      await (await get("timeline/markers", `${detail}&host=good&session=same`)).json()
+    );
+    expect(markers.markers.rows.map(({ id }) => id)).toEqual(["session-mark"]);
+    const issueMarks = markersSchema.parse(await (await get("timeline/markers", detail)).json());
+    expect(issueMarks.markers.rows).toHaveLength(50);
+    const moreMarks = markersSchema.parse(
+      await (await get("timeline/markers", `${detail}&cursor=${issueMarks.markers.next}`)).json()
+    );
+    expect(moreMarks.markers.rows.map(({ id }) => id)).toEqual(["z-48", "z-49"]);
+    const malformed = await get("timeline/markers", `${detail}&cursor=not.a.cursor`);
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({ error: { code: "invalid_cursor" } });
+    const transcript = transcriptSchema.parse(
+      await (await get("timeline/transcript", `${detail}&host=good&session=same`)).json()
+    );
+    expect(transcript.entries.rows).toHaveLength(50);
+    const moreEntries = transcriptSchema.parse(
+      await (
+        await get(
+          "timeline/transcript",
+          `${detail}&host=good&session=same&cursor=${transcript.entries.next}`
+        )
+      ).json()
+    );
+    expect(moreEntries.entries.rows.map(({ id }) => id)).toEqual(["line-50"]);
+    const wrongRoute = await get(
+      "timeline/markers",
+      `${detail}&host=good&session=same&cursor=${transcript.entries.next}`
+    );
+    expect(wrongRoute.status).toBe(400);
+    expect(await wrongRoute.json()).toMatchObject({ error: { code: "invalid_cursor" } });
+    expect((await get("timeline/transcript", `${detail}&host=good&session=exclusive`)).status).toBe(
+      404
+    );
+    expect(sourceReads).toBe(2);
+    sources.transcript = async () => {
+      throw new TranscriptObservationError();
+    };
+    const changedTranscript = await get(
+      "timeline/transcript",
+      `${detail}&host=good&session=same&cursor=${transcript.entries.next}`
+    );
+    expect(changedTranscript.status).toBe(409);
+    expect(await changedTranscript.json()).toMatchObject({ error: { code: "stale_generation" } });
+    expect((await get("timeline/roles", `issue=ELSE-1&generation=${generation.id}`)).status).toBe(
+      404
+    );
+    await model.refresh(sources, span, new AbortController().signal, refresh());
+    expect((await get("timeline", `cursor=${next}`)).status).toBe(409);
+    expect((await get("timeline/roles", detail)).status).toBe(409);
+  } finally {
+    model.close();
+  }
+});
+
+test("reports missing model coverage, clips partial windows, and serves the last good result after a source fails", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  try {
+    const handle = createHandler(routes({ model, sources }));
+    const get = (from: string, to: string) =>
+      handle(
+        new Request(`http://localhost/api/timeline?root=DEMO-1&from=${from}&to=${to}`, {
+          headers: header,
+        })
+      );
+    const from = "2024-12-31T23:59:00.000Z";
+    const to = "2025-01-01T00:03:00.000Z";
+    expect((await get(from, to)).status).toBe(503);
+    const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
+    sources.coverage = async () => {
+      throw new Error("token=fixture-secret; path=/private/fixture.txt");
+    };
+    await expect(
+      model.refresh(sources, span, new AbortController().signal, refresh())
+    ).rejects.toThrow("reading coverage");
+    expect((await get(from, "2024-12-31T23:59:30.000Z")).status).toBe(416);
+    const data = timelineSchema.parse(await (await get(from, to)).json());
+    expect(data.receipt).toMatchObject({
+      generation: generation.id,
+      window: { from: "2025-01-01T00:00:00.000Z", to },
+      refreshError: "The activity data refresh failed.",
+      coverage: expect.arrayContaining([
+        expect.objectContaining({ source: "read model", state: "partial" }),
+      ]),
+    });
+    expect(data.density).toEqual([0, 2, 1]);
+  } finally {
+    model.close();
+  }
+});
+
+test("clips work to the verified session frontier rather than the host interval frontier", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  sources.coverage = async () => [
+    {
+      source: "intervals",
+      host: "good",
+      through: t + 3 * minute,
+      state: "partial",
+      detail: null,
+      completeThrough: t + 3 * minute,
+    },
+    {
+      source: "intervals",
+      host: "lag",
+      through: span.to,
+      state: "partial",
+      detail: "One session has not finished classification.",
+    },
+    {
+      source: "transcripts",
+      host: "good",
+      through: t + 3 * minute + 13,
+      completeThrough: t + 3 * minute + 13,
+      state: "partial",
+      detail: null,
+    },
+  ];
+  try {
+    await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const earlier = await handle(
+      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
+        headers: header,
+      })
+    );
+    const historical = summarySchema.parse(await earlier.json());
+    expect(historical.totals.timeByState).toEqual({ model: 60017, stalled: 59983 });
+    expect(historical.receipt.coverage).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ source: "intervals", host: "good", state: "complete" }),
+        expect.objectContaining({ source: "intervals", host: "lag", state: "partial" }),
+      ])
+    );
+    const latest = await handle(
+      new Request(
+        `http://localhost/api/timeline/summary?root=DEMO-1&${window.replace("00:03:00", "00:04:00")}`,
+        { headers: header }
+      )
+    );
+    expect(summarySchema.parse(await latest.json()).totals.timeByState).toEqual({
+      model: 60017,
+      stalled: 59996,
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("measures certified sessions on a pending host without counting stale intervals", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const frontier = t + 3 * minute;
+  const sessions = [
+    ["lag", "certified", "model", t + 140_000],
+    ["lag", "stale", "stalled", span.to],
+    ["good", "certified", "tool", span.to],
+  ] as const;
+  sources.intervalRevisions = async function* () {
+    yield { host: "lag", sessionId: "certified", revision: "1", certified: true };
+    yield { host: "lag", sessionId: "stale", revision: "1", certified: false };
+    yield { host: "good", sessionId: "certified", revision: "1", certified: false };
+  };
+  sources.memberships = async function* () {
+    for (const [host, sessionId] of sessions) {
+      yield {
+        issueKey: "DEMO-2",
+        host,
+        sessionId,
+        title: null,
+        role: "worker",
+        startedAt: t,
+        endedAt: span.to,
+        evidence: ["title"],
+      };
+    }
+  };
+  sources.intervals = async function* () {
+    for (const [host, sessionId, state, to] of sessions) {
+      yield { host, sessionId, from: t, to, state, classifier: classifierVersion, revision: "1" };
+    }
+  };
+  sources.transcriptSpans = async function* () {
+    yield { host: "lag", sessionId: "certified", from: t, to: span.to };
+  };
+  sources.coverage = async () => [
+    { source: "intervals", host: "lag", through: span.to, state: "partial", detail: "Pending." },
+    { source: "intervals", host: "good", through: span.to, state: "complete", detail: null },
+    { source: "transcripts", host: "lag", through: frontier, state: "complete", detail: null },
+    { source: "transcripts", host: "good", through: span.to, state: "complete", detail: null },
+  ];
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    expect(
+      model.db
+        .query("SELECT state FROM intervals WHERE host = 'lag' AND session_id = 'stale'")
+        .get()
+    ).toEqual({ state: "stalled" });
+
+    const handle = createHandler(routes({ model, sources }));
+    const get = (path: string) =>
+      handle(new Request(`http://localhost/api/${path}`, { headers: header }));
+    const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}`;
+    const earlier = timelineSchema.parse(
+      await (await get(`timeline?root=DEMO-1&${window}`)).json()
+    );
+    const work = {
+      timeByState: { model: 80_000, outside_classifier: 40_000 },
+      timeByPart: {
+        work: 80_000,
+        waiting: 0,
+        stalled: 0,
+        interrupted: 0,
+        outsideClassifier: 40_000,
+        residualGap: 0,
+        unknown: 0,
+      },
+      partialWorkSessions: 2,
+      activityThrough: "2025-01-01T00:03:00.000Z",
+    };
+    expect(earlier.totals).toMatchObject({ sessions: 3, ...work });
+    expect(earlier.issues.rows.find(({ key }) => key === "DEMO-2")).toMatchObject(work);
+    expect(earlier.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "intervals",
+        host: "lag",
+        state: "partial",
+        detail: expect.stringContaining("Pending."),
+      })
+    );
+    const roles = rolesSchema.parse(await (await get(`timeline/roles?${detail}&${window}`)).json());
+    expect(roles.roles).toMatchObject([{ role: "worker", ...work }]);
+    const rows = sessionsSchema.parse(
+      await (await get(`timeline/sessions?${detail}&role=worker&${window}`)).json()
+    ).sessions.rows;
+    expect(rows).toMatchObject([
+      {
+        host: "good",
+        sessionId: "certified",
+        timeByState: null,
+        timeByPart: null,
+        partialWorkSessions: 1,
+      },
+      { host: "lag", sessionId: "certified", ...work, partialWorkSessions: 0 },
+      {
+        host: "lag",
+        sessionId: "stale",
+        timeByState: null,
+        timeByPart: null,
+        partialWorkSessions: 1,
+      },
+    ]);
+
+    const laterWindow = window.replace("00:03:00.000", "00:03:00.001");
+    const later = summarySchema.parse(
+      await (await get(`timeline/summary?root=DEMO-1&${laterWindow}`)).json()
+    );
+    expect(later.totals).toMatchObject({ ...work, partialWorkSessions: 3 });
+    const uncoveredWindow = laterWindow.replace("00:01:00.000", "00:03:00.000");
+    const uncovered = summarySchema.parse(
+      await (await get(`timeline/summary?root=DEMO-1&${uncoveredWindow}`)).json()
+    );
+    expect(uncovered.totals).toMatchObject({
+      ...work,
+      timeByState: null,
+      timeByPart: null,
+      partialWorkSessions: 3,
+    });
+    expect((await get(`timeline/sessions?${detail}&role=wrong&${window}`)).status).toBe(404);
+
+    model.db.run("UPDATE generation SET id = 'republished-by-older-writer'");
+    const republished = summarySchema.parse(
+      await (await get(`timeline/summary?root=DEMO-1&${window}`)).json()
+    );
+    expect(republished.receipt.generation).toBe("republished-by-older-writer");
+    expect(republished.totals).toMatchObject({
+      sessions: 3,
+      timeByState: null,
+      timeByPart: null,
+      partialWorkSessions: 3,
+      activityThrough: work.activityThrough,
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("reports partial live work past the proven frontier even with an observed session end", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const now = spyOn(Date, "now").mockReturnValue(span.to);
+  sources.memberships = async function* () {
+    for (const [issueKey, host, endedAt] of [
+      ["DEMO-1", "good", t + 225_000],
+      ["DEMO-2", "good", t + 225_000],
+      ["DEMO-2", "lag", t + 199_999],
+      ["ELSE-1", "unknown", span.to],
+    ] as const) {
+      yield {
+        issueKey,
+        host,
+        sessionId: "same",
+        title: null,
+        role: "worker",
+        startedAt: t,
+        endedAt,
+        evidence: ["title"],
+      };
+    }
+  };
+  sources.intervalRevisions = async function* () {
+    yield { host: "good", sessionId: "same", revision: "1", certified: true };
+    yield { host: "lag", sessionId: "same", revision: "1", certified: true };
+    yield { host: "unknown", sessionId: "same", revision: "1", certified: true };
+  };
+  sources.intervals = async function* () {
+    yield {
+      host: "good",
+      sessionId: "same",
+      from: t,
+      to: t + 210_000,
+      state: "model",
+      classifier: classifierVersion,
+      revision: "1",
+    };
+    for (const host of ["lag", "unknown"]) {
+      yield {
+        host,
+        sessionId: "same",
+        from: t,
+        to: span.to,
+        state: host === "unknown" ? "tool_work" : "tool",
+        classifier: classifierVersion,
+        revision: "1",
+      };
+    }
+  };
+  sources.transcriptSpans = async function* () {
+    yield { host: "good", sessionId: "same", from: t, to: span.to };
+  };
+  sources.coverage = async () => [
+    {
+      source: "intervals",
+      host: "good",
+      through: t + 230_000,
+      completeThrough: t + 230_000,
+      state: "partial",
+      detail: null,
+    },
+    { source: "intervals", host: "lag", through: span.to, state: "complete", detail: null },
+    {
+      source: "intervals",
+      host: "unknown",
+      through: span.to,
+      state: "partial",
+      detail: "Classification is pending.",
+    },
+    ...(
+      [
+        ["good", 235_000],
+        ["lag", 200_000],
+      ] as const
+    ).map(([host, offset]) => ({
+      source: "transcripts",
+      host,
+      through: t + offset,
+      completeThrough: t + offset,
+      state: "partial" as const,
+      detail: null,
+    })),
+    {
+      source: "transcripts",
+      host: "unknown",
+      through: span.to,
+      state: "partial",
+      detail: "A transcript load has not committed.",
+    },
+  ];
+  sources.activity = async function* () {
+    yield { host: "good", sessionId: "same", at: t + 190_000, count: 3 };
+    yield { host: "lag", sessionId: "same", at: t + 215_000, count: 4 };
+    yield { host: "unknown", sessionId: "same", at: t + 225_000, count: 5 };
+  };
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const get = async (path: string, query: string, time = "hours=24") => {
+      const response = await handle(
+        new Request(`http://localhost/api/${path}?${query}&${time}`, { headers: header })
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const root = "root=DEMO-1";
+    const rolling = timelineSchema.parse(await get("timeline", root));
+    expect(rolling.receipt.window.to).toBe("2025-01-01T00:04:00.000Z");
+    const mixed = {
+      sessions: 2,
+      timeByState: { model: 210_000, outside_classifier: 25_000, tool: 200_000 },
+      timeByPart: {
+        work: 210_000,
+        waiting: 0,
+        stalled: 0,
+        interrupted: 0,
+        outsideClassifier: 25_000,
+        residualGap: 0,
+        unknown: 200_000,
+      },
+      partialWorkSessions: 2,
+      activityThrough: "2025-01-01T00:03:20.000Z",
+    };
+    expect(rolling.totals).toMatchObject(mixed);
+    expect(rolling.density).toEqual([0, 0, 0, 2]);
+    expect(rolling.issues.rows.find(({ key }) => key === "DEMO-1")).toMatchObject({
+      sessions: 1,
+      partialWorkSessions: 1,
+    });
+    expect(rolling.issues.rows.find(({ key }) => key === "DEMO-2")).toMatchObject(mixed);
+    expect(rolling.issues.rows.find(({ key }) => key === "DEMO-100")).toMatchObject({
+      sessions: 0,
+      timeByState: null,
+      timeByPart: null,
+      partialWorkSessions: 0,
+      activityThrough: "2025-01-01T00:04:00.000Z",
+    });
+    const detail = `${root}&issue=DEMO-2&generation=${id}`;
+    const roles = rolesSchema.parse(await get("timeline/roles", detail));
+    expect(roles.roles).toMatchObject([{ role: "worker", ...mixed }]);
+    const sessions = sessionsSchema.parse(await get("timeline/sessions", `${detail}&role=worker`));
+    expect(sessions.sessions.rows).toMatchObject([
+      {
+        host: "good",
+        timeByState: { model: 210_000, outside_classifier: 25_000 },
+        partialWorkSessions: 1,
+        activityThrough: "2025-01-01T00:03:55.000Z",
+      },
+      {
+        host: "lag",
+        timeByState: { tool: 200_000 },
+        partialWorkSessions: 1,
+        activityThrough: "2025-01-01T00:03:20.000Z",
+      },
+    ]);
+    const endedDetail = `${root}&issue=DEMO-1&generation=${id}`;
+    const endedRoles = rolesSchema.parse(await get("timeline/roles", endedDetail));
+    expect(endedRoles.roles).toMatchObject([{ role: "worker", partialWorkSessions: 1 }]);
+    const ended = sessionsSchema.parse(
+      await get("timeline/sessions", `${endedDetail}&role=worker`)
+    );
+    expect(ended.sessions.rows).toMatchObject([
+      {
+        host: "good",
+        endedAt: "2025-01-01T00:03:45.000Z",
+        timeByState: { model: 210_000, outside_classifier: 25_000 },
+        partialWorkSessions: 1,
+        activityThrough: "2025-01-01T00:03:55.000Z",
+      },
+    ]);
+    const historical = summarySchema.parse(await get("timeline/summary", root, window));
+    expect(historical.totals).toMatchObject({
+      timeByState: { model: 120_000, tool: 120_000 },
+      partialWorkSessions: 0,
+    });
+    const all = timelineSchema.parse(await get("timeline", "scope=all"));
+    expect(all.totals).toMatchObject({
+      sessions: 3,
+      timeByState: { ...mixed.timeByState, tool_work: 240_000 },
+      partialWorkSessions: 3,
+      activityThrough: null,
+    });
+    expect(all.density).toEqual([0, 0, 0, 3]);
+    expect(all.issues.rows.find(({ key }) => key === "ELSE-1")).toMatchObject({
+      sessions: 1,
+      timeByState: { tool_work: 240_000 },
+      timeByPart: {
+        work: 240_000,
+        waiting: 0,
+        stalled: 0,
+        interrupted: 0,
+        outsideClassifier: 0,
+        residualGap: 0,
+        unknown: 0,
+      },
+      partialWorkSessions: 1,
+      activityThrough: null,
+    });
+  } finally {
+    now.mockRestore();
+    model.close();
+  }
+});
+
+test("sums mixed classifiers by raw state but only interprets supported labels", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  sources.intervals = async function* () {
+    yield {
+      host: "good",
+      sessionId: "same",
+      from: t + minute - 9,
+      to: t + minute + 20_000,
+      state: "model",
+      classifier: classifierVersion,
+      revision: "1",
+    };
+    yield {
+      host: "good",
+      sessionId: "same",
+      from: t + minute + 20_000,
+      to: t + minute + 30_000,
+      state: "model",
+      classifier: "r7",
+      revision: "1",
+    };
+    yield {
+      host: "good",
+      sessionId: "same",
+      from: t + 2 * minute,
+      to: t + 2 * minute + 10_000,
+      state: "stalled",
+      classifier: "r7",
+      revision: "1",
+    };
+  };
+  sources.transcriptSpans = async function* () {
+    yield { host: "good", sessionId: "same", from: t, to: t + 3 * minute + 20 };
+    yield { host: "lag", sessionId: "same", from: t, to: span.to };
+  };
+  try {
+    await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const response = await handle(
+      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
+        headers: header,
+      })
+    );
+    expect(response.status).toBe(200);
+    const data = summarySchema.parse(await response.json());
+    expect(data.totals.timeByState).toEqual({
+      model: 30_000,
+      stalled: 10_000,
+      outside_classifier: 50_000,
+      residual_gap: 30_000,
+    });
+    expect(data.totals.timeByPart).toEqual({
+      work: 20_000,
+      waiting: 0,
+      stalled: 0,
+      interrupted: 0,
+      outsideClassifier: 50_000,
+      residualGap: 30_000,
+      unknown: 20_000,
+    });
+    expect(data.receipt.coverage).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "intervals",
+          host: "good",
+          classifierVersions: [classifierVersion, "r7"],
+        }),
+      ])
+    );
+  } finally {
+    model.close();
+  }
+});
+
+test("discloses minute resolution in a short window and preserves exact markers", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  try {
+    await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const path =
+      "http://localhost/api/timeline?root=DEMO-1&from=2025-01-01T00:00:59.950Z&to=2025-01-01T00:01:00.050Z";
+    const data = timelineSchema.parse(
+      await (await handle(new Request(path, { headers: header }))).json()
+    );
+    expect(data.receipt.coverage).toContainEqual({
+      source: "activity buckets",
+      host: null,
+      through: null,
+      state: "partial",
+      detail: "Density can miss activity in windows shorter than one minute.",
+    });
+    expect(data.issues.rows.find(({ key }) => key === "DEMO-2")?.marks).toEqual([
+      { bucket: 0, kind: "comment" },
+      { bucket: 0, kind: "compaction" },
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+test.each([
+  ["timeline", "", "issues", "key", "DEMO-148"],
+  ["timeline/sessions", "&issue=DEMO-2&role=worker", "sessions", "sessionId", "worker-1040"],
+  ["timeline/markers", "&issue=DEMO-2", "markers", "id", "z-48"],
+  ["timeline/transcript", "&issue=DEMO-2&host=good&session=same", "entries", "id", "line-50"],
+] as const)(
+  "keeps the original rolling window on %s",
+  async (path, detail, list, key, firstKey) => {
+    const model = openModel(":memory:", migrations);
+    const sources = fixture();
+    const now = spyOn(Date, "now").mockReturnValue(t + 3 * minute);
+    try {
+      const { id } = await model.refresh(
+        sources,
+        { ...span, from: t + minute },
+        new AbortController().signal,
+        refresh()
+      );
+      const handle = createHandler(routes({ model, sources }));
+      const get = (time: string, cursor = "") =>
+        handle(
+          new Request(
+            `http://localhost/api/${path}?root=DEMO-1&generation=${id}${detail}${time}${cursor}`,
+            { headers: header }
+          )
+        );
+      for (const time of ["", "&hours=24", "&hours=168", `&${window}`]) {
+        now.mockReturnValue(t + 3 * minute);
+        const first = await get(time);
+        expect(first.status).toBe(200);
+        const firstBody = await first.json();
+        expect(firstBody[list].rows).toHaveLength(50);
+        expect(firstBody[list].next).toBeString();
+        const cursor = `&cursor=${firstBody[list].next}`;
+        now.mockReturnValue(t + 3 * minute + 1_000);
+        const second = await get(time, cursor);
+        expect(second.status).toBe(200);
+        const secondBody = await second.json();
+        expect(secondBody.receipt).toEqual(firstBody.receipt);
+        expect(secondBody[list].rows[0][key]).toBe(firstKey);
+
+        const wrongTime = time.includes("from=")
+          ? `&${window.replace("00:03:00", "00:02:00")}`
+          : time === "&hours=168"
+            ? "&hours=24"
+            : "&hours=168";
+        const wrong = await get(wrongTime, cursor);
+        expect(wrong.status).toBe(400);
+        expect(await wrong.json()).toMatchObject({ error: { code: "invalid_cursor" } });
+      }
+    } finally {
+      now.mockRestore();
+      model.close();
+    }
+  }
+);
+
+test("finds a recorded descendant even when the selected ancestor has no issue row", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  sources.issues = async function* () {
+    yield { key: "DEMO-2", project: "DEMO", title: "Child", status: null, ancestors: ["DEMO-9"] };
+  };
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const get = (path: string, root: string, query = "") =>
+      handle(
+        new Request(`http://localhost/api/${path}?root=${root}&${window}${query}`, {
+          headers: header,
+        })
+      );
+    const wrong = summarySchema.parse(await (await get("timeline/summary", "DEMO-999")).json());
+    expect(wrong.totals).toEqual({
+      issues: 0,
+      sessions: 0,
+      timeByState: null,
+      timeByPart: null,
+      partialWorkSessions: 0,
+      activityThrough: "2025-01-01T00:03:00.000Z",
+    });
+    const timeline = timelineSchema.parse(await (await get("timeline", "DEMO-9")).json());
+    expect(timeline.issues.rows.map(({ key }) => key)).toEqual(["DEMO-2"]);
+    const detail = await get("timeline/roles", "DEMO-9", `&issue=DEMO-2&generation=${id}`);
+    expect(detail.status).toBe(200);
+    expect(rolesSchema.parse(await detail.json()).roles.map(({ role }) => role)).toEqual([
+      "lead",
+      "worker",
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("includes membership-only issues in Timeline and allows reading their sessions", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  sources.issues = async function* () {
+    yield { key: "ELSE-1", project: "ELSE", title: "Other project", status: "open", ancestors: [] };
+  };
+  sources.memberships = async function* () {
+    for (const [issueKey, sessionId] of [
+      ["FARM-DEMO-7", "same"],
+      ["FARM-DEMO-7", "second"],
+      ["ELSE-1", "exclusive"],
+    ] as const) {
+      yield {
+        issueKey,
+        host: "good",
+        sessionId,
+        title: null,
+        role: "worker",
+        startedAt: t,
+        endedAt: span.to,
+        evidence: ["folder"],
+      };
+    }
+  };
+  sources.markers = async function* () {};
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const get = (path: string, query: string) =>
+      handle(new Request(`http://localhost/api/${path}?${window}&${query}`, { headers: header }));
+    const all = summarySchema.parse(await (await get("timeline/summary", "scope=all")).json());
+    expect(all.totals).toMatchObject({ issues: 2, sessions: 3 });
+    const project = timelineSchema.parse(await (await get("timeline", "project=FARM-DEMO")).json());
+    expect(project.totals).toMatchObject({ issues: 1, sessions: 2 });
+    expect(project.issues.rows).toHaveLength(1);
+    expect(project.issues.rows[0]).toMatchObject({
+      key: "FARM-DEMO-7",
+      title: null,
+      status: null,
+      sessions: 2,
+    });
+    expect(project.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "issue snapshots", state: "partial" })
+    );
+    const detail = await get(
+      "timeline/sessions",
+      `root=FARM-DEMO-7&issue=FARM-DEMO-7&role=worker&generation=${id}`
+    );
+    const sessions = sessionsSchema.parse(await detail.json());
+    expect(sessions.sessions.rows.map(({ sessionId }) => sessionId)).toEqual(["same", "second"]);
+  } finally {
+    model.close();
+  }
+});
