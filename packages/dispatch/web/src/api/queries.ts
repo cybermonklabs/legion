@@ -174,6 +174,11 @@ export const issueAsksQuery = (key: string) =>
     queryFn: () => api.listIssueAsks(key, "all"),
   });
 
+export const issueOpenAsksQuery = (key: string) => ({
+  queryKey: ["asks", key, "open"],
+  queryFn: () => api.listIssueAsks(key, "open"),
+});
+
 export const issueDocumentAsksQuery = (key: string, document: string) => ({
   queryKey: ["asks", key, "document", document, "include-open"],
   queryFn: () => api.listIssueAsks(key, "all", document, true),

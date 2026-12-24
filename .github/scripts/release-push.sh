@@ -363,15 +363,10 @@
 #            legion, one <os>/<arch> a line in the list's order, and nothing
 #            else. Every script and workflow step of this repository that
 #            acts on that list runs it and reads its lines as they are:
-#            release-build-legion.sh, which builds the targets it prints;
-#            check-legion-release-paths.sh, a pull request's release path
-#            check; `legion-assets`, which release.yaml's publish job runs and
-#            which names the archives it checks after them; and
-#            go-release-notices.sh, which writes each target's notices and
-#            checks Bazel's legion builds (//.github/scripts:go_release_notices).
-#            No other reader holds a rule of the list: a list this refuses fails
-#            that target and check_legion_release_paths, which a change to the list
-#            runs. Each entry must
+#            release-build-legion.sh, which builds the targets it prints, and
+#            `legion-assets`, which release.yaml's publish job runs and which
+#            names the archives it checks after them. No other reader holds a
+#            rule of the list: a list this refuses fails that target. Each entry must
 #            be two names of lower-case letters and digits on each side of
 #            one /, as every GOOS and GOARCH go knows is: go builds an empty
 #            GOOS or GOARCH for the host's own and refuses a padded one only

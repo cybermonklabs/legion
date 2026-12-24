@@ -19,6 +19,13 @@ The script still makes its own checks and prints its own PASS or FAIL line, as i
 
 fixture_proof_test makes one entry script that judges committed fixtures a test: it runs a judge
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
+
+live_proofs also makes pane-environment-tmux.sh, the one pane proof that needs no root, a test
+(pane_environment_tmux_test). Run by hand, it builds legion, legiond and a nats-server with the
+host go and reads the PostgreSQL LEGION_E2E_PG_DSN names. The target hands it Bazel's legion and
+legiond in LEGION_TEST_BUILD_LEGION and LEGION_TEST_BUILD_LEGIOND, nats-server 2.15.4 in
+LEGION_E2E_NATS_BIN, the postgres service's server in LEGION_TEST_PG_DSN, and the pinned jq, psql
+and tmux, so it too builds nothing and reaches no network.
 """
 
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
@@ -27,6 +34,8 @@ load(":composed-readers.bzl", "composed_readers")
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
 _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
+_LEGION = "//packages/daemon/cmd/legion"
+_LEGIOND = "//packages/daemon/cmd/legiond"
 
 _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
@@ -206,6 +215,29 @@ def live_proofs():
         fixtures = "trees-in-flight",
         size = "small",
         deadline = 60,
+    )
+    tool_harness_test(
+        name = "pane_environment_tmux_test",
+        src = "e2e/pane-environment-tmux.sh",
+        size = "small",
+        deadline = _DEADLINES["small"],
+        data = [
+            _LEGION,
+            _LEGIOND,
+            _NATS_SERVER,
+            "daemon-contract.sh",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-envoy:package.json",
+            "//packages/pi-legion:package.json",
+            "//scripts/e2e/lib:reads_pane_rig",
+        ],
+        env = {
+            "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
+            "LEGION_TEST_BUILD_LEGION": _runfile(_LEGION),
+            "LEGION_TEST_BUILD_LEGIOND": _runfile(_LEGIOND),
+        },
+        services = ["postgres"],
+        tools = ["jq", "postgresql", "tmux"],
     )
     owner_archive = "@dispatch_owner_source//:source.tar"
     owner_install = "@dispatch_owner_source//:node_modules.tar"
