@@ -44,8 +44,6 @@ const usageText = `usage: envoy-infra routes record --namespace <ns> --statefuls
 
 const timeout = 5 * time.Minute
 
-// Command runs `envoy-infra routes` on args, the words after "routes", reading the hub through
-// the Source open makes, and returns its exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open Opener) int {
 	sub := ""
 	if len(args) > 0 {
