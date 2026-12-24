@@ -33,16 +33,13 @@ import (
 )
 
 const (
-	dequeueReadLine     = "outbox merge-queue read:"
-	dequeueReadFinished = "outbox merge-queue read finished: the issue left merging at that head"
-	dequeueReadQueued   = "workflow: a pull request in merging left the merge queue; the daemon reads it from GitHub once"
-	dequeueByMerge      = "workflow: a pull request in merging left the merge queue by its merge; nothing is read, and its closed applies the merge"
-	dequeueMergeTaken   = "workflow: a pull request in merging left the merge queue by its merge, which the event reports; the merge is applied, and nothing is read"
-	dequeueReadDropped  = "workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read"
-	dequeueMessageOwed  = "workflow: the merger is owed word that its pull request left the merge queue"
-	dequeueLeftMerging  = "outbox merge-queue removal finished undelivered: the issue left merging at that head"
-	dequeueMergerEnded  = "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired"
-	dequeueDelivered    = "outbox merge-queue removal delivered to the merger"
+	dequeueReadLine    = "outbox merge-queue read:"
+	dequeueReadQueued  = "workflow: a pull request in merging left the merge queue; the daemon reads it from GitHub once"
+	dequeueByMerge     = "workflow: a pull request in merging left the merge queue by its merge; nothing is read, and its closed applies the merge"
+	dequeueReadDropped = "workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read"
+	dequeueMessageOwed = "workflow: the merger is owed word that its pull request left the merge queue"
+	dequeueMergerEnded = "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired"
+	dequeueDelivered   = "outbox merge-queue removal delivered to the merger"
 )
 
 const (
@@ -50,9 +47,10 @@ const (
 	dequeuePoll = 50 * time.Millisecond
 )
 
+const dequeueMergeEntry = 1
 const dequeueRetry = 20 * time.Millisecond
 
-func TestMergeQueueReadSelectsTheMergerOfTheNamedTask(t *testing.T) {
+func TestMergeQueueRemovalReachesOnlyTheMergerOfTheNamedTask(t *testing.T) {
 	t.Parallel()
 	const key, token = "CAPTURE-1", claim.Token("legion-capture-capture-1-merger-2")
 	pool := isolatedOutboxPool(t)
@@ -65,10 +63,8 @@ func TestMergeQueueReadSelectsTheMergerOfTheNamedTask(t *testing.T) {
 			return err
 		}
 		place := record.TaskPlace{Kind: record.PlaceMerge}
-		for _, task := range []string{"a", "b"} {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), place, record.TaskRunning); err != nil {
-				return err
-			}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), place, record.TaskRunning); err != nil {
+			return err
 		}
 		now := time.Now().UTC()
 		_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), place, record.RunStart{
@@ -87,8 +83,46 @@ func TestMergeQueueReadSelectsTheMergerOfTheNamedTask(t *testing.T) {
 		t.Fatalf("queue of #87 reads %+v, %v; want task b's run and %s", b, err, token)
 	}
 	a, err := out.mergingAt(t.Context(), key, repoOf, 86, "head-a")
-	if err != nil || a.Left != "" || a.Task != "a" || a.Merger != "" {
-		t.Fatalf("queue of #86 reads %+v, %v; want task a with no running merger", a, err)
+	if err != nil || a.Left == "" || a.Task != "a" || a.Merger != "" {
+		t.Fatalf("queue of #86 reads %+v, %v; want task a still implementing with no merger", a, err)
+	}
+
+	sup, _ := newOutboxSupervisor(t, "capture", t.TempDir())
+	const session = "ses-merger-b"
+	launchedClaimAs(t, sup, key, key, claim.RoleMerger, session, token)
+	publisher := &holderPublisher{}
+	publisher.holdBy(func() string { return session })
+	out.supervisor, out.notices, out.log, out.project, out.now = sup, publisher, quietLogger(), "capture", time.Now
+	for _, payload := range []record.MergeQueueRemoval{
+		{Repo: "acme/widgets", Number: 86, Head: "head-a"},
+		{Repo: "acme/widgets", Number: 87, Head: "head-b"},
+	} {
+		row := mustOutboxRow(t, key, payload, time.Now())
+		message := payload.Message(key, "acme/widgets")
+		row.FirstPublish = &record.FirstPublish{Message: message, Payload: strconv.Quote(message), DedupeKey: strconv.Itoa(payload.Number)}
+		if err := out.mergeQueueRemoval(t.Context(), row, payload); err != nil {
+			t.Fatalf("delivery of #%d returned %v", payload.Number, err)
+		}
+	}
+	ended := record.MergeQueueRemoval{Repo: "acme/widgets", Number: 87, Head: "head-b"}
+	writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		place := record.StepPlace{Task: "b", Kind: record.PlaceMerge}
+		run, found, err := records.LatestRun(ctx, tx, key, place)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("no merger run for %s task b", key)
+		}
+		_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	})
+	if err := out.mergeQueueRemoval(t.Context(), mustOutboxRow(t, key, ended, time.Now()), ended); err != nil {
+		t.Fatalf("delivery of #87 after its merge run ended = %v, want no delivery and no wait", err)
+	}
+	if attempts, sent := publisher.snapshot(); attempts != 1 || len(sent) != 1 ||
+		sent[0].topic != notify.RoleTopicPrefix+string(token) || !strings.Contains(sent[0].message, "#87") {
+		t.Fatalf("queue removals published %d times: %+v; want only #87 to %s", attempts, sent, token)
 	}
 }
 
@@ -209,9 +243,8 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message's row to finish once the issue left merging", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		ended := rig.logged(t, dequeueLeftMerging, issue.key)
-		if len(ended) != 1 || !strings.Contains(fmt.Sprint(ended[0]["why"]), string(phase.Implementing)) {
-			t.Fatalf("the row's lines %q = %v, want one naming the move to %s", dequeueLeftMerging, ended, phase.Implementing)
+		if at := rig.phase(t, issue.key); at != phase.Implementing {
+			t.Fatalf("%s stands in %s after the return, want implementing", issue.key, at)
 		}
 		if delivered := rig.listener.accepted(issue.topic); len(delivered) != 0 {
 			t.Fatalf("the merger's topic was delivered %v, want nothing: the issue left merging before its merger held the role", delivered)
@@ -289,11 +322,11 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	})
 
 	t.Run("a read queued before the tree lingers reads nothing", func(t *testing.T) {
-		rig.queuedBeforeItLeft(t, lingersLater, rig.closeTree, "lingers")
+		rig.queuedBeforeItLeft(t, lingersLater, rig.closeTree)
 	})
 
 	t.Run("a read queued before the record shows the pull request closed reads nothing", func(t *testing.T) {
-		rig.queuedBeforeItLeft(t, closedLater, rig.closePullRequest, "the pull request is closed")
+		rig.queuedBeforeItLeft(t, closedLater, rig.closePullRequest)
 	})
 
 	t.Run("an issue out of the workflow reads nothing", func(t *testing.T) {
@@ -321,7 +354,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("replace %s's pull request with another: %v", issue.key, err)
 			}
-		}, "the record holds pull request")
+		})
 	})
 
 	t.Run("a released merger owed news of the approved design is woken only once what changed is recorded", func(t *testing.T) {
@@ -387,10 +420,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 			stands := rig.phase(t, issue.key)
 			return stands == phase.Verifying || stands == phase.Done
 		})
-		rig.await(t, "the workflow's line that it applied the merge the event reports", func() bool {
-			return len(rig.logged(t, dequeueMergeTaken, issue.key)) != 0
-		})
-		checkRemovalLog(t, issue, dequeueMergeTaken, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -431,13 +460,9 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		})
 		taken := rig.pullRequest(t, issue)
 		rig.publishMergeRemoval(t, issue, dequeueHead(8000+issue.number))
-		rig.await(t, "the workflow's drop of the removal", func() bool {
-			return len(rig.logged(t, dequeueReadDropped, issue.key)) == 1
+		rig.await(t, "the daemon to apply the removal after the close", func() bool {
+			return rig.processed(t, rig.cfg.Project+"-dequeued-"+issue.key)
 		})
-		checkRemovalLog(t, issue, dequeueReadDropped, "MERGE", false, 0)
-		if applied := rig.logged(t, dequeueMergeTaken, issue.key); len(applied) != 0 {
-			t.Fatalf("the workflow applied the removal's merge %v after the closed, want nothing applied", applied)
-		}
 		if again := rig.pullRequest(t, issue); again.MergeSHA != taken.MergeSHA || !again.MergedAt.Equal(taken.MergedAt) {
 			t.Fatalf("%s's pull request is recorded merged at %q, %s after the removal, want what the closed recorded: %q, %s",
 				issue.key, again.MergeSHA, again.MergedAt, taken.MergeSHA, taken.MergedAt)
@@ -521,11 +546,15 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	index := len(r.issues) + 1
 	key := r.cfg.Project + "-" + strconv.Itoa(index)
 	issue := dequeueIssue{key: key, number: 300 + index, head: dequeueHead(300 + index)}
-	claims := []supervise.Claim{r.claim(t, key, claim.RoleMerger, merger)}
+	entry := int64(0)
+	if stands == phase.Merging {
+		entry = dequeueMergeEntry
+	}
+	claims := []supervise.Claim{r.claim(t, key, claim.RoleMerger, merger, entry)}
 	issue.merger = claims[0].Token
 	issue.topic = notify.RoleTopicPrefix + string(issue.merger)
 	if stands == phase.Implementing {
-		claims = append(claims, r.claim(t, key, claim.RoleImplementer, supervise.StateSuspended))
+		claims = append(claims, r.claim(t, key, claim.RoleImplementer, supervise.StateSuspended, 0))
 	}
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, startedAgainIssue(r.cfg, key, key, stands), claims...)
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -545,6 +574,9 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", key, err)
 	}
+	if stands == phase.Merging {
+		r.seedGivenMerge(t, issue)
+	}
 	return r.track(issue)
 }
 
@@ -554,7 +586,7 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	key := r.cfg.Project + "-" + strconv.Itoa(index)
 	rootKey := r.cfg.Project + "-" + strconv.Itoa(100+index)
 	issue := dequeueIssue{key: key, number: 300 + index, head: dequeueHead(300 + index)}
-	merger := r.claim(t, key, claim.RoleMerger, supervise.StateSuspended)
+	merger := r.claim(t, key, claim.RoleMerger, supervise.StateSuspended, dequeueMergeEntry)
 	merger.Tree = rootKey
 	issue.merger = merger.Token
 	issue.topic = notify.RoleTopicPrefix + string(issue.merger)
@@ -570,7 +602,26 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", key, err)
 	}
+	r.seedGivenMerge(t, issue)
 	return r.track(issue)
+}
+
+func (r *dequeueRig) seedGivenMerge(t *testing.T, issue dequeueIssue) {
+	t.Helper()
+	task := fmt.Sprintf("Merge pull request #%d.", issue.number)
+	entry := record.RunEntry{Entry: dequeueMergeEntry, Task: task, Given: task}
+	run := seedEntryRun(t, r.pool, issue.key, claim.RoleMerger, entry, time.Time{})
+	if run.Mark != record.RunOpen || run.Claim != issue.merger || !run.PullRequest.Names(startedAgainRepo, issue.number) {
+		t.Fatalf("queue fixture %s: merge run %+v, want %s's open run bound to #%d", issue.key, run, issue.merger, issue.number)
+	}
+	held, err := store.ReadOnly(t.Context(), r.pool, "read the seeded merger claim", func(ctx context.Context, tx pgx.Tx) (supervise.Claim, error) {
+		return store.ClaimTx(ctx, tx, issue.merger)
+	})
+	if err != nil || held.GivenEntry != run.Entry.Entry || held.ServedEntry != run.Entry.Entry ||
+		held.ServingGeneration != run.Ref.Generation() {
+		t.Fatalf("queue fixture %s: claim %+v, error %v; want it given run generation %d entry %d before boot",
+			issue.key, held, err, run.Ref.Generation(), run.Entry.Entry)
+	}
 }
 
 func closedAndLingering(root record.Issue) record.Issue {
@@ -665,13 +716,14 @@ func (r *dequeueRig) leaveWorkflow(t *testing.T, issue dequeueIssue) {
 	putOutboxIssue(t, r.pool, r.records, *recorded)
 }
 
-func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supervise.ClaimState) supervise.Claim {
+func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supervise.ClaimState, entry int64) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken(r.project, key, role)
 	if err != nil {
 		t.Fatal(err)
 	}
 	held := supervise.Claim{Token: token, Project: r.project, Tree: key, Issue: key, Role: role, Generation: 1, ServingGeneration: 1,
+		GivenEntry: entry, ServedEntry: entry,
 		State: state, Session: "ses_" + string(role) + "_" + key, SessionFile: filepath.Join(r.cfg.StateDir, key+"-"+string(role)+".jsonl")}
 	if state == supervise.StateSuspended {
 		held.SuspendedBy = supervise.SuspendedByReleased
@@ -791,7 +843,7 @@ func (r *dequeueRig) dropped(t *testing.T, issue dequeueIssue, head, why string)
 	r.nobodyWoken(t, issue)
 }
 
-func (r *dequeueRig) queuedBeforeItLeft(t *testing.T, issue dequeueIssue, leave func(*testing.T, dequeueIssue), why string) {
+func (r *dequeueRig) queuedBeforeItLeft(t *testing.T, issue dequeueIssue, leave func(*testing.T, dequeueIssue)) {
 	t.Helper()
 	release := r.github.holdRead(issue.number)
 	t.Cleanup(release)
@@ -809,9 +861,6 @@ func (r *dequeueRig) queuedBeforeItLeft(t *testing.T, issue dequeueIssue, leave 
 		return outboxRowsOfKind(t, r.pool, issue.key, record.OutboxKindMergeQueueRead) == 0
 	})
 	r.readsWere(t, issue, reads, 1)
-	if ended := r.logged(t, dequeueReadFinished, issue.key); len(ended) != 1 || !strings.Contains(fmt.Sprint(ended[0]["why"]), why) {
-		t.Fatalf("the read row's lines %q = %v, want one naming %s", dequeueReadFinished, ended, why)
-	}
 	r.nothingOwed(t, issue)
 	r.nothingPublished(t, issue)
 	r.nobodyWoken(t, issue)

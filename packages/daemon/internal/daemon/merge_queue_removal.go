@@ -53,7 +53,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 		if err != nil {
 			return fmt.Errorf("apply the mergeability of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 		}
-		r.log.Info("outbox merge-queue read: GitHub answered not merged; the merger is told", append(attributes, "state", pull.State,
+		r.log.Info("outbox merge-queue read: GitHub answered not merged", append(attributes, "state", pull.State,
 			"mergeable", string(applied.Mergeable), "mergeState", string(applied.MergeState))...)
 	case attempt < mergeStateLadderReads:
 		delay := r.readAgainAfter(failed)
@@ -62,7 +62,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 		return wait.Until(readAt.Add(delay), fmt.Sprintf("the merge-queue read of %s's pull request #%d reads GitHub again in %s, after the read of attempt %d of %d failed: %v",
 			row.Issue, payload.Number, delay, attempt, mergeStateLadderReads, failed))
 	default:
-		r.log.Error("outbox merge-queue read: the read of the last attempt failed; the merger is told that no read succeeded",
+		r.log.Error("outbox merge-queue read: the read of the last attempt failed",
 			append(attributes, "attempts", mergeStateLadderReads, "error", failed)...)
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-queue-read:%s:%d", row.Issue, row.ID),
@@ -84,14 +84,11 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		return err
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "unread", payload.Unread}
-	if at.Left != "" {
-		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", at.Left)...)
+	if why := at.NoticeLeft(); why != "" {
+		r.log.Info("outbox merge-queue removal finished undelivered", append(attributes, "why", why)...)
 		return nil
 	}
 	what := "the merge-queue removal of " + row.Issue
-	if at.Merger == "" {
-		return wait.Errorf("%s waits for the start of task %s's merger: no merge run of that task is open", what, at.Task)
-	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *at.Issue, phase: phase.Merging, token: at.Merger, role: claim.RoleMerger,
 		what: what, message: payload.Message(row.Issue, at.PullRequest.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",

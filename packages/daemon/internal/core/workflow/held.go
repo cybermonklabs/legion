@@ -18,7 +18,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		if pr.State == PullRequestMerged && pr.Number > 0 &&
 			(t.ID == "" || pr.Repo == t.PullRepo && pr.Number == t.PullNumber) {
 			t.PullState, t.PullHead, t.PullRepo, t.PullNumber = pr.State, pr.Head, pr.Repo, pr.Number
-			if s.CloseHeld && (t.State == TaskRunning || t.State == TaskStopped) {
+			if holdsTaskMerge(st.s, t) && (t.State == TaskRunning || t.State == TaskStopped) {
 				st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 			} else {
 				st.takeStandingMerge(t)

@@ -65,12 +65,33 @@ func allTasksSettledExcept(tasks []Task, except int) bool {
 	return true
 }
 
+func canVerifyAtMerge(s State, task string) bool {
+	if s.OutOfWorkflow || aTaskVerifies(s.Tasks) {
+		return false
+	}
+	var hasOtherMerge, waitsOnPassed bool
+	for _, other := range s.Tasks {
+		if other.ID == task {
+			continue
+		}
+		hasOtherMerge = hasOtherMerge || Merges(other)
+		if inputDone(other) {
+			continue
+		}
+		if !s.Attests || !stepsPassed(other) {
+			return false
+		}
+		waitsOnPassed = true
+	}
+	return !hasOtherMerge || !waitsOnPassed
+}
+
 func (st *stepping) takeStandingMerge(t Task) {
 	step, ok := stepAt(t, t.At)
 	if !ok || step.Phase != Merging || t.State != TaskRunning && t.State != TaskStopped || !onMainByOwnPullRequest(t) {
 		return
 	}
-	if st.s.OutOfWorkflow || st.s.CloseHeld || t.PullRepo == "" || t.PullNumber <= 0 {
+	if st.s.OutOfWorkflow || holdsTaskMerge(st.s, t) || t.PullRepo == "" || t.PullNumber <= 0 {
 		return
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.RunEnd)

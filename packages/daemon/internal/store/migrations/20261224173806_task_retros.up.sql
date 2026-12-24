@@ -1,7 +1,21 @@
--- The earlier daemon cannot resume two retros in one issue run. Rolling back requires
--- restoring the database from before this migration. This migration carries no way back.
+-- Finish task-scoped retros before rolling back: the earlier daemon can read only the
+-- issue-level retro. Keep the task records for the roll-forward, but remove their
+-- spent outbox rows and the task key the earlier decoder does not know.
+--
+-- begin;
+-- drop view if exists retro_lifecycles;
+-- drop trigger if exists task_retros_tree_fence on task_retros;
+-- drop trigger if exists task_retros_truncate_fence on task_retros;
+-- delete from outbox o using task_retros t
+--   where o.issue = t.issue and t.ended_at is not null and (
+--     (o.kind = 'retro_bound' and o.payload->>'generation' = t.generation::text and o.payload->>'task' = t.task)
+--     or (o.kind = 'supervise' and o.payload->>'op' = 'start'
+--       and o.payload->>'retroRun' = t.generation::text and o.payload->>'planTask' = t.task));
+-- update outbox set payload = payload - 'task' where kind = 'retro_bound' and payload ? 'task';
+-- delete from schema_version where version = 20261224173806;
+-- commit;
 
-create table task_retros (
+create table if not exists task_retros (
   issue text not null,
   generation bigint not null,
   task text not null check (task <> ''),
@@ -20,7 +34,7 @@ create table task_retros (
   check ((ended_at is null) = (ended_by = ''))
 );
 
-create index task_retros_open_tree on task_retros (tree, bound_at, issue, generation, task)
+create index if not exists task_retros_open_tree on task_retros (tree, bound_at, issue, generation, task)
   where ended_at is null;
 
 create trigger task_retros_tree_fence after insert or update or delete on task_retros
@@ -54,4 +68,4 @@ where r.opened_at is not null;
 update outbox o set payload = jsonb_set(o.payload, '{task}', to_jsonb(r.task))
 from retro_lifecycles r
 where o.kind = 'retro_bound' and o.issue = r.issue and o.payload->>'generation' = r.generation::text
-  and r.ended_at is null and r.task <> '' and not (o.payload ? 'task');
+  and r.legacy and r.ended_at is null and r.task <> '' and not (o.payload ? 'task');

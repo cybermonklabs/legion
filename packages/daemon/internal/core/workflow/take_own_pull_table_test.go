@@ -100,6 +100,7 @@ func TestSeparateMergeReleasesOnlyItsDependent(t *testing.T) {
 	}
 	s.Tasks[0].PullState = PullRequestMerged
 	s.PullRequest.State = PullRequestMerged
+	s.CloseHeld = true
 	s, effects = Step(s, NewReport(300, retroReport(4, "fit")))
 	if a := taskIn(t, s, "a"); a.State != TaskDone || a.At != 6 {
 		t.Fatalf("after its own merge, a = %s at %d; want only a settled at its merge", a.State, a.At)

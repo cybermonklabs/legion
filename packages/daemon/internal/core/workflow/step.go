@@ -494,12 +494,18 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 }
 
 func takesMergeAtMove(s State, t Task) bool {
-	return onMainByOwnPullRequest(t) && !s.CloseHeld
+	return onMainByOwnPullRequest(t) && !holdsTaskMerge(s, t)
+}
+
+func holdsTaskMerge(s State, t Task) bool {
+	return s.CloseHeld && !slices.ContainsFunc(s.Tasks, func(other Task) bool {
+		return other.ID != t.ID && Merges(other)
+	})
 }
 
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	final := !st.s.OutOfWorkflow && !aTaskVerifies(st.s.Tasks) && allTasksSettledExcept(st.s.Tasks, ti)
+	final := !st.s.CloseHeld && canVerifyAtMerge(st.s, t.ID)
 	t.State, t.Wait = TaskDone, ""
 	if final {
 		t.State = TaskVerifying

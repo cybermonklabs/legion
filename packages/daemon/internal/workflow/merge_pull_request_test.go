@@ -101,6 +101,28 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	}
 }
 
+func TestSeveralMergesKeepAVerifyingTaskWhenTheNewestMergeIsLinked(t *testing.T) {
+	t.Parallel()
+	m := mergingTasks(t)
+	m.merge(t)
+	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+		if _, err := tx.Exec(ctx, `update plan_tasks set merges = true, state = 'done', running_kind = 'merge', position = 0
+			where issue = $1 and generation = $2`, child.Key, int64(child.Generation)); err != nil {
+			return err
+		}
+		child.Phase, child.OwnState = phase.Verifying, record.IssueVerifying
+		child.Merge = record.Merge{Repo: "acme/deploy", Number: 6691, SHA: "merge-deploy"}
+		scope, err := m.engine.verifyingScope(ctx, tx, child)
+		if err != nil {
+			return err
+		}
+		if scope.at() != phase.Verifying || scope.walk.Place.Kind != record.PlaceMerge {
+			t.Fatalf("the linked snapshot left no task at verifying: %s at %+v", scope.at(), scope.walk.Place)
+		}
+		return nil
+	})
+}
+
 func TestAnEarlyPullRequestMergeFinishesOnlyItsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

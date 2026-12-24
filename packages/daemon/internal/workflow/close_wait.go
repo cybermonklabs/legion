@@ -1221,6 +1221,11 @@ func (e *Engine) verifyingScope(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return pullRequestScope(ctx, e.store, tx, issue, pr)
 		}
 	}
+	for _, pr := range rows {
+		if record.IssueMerged(&pr) && pr.Task != "" {
+			return pullRequestScope(ctx, e.store, tx, issue, pr)
+		}
+	}
 	return e.mergingScope(ctx, tx, issue)
 }
 

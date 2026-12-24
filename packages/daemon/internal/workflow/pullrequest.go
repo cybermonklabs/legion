@@ -1221,8 +1221,22 @@ func (e *Engine) holdsOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, h
 
 func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullRequestDequeued) (intake.Result, error) {
 	pr, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	if fact.Reason == intake.DequeuedByMerge && fact.Merge != nil {
+		if pr != nil {
+			message := "workflow: a pull request left the merge queue by its merge, which the event reports; the merge is applied, and nothing is read"
+			if pr.State == record.PullRequestMerged {
+				message = "workflow: a pull request left the merge queue after its merge was already recorded"
+			}
+			e.logOnCommit(ctx, message, "issue", pr.Issue, "pullRequest", fact.Number, "head", fact.HeadSHA,
+				"reason", fact.Reason, "merge_queue_reads", 0, "mergeCommit", fact.Merge.MergeSHA)
+		}
+		return e.merged(ctx, tx, *fact.Merge)
+	}
+	if pr == nil {
+		return intake.Result{}, nil
 	}
 	read := record.MergeQueueRead{Repo: pr.Repo, Number: fact.Number, Head: fact.HeadSHA}
 	at, err := MergingAt(ctx, e.store, tx, pr.Issue, read.RepoOf, read.Number, read.Head)
@@ -1241,10 +1255,6 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 		return intake.Result{}, nil
 	}
 	if fact.Reason == intake.DequeuedByMerge {
-		if fact.Merge != nil {
-			logRemoval("workflow: a pull request in merging left the merge queue by its merge, which the event reports; the merge is applied, and nothing is read", 0, "mergeCommit", fact.Merge.MergeSHA)
-			return e.merged(ctx, tx, *fact.Merge)
-		}
 		logRemoval("workflow: a pull request in merging left the merge queue by its merge; nothing is read, and its closed applies the merge", 0)
 		return intake.Result{}, nil
 	}
@@ -1258,12 +1268,12 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.MergeQueueReadDone) (intake.Result, error) {
 	removal := record.MergeQueueRemoval{Repo: fact.Repo, Number: fact.Number, Head: fact.Head, Unread: fact.Unread}
 	at, err := MergingAt(ctx, e.store, tx, fact.Issue, removal.RepoOf, removal.Number, removal.Head)
-	issue, why := at.Issue, at.Left
+	issue, why := at.Issue, at.NoticeLeft()
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
 	if why != "" {
-		e.logOnCommit(ctx, "workflow: the merge-queue read finished after the issue left merging at that head; the merger is not told",
+		e.logOnCommit(ctx, "workflow: the merge-queue read finished without a merger to tell",
 			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.Head, "unread", fact.Unread, "why", why)
 		return intake.Result{}, nil
 	}
@@ -1281,6 +1291,16 @@ type MergeAt struct {
 	Task        string
 	Merger      claim.Token
 	Left        string
+}
+
+func (at MergeAt) NoticeLeft() string {
+	if at.Left != "" {
+		return at.Left
+	}
+	if at.Merger == "" {
+		return "the pull request has no open merger run"
+	}
+	return ""
 }
 
 func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, repoOf func(string) string, number int, head string) (MergeAt, error) {
@@ -1324,10 +1344,16 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	standing := *issue
 	if s, ok := scopeOn(*issue, stored, at.Task); ok {
 		standing.Phase = s.at()
-		if run, ran, err := store.LatestRun(ctx, tx, key, s.walk.Place.StepPlace(s.Task())); err != nil {
-			return MergeAt{}, err
-		} else if ran && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation && run.Role == claim.RoleMerger {
-			at.Merger = run.Claim
+		if standing.Phase == phase.Merging && at.PullRequest != nil {
+			place := record.StepPlace{Task: at.Task, Kind: record.PlaceMerge}
+			run, ran, err := store.LatestRun(ctx, tx, key, place)
+			if err != nil {
+				return MergeAt{}, err
+			}
+			if ran && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation && run.Role == claim.RoleMerger &&
+				run.PullRequest.Names(repo, number) {
+				at.Merger = run.Claim
+			}
 		}
 	}
 	at.Left = leftMergingAt(standing, lingers, at.PullRequest, repo, number, head)

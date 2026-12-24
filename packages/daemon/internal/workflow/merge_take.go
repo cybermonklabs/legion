@@ -23,7 +23,14 @@ func (e *Engine) TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	if pr == nil {
 		return fmt.Errorf("apply merge of %s#%d to %s task %q: the pull request is not recorded", repo, number, issue.Key, task)
 	}
-	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *pr, pr.Linked && pr.Task == ""); err != nil {
+	newest, err := e.newestMergeOfRun(ctx, tx, s.issue, pr)
+	if err != nil {
+		return err
+	}
+	if newest == nil {
+		newest = pr
+	}
+	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *newest, pr.Linked && pr.Task == ""); err != nil {
 		return err
 	}
 	place, _ := s.walk.PlaceOf(phase.Merging)
