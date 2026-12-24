@@ -355,6 +355,9 @@ func e7Rank(t *testing.T) {
 	}
 	f.observe("rank.committed", "", before.Watermark, func(wire json.RawMessage) bool {
 		e := e7Decode[engineevent.RankCommittedEngine](t, wire)
+		if e.Project != "LEGION" || string(e.IssueKey) != "null" || string(e.Revision) != "null" {
+			t.Fatalf("project rank replay has issue-owned identity fields: %s", wire)
+		}
 		return e.Payload.RankRevision == after.Rank.RankRevision && slices.Equal(e.Payload.OrderedKeys, after.Rank.OrderedKeys)
 	})
 	f.patch(newer, map[string]any{"title": "Newer candidate renamed"})
