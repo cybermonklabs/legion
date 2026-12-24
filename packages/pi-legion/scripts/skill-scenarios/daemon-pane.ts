@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
@@ -16,26 +16,6 @@ const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
 
 export const PROGRAM_TEST = path.join(import.meta.dir, "testdata", "daemon-pane_test.go");
 
-export const KEY_TABLE = "internal/config/keytable.go";
-
-const KEY_TABLE_WITHOUT = path.join(import.meta.dir, "key-table-without.sh");
-
-const UNKEYED = "plan_guidance";
-
-export function keyTableWithout(module: string, key: string): string {
-  const result = Bun.spawnSync(["bash", KEY_TABLE_WITHOUT, key, path.join(module, KEY_TABLE)], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `key-table-without.sh exited ${result.exitCode}: ${result.stderr.toString().trim()}`
-    );
-  }
-  return result.stdout.toString();
-}
-
 function prebuiltFor(
   module: string,
   files: Readonly<Record<string, string>>,
@@ -46,18 +26,6 @@ function prebuiltFor(
     return undefined;
   }
   const given = Object.entries(files);
-  const unkeyedTable = path.join(programs, `keytable-without-${UNKEYED}.go`);
-  const table = files[KEY_TABLE];
-  if (
-    command === "run" &&
-    given.length === 2 &&
-    files["cmd/daemon-pane/main.go"] !== undefined &&
-    path.resolve(files["cmd/daemon-pane/main.go"]) === PROGRAM &&
-    table !== undefined &&
-    readFileSync(table).equals(readFileSync(unkeyedTable))
-  ) {
-    return path.join(programs, "daemon-pane-unkeyed");
-  }
   const wanted: Record<string, string | undefined> =
     command === "run"
       ? { "cmd/daemon-pane/main.go": PROGRAM }
