@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -714,6 +715,81 @@ func TestAJobsBuildGivesWayToAMigrationsNowaitLock(t *testing.T) {
 			}
 			if err := testwait.Receive(t, "S's build to end", built); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 				t.Errorf("S's build returned %v, want SQLSTATE 57014: the run gives way to it at its refused lock", err)
+			}
+		})
+	}
+}
+
+// The runner's vacuum of a table its baseline rewrote (vacuumRewritten) gives way to the
+// background job too: after the baseline's transaction rewrote stamped_t, S builds an index of
+// stamped_t behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, which the vacuum waits for
+// until its lock_timeout of 200 ms refuses it (SQLSTATE 55P03). Where S carries the job's
+// application_name, the run cancels S at the refused lock (pgmigrate.Locking.GiveWayOn) and the
+// vacuum finishes on a later attempt within its retry budget of 6 s, and S's build fails with
+// 57014. The control is the same build in a session of another application_name, which the run
+// does not cancel: each attempt's lock wait is refused until the budget ends the vacuum, and S
+// still builds.
+func TestTheBaselineVacuumGivesWayToTheJobsBuild(t *testing.T) {
+	// Not parallel: it holds the vacuum to a retry budget of 6 s of wall time.
+	ctx := context.Background()
+	file := &fstest.MapFile{Data: []byte(stampedFile)}
+	ordinary, err := pgmigrate.LoadBuilt(fstest.MapFS{"migrations/0010_stamped.up.sql": file}, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}, stampedFile+"update stamped_t set at = now() where id <= 100;\n")
+	migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{
+		"migrations/0010_stamped.up.sql":  file,
+		"migrations/0020_baseline.up.sql": {Data: []byte(baseline)},
+	}, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, application string
+		givesWay          bool
+	}{
+		{name: "a build of the job's application gives way", application: IndexBuildApplication, givesWay: true},
+		{name: "control: a build of another application keeps the table", application: "dispatch-test-other"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store, _ := openStepTestStore(t)
+			run := store.locking.ForRun()
+			run.GiveWayTo = IndexBuildApplication
+			if _, err := store.prepareVersionTableWith(ctx, run, migrations); err != nil {
+				t.Fatalf("prepare the version table: %v", err)
+			}
+			rewritten, err := store.executeBaselineWith(ctx, run, migrations, migrations[1])
+			if want := []pgx.Identifier{{"public", "stamped_t"}}; err != nil || !slices.EqualFunc(rewritten, want, slices.Equal) {
+				t.Fatalf("the baseline's transaction rewrote %v, %v; want %v", rewritten, err, want)
+			}
+			holdSnapshot(t, store)
+			builder := connectAs(t, store, row.application)
+			built := startStatement(t, builder, store, "create index concurrently stamped_t_job on stamped_t (id)")
+			waitForInvalidIndex(t, store, "stamped_t_job")
+			run.Timeout = 200 * time.Millisecond
+			run.RetryBudget = 6 * time.Second
+			bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			started := time.Now()
+			err = store.vacuumRewritten(bounded, run, migrations[1], rewritten)
+			took := time.Since(started)
+			if !row.givesWay {
+				if err == nil {
+					t.Fatalf("the vacuum beside a build of %s = nil after %v, want its retry budget to end it", row.application, took)
+				}
+				select {
+				case buildErr := <-built:
+					t.Errorf("the build of %s ended with %v during the vacuum, want it still building", row.application, buildErr)
+				default:
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the vacuum beside S = %v after %v, want nil within its retry budget", err, took)
+			}
+			if err := testwait.Receive(t, "S's build to end", built); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+				t.Errorf("S's build returned %v, want SQLSTATE 57014: the vacuum gives way to it at its refused lock", err)
 			}
 		})
 	}
