@@ -61,7 +61,7 @@ type daemonTools struct {
 func daemonProgram() program {
 	tools := &daemonTools{}
 	return program{
-		name: "daemon", binary: "legion", module: "packages/daemon", pkg: "./cmd/legion", siblings: []string{"./cmd/legiond"},
+		name: "daemon", module: "packages/daemon", pkg: "./cmd/legion", siblings: []string{"./cmd/legiond"},
 		setup: func(t *testing.T, root string) {
 			dir := t.TempDir()
 			tools.dispatch = filepath.Join(dir, "dispatch")
