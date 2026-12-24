@@ -28,6 +28,24 @@ const (
 	refusedCloseBasisUnmet    = "close_basis_unmet"
 )
 
+type bodySchema struct {
+	name     string
+	document map[string]any
+	validate func([]byte) error
+}
+
+func engineBodySchema(definition string) *bodySchema {
+	document, err := engineevent.Definition(definition)
+	if err != nil {
+		panic(err)
+	}
+	validate, err := engineevent.Validator(definition)
+	if err != nil {
+		panic(err)
+	}
+	return &bodySchema{name: definition, document: document, validate: validate}
+}
+
 type engineAnswerRecovery struct {
 	Answer engineevent.EngineRequestAnswer `json:"engine_answer"`
 }

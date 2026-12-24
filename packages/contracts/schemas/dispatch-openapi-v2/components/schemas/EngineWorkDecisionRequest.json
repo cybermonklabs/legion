@@ -1,36 +1,190 @@
 {
+  "additionalProperties": false,
   "properties": {
     "actions": {
-      "items": {},
-      "type": [
-        "array",
-        "null"
-      ]
+      "items": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "agent_key": {
+                "anyOf": [
+                  {
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "brief": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "checkout": {
+                "additionalProperties": false,
+                "properties": {
+                  "base": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "commit": {
+                    "anyOf": [
+                      {
+                        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "ref": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "repo": {
+                    "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "repo",
+                  "ref",
+                  "commit",
+                  "base"
+                ],
+                "type": "object"
+              },
+              "inputs": {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "kind": {
+                "const": "session_request"
+              },
+              "model": {
+                "anyOf": [
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": {
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "type": "string"
+              },
+              "task_id": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              "work_label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action_id",
+              "kind",
+              "task_id",
+              "role",
+              "model",
+              "work_label",
+              "agent_key",
+              "brief",
+              "checkout",
+              "inputs"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "const": "close"
+              },
+              "result": {
+                "const": "verified"
+              }
+            },
+            "required": [
+              "action_id",
+              "kind",
+              "result"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "type": "array"
     },
     "actor": {
-      "$ref": "#/components/schemas/EngineActor"
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_:.-]*$",
+          "type": "string"
+        },
+        "kind": {
+          "const": "session"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
     },
     "expected_record_revision": {
-      "format": "int64",
+      "minimum": 0,
       "type": "integer"
     },
     "mode_epoch": {
-      "format": "int64",
+      "minimum": 1,
       "type": "integer"
     },
     "obligation_ids": {
       "items": {
+        "format": "uuid",
         "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array",
+      "uniqueItems": true
     },
     "run_epoch": {
-      "format": "int64",
+      "minimum": 1,
       "type": "integer"
     }
   },
+  "required": [
+    "run_epoch",
+    "mode_epoch",
+    "expected_record_revision",
+    "obligation_ids",
+    "actions"
+  ],
   "type": "object"
 }

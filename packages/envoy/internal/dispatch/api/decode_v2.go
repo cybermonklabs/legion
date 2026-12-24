@@ -21,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -173,11 +172,8 @@ func newV2Decoder(route apiRoute) (*v2Decoder, error) {
 		route.BodyLimit = route.bodyLimit()
 	}
 	decoder := &v2Decoder{route: route, query: query}
-	if route.Body.Kind == bodyJSON {
-		decoder.validateBody, err = engineevent.RequestValidator(reflect.TypeOf(route.Body.Type))
-		if err != nil {
-			return nil, fmt.Errorf("its engine body: %w", err)
-		}
+	if route.Body.Schema != nil {
+		decoder.validateBody = route.Body.Schema.validate
 	}
 	return decoder, nil
 }

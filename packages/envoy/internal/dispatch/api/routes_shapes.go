@@ -27,6 +27,7 @@ type routeShape struct {
 	Nullable           bool
 	Also               []routeAnswer
 	Request            any
+	RequestSchema      *bodySchema
 	OptionalRequest    bool
 	Multipart          bool
 	Params             any

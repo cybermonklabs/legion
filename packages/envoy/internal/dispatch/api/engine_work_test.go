@@ -589,3 +589,40 @@ func TestAFinalizedPullRequestOfAnA2IssueOpensOneObligation(t *testing.T) {
 		t.Fatalf("the work record holds obligations %+v, want one pull_request_finalized obligation", record.Obligations)
 	}
 }
+
+func TestEachEngineRoutePublishesTheSchemaItsBodyIsHeldTo(t *testing.T) {
+	t.Parallel()
+	files, err := RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Components struct {
+			Schemas map[string]json.RawMessage `json:"schemas"`
+		} `json:"components"`
+	}
+	for _, file := range files {
+		if file.Version == int(apiV2) {
+			if err := json.Unmarshal(file.Bytes, &document); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, name := range []string{"EngineWorkDecisionRequest", "EngineDeliverySetRequest", "EngineProtectedBasesRequest"} {
+		definition, err := engineevent.Definition(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		published, ok := document.Components.Schemas[name]
+		if !ok {
+			t.Fatalf("the v2 document publishes no %s", name)
+		}
+		want, err := json.Marshal(definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(comparableResult(t, published), comparableResult(t, want)) {
+			t.Errorf("the v2 document publishes %s as %s, not the definition its body is held to, %s", name, published, want)
+		}
+	}
+}

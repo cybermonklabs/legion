@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 func readFixtures(t *testing.T, path string) map[string][]json.RawMessage {
@@ -153,15 +155,44 @@ func TestTheSchemasRefuseWhatTheContractLeavesOut(t *testing.T) {
 	}
 }
 
-func TestRequestValidatorCoversOnlyThisPackagesRequests(t *testing.T) {
+func TestEachRequestDefinitionStandsAloneAndValidatesAsItsSchema(t *testing.T) {
 	t.Parallel()
-	validate, err := RequestValidator(reflect.TypeFor[EngineDeliverySetRequest]())
-	if err != nil || validate == nil {
-		t.Fatalf("no validator for a delivery set request: %v", err)
-	}
-	for _, typ := range []reflect.Type{reflect.TypeFor[EngineRequestAnswer](), reflect.TypeFor[json.RawMessage](), nil} {
-		if validate, err := RequestValidator(typ); validate != nil || err != nil {
-			t.Errorf("RequestValidator(%v) = %v, %v", typ, validate != nil, err)
+	for name, rows := range readFixtures(t, "engine-requests/requests.json") {
+		definition, err := Definition(name)
+		if err != nil {
+			t.Fatal(err)
 		}
+		written, err := json.Marshal(definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(written, []byte(`"$ref"`)) {
+			t.Fatalf("%s keeps a reference: %s", name, written)
+		}
+		compiler := jsonschema.NewCompiler()
+		compiler.AssertFormat()
+		document, err := jsonschema.UnmarshalJSON(bytes.NewReader(written))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := compiler.AddResource("definition.json", document); err != nil {
+			t.Fatal(err)
+		}
+		schema, err := compiler.Compile("definition.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, wire := range rows {
+			value, err := jsonschema.UnmarshalJSON(bytes.NewReader(wire))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(value); err != nil {
+				t.Errorf("%s refuses its own fixture: %v", name, err)
+			}
+		}
+	}
+	if _, err := Definition("NoSuchDefinition"); err == nil {
+		t.Error("Definition answers a definition the schemas lack")
 	}
 }

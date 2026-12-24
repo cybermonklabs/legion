@@ -119,6 +119,7 @@ const (
 type requestBody struct {
 	Kind        bodyKind
 	Type        any
+	Schema      *bodySchema
 	Arms        map[string]any
 	Optional    bool
 	Opaque      string
@@ -288,6 +289,7 @@ func (route apiRoute) shape() routeShape {
 	switch route.Body.Kind {
 	case bodyJSON, bodyUpload:
 		shape.Request = route.Body.Type
+		shape.RequestSchema = route.Body.Schema
 		shape.Multipart = route.Body.Kind == bodyUpload
 	case bodyBytes:
 		shape.OpaqueRequest = route.Body.Opaque

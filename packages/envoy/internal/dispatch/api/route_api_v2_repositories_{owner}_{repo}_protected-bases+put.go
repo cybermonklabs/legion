@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"work: the whole list replaces the stored one. Only a person who is a full member of a project whose " +
 			"repository this is may set it. Answers 200 with the stored list.",
 		Handler: s.putProtectedBases, Resource: "protected-bases", Kind: kindSingleton,
-		Body:     requestBody{Kind: bodyJSON, Type: engineevent.EngineProtectedBasesRequest{}},
+		Body:     requestBody{Kind: bodyJSON, Type: engineevent.EngineProtectedBasesRequest{}, Schema: engineBodySchema("EngineProtectedBasesRequest")},
 		Shape:    routeShape{Status: http.StatusOK, Response: protectedBasesAnswer{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
 	}

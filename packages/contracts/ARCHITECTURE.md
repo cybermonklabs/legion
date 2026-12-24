@@ -18,6 +18,9 @@ The side that defines a shape holds its source; the other side is generated from
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
 
+- The A2 engine's events, requests and records are written here as JSON Schema (`schemas/engine-*.schema.json`), which Dispatch and the daemon share.
+  `scripts/gen-go.ts` writes them into the Go package `packages/envoy/engineevent` and the `EngineEvent` TypeScript union; an engine route row of Dispatch declares its request's definition, which both validates the body and is the route's published OpenAPI schema.
+
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
