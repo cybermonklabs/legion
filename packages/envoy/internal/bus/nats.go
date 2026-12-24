@@ -65,6 +65,7 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
+	reconnectReport             func(*Client)
 	lifeEndGate                 func()
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
@@ -672,6 +673,7 @@ type Client struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	reconnectWaitTick           func()
+	reconnectReport             func(*Client)
 	lifeEndGate                 func()
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
@@ -969,6 +971,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
+		reconnectReport:             opts.reconnectReport,
 		lifeEndGate:                 opts.lifeEndGate,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
 		watchRead:                   opts.watchRead,

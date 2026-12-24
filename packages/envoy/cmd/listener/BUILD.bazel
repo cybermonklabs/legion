@@ -12,7 +12,11 @@ EVENT_STORE = [
 ]
 
 # keep
-_GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
+_GROUP4_RECONNECT = [
+    "TestFirstRegistrationsAfterAHeldHubReconnectAnswer200Run1",
+    "TestFirstRegistrationsAfterAHeldHubReconnectAnswer200Run2",
+    "TestFirstRegistrationsAfterAHeldHubReconnectAnswer200Run3",
+]
 
 go_library(
     name = "listener_lib",

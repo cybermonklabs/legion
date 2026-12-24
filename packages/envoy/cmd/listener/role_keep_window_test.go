@@ -2,28 +2,32 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A walk whose window (roleKeepDrainWindow, 60 s on the machine's clock) ends inside the confirm of
-// the copy it forwarded leaves that confirm unknown: the write waits for its answer until the
-// window ends, and its read back runs under the ended window, so confirm answers the write's own
-// error and the walk's claim of the copy stands (roleKeepLaneCursor.confirm). The handover waits
-// out the failed walk and walks again; that walk finds the claim as old as the walk's window, which
-// is the claim's own (bus.KeptRoleClaimWindow), takes it over, and walks the rest of the lane.
-// Three copies are kept for a live holder; the proxy holds the first copy's confirm from the server
-// (testnats.Proxy.Withhold), so the write never lands and its answer never comes. Every copy must
-// be forwarded, the lane drained, and nothing logged at ERROR. Each wait ends only at the test's
-// deadline; the row takes about one window.
+// A walk whose window (roleKeepDrainWindow) ends inside the confirm of the copy it forwarded leaves
+// that confirm unknown: the write waits for its answer until the window ends, and its read back
+// runs under the ended window, so confirm answers the write's own error and the walk's claim of the
+// copy stands (roleKeepLaneCursor.confirm). The handover waits out the failed walk and walks again;
+// that walk finds the claim as old as the walk's window, which is the claim's own
+// (bus.KeptRoleClaimWindow), takes it over, and walks the rest of the lane. Three copies are kept
+// for a live holder; the proxy holds the first copy's confirm from the server
+// (testnats.Proxy.Withhold), so the write never lands and its answer never comes. The walk's window
+// (drainWindowClock) and its reading of the claim's age run on a clock the row moves once the proxy
+// holds the confirm: to the window's end, and to the claim's age of one window where that is later.
+// Every copy must be forwarded, the lane drained, and nothing logged at ERROR. Each wait ends only
+// at the test's deadline.
 //
 // The control is keptLaneHandover.pass ending the handover on a walk that failed: the handover
 // returns the unconfirmed copy's failure with one forward and the other copies left on the lane,
@@ -65,9 +69,25 @@ func TestAWalkWhoseWindowEndsInsideAConfirmGoesOnToTheRestOfTheLane(t *testing.T
 		return nil
 	})
 
-	ended := startDrain(testwait.Context(t), cfg, role, time.Now)
+	walk := clocktest.New(time.Now())
+	cfg.drainWindowClock = walk
+	windowEnd := walk.Now().Add(roleKeepDrainWindow)
+	ended := startDrain(testwait.Context(t), cfg, role, walk.Now)
 	testwait.Receive(t, "the walk's confirm of the first copy to reach the proxy, which holds it from the server", confirm.Held())
-	err := testwait.Receive(t, "the handover to return", ended)
+	if armed := walk.Armed(); !slices.Contains(armed, windowEnd) {
+		t.Fatalf("the walk clock has the deadlines %v armed, want the walk's window at %s", armed, windowEnd)
+	}
+	ctx := testwait.Context(t)
+	claimed, err := harness.client.ReadKeptRoleCursor(ctx, role)
+	if err != nil || claimed.Cursor.Claiming != kept[0].sequence {
+		t.Fatalf("the cursor while the proxy holds the confirm stands at %+v (%v), want the walk's claim of the first copy %d", claimed.Cursor, err, kept[0].sequence)
+	}
+	aged := claimed.Written.Add(bus.KeptRoleClaimWindow)
+	if aged.Before(windowEnd) {
+		aged = windowEnd
+	}
+	walk.Set(aged)
+	err = testwait.Receive(t, "the handover to return", ended)
 
 	mu.Lock()
 	got := append([]string(nil), forwarded...)
@@ -84,7 +104,6 @@ func TestAWalkWhoseWindowEndsInsideAConfirmGoesOnToTheRestOfTheLane(t *testing.T
 	if err != nil {
 		t.Fatalf("the handover answered %v; log:\n%s", err, harness.logs.String())
 	}
-	ctx := testwait.Context(t)
 	stored, err := harness.client.ReadKeptRoleCursor(ctx, role)
 	if err != nil {
 		t.Fatalf("read the cursor: %v", err)

@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const handOverPullExpires = 10 * time.Second
+
 // handOverListener is one of two listeners of one machine id on one account, as a rolling
 // deploy's two tasks are, whose session-consumer connection goes through a proxy of its own (link),
 // and the client of that connection (consumersClient), through which a test reads the client id
@@ -35,7 +37,7 @@ type handOverListener struct {
 func startHandOverListener(t *testing.T, url, name string) *handOverListener {
 	t.Helper()
 	listener := &handOverListener{link: testnats.StartProxy(t, url)}
-	dial := []bus.ConnectOption{bus.WithName(name), bus.WithStartCheck(func(c *bus.Client) error {
+	dial := []bus.ConnectOption{bus.WithName(name), bus.WithPullExpires(handOverPullExpires), bus.WithStartCheck(func(c *bus.Client) error {
 		listener.consumersClient = c
 		return nil
 	})}
@@ -111,23 +113,28 @@ const handOverMessagesLate = "were not both sent to the next owner's session bef
 // The old listener's session-consumer connection goes through a proxy that keeps the server's end
 // of a connection whose client goes (testnats.Proxy.KeepServerEnds), so the server holds the old
 // connection's subscription on the old pull's inbox, and with it the old pull request, until that
-// request's 30-second life ends. The next owner is a second listener of the same machine id, which
-// takes the durable binding while the test holds its session lock: its listing, made then, reads
-// nothing awaiting an ack, and its relay waits for that lock before its first restart. The old
-// relay then delivers one message the session receives and does not acknowledge, and its
-// connection reconnects in place; the test holds the run just before it waits for its connection
-// (sessionRelays.beforeReconnectWait), takes the old listener's binding away, which cancels the run,
-// and lets it go: the run hands its lost pull over at the event handOverBegins names, inside the
-// old request's life. Once the old listener has written its hand-over line, the test lets the next
-// owner's restart take the lock, and stores a message once that owner's first pull request reaches
-// the server, the last act of its restart.
+// request's life ends: L, which both listeners' session-consumer connections shorten to
+// handOverPullExpires, 10 s (bus.WithPullExpires). The next owner is a second listener of the same
+// machine id, which takes the durable binding while the test holds its session lock: its listing,
+// made then, reads nothing awaiting an ack, and its relay waits for that lock before its first
+// restart. The old relay then delivers one message the session receives and does not acknowledge,
+// and its connection reconnects in place; the test holds the run just before it waits for its
+// connection (sessionRelays.beforeReconnectWait), takes the old listener's binding away, which
+// cancels the run, and lets it go: the run hands its lost pull over at the event handOverBegins
+// names, inside the old request's life. Once the old listener has written its hand-over line, the
+// test lets the next owner's restart take the lock, and stores a message once that owner's first
+// pull request reaches the server, the last act of its restart.
 //
 // The rig's ack wait is the consumers' bus.SessionConsumerAckWait, 60 s, above L + D + 1 s and the
-// slowest confirmation of a fence (30 + 5 + 1 + 1.9 s), counted from the hand-over's start. The
+// slowest confirmation of a fence (10 + 5 + 1 + 1.9 s), counted from the hand-over's start. The
 // count is of the deliveries the proxy read on the old connection's kept server end to the old
 // pull's inbox, from the hand-over until both messages reach the next owner or the ack wait passes.
 //
-//nolint:paralleltest // a run that gives the message back to the old pull request waits out the consumer's ack wait, 60 s, and the old request must still stand at the server, inside the 30 s a pull request lasts, when the run hands it over.
+// The control is sessionRelays.resetHandedOver answering not ok at once, so the hand-over naks in
+// place of its fence and RESET: the server sends the message given back to the old pull request,
+// which still waits, and the row fails at its count of the deliveries to the old pull's inbox.
+//
+//nolint:paralleltest // a run that gives the message back to the old pull request waits out the consumer's ack wait, 60 s, and the old request must still stand at the server, inside the 10 s a pull request of the rig lasts (handOverPullExpires), when the run hands it over.
 func TestAHandOverOfAPullLostToAnInPlaceReconnectLeavesNoMessageToTheAckWait(t *testing.T) {
 	url := testnats.URL(t)
 	direct := testnats.Connect(t, url)
@@ -208,8 +215,8 @@ func TestAHandOverOfAPullLostToAnInPlaceReconnectLeavesNoMessageToTheAckWait(t *
 	old.relays.setOwned(false)
 	close(letRunGo)
 	handOverAt := testwait.Receive(t, "the old relay's run to begin its hand-over", handOverBegan)
-	if since := handOverAt.Sub(oldPull.At); since >= 20*time.Second {
-		t.Fatalf("the old relay's run began its hand-over %s after the old pull request: at 20 s or more the server may drop the old request at its expiry, 30 s after it was sent, before a message reaches it, so this run cannot show the case it is about", since.Round(time.Millisecond))
+	if since, latest := handOverAt.Sub(oldPull.At), handOverPullExpires*2/3; since >= latest {
+		t.Fatalf("the old relay's run began its hand-over %s after the old pull request: at %s or more the server may drop the old request at its expiry, %s after it was sent, before a message reaches it, so this run cannot show the case it is about", since.Round(time.Millisecond), latest.Round(time.Millisecond), handOverPullExpires)
 	}
 	subscribed := testnats.Subscriptions(t, direct, oldInbox)
 	t.Logf("the hand-over began %s after the old pull request; at it the server lists the old connection's (connection %d) subscription on the old pull's inbox %s: %t; it lists %v",
@@ -308,11 +315,18 @@ const twoRelaysDeleted = "consumer deletes during their overlap, want none"
 // before the server holds it. The deletes are counted from the JetStream API requests on the
 // server: a subscription of the test's own on the consumer's delete subject, from before the relays
 // take the binding until the message reaches the session. The store point is the first relay's
-// first pull request on a new connection after the reconnect, the last act of its restart. The
-// rig's ack wait is the consumers' bus.SessionConsumerAckWait, 60 s, above L + D + 1 s and the
-// slowest confirmation of a fence (30 + 5 + 1 + 1.9 s).
+// first pull request on a new connection after the reconnect, the last act of its restart. Both
+// listeners' session-consumer connections shorten L, the expiry of each pull request, to
+// handOverPullExpires, 10 s (bus.WithPullExpires). The rig's ack wait is the consumers'
+// bus.SessionConsumerAckWait, 60 s, above L + D + 1 s and the slowest confirmation of a fence
+// (10 + 5 + 1 + 1.9 s).
 //
-//nolint:paralleltest // a fence of a waiting request holds the session's messages about 35 s.
+// The control is bus.SessionConsumers.RestartAtFloor deleting the consumer and creating it again
+// at its ack floor wherever its read reports a pull request waiting: the restart after the lost
+// pull deletes the consumer under the second relay's live pull request, and the row fails at its
+// count of the deletes.
+//
+//nolint:paralleltest // a fence of a waiting request holds the session's messages about 18 s, L + D + 1 s and the slowest confirmation of a fence with the rig's L (handOverPullExpires).
 func TestTwoRelaysOfOneSessionDeleteNoConsumerUnderEachOtherAcrossAnInPlaceReconnect(t *testing.T) {
 	url := testnats.URL(t)
 	direct := testnats.Connect(t, url)
