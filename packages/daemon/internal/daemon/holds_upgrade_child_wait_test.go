@@ -134,7 +134,7 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 			where key=$1 and generation=$2`, key, generation, string(at)); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, holdAt)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, holdAt)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's %s held for its children after an ended run: %v", kind, err)
@@ -278,7 +278,7 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 			where issue=$1 and generation=$2 and task=$3`, key, generation, held); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update issues set phase='awaiting_children', held_from=null, hold_reason=null,
+		_, err := tx.Exec(ctx, `update issues set phase='awaiting_children', held_from=null, hold_reason=null,
 			children_wait_start='implementing', children_wait_owner='a', children_wait_task='Continue task a.',
 			children_wait_reason='these Dispatch children of LEGION-421 were open: LEGION-422 (todo)',
 			children_wait_since=$3, children_wait_children=array['LEGION-422']

@@ -329,7 +329,7 @@ func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 			where key=$1 and generation=$2`, joinedKey, joinedGeneration); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's joined group held before its start: %v", err)
