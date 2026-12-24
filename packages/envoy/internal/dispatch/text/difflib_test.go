@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -126,21 +127,48 @@ func TestTheUnifiedDiffIsDifflibsOverTheCorpus(t *testing.T) {
 
 // TestTheUnifiedDiffIsDifflibsOverTheBenchEdits replays the named edits of the agent-edit route
 // benchmark (api's BenchmarkAgentEditRoute): its prose of 100 KiB and of 1 MiB, the paragraph of
-// the middle section rewritten as each of its iterations rewrites it, and two edits more in a row.
+// the middle section rewritten as each of its iterations rewrites it, and two edits more in a row;
+// and random edits of one block of each prose, the block rewritten, deleted, copied before another
+// or moved, so its lines stand once more or once less among the popular lines of the sections.
 func TestTheUnifiedDiffIsDifflibsOverTheBenchEdits(t *testing.T) {
 	t.Parallel()
+	random := rand.New(rand.NewPCG(7430, 2))
 	// The lengths api's agentEditRouteProseBytes holds for the two sizes.
-	for size, length := range map[int]int{100 << 10: 101_112, 1 << 20: 1_048_360} {
-		prose, sections := benchProse(size)
-		if len(prose) != length {
-			t.Fatalf("the prose of %d bytes is %d bytes, want the benchmark's %d", size, len(prose), length)
+	for _, size := range []struct{ bytes, length int }{{100 << 10, 101_112}, {1 << 20, 1_048_360}} {
+		prose, sections := benchProse(size.bytes)
+		if len(prose) != size.length {
+			t.Fatalf("the prose of %d bytes is %d bytes, want the benchmark's %d", size.bytes, len(prose), size.length)
 		}
 		phrase := fmt.Sprintf("Paragraph %d holds", sections/2)
 		previous := prose
 		for iteration := range 3 {
 			current := strings.Replace(previous, phrase, fmt.Sprintf("Paragraph %d keeps edit %d of %08d", sections/2, iteration, iteration), 1)
-			requireDifflibDiff(t, fmt.Sprintf("%d bytes, edit %d", size, iteration), previous, current)
+			requireDifflibDiff(t, fmt.Sprintf("%d bytes, edit %d", size.bytes, iteration), previous, current)
 			previous, phrase = current, fmt.Sprintf("Paragraph %d keeps edit %d of %08d", sections/2, iteration, iteration)
+		}
+		blocks := strings.SplitAfter(prose, "\n\n")
+		blocks = blocks[:len(blocks)-1]
+		for run := range 25 {
+			at, other := random.IntN(len(blocks)), random.IntN(len(blocks))
+			edited := slices.Clone(blocks)
+			var edit string
+			switch random.IntN(4) {
+			case 0:
+				edit = "rewrites"
+				line, rest, _ := strings.Cut(blocks[at], "\n")
+				edited[at] = fmt.Sprintf("%s rewritten %d\n%s", line, run, rest)
+			case 1:
+				edit = "deletes"
+				edited = slices.Delete(edited, at, at+1)
+			case 2:
+				edit = fmt.Sprintf("copies block %d before", other)
+				edited = slices.Insert(edited, at, blocks[other])
+			default:
+				edit = fmt.Sprintf("moves to %d", other)
+				rest := slices.Delete(edited, at, at+1)
+				edited = slices.Insert(rest, min(other, len(rest)), blocks[at])
+			}
+			requireDifflibDiff(t, fmt.Sprintf("%d bytes, random edit %d %s block %d", size.bytes, run, edit, at), prose, strings.Join(edited, ""))
 		}
 	}
 }

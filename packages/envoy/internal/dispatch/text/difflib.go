@@ -36,6 +36,7 @@ package text
 import (
 	"hash/maphash"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,12 +45,13 @@ import (
 // The unified diff a named version's event carries is the one github.com/pmezard/go-difflib
 // writes (GetUnifiedDiffString over NewMatcher, with three lines of context), byte for byte:
 // the diff is an answer, and a reader compares it with what that library writes. This is that
-// library's SequenceMatcher and unified-diff grouping, ported to hold a document's lines as
-// numbers rather than as strings: a line is the class of lines of the same content it belongs
-// to, found in an open-addressing table over the second text's lines, so the matcher holds a few
-// words for each line and copies no line. The library cuts each text into a slice of strings and
-// keeps, for every line of the first text it passes, a map of the run lengths it found, which
-// for a document of a megabyte is several times the document.
+// library's SequenceMatcher and unified-diff grouping, ported to read a document's lines where
+// they stand rather than as strings: a line of the second text is the class of lines of the same
+// content it belongs to, found in an open-addressing table over that text's distinct lines, and
+// the matcher copies no line and holds nothing for each line, only a few words for each distinct
+// line of the second text and each of its lines that is not popular. The library cuts each text
+// into a slice of strings and keeps, for every line of the first text it passes, a map of the run
+// lengths it found, which for a document of a megabyte is several times the document.
 //
 // Every rule is the library's own: autojunk on, as NewMatcher sets it, with no junk function, so
 // a line of the second text more than one in a hundred of its lines carry, in a text of 200
@@ -80,13 +82,33 @@ func newDiffSide(text string) diffSide {
 func (s diffSide) each(visit func(line int, content string)) {
 	at := 0
 	for line := range s.lines {
-		end := strings.IndexByte(s.text[at:], '\n')
-		if end < 0 {
-			end = len(s.text) - at
-		}
-		visit(line, s.text[at:at+end])
-		at += end + 1
+		content, next := s.line(at)
+		visit(line, content)
+		at = next
 	}
+}
+
+// line is the content of the line of the side that starts at byte at, and the byte the next line
+// starts at.
+func (s diffSide) line(at int) (string, int) {
+	end := strings.IndexByte(s.text[at:], '\n')
+	if end < 0 {
+		end = len(s.text) - at
+	}
+	return s.text[at : at+end], at + end + 1
+}
+
+// before is the byte the line before the one that starts at byte at starts at.
+func (s diffSide) before(at int) int {
+	return strings.LastIndexByte(s.text[:at-1], '\n') + 1
+}
+
+// back is the byte the line lines before the one that starts at byte at starts at.
+func (s diffSide) back(at, lines int) int {
+	for range lines {
+		at = s.before(at)
+	}
+	return at
 }
 
 // diffLines reads the lines of a side forward from its first, which is the order a unified diff
@@ -109,10 +131,12 @@ func (l *diffLines) content(line int) string {
 	return l.side.text[l.at : l.at+end]
 }
 
-// lineClasses is the classes of the second text's lines: slots is an open-addressing table, under
-// three quarters full, whose slot holds a class plus one and 0 when empty, and a class's content
-// is the second text's bytes from starts to ends, the first line of the class. A probe compares
-// the content of every class it passes, so two contents whose hashes meet are two classes.
+// lineClasses is the classes of the second text's lines: slots is an open-addressing table, kept
+// under three quarters full as classes are added, whose slot holds a class plus one and 0 when
+// empty, and a class's content is the second text's bytes from starts to ends, the first line of
+// the class. A probe compares the content of every class it passes, so two contents whose hashes
+// meet are two classes. The table grows with the classes, not the lines, so a text whose lines
+// repeat holds a table the size of its distinct lines.
 type lineClasses struct {
 	seed   maphash.Seed
 	text   string
@@ -134,16 +158,52 @@ func (c *lineClasses) slot(content string) uint64 {
 	}
 }
 
-// sequenceMatcher is the library's SequenceMatcher over the two sides' lines: aClass and bClass
-// are each line's class, aClass -1 for a line of the first text no line of the second carries;
-// the lines of the second text that class c holds, ascending, are b2j[b2jStart[c]:b2jStart[c+1]],
-// empty for a popular class; and prev and cur are the run lengths the longest-match search
-// carries from one line of the first text to the next (the library's j2len and newj2len), zero
-// but where a search is running.
+// class is the class of content, -1 where no line of the second text holds it.
+func (c *lineClasses) class(content string) int32 {
+	return c.slots[c.slot(content)] - 1
+}
+
+// add is the class of content, the line of the second text that starts at byte at: a new class
+// where no earlier line holds that content.
+func (c *lineClasses) add(content string, at int) int32 {
+	slot := c.slot(content)
+	if held := c.slots[slot] - 1; held >= 0 {
+		return held
+	}
+	class := int32(len(c.starts))
+	c.starts = append(c.starts, int32(at))
+	c.ends = append(c.ends, int32(at+len(content)))
+	if len(c.starts)*4 <= len(c.slots)*3 {
+		c.slots[slot] = class + 1
+		return class
+	}
+	c.slots = make([]int32, 2*len(c.slots))
+	mask := uint64(len(c.slots) - 1)
+	for held := range c.starts {
+		free := maphash.String(c.seed, c.text[c.starts[held]:c.ends[held]]) & mask
+		for c.slots[free] != 0 {
+			free = (free + 1) & mask
+		}
+		c.slots[free] = int32(held) + 1
+	}
+	return class
+}
+
+// sequenceMatcher is the library's SequenceMatcher over the two sides' lines. It holds nothing
+// for each line: a search finds each line of the first text it reads in classes, and the
+// extension of a match compares lines by their contents, which is where two lines are of one
+// class. The lines of the second text that class c holds, ascending, are
+// b2j[b2jStart[c]:b2jStart[c+1]], with the byte each starts at in b2jAt, empty for a popular
+// class; prev and cur are the run lengths the longest-match search carries from one line of the
+// first text to the next (the library's j2len and newj2len), one for each line of the second text
+// that the line's class holds within the search, so neither is longer than the largest class that
+// is not popular.
 type sequenceMatcher struct {
-	aClass, bClass []int32
-	b2jStart, b2j  []int32
-	prev, cur      []int32
+	a, b          diffSide
+	classes       lineClasses
+	b2jStart, b2j []int32
+	b2jAt         []int32
+	prev, cur     []int32
 	// scratch holds the pooled slices owned by this matcher until release returns them.
 	scratch *diffScratch
 }
@@ -152,12 +212,12 @@ type sequenceMatcher struct {
 // document allocates no fresh index tables per edit. Slices grown past maxPooledDiffInts are
 // dropped on release so an unusually large diff never parks huge buffers in the pool.
 type diffScratch struct {
-	aClass, bClass []int32
-	slots          []int32
-	starts, ends   []int32
-	counts         []int32
-	b2jStart, b2j  []int32
-	prev, cur      []int32
+	slots         []int32
+	starts, ends  []int32
+	counts        []int32
+	b2jStart, b2j []int32
+	b2jAt         []int32
+	prev, cur     []int32
 }
 
 const maxPooledDiffInts = 65_536
@@ -184,16 +244,15 @@ func (m *sequenceMatcher) release() {
 		return
 	}
 	m.scratch = nil
-	s.aClass = capPooledInt32(s.aClass)
-	s.bClass = capPooledInt32(s.bClass)
-	s.slots = capPooledInt32(s.slots)
-	s.starts = capPooledInt32(s.starts)
-	s.ends = capPooledInt32(s.ends)
+	s.slots = capPooledInt32(m.classes.slots)
+	s.starts = capPooledInt32(m.classes.starts)
+	s.ends = capPooledInt32(m.classes.ends)
 	s.counts = capPooledInt32(s.counts)
-	s.b2jStart = capPooledInt32(s.b2jStart)
-	s.b2j = capPooledInt32(s.b2j)
-	s.prev = capPooledInt32(s.prev)
-	s.cur = capPooledInt32(s.cur)
+	s.b2jStart = capPooledInt32(m.b2jStart)
+	s.b2j = capPooledInt32(m.b2j)
+	s.b2jAt = capPooledInt32(m.b2jAt)
+	s.prev = capPooledInt32(m.prev)
+	s.cur = capPooledInt32(m.cur)
 	diffScratchPool.Put(s)
 }
 
@@ -205,46 +264,26 @@ func newSequenceMatcher(a, b diffSide) *sequenceMatcher {
 	if scratch == nil {
 		scratch = &diffScratch{}
 	}
-	scratch.aClass = ensureInt32(scratch.aClass, a.lines)
-	scratch.bClass = ensureInt32(scratch.bClass, b.lines)
 	size := 8
-	for size*3 < b.lines*4 {
+	for size*2 <= cap(scratch.slots) {
 		size *= 2
 	}
-	scratch.slots = ensureInt32(scratch.slots, size)
-	clear(scratch.slots)
-	initialClasses := min(b.lines, 256)
-	if cap(scratch.starts) < initialClasses {
-		scratch.starts = make([]int32, 0, initialClasses)
-		scratch.ends = make([]int32, 0, initialClasses)
-		scratch.counts = make([]int32, 0, initialClasses)
-	} else {
-		scratch.starts = scratch.starts[:0]
-		scratch.ends = scratch.ends[:0]
-		scratch.counts = scratch.counts[:0]
-	}
-	m := &sequenceMatcher{aClass: scratch.aClass, bClass: scratch.bClass, scratch: scratch}
-	classes := lineClasses{seed: maphash.MakeSeed(), text: b.text, slots: scratch.slots, starts: scratch.starts, ends: scratch.ends}
-	counts := scratch.counts
+	slots := ensureInt32(scratch.slots, size)
+	clear(slots)
+	m := &sequenceMatcher{a: a, b: b, scratch: scratch, classes: lineClasses{
+		seed: maphash.MakeSeed(), text: b.text, slots: slots, starts: scratch.starts[:0], ends: scratch.ends[:0],
+	}}
+	counts := scratch.counts[:0]
 	at := 0
-	b.each(func(line int, content string) {
-		slot := classes.slot(content)
-		class := classes.slots[slot] - 1
-		if class < 0 {
-			class = int32(len(classes.starts))
-			classes.slots[slot] = class + 1
-			classes.starts = append(classes.starts, int32(at))
-			classes.ends = append(classes.ends, int32(at+len(content)))
+	b.each(func(_ int, content string) {
+		class := m.classes.add(content, at)
+		if int(class) == len(counts) {
 			counts = append(counts, 0)
 		}
-		m.bClass[line] = class
 		counts[class]++
 		at += len(content) + 1
 	})
-	scratch.starts, scratch.ends, scratch.counts = classes.starts, classes.ends, counts
-	a.each(func(line int, content string) {
-		m.aClass[line] = classes.slots[classes.slot(content)] - 1
-	})
+	scratch.counts = counts
 	// A popular class is purged from b2j, as chainB purges it: a text of 200 lines or more, and a
 	// class more than one in a hundred of its lines carry.
 	if b.lines >= 200 {
@@ -257,100 +296,108 @@ func newSequenceMatcher(a, b diffSide) *sequenceMatcher {
 	}
 	// counts becomes where each class's lines start in b2j, and then, as b2j is filled, where
 	// they end, which is where the next class's start.
-	scratch.b2jStart = ensureInt32(scratch.b2jStart, len(counts)+1)
-	m.b2jStart = scratch.b2jStart
-	total := int32(0)
+	m.b2jStart = ensureInt32(scratch.b2jStart, len(counts)+1)
+	total, largest := int32(0), int32(0)
 	for class, count := range counts {
 		m.b2jStart[class] = total
 		total += count
+		largest = max(largest, count)
 	}
 	m.b2jStart[len(counts)] = total
-	scratch.b2j = ensureInt32(scratch.b2j, int(total))
-	m.b2j = scratch.b2j
-	for line, class := range m.bClass {
-		if counts[class] > 0 {
+	m.b2j = ensureInt32(scratch.b2j, int(total))
+	m.b2jAt = ensureInt32(scratch.b2jAt, int(total))
+	at = 0
+	b.each(func(line int, content string) {
+		if class := m.classes.class(content); counts[class] > 0 {
 			m.b2j[m.b2jStart[class]] = int32(line)
+			m.b2jAt[m.b2jStart[class]] = int32(at)
 			m.b2jStart[class]++
 		}
-	}
+		at += len(content) + 1
+	})
 	for class := len(counts) - 1; class > 0; class-- {
 		m.b2jStart[class] = m.b2jStart[class-1]
 	}
 	if len(counts) > 0 {
 		m.b2jStart[0] = 0
 	}
-	scratch.prev = ensureInt32(scratch.prev, b.lines)
-	scratch.cur = ensureInt32(scratch.cur, b.lines)
-	clear(scratch.prev)
-	clear(scratch.cur)
-	m.prev, m.cur = scratch.prev, scratch.cur
+	m.prev = ensureInt32(scratch.prev, int(largest))
+	m.cur = ensureInt32(scratch.cur, int(largest))
 	return m
 }
 
-// same reports whether line i of the first text is line j of the second.
-func (m *sequenceMatcher) same(i, j int) bool {
-	return m.aClass[i] >= 0 && m.aClass[i] == m.bClass[j]
-}
-
-// indices is the lines of the second text that line i of the first carries, as b2j holds them.
-func (m *sequenceMatcher) indices(i int) []int32 {
-	class := m.aClass[i]
+// indices is the lines of the second text that class holds within [blo, bhi), as b2j holds them,
+// and where in b2j the first of them stands.
+func (m *sequenceMatcher) indices(class int32, blo, bhi int) ([]int32, int) {
 	if class < 0 {
-		return nil
+		return nil, 0
 	}
-	return m.b2j[m.b2jStart[class]:m.b2jStart[class+1]]
+	start := int(m.b2jStart[class])
+	lines := m.b2j[start:m.b2jStart[class+1]]
+	first, _ := slices.BinarySearch(lines, int32(blo))
+	last, _ := slices.BinarySearch(lines, int32(bhi))
+	return lines[first:last], start + first
 }
 
-// zeroRuns zeroes the run lengths runs holds for line i of the first text within [blo, bhi), which
-// is every one a search set for that line.
-func (m *sequenceMatcher) zeroRuns(runs []int32, i, blo, bhi int) {
-	for _, j := range m.indices(i) {
-		if int(j) < blo {
-			continue
+// longestMatch is the library's findLongestMatch over a[alo:ahi] and b[blo:bhi], with no junk,
+// where line alo of the first text starts at byte aloAt and line blo of the second at bloAt. It
+// also answers the bytes the lines after the match start at, in each text.
+func (m *sequenceMatcher) longestMatch(alo, ahi, blo, bhi, aloAt, bloAt int) (match diffMatch, aEnd, bEnd int) {
+	besti, bestj, bestsize := alo, blo, 0
+	// lastAt and lastBAt are where the best run's last line starts in each text, and prevLines the
+	// lines of the second text the runs in prev end at.
+	lastAt, lastBAt := 0, 0
+	var prevLines []int32
+	prev, cur := m.prev[:0], m.cur
+	at := aloAt
+	for i := alo; i < ahi; i++ {
+		content, next := m.a.line(at)
+		lines, first := m.indices(m.classes.class(content), blo, bhi)
+		cur = cur[:len(lines)]
+		p := 0
+		for t, j := range lines {
+			k := int32(1)
+			for p < len(prevLines) && prevLines[p] < j-1 {
+				p++
+			}
+			if p < len(prevLines) && prevLines[p] == j-1 {
+				k += prev[p]
+			}
+			cur[t] = k
+			if int(k) > bestsize {
+				besti, bestj, bestsize = i-int(k)+1, int(j)-int(k)+1, int(k)
+				lastAt, lastBAt = at, int(m.b2jAt[first+t])
+			}
 		}
-		if int(j) >= bhi {
+		prevLines = lines
+		prev, cur = cur, prev[:cap(prev)]
+		at = next
+	}
+	aAt, bAt := aloAt, bloAt
+	aEnd, bEnd = aloAt, bloAt
+	if bestsize > 0 {
+		_, aEnd = m.a.line(lastAt)
+		_, bEnd = m.b.line(lastBAt)
+		aAt, bAt = m.a.back(lastAt, bestsize-1), m.b.back(lastBAt, bestsize-1)
+	}
+	for besti > alo && bestj > blo {
+		aBefore, bBefore := m.a.before(aAt), m.b.before(bAt)
+		aLine, _ := m.a.line(aBefore)
+		bLine, _ := m.b.line(bBefore)
+		if aLine != bLine {
 			break
 		}
-		runs[j] = 0
+		besti, bestj, bestsize, aAt, bAt = besti-1, bestj-1, bestsize+1, aBefore, bBefore
 	}
-}
-
-// longestMatch is the library's findLongestMatch over a[alo:ahi] and b[blo:bhi], with no junk.
-func (m *sequenceMatcher) longestMatch(alo, ahi, blo, bhi int) diffMatch {
-	besti, bestj, bestsize := alo, blo, 0
-	for i := alo; i < ahi; i++ {
-		for _, j32 := range m.indices(i) {
-			j := int(j32)
-			if j < blo {
-				continue
-			}
-			if j >= bhi {
-				break
-			}
-			k := int32(1)
-			if j > 0 {
-				k += m.prev[j-1]
-			}
-			m.cur[j] = k
-			if int(k) > bestsize {
-				besti, bestj, bestsize = i-int(k)+1, j-int(k)+1, int(k)
-			}
+	for besti+bestsize < ahi && bestj+bestsize < bhi {
+		aLine, aNext := m.a.line(aEnd)
+		bLine, bNext := m.b.line(bEnd)
+		if aLine != bLine {
+			break
 		}
-		if i > alo {
-			m.zeroRuns(m.prev, i-1, blo, bhi)
-		}
-		m.prev, m.cur = m.cur, m.prev
+		bestsize, aEnd, bEnd = bestsize+1, aNext, bNext
 	}
-	if ahi > alo {
-		m.zeroRuns(m.prev, ahi-1, blo, bhi)
-	}
-	for besti > alo && bestj > blo && m.same(besti-1, bestj-1) {
-		besti, bestj, bestsize = besti-1, bestj-1, bestsize+1
-	}
-	for besti+bestsize < ahi && bestj+bestsize < bhi && m.same(besti+bestsize, bestj+bestsize) {
-		bestsize++
-	}
-	return diffMatch{a: besti, b: bestj, size: bestsize}
+	return diffMatch{a: besti, b: bestj, size: bestsize}, aEnd, bEnd
 }
 
 type diffMatch struct{ a, b, size int }
@@ -359,21 +406,21 @@ type diffMatch struct{ a, b, size int }
 // sentinel (len(a), len(b), 0) last.
 func (m *sequenceMatcher) matchingBlocks() []diffMatch {
 	var matched []diffMatch
-	var blocks func(alo, ahi, blo, bhi int)
-	blocks = func(alo, ahi, blo, bhi int) {
-		match := m.longestMatch(alo, ahi, blo, bhi)
+	var blocks func(alo, ahi, blo, bhi, aloAt, bloAt int)
+	blocks = func(alo, ahi, blo, bhi, aloAt, bloAt int) {
+		match, aEnd, bEnd := m.longestMatch(alo, ahi, blo, bhi, aloAt, bloAt)
 		i, j, k := match.a, match.b, match.size
 		if k > 0 {
 			if alo < i && blo < j {
-				blocks(alo, i, blo, j)
+				blocks(alo, i, blo, j, aloAt, bloAt)
 			}
 			matched = append(matched, match)
 			if i+k < ahi && j+k < bhi {
-				blocks(i+k, ahi, j+k, bhi)
+				blocks(i+k, ahi, j+k, bhi, aEnd, bEnd)
 			}
 		}
 	}
-	blocks(0, len(m.aClass), 0, len(m.bClass))
+	blocks(0, m.a.lines, 0, m.b.lines, 0, 0)
 	joined := matched[:0]
 	i1, j1, k1 := 0, 0, 0
 	for _, block := range matched {
@@ -389,7 +436,7 @@ func (m *sequenceMatcher) matchingBlocks() []diffMatch {
 	if k1 > 0 {
 		joined = append(joined, diffMatch{i1, j1, k1})
 	}
-	return append(joined, diffMatch{len(m.aClass), len(m.bClass), 0})
+	return append(joined, diffMatch{m.a.lines, m.b.lines, 0})
 }
 
 type diffOp struct {
