@@ -40,6 +40,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To move or split an exception, name the removed base row in the fifth column, `from`.
   Only one part can keep the exception. All other parts must meet the limits for new tests and must not have exception rows.
   The part that keeps the exception must stay within both the removed row's budget and the source target's runnable budget at the change base.
+  A listed test or its replacement may keep or reduce the source test's shard count at the change base. An unsharded source permits at most one shard.
   The graph check also refuses increases in the four CI timeout values in `.bazelrc`, and a larger, new or removed `--test_timeout` value in `.github/scripts/ci-leg.sh`.
   The `ci-leg.sh` check reads the written words without executing Bash; it does not resolve parameter or brace expansion, ANSI-C quoting, or command substitution.
   It also runs the change base's checker (`bazel/test-inventory.sh`, `bazel/change-base.sh`, the Python modules under `bazel/` that it can import, and the code under `bazel/casecap/`) on a copy of the tree and on the change base's own tree, each in a worktree of its own that queries its own rule graph, and fails on a finding that checker makes only in the tree when the tree's own inventory does not fail on it.

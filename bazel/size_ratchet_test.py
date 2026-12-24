@@ -184,6 +184,33 @@ class SizeRatchetTest(unittest.TestCase):
             errors=("exception added after the change base",),
         )
 
+    def test_listed_test_cannot_raise_its_shard_count(self):
+        for base_shards in (0, 1):
+            with self.subTest(base_shards=base_shards):
+                self.check(
+                    [rule(deadline=180, shards=8)],
+                    row(),
+                    base=[rule(deadline=180, shards=base_shards)],
+                    errors=(f"{LABEL}: shard_count rose from 1 to 8",),
+                )
+
+    def test_moved_exception_cannot_raise_the_source_shard_count(self):
+        self.check(
+            [rule(MOVED, deadline=180, shards=3)],
+            row(MOVED, moved_from=LABEL),
+            base=[rule(deadline=180, shards=2)],
+            errors=(f"{MOVED}: shard_count rose from 2 to 3",),
+        )
+
+    def test_listed_test_can_keep_or_lower_its_shard_count(self):
+        for shards in (8, 4):
+            with self.subTest(shards=shards):
+                self.check(
+                    [rule(deadline=180, shards=shards)],
+                    row(),
+                    base=[rule(deadline=180, shards=8)],
+                )
+
     def test_a_finding_the_base_already_has_is_the_bases(self):
         inherited = [
             rule(deadline=120),

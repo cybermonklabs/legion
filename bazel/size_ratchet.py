@@ -410,6 +410,15 @@ def ledger(graph, budgets, rows, earlier, problems):
             problems.append(
                 f"{label}: exception disagrees with target ({listed} in list, {shown} in graph)"
             )
+        if row is not None and earlier is not None and shards > 1:
+            source = label if label in earlier.rows else row.moved_from
+            base_shards = (
+                max(1, earlier.shards.get(source, 1)) if source in earlier.rows else 1
+            )
+            if shards > base_shards:
+                problems.append(
+                    f"{label}: shard_count rose from {base_shards} to {shards}"
+                )
     for label in sorted(rows.keys() - expected):
         if earlier is None or earlier.changed(label, budgets.get(label), rows[label]):
             problems.append(
