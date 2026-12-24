@@ -98,8 +98,16 @@ var bootOut = map[string]string{
 		"(internal/dispatch/api/delivery_rank_cutover.go, cmd/dispatch/startup_http.go)",
 	"startDelivery: delivery.StartIntakes": "the delivery intakes off NATS; before an intake takes over its durable it marks check_states_owed for the open pull requests, " +
 		"the settler's marks, which a mark's due time gates and tablesOut leaves out (internal/dispatch/delivery/intake.go)",
-	"startDelivery: delivery.StartCIIntake": "the CI lane's intake off NATS, which writes the CI record as the lane's messages arrive; tablesOut leaves its tables out " +
-		"(internal/dispatch/delivery/ci_event_intake.go)",
+	"startDelivery: delivery.StartDedicatedCIIntake": "the CI lane's copy, receipt and repair consumers off NATS, each with its own hold and position, which write the CI record " +
+		"as the lane's messages arrive; tablesOut leaves their tables out (internal/dispatch/delivery/ci_event_intake.go)",
+	"startPush: push.NewSender().Run": "the push notification sender, which one process at a time runs under its hold once the process serves: it reconciles push_waits against " +
+		"the asks and settles push_deliveries by posting to each browser's push service; tablesOut gives why those tables hold no boot work " +
+		"(internal/dispatch/push/sender.go, internal/dispatch/push/deliveries.go, cmd/dispatch/startup_push.go)",
+	"pushMembership: membership.ConfirmUntilCanceled": "the push sender's check of a person's membership before it pushes to them, which confirms the person's sign-in again " +
+		"or ends it, writing the person's identity record, which owes nothing (internal/dispatch/identity/membership.go, cmd/dispatch/startup_push.go)",
+	"startStoreLoops: api.RunFileTextExtractor": "the file text extractor every process runs, which writes the file text of each version the uploads did not; file_text's " +
+		"reason in tablesOut gives why no Work waits on it: a version whose bytes the file store cannot serve stays owed (internal/dispatch/api/file_text.go, " +
+		"internal/dispatch/store/file_text.go)",
 	"startDelivery: legion.StartIntake":                 "the Legion state intake off NATS, which the events of the Legion daemon drive; tablesOut leaves its tables out (internal/dispatch/legion/intake.go)",
 	"buildAppContext: routes.BuildAppContext":           gitHubClient("the application context's GitHub App clients"),
 	"ciReconciler: githubapp.New":                       gitHubClient("the CI reconcile's GitHub App client"),

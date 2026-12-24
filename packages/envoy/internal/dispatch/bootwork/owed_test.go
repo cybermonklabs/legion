@@ -10,9 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,6 +67,15 @@ func settle(t *testing.T, database *store.Store) {
 	testwait.Receive(t, "the display tree fill to stop", treeStopped)
 	if err := embedqueue.FillCoverage(ctx, database); err != nil {
 		t.Fatal(err)
+	}
+	for {
+		batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1000, text.Origins{}, clock.Real())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if batch.Done {
+			break
+		}
 	}
 	if debts, err := Owed(ctx, database.Pool); err != nil || len(debts) != 0 {
 		t.Fatalf("UNKNOWN: the database owes %v (%v) after the server's boot work ran on it", debts, err)
@@ -119,6 +131,9 @@ var owe = map[string][]string{
 	"refs_decisions_forms_seed_owed": {`insert into refs_decisions_forms_seed_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"refs_store_forms_owed":          {`insert into refs_store_forms_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"refs_result_forms_owed":         {`insert into refs_result_forms_owed (kind, id) values ('comment', gen_random_uuid())`},
+	"refs_one_source_seed_cursor":    {`update refs_one_source_seed_cursor set done_at = null`},
+	"refs_one_source_owed":           {`insert into refs_one_source_owed (kind, id) values ('comment', gen_random_uuid())`},
+	"refs_one_source_seed_owed":      {`insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"refs_grammar_owed":              {`insert into refs_grammar_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"block_grammar_owed":             {`insert into block_grammar_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"reference_excerpt_owed":         {`insert into reference_excerpt_owed (artifact_id, version) values (gen_random_uuid(), 1)`},
