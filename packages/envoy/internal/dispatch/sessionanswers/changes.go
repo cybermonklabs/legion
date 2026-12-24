@@ -419,10 +419,11 @@ var (
 // the window's start: rendered, it is Changed; not rendered but reached by the session through one
 // of List's sources, it is Removed. An item a change reached through no event that names it - the
 // title of its issue, the name of its document - keeps what the session last read until the
-// session reads its whole list again, and so does an item whose delivery intent a process of an
-// older build changes with no event, such as an attempt it ends with no receipt. A horizon below
-// after.ID, a process whose horizon is behind the one that answered the cursor, reads up to
-// after.ID: every event at or below it was final then.
+// session reads its whole list again, and so does an item whose delivery attempt or intent a
+// process of an older build changes with no receipt or event, such as an older build's reply to a
+// mention whose comment.answered a successor session wrote. A horizon below after.ID, a process
+// whose horizon is behind the one that answered the cursor, reads up to after.ID: every event at or
+// below it was final then.
 //
 // It refuses a cursor the log no longer holds (ErrCursorStale): one whose event is gone or has
 // another created_at, one whose log after it reaches back before since, which is no window the

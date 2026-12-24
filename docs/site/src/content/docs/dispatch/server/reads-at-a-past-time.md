@@ -169,7 +169,8 @@ A server refuses a well-formed cursor from the older rules with `409 ANSWERS_CUR
 An older server refuses a cursor from these rules with `400 INVALID_QUERY`.
 After either incompatible-cursor refusal, the consumer reads the whole list without `after` and replaces its cached items and cursor with that response, rather than merging it into the previous list.
 Requests that alternate between builds can require repeated full reads until the rollout ends.
-An older build's process that changes a delivery intent with no event is not seen by an after read until the session reads its whole list again.
+An older build's process that changes a delivery attempt or a delivery intent with no receipt or event is not seen by an after read until the session reads its whole list again.
+For example, an older build's reply to a mention writes no receipt, so where a successor session wrote its `comment.answered`, the original session's after read misses the mention.
 The v2 route returns full pages and takes no `after` cursor.
 The agent host's `readSessionAnswers` also requests a full list with `maxChars`, so it uses no incremental-cursor recovery.
 
