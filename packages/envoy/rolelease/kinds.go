@@ -37,21 +37,18 @@ const KindUnknownForm Kind = "unknown"
 // dot. OperationID is 64 lowercase hex for a caller-visible CONTROL and 32 for a maintenance
 // operation or a clearing reset. Successor and Predecessor are a succession link's sessions.
 type KeyInfo struct {
-	Key             string
-	Kind            Kind
-	Bucket          string
-	Generation      uint64
-	Role            string
-	Project         string
-	Sequence        uint64
-	IDHash          string
-	GroupID         string
-	OperationID     string
-	SenderHash      string
-	PublicationHash string
-	Instance        string
-	Successor       string
-	Predecessor     string
+	Key         string
+	Kind        Kind
+	Bucket      string
+	Generation  uint64
+	Role        string
+	Project     string
+	Sequence    uint64
+	IDHash      string
+	GroupID     string
+	OperationID string
+	Successor   string
+	Predecessor string
 }
 
 // ParseKey reads a key of envoy_role_leases or of envoy_role_succession. It refuses every key of
@@ -144,8 +141,6 @@ func FormatKey(info KeyInfo) (string, error) {
 		if info.Bucket == SuccessionBucket {
 			key = SuccessionMarkersKey
 		}
-	case KindPendingRefund:
-		key = PendingRefundKey{Generation: info.Generation, SenderHash: info.SenderHash, PublicationHash: info.PublicationHash, Instance: info.Instance}.String()
 	case KindSuccessionLink:
 		key = "link." + info.Successor + "." + info.Predecessor
 	case KindSuccessionCheckpoint:
@@ -192,7 +187,6 @@ var keyForms = map[string]keyForm{
 	"kcov":     {KindImportCoverage, formRoleOnly},
 	"ctl":      {KindControlHead, formControl},
 	"markers":  {KindMarkerCheckpoint, formGenerationOnly},
-	"refund":   {KindPendingRefund, formRefund},
 }
 
 func formRebuilt(key string, tokens []string) (KeyInfo, error) {
@@ -270,22 +264,6 @@ func formControl(info *KeyInfo, tail []string) error {
 	}
 	info.OperationID = id
 	return takeRole(info, tail[:len(tail)-1])
-}
-
-func formRefund(info *KeyInfo, tail []string) error {
-	if len(tail) != 3 {
-		return malformed(info.Kind, info.Key, "the key is not refund.<generation>.<sender-hash>.<publication-hash>.<instance>")
-	}
-	switch {
-	case !isLowerHex(tail[0], 64):
-		return malformed(info.Kind, info.Key, "the sender hash is not 64 lowercase hex characters")
-	case !isLowerHex(tail[1], 64):
-		return malformed(info.Kind, info.Key, "the publication hash is not 64 lowercase hex characters")
-	case !isLowerHex(tail[2], 32):
-		return malformed(info.Kind, info.Key, "the reservation instance is not 32 lowercase hex characters")
-	}
-	info.SenderHash, info.PublicationHash, info.Instance = tail[0], tail[1], tail[2]
-	return nil
 }
 
 func takeRole(info *KeyInfo, tokens []string) error {

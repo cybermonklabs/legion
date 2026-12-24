@@ -148,8 +148,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 	key := rolelease.AdmissionKey(3, recIDHash)
 	actionValue := encodeSend(t, key, legacyForward())
 	decisions := map[string]rolelease.MoveDecision{
-		"stored-own-copy":   {ActivationID: recActivation, Stored: &rolelease.MoveStored{Copy: rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}}},
-		"stored-forgiven":   {ActivationID: recActivation, Stored: &rolelease.MoveStored{Copy: rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}, Forgiven: true}},
+		"stored-own-copy":   {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}},
 		"refused":           {ActivationID: recActivation, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}},
 		"canonical-convert": {ActivationID: recActivation, Convert: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}},
 		"old-record-end":    {ActivationID: recActivation, Lost: true},

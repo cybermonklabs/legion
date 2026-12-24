@@ -243,14 +243,6 @@ func TestKeepAgainImportCodecsAreStrict(t *testing.T) {
 			if got, err := codec.decodeAdmission(key, data); err != nil || got.Send.PublicationID != longestKept {
 				return fmt.Errorf("the admission record of the longest keep-again id decodes with %v", err)
 			}
-			refund := rolelease.PendingRefund{Generation: 3, Sender: recSender, PublicationID: longestKept, Instance: strings.Repeat("e", 32)}
-			refundValue, err := rolelease.EncodePendingRefund(refund.Key().String(), refund)
-			if err != nil {
-				return err
-			}
-			if got, err := rolelease.DecodePendingRefund(refund.Key().String(), refundValue); err != nil || got != refund {
-				return fmt.Errorf("the pending refund of the longest keep-again id decodes as %+v, %v", got, err)
-			}
 			w := importedWrapper()
 			w.PublicationID = longestKept
 			copied, err := rolelease.EncodeStoredRoleCopy([]byte(`{"payload":"p"}`), w)

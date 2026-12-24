@@ -895,19 +895,13 @@ func actionFromWire(c *recordCheck, w actionWire) *LegacyAction {
 	return action
 }
 
-// MoveStored is a move's decision that settles an open SEND stored on a named copy; Forgiven is set
-// when the copy is another writer's, whose charge is forgiven.
-type MoveStored struct {
-	Copy     StoredCopy
-	Forgiven bool
-}
-
 // MoveDecision is the decision that a move records, with its import and bound to its activation
-// id, for one open legacy action: exactly one of a stored settlement, a refusal, a conversion to a
-// canonical accepting record with its selected answer, the old-record end, or a CONTROL close.
+// id, for one open legacy action: exactly one of a stored settlement on its named copy, a refusal, a
+// conversion to a canonical accepting record with its selected answer, the old-record end, or a
+// CONTROL close.
 type MoveDecision struct {
 	ActivationID string
-	Stored       *MoveStored
+	Stored       *StoredCopy
 	Refused      *SelectedAnswer
 	Convert      *SelectedAnswer
 	Lost         bool
@@ -916,31 +910,18 @@ type MoveDecision struct {
 
 type moveDecisionWire struct {
 	ActivationID *string     `json:"activation_id,omitzero"`
-	Stored       *movedWire  `json:"stored,omitzero"`
+	Stored       *copyWire   `json:"stored,omitzero"`
 	Refused      *answerWire `json:"refused,omitzero"`
 	Convert      *answerWire `json:"convert,omitzero"`
 	Lost         *bool       `json:"lost,omitzero"`
 	Close        *string     `json:"close,omitzero"`
 }
 
-type movedWire struct {
-	StreamID *string `json:"stream_id,omitzero"`
-	Sequence *uint64 `json:"sequence,omitzero"`
-	StoredAt *string `json:"stored_at,omitzero"`
-	Forgiven *bool   `json:"forgiven,omitzero"`
-}
-
 // EncodeMoveDecision encodes a move's decision. It refuses a decision that its strict decoder
 // would refuse for the decision's own activation id.
 func EncodeMoveDecision(decision MoveDecision) ([]byte, error) {
 	wire := moveDecisionWire{ActivationID: new(decision.ActivationID), Refused: answerToWire(decision.Refused), Convert: answerToWire(decision.Convert)}
-	if decision.Stored != nil {
-		c := decision.Stored.Copy
-		wire.Stored = &movedWire{StreamID: new(c.StreamID), Sequence: new(c.Sequence), StoredAt: new(formatFixedTime(c.StoredAt))}
-		if decision.Stored.Forgiven {
-			wire.Stored.Forgiven = new(true)
-		}
-	}
+	wire.Stored = copyToWire(decision.Stored)
 	if decision.Lost {
 		wire.Lost = new(true)
 	}
@@ -972,8 +953,7 @@ func DecodeMoveDecision(activationID string, data []byte) (MoveDecision, error) 
 	outcomes := 0
 	if wire.Stored != nil {
 		outcomes++
-		stored := copyFromWire(&c, "stored", copyWire{StreamID: wire.Stored.StreamID, Sequence: wire.Stored.Sequence, StoredAt: wire.Stored.StoredAt})
-		decision.Stored = &MoveStored{Copy: *stored, Forgiven: c.flag("stored.forgiven", wire.Stored.Forgiven)}
+		decision.Stored = copyFromWire(&c, "stored", *wire.Stored)
 	}
 	if wire.Refused != nil {
 		outcomes++

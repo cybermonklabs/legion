@@ -62,13 +62,12 @@ func checkIndexEntry(key string, entry IndexEntry) error {
 }
 
 // CopyRecordToGeneration is a generation copy, into generation to, of one key of the admission,
-// index, import, pending-refund, ctl, fwd, dropped.rebuilt and collection-checkpoint kinds, and its
-// value. It decodes the value strictly first. An admission record, an import group and a coverage
-// record keep their bytes, so a SEND record keeps its creation time, wake-pending mark and wake id;
-// an index entry names the admission key of the new generation; a pending refund changes its
-// generation in key and value together and keeps its reservation instance. carried is false for the
-// ctl keys, fwd, dropped.rebuilt and the collection checkpoint, which no generation copy carries:
-// the new generation starts each of them absent, or rebuilds it.
+// index, import, ctl, fwd, dropped.rebuilt and collection-checkpoint kinds, and its value. It
+// decodes the value strictly first. An admission record, an import group and a coverage record keep
+// their bytes, so a SEND record keeps its creation time, wake-pending mark and wake id; an index
+// entry names the admission key of the new generation. carried is false for the ctl keys, fwd,
+// dropped.rebuilt and the collection checkpoint, which no generation copy carries: the new
+// generation starts each of them absent, or rebuilds it.
 func CopyRecordToGeneration(key string, value []byte, to uint64) (copied string, copiedValue []byte, carried bool, err error) {
 	if to == 0 || to > MaxCounter {
 		return "", nil, false, fmt.Errorf("rolelease: generation %d is outside 1 to 2^53-1", to)
@@ -99,15 +98,6 @@ func CopyRecordToGeneration(key string, value []byte, to uint64) (copied string,
 			return "", nil, false, err
 		}
 		copiedValue, err = EncodeIndexEntry(copied, entry)
-		return copied, copiedValue, err == nil, err
-	case KindPendingRefund:
-		refund, err := DecodePendingRefund(key, value)
-		if err != nil {
-			return "", nil, false, err
-		}
-		refund = refund.ForGeneration(to)
-		copied = refund.Key().String()
-		copiedValue, err = EncodePendingRefund(copied, refund)
 		return copied, copiedValue, err == nil, err
 	case KindControlHead, KindControlOperation, KindForward, KindRebuilt, KindMarkerCheckpoint:
 		return "", nil, false, nil
