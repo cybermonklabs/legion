@@ -264,6 +264,15 @@ func (r *rig) await(sid uuid.UUID, what string, match func(event.Event) bool) ev
 	})
 }
 
+// awaitRelease waits for the session loop to drain its queued effects and model calls and
+// naturally release the lease. A turn_ended commit alone does not show that the loop is done.
+func (r *rig) awaitRelease(sid uuid.UUID) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the driver to release session "+sid.String(), func() bool {
+		return r.head(sid).LeaseOwner == ""
+	}, testwait.Span(10*time.Second))
+}
+
 func (r *rig) head(sid uuid.UUID) sessionlog.Head {
 	r.t.Helper()
 	snap, err := r.log.Load(testwait.Context(r.t), sid)
