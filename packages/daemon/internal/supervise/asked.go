@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// AskedTask is what an ask of a claim's own session for its task is answered (AskTask): Task, the
-// text of the pending task as the daemon's next send of it would carry it; DeliveryID, that
-// task's delivery id; and Head, the head the delivery records it names, the merged head the
-// `legion working-copy` line its text opens with starts the role's copy from (Delivery.StartAt,
-// workingCopyLine), "" for every task that starts nothing, since no other delivery records a head.
-// The zero value is no task to start.
 type AskedTask struct {
 	Task       string
 	DeliveryID string
@@ -26,20 +20,6 @@ type askedTask struct {
 	carried  bool
 }
 
-// asker is the claim as the route authenticated the request against it, a snapshot taken before
-// the route read the record, and the live claim may have moved since: a relaunch, a session the
-// claim now records in its place, or a re-registration that rotated the secret (register,
-// reregister). Then the asking process is not the one whose next turn the mark would bind, so it
-// is answered nothing and no mark is left, in the same locked section that would set it: an ask
-// of an earlier launch's generation, of a session other than the one the live claim records where
-// it records one, or of a capability hash other than the live claim's. This is
-// fenceClaimRequest's rule for a claim route's own requests, with the capability hash added.
-//
-// askerGone, where given, says whether the asking request has ended (api's claimTask passes its
-// request context's end; the decision itself runs on past it, api's server.decision). It is read
-// in this locked section right before the mark would be left: an ask whose asker is gone is
-// answered nothing and leaves no mark, so no turn is taken for the task by an answer nobody read,
-// and the daemon's own sends of it go on. nil is an asker that cannot go.
 func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, at phase.Phase, askerGone func() bool) (AskedTask, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -108,10 +88,6 @@ func (m *Machine) reopenAskedDelivery(p *Delivery) {
 	m.resetPublishRetry()
 }
 
-// asker is the claim as the route authenticated the word against it, fenced as AskTask fences an
-// ask, in this locked section: a word of an earlier launch, of a session the live claim does not
-// hold, or of a rotated capability (askerMoved) confirms nothing and leaves the mark as it stands.
-// It is a locked section of its own.
 func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error {
 	m.mu.Lock()
 	defer m.unlock()

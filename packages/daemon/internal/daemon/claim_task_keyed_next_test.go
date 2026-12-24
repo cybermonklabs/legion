@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// In v-silence-sweep (R42 of dispatch://INFRA-3570), an agent of key k works task x
-// and then task y, which needs x, on one claim and in one session. After x completes,
-// Envoy stores the card for y, but the agent does not take it. After the daemon's
-// wait for that take expires, the plugin must get y's pending delivery (D3), with no launch.
-// Reading the claim's position from its previously served entry, x, would give no task (D6).
 func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

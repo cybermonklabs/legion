@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// In v-silence-sweep (R42 of dispatch://INFRA-3570), a's agent declares a wait.
-// The issue gives its admission slot back. B's agent takes its Envoy card and
-// ends the turn without completing its step. With the step open and no pending
-// delivery, its plugin gets the resume task of its own step, with no delivery ID
-// (D4). A's agent gets no task while its own wait stands (D2).
 func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

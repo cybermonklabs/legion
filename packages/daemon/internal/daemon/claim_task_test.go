@@ -51,10 +51,6 @@ func (r *fleetRig) askTask(issue string, role claim.Role, secret, carried string
 	return recorder.Code, answer
 }
 
-// The planner's first task is stored by Envoy, but no turn takes its card before the
-// daemon's wait expires. The plugin recovers the same task and delivery ID (R42 of
-// dispatch://INFRA-3570). Its turn carries the answer, completes the phase and retires
-// the task, without another Envoy message even when the sweep finds the process alive.
 func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 	t.Parallel()
 	issue, role := fleetIssueB, claim.RolePlanner
