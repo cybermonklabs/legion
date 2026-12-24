@@ -1,0 +1,6 @@
+["TestAFirstReadOfARunIsRecordedAndASecondWritesNothing"]	300
+["TestARefusedReadKeepsItsCodeAndWords"]	300
+["TestAResultOfTheReadNamesTheReadAsItsRecorder"]	300
+["TestCutObservedCountsItsBoundAfterLineFeeds"]	300
+["TestTheSetBoundFitsTheChecksCache"]	300
+["TestTwoReadersOfOneRunAtOnceWriteItsResultsOnce"]	300
