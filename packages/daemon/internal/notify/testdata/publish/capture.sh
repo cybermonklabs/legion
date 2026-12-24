@@ -32,7 +32,7 @@
 # once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl,
 # python3, jq, awk, od, GNU find 4.9 or later and a readable /proc, and the loopback ports
 # 4221-4251, 6231-6233, 8221-8251 and 19020-19059 free; it fetches the nats CLI it uses (natscli
-# v0.5.2, the natscli row of .github/ci-tools.yaml, with .github/scripts/fetch-ci-tool.sh). Every
+# v0.5.2, the natscli row of .github/ci-tools.yaml, with scripts/fetch-ci-tool.sh). Every
 # listener and NATS server it starts listens on loopback alone, on these fixed ports, which the
 # fixtures record (each request's Host, 421-host's body). So after each server's readiness wait,
 # every port the server binds must be held by that server's process alone (held_by), or the run
@@ -266,7 +266,7 @@ nats_server_version=$(cd "$work/listener/packages/envoy" && GOWORK=off go list -
 # shellcheck source=scripts/e2e/lib/nats-server.sh
 source "$repo/scripts/e2e/lib/nats-server.sh"
 build_nats_server "$work/listener/packages/envoy" "$nats_server_version" "$bin/nats-server"
-"$repo/.github/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
+"$repo/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version and the capture program, and fetched natscli v0.5.2"
 
