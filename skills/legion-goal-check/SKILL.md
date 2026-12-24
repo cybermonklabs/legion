@@ -95,7 +95,7 @@ The council studies the plan Legion runs, not a draft.
 6. **Read the current state.**
    Use the running plan and current records after any registration attempt.
    List the next required results and each hold on the work.
-   Give each hold one line with its evidence link, its start time from the record (or `unknown`) and who can act.
+   Give each hold one line with a link to its evidence (a `dispatch://` reference or a URL; for an issue's record or step runs, `dispatch://<KEY>`), its start time from the record (or `unknown`) and who can act.
    For a list you confirm is empty, write `None`.
 
 7. **Write `goal-check.md`.**

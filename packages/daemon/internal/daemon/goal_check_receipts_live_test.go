@@ -361,6 +361,7 @@ func TestGoalLiveChecksStateOnSavedRecordAndMutation(t *testing.T) {
 		want       bool
 	}{
 		{"confirmed empty", "None", true},
+		{"bare dispatch link to an issue's record", strings.Replace(hold, "[child](dispatch://EXPORT-2)", "dispatch://EXPORT-2", 1), true},
 		{"missing evidence link", strings.Replace(hold, "[child](dispatch://EXPORT-2)", "read_record EXPORT-2", 1), false},
 		{"missing since when", strings.Replace(hold, "Since: unknown.", "", 1), false},
 		{"missing actor on second hold", hold + "\n" + strings.Replace(hold, "Who can act: architect.", "", 1), false},
