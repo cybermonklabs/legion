@@ -36,7 +36,7 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
-- `store.Pool` opens only the store's classed transaction type, the only entry point for a request's write transaction.
+- `store.Pool` gives its callers only the store's classed transaction type, the only entry point for a request's write transaction.
   Only named background exceptions may write through raw pgx pools or connections outside the store, each with its reason in `rawWriteExceptions` (`internal/dispatch/api/write_transaction_entry_test.go`).
 
 - The classed transaction type records which statements wrote, using each statement's class.
