@@ -51,16 +51,16 @@ func TestWorkflowPathReadsGitHubsPathAndPreservesErrors(t *testing.T) {
 			if got != row.want {
 				t.Errorf("WorkflowPath = %q, want %q", got, row.want)
 			}
-			switch row.name {
-			case "found":
+			switch {
+			case row.want != "":
 				if err != nil {
 					t.Errorf("WorkflowPath: %v", err)
 				}
-			case "limited":
+			case row.status == http.StatusTooManyRequests:
 				if limited, ok := AsRateLimit(err); !ok || limited.Status != row.status {
 					t.Errorf("WorkflowPath error = %v, want a GitHub rate limit", err)
 				}
-			case "no path":
+			case row.status == http.StatusOK:
 				if err == nil {
 					t.Error("WorkflowPath accepted a response without a path")
 				}

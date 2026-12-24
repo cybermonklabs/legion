@@ -24,9 +24,8 @@ import (
 // ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its
 // jobs, one attempt's jobs or its artifacts: the run or its repository no longer exists, or no
 // longer reaches this token. A permanent condition, unlike every other failure of those reads (a
-// transient 5xx, a rate limit) -- reconcile.reconcileRun marks the run's jobs unfetchable rather
-// than retrying forever, the same treatment github_prs.go's ErrPullRequestNotFound gives a
-// permanently-gone pull request.
+// transient 5xx, a rate limit). The reconcile marks a run's pending jobs unfetchable rather than
+// retrying this refusal indefinitely.
 var ErrRunNotFound = errors.New("workflow run not found or gone")
 
 // ErrRunRefused is GitHub's 403 that is no rate limit to a read of a run, a listing of its jobs,
@@ -215,9 +214,8 @@ func nonEmpty(s string) *string {
 // ListWorkflowRuns walks every run of the workflow at workflowPath in owner/repo created in
 // [since, until], oldest window first, via GET
 // /repos/{owner}/{repo}/actions/workflows/{workflow_path}/runs?created=ISO..ISO (GitHub accepts
-// the workflow file's path, URL-encoded, in place of its numeric id). Paginated fully and halved
-// on overflow through the same walkWindowed (windowed.go) searchMergedPullRequests uses -- the
-// Actions API shares the same 1,000-result-per-query cap.
+// the workflow file's URL-encoded path in place of its numeric ID). It splits windows to stay
+// under the Actions API's 1,000-result cap.
 //
 // visit is called once per window with that window's own upper bound and its runs, so the caller
 // can record how far it has imported after each one rather than only at the end: maxRuns bounds
@@ -229,9 +227,6 @@ func nonEmpty(s string) *string {
 // a caller can pace the listing's requests and count them, and a page it refuses sends nothing;
 // an error it answers ends the walk with that error, wrapped, as a failed page does. nil asks
 // every page with no pause.
-//
-// Each listing page asks for its own installation token before its request and retries.
-// Each page waits between its tries on waits.
 func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
 	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns), visit)

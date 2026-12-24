@@ -207,10 +207,10 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 	after := latestChange(t, ctx, pool)
 
 	for _, pr := range []DeliveryPullRequest{complete, partial} {
-		searched := changeTestPR(pr.Number, merged, pr.Title)
-		searched.Partial = true
-		if err := UpsertPullRequest(ctx, pool, searched); err != nil {
-			t.Fatalf("reconcile re-upsert of #%d: %v", pr.Number, err)
+		partialUpdate := changeTestPR(pr.Number, merged, pr.Title)
+		partialUpdate.Partial = true
+		if err := UpsertPullRequest(ctx, pool, partialUpdate); err != nil {
+			t.Fatalf("re-upsert partial data for #%d: %v", pr.Number, err)
 		}
 	}
 	for range 2 {
