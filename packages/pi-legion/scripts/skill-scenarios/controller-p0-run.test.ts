@@ -20,6 +20,7 @@ import { hasJetStream } from "../../test/nats-jetstream";
 import { controllerP0Services } from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
+import { bunBinLine } from "./rig-test-fixtures";
 import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
@@ -28,7 +29,6 @@ import {
   EnvoySentLine,
   RunRow,
 } from "./scored-runs-contracts";
-import { rowLimit } from "./test-limit";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
@@ -162,7 +162,6 @@ const rigBuilds: readonly RigBuild[] = [
     18_300
   ),
 ];
-const rigBuildsLimit = rowLimit(...rigBuilds.map(({ wait }) => wait));
 
 beforeAll(async () => {
   if (missing.length > 0 || givenPrebuilt) return;
@@ -175,7 +174,7 @@ beforeAll(async () => {
     prebuilt[name] = program(programs);
   }
   prebuiltTree = key;
-}, rigBuildsLimit);
+}, 4_913_000);
 
 interface ShellRun {
   readonly code: number | null;
@@ -744,6 +743,7 @@ test.skipIf(skip)(
   case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
 done`,
         "here=$1",
+        bunBinLine(),
         assignment("root"),
         '. "$root/scripts/e2e/lib/subreaper.sh"',
         assignment("work"),

@@ -67,7 +67,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
@@ -474,5 +474,5 @@ test.skipIf(skip)(
         `across ${reportCount} reports`
     );
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

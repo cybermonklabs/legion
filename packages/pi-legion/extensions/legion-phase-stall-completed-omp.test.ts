@@ -12,6 +12,7 @@ import {
   NEVER,
   OWES_NOTHING,
   paneRead,
+  PANE_ROW_GUARD_MS,
   QUICK_LIMITS,
   readReminders,
   readValue,
@@ -26,7 +27,6 @@ import {
   userText,
 } from "../test/phase-stall-pane";
 
-const TWO_LIFE_GUARD_MS = 360_000;
 const { skip, setup, stallPane } = usePhaseStallPane();
 
 function relaunched(cause: string): string {
@@ -104,7 +104,7 @@ async function observeRelaunched(run: OmpNatsRun, record: StallRecord): Promise<
 test.skipIf(skip)(
   "a finished role relaunched over its transcript is reminded of nothing",
   async () => {
-    useRowGuard(TWO_LIFE_GUARD_MS);
+    useRowGuard(PANE_ROW_GUARD_MS);
     const record: StallRecord = { phase: "planning", completionPhase: "planning" };
     const run = setup();
     const { firstLifePhase, settled, reads } = await observeAction(
@@ -124,7 +124,7 @@ test.skipIf(skip)(
     expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
     expectRemindedOfNothing(settled, reads);
   },
-  TWO_LIFE_GUARD_MS
+  60_000
 );
 
 interface Replaced extends SettledNothing {
@@ -164,7 +164,7 @@ async function observeUpdateRoundReplaced(run: OmpNatsRun): Promise<Replaced> {
 test.skipIf(skip)(
   "a role that answered an update round in a phase that is not current runs in the replacement process with no reminder, and its architect gets no notice",
   async () => {
-    useRowGuard(TWO_LIFE_GUARD_MS);
+    useRowGuard(PANE_ROW_GUARD_MS);
     const run = setup();
     const { firstLifeRequests, settled, reads } = await observeAction(
       {
@@ -187,7 +187,7 @@ test.skipIf(skip)(
     expect(settled.owedAnswers).toEqual([OWES_NOTHING, OWES_NOTHING]);
     expectRemindedOfNothing(settled, reads);
   },
-  TWO_LIFE_GUARD_MS
+  60_000
 );
 
 async function observeRoleTopicWake(run: OmpNatsRun): Promise<SettledNothing> {

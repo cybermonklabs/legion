@@ -120,7 +120,7 @@ afterEach(async () => {
   if (failures.length > 1) {
     throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
   }
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 function replies(blocks: readonly Block[], id: string): Response {
   return new Response(messageStream(blocks, id), {
@@ -459,7 +459,7 @@ test.skipIf(skip)(
     expect(readValue(failures)).toEqual([]);
     expect(readValue(records)).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 async function observeFallbackRouteRefusal(run: OmpNatsRun): Promise<SettledTurns> {
@@ -505,7 +505,7 @@ test.skipIf(skip)(
     expect(readValue(modelTimeline)).toEqual([STRONG]);
     expect(readValue(records)).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 async function observeStreamedRefusal(run: OmpNatsRun): Promise<SettledTurns> {
@@ -544,7 +544,7 @@ test.skipIf(skip)(
     expect(readValue(modelTimeline)).toEqual([STRONG]);
     expect(readValue(records)).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 async function observeRefusalBeforeJobResult(run: OmpNatsRun): Promise<SettledJob> {
@@ -604,7 +604,7 @@ test.skipIf(skip)(
     expect(readValue(failures)).toEqual([STRONG]);
     expect(readValue(records)).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 async function observeUpstreamRouteRefusal(run: OmpNatsRun): Promise<SettledServed> {
@@ -644,7 +644,7 @@ test.skipIf(skip)(
     expect(readValue(failures)).toEqual([ROUTED]);
     expect(readValue(records)).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const OVERLOAD_COOLDOWN_MS = 1_000;
@@ -853,7 +853,7 @@ test.skipIf(skip)(
       { sequence: 3, outcome: "clean", unprompted: undefined },
     ]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const SWITCH_TARGETS = [
@@ -899,6 +899,6 @@ for (const target of SWITCH_TARGETS) {
       expect(await pane.records()).toEqual([]);
       expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: 3 }]);
     },
-    COLD_PANE_GUARD_MS
+    300_000
   );
 }
