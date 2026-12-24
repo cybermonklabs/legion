@@ -16,7 +16,7 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 export const FIRST_CARDS = 20;
 
 const NEAR_MARGIN = "200% 0px";
-const DEFERRED_TURNS_PER_FRAME = 4;
+const DEFERRED_MOUNT_BUDGET_MS = 8;
 
 export interface NearCards {
   readonly watches: boolean;
@@ -81,31 +81,24 @@ function nearCardsStore(): NearCardsStore {
         frame = requestAnimationFrame(() => {
           frame = undefined;
           const anchor = findAnchor();
-          const upgrade = () => {
-            let remaining = DEFERRED_TURNS_PER_FRAME;
-            if (anchor !== undefined) {
-              const selected = turn(anchor.id);
-              if (selected !== null && pending.delete(selected)) {
-                viewport?.unobserve(selected);
-                comeNear(anchor.id);
-                remaining -= 1;
-              }
-            }
-            for (const [element, id] of pending) {
-              pending.delete(element);
-              if (element.parentElement !== list || near.has(id)) continue;
-              viewport?.unobserve(element);
-              comeNear(id);
-              remaining -= 1;
-              if (remaining === 0) break;
-            }
+          const stopAt = performance.now() + DEFERRED_MOUNT_BUDGET_MS;
+          let mounted = 0;
+          const mount = (element: Element, id: string) => {
+            viewport?.unobserve(element);
+            flushSync(() => comeNear(id));
+            mounted += 1;
           };
-          if (anchor === undefined) {
-            upgrade();
-          } else {
-            // Find selected the plain text. Keep its position through this batch and any
-            // following batches even after the browser loses the replaced selection node.
-            flushSync(upgrade);
+          if (anchor !== undefined) {
+            const selected = turn(anchor.id);
+            if (selected !== null && pending.delete(selected)) mount(selected, anchor.id);
+          }
+          for (const [element, id] of pending) {
+            if (mounted > 0 && performance.now() >= stopAt) break;
+            pending.delete(element);
+            if (element.parentElement !== list || near.has(id)) continue;
+            mount(element, id);
+          }
+          if (anchor !== undefined) {
             const after = turn(anchor.id)?.getBoundingClientRect();
             if (after !== undefined) moveTheBox(anchor.scroller, after.top - anchor.top);
           }

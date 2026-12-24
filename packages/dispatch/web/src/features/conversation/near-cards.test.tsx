@@ -8,6 +8,8 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { FIRST_CARDS, HeldUntilNear, useNearCards } from "./near-cards";
 
 const cardDraws = new Map<string, number>();
+let drawCost = 0;
+let drawClock = 0;
 
 function Hold({ id }: { id: string }): ReactNode {
   return <span data-testid={id}>{String(useContext(ReferenceReadsHeld))}</span>;
@@ -15,6 +17,7 @@ function Hold({ id }: { id: string }): ReactNode {
 
 const Card = memo(function Card({ id }: { id: string }): ReactNode {
   cardDraws.set(id, (cardDraws.get(id) ?? 0) + 1);
+  drawClock += drawCost;
   return (
     <li data-turn={id}>
       <Hold id={id} />
@@ -154,7 +157,7 @@ test("deferred interactive bodies wait for the viewport, not the reference prefe
   }
 });
 
-test("a jump does not mount every newly near deferred body in one frame", async () => {
+test("a jump mounts newly near deferred bodies one frame budget at a time, at least one each frame", async () => {
   const control = installIntersectionObserver();
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
@@ -165,9 +168,18 @@ test("a jump does not mount every newly near deferred body in one frame", async 
   const cancel = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
     frames.delete(id);
   });
+  const clock = spyOn(performance, "now").mockImplementation(() => drawClock);
   const jumpedTo = Array.from({ length: 14 }, (_, index) => `jump-${index}`);
   const view = render(<List ids={[...DRAWN, ...jumpedTo]} deferBodies />);
   const mountedCount = () => jumpedTo.filter((id) => screen.queryByTestId(id) !== null).length;
+  const runFrame = () => {
+    const next = frames.entries().next().value;
+    if (next === undefined) throw new Error("remaining cards did not schedule a frame");
+    frames.delete(next[0]);
+    const before = mountedCount();
+    act(() => next[1](drawClock));
+    return mountedCount() - before;
+  };
   try {
     await act(async () => {});
     act(() => {
@@ -175,19 +187,20 @@ test("a jump does not mount every newly near deferred body in one frame", async 
     });
     expect(mountedCount()).toBe(0);
     expect(frames.size).toBe(1);
+    drawCost = 20;
+    expect(runFrame()).toBe(1);
+    expect(runFrame()).toBe(1);
+    drawCost = 3;
+    expect(runFrame()).toBe(3);
     for (let frameNumber = 0; mountedCount() < jumpedTo.length && frameNumber < 14; frameNumber++) {
-      const next = frames.entries().next().value;
-      if (next === undefined) throw new Error("remaining cards did not schedule a frame");
-      frames.delete(next[0]);
-      const before = mountedCount();
-      act(() => next[1](performance.now()));
-      expect(mountedCount() - before).toBeGreaterThan(0);
-      expect(mountedCount() - before).toBeLessThanOrEqual(4);
+      expect(runFrame()).toBeGreaterThan(0);
     }
     expect(mountedCount()).toBe(jumpedTo.length);
     expect(frames.size).toBe(0);
   } finally {
+    drawCost = 0;
     view.unmount();
+    clock.mockRestore();
     request.mockRestore();
     cancel.mockRestore();
     control.restore();
