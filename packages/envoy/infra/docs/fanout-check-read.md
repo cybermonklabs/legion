@@ -132,7 +132,7 @@ Five committed cases in `testdata/check-read/` hold the arguments, the exit code
 
 The cases without a vector check the report's fields:
 
-- `other_refused` fails on a 404, and on a 403 with an empty body, with a body that is no `Status`, with a `Status` of another reason, and with a `Forbidden` status naming another Deployment in `details` or in its message; it passes on a `Forbidden` status that names the probe in its message alone.
+- `other_refused` fails on a 404, and on a 403 with an empty body, with a plain-text body that names the probe, with a body that is no `Status`, with a `Status` of another reason, and with a `Forbidden` status naming another Deployment in `details` or in its message; it passes on a `Forbidden` status that names the probe in its message alone.
 
 - A transport error fails `get_cluster` with an `error` and no `http_status`, and skips the other three steps.
 

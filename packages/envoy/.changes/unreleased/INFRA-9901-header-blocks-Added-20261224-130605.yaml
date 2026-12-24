@@ -1,7 +1,9 @@
 kind: Added
 body: |-
   `listenerwire` gains the header-block checks of the mark work: `CheckMoveBackSender` judges a
-  move-back request's header as nats.go decodes it against its raw length, and
+  move-back request's header as nats.go decodes it against its raw length, and takes only the
+  operator entry's `Nats-Request-Info` (account `CLIENTS`, a `name_tag` under `operator/`, a `user`
+  equal to that `name_tag`, as the auth callout writes it, and no `svc`), and
   `ParseStoredHeaderBlock`, `CheckStoredHeaderBlock`, `CheckOwnerEndKey` and `CheckOperatorEndKey`
   judge a stored message's raw header block, refusing any byte past its first empty line and the
   four headers of a direct get's answer. `bus.Client.StoredHeaderBlock` reads that raw block from a
