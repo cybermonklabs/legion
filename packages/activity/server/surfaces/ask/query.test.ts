@@ -187,6 +187,46 @@ test("a count the model chose runs as exploratory SQL over the bound selection",
   expect(result.queries.at(-1)?.rows).toEqual([{ n: 45 }]);
 });
 
+// Fails if a fixed plan or a model's choice of a typed read drops a condition the question names:
+// only a bare question shape may skip the model, and a model-chosen typed read runs as SQL.
+test("a question with a condition beyond a bare shape never gets a verified typed read", async () => {
+  const { deps } = fixture(() => (async function* () {})());
+  for (const [question, read] of [
+    ["Which pull request number 31 events were not merged?", "pulls"],
+    ["Investigate DEMO-16, but only its blocked children.", "investigate"],
+    ["Which sessions ran on host other-host?", "sessions"],
+    ["Which Dispatch events were asks?", "dispatch"],
+  ] as const) {
+    const systems: string[] = [];
+    const result = await ask(deps, question, {
+      complete: async (system) => {
+        systems.push(system.slice(0, 20));
+        if (system.startsWith("Choose one Activity read")) return { read };
+        return system.startsWith("Write one SQLite")
+          ? { sql: "SELECT count(*) AS n FROM issues" }
+          : { text: "Fixture." };
+      },
+    });
+    expect(systems[0]).toBe("Choose one Activity ");
+    expect(result.kind).toBe("exploratory");
+  }
+});
+
+// Fails if an exploratory answer over issue events names no transcript coverage.
+test("an exploratory answer over issue events reports transcript coverage for the linked hosts", async () => {
+  const { deps } = fixture();
+  const result = await ask(deps, "Which events happened?", {
+    mode: "exploratory",
+    complete: async (system) =>
+      system.startsWith("Write one SQLite")
+        ? { sql: "SELECT count(*) AS n FROM issue_events" }
+        : { text: "Events." },
+  });
+  expect(
+    result.receipt.coverage.filter(({ source }) => source === "transcripts").length
+  ).toBeGreaterThan(0);
+});
+
 // Fails if a count with a filter takes the fixed whole-selection count.
 test("a count with a filter goes to the planner, not the fixed count", async () => {
   const { deps } = fixture();
@@ -368,6 +408,27 @@ test("refuses a plan that carries model SQL", async () => {
       complete: async () => ({ read: "issues", sql: "SELECT * FROM private_sessions" }),
     })
   ).rejects.toMatchObject({ code: "invalid_plan" });
+});
+
+// Fails if a named host is ignored when two hosts hold the same session ID.
+test("a question that names a session and its host reads that host's transcript", async () => {
+  const named = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const hosts: unknown[] = [];
+  const store: StoreReader = async function* (_sql, params, decode) {
+    hosts.push(params.host);
+    yield decode({ id: "entry-1", kind: "assistant", at: from + 1, text: "Entry." });
+  };
+  const { model, deps } = fixture(store);
+  for (const [host, started] of [
+    ["host-a", from + 3],
+    ["host-b", from + 2],
+  ] as const)
+    model.db.run(
+      "INSERT INTO memberships VALUES ('DEMO-16', ?, ?, 'UUID session', 'tester', ?, ?, 'title')",
+      [host, named, started, to]
+    );
+  await ask(deps, `What did session ${named} on host-b do?`);
+  expect(hosts).toEqual(["host-b"]);
 });
 
 // Fails if a question that names a session reads the transcript of whichever linked session sorts

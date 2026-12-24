@@ -44,17 +44,17 @@ curl --fail-with-body "$ACTIVITY_URL/api/ask?root=DEMO-17&related=DEMO-25&from=2
 
 The URL selection is the only scope and window. Ask refuses a question that asks for a different one, before any model call:
 
-- All projects ("across all projects", "fleet-wide"), a project ("in the LINUX project") unless the selection is that project, or a project's issues that the selection does not hold ("LINUX issues"): `scope_conflict`.
-- An issue outside the selection, or a request to leave a selected issue out ("without", "except", "not counting"): `scope_conflict`.
-- A period that is not the selected window, for example "today", "yesterday", "this week", "this month", "since Monday", "since December 1", "the last 7 days" or "the last few days": `window_conflict`. A part of the selected window ("the last hour of the window") is allowed.
+- All projects ("across all projects", "fleet-wide", "globally"), a project ("in the LINUX project", in any case) unless the selection is that project, or a project's issues that the selection does not hold ("LINUX issues"): `scope_conflict`.
+- An issue outside the selection, or an issue key used in any way other than after "on", "under", "about" or "investigate" in a clause with no other condition, unless the key is a selected root. For example, "without X", "not counting X", "compare X" and "X has no pull request" return `scope_conflict`.
+- A period that is not the selected window, for example "today", "yesterday", "this week", "this month", "on Monday", "in 2025", "since December 1", "two days ago", "the last 7 days" or "the weekend": `window_conflict`. A part of the selected window ("the last hour of the window") is allowed.
 
 A period or all-projects conflict returns 409 from `POST /api/ask`. A project or issue conflict needs the snapshot, so the question starts and then fails with that code before any model call. Change the URL, or edit the question. Ask does not recognize every way to name a scope or period: report the receipt's scope and window, not the wording of the question.
 
-If the question names issues in the selection, Ask reads only those issues and their descendants. `answer.focus` then lists the named issues and the number of issues read. `answer.focus` is `null` when Ask read the whole selection.
+To ask about one issue in the selection, write "on X" or "under X": Ask then reads only that issue and its descendants, and `answer.focus` lists it with the number of issues read. `answer.focus` is `null` when Ask read the whole selection. To ask about an issue in another way, select it as the scope.
 
 ### Verified and exploratory answers
 
-`answer.kind` is `verified` when a server-owned read answered the question. The server binds the selected issues and the window. Ask has these reads: the issue count, issues and statuses, issue–session links, pull request events (with a number or merges only), Dispatch events, one session transcript, an investigation of one issue (status, links, pull requests and Dispatch events), and the evidence of an earlier answer (Dispatch events and a transcript).
+`answer.kind` is `verified` when a server-owned read answered a question whose shape the server recognizes: a bare count ("How many issues are there?"), a pull request number ("Merged pull request number 31"), "Investigate X", a question about a named session ("What did session S on host H do?"), and the evidence or transcript of an earlier answer. The server binds the selected issues and the window.
 
 `answer.kind` is `exploratory` when a model wrote the SQL. This happens when no server-owned read fits the question, or when you send `"mode":"exploratory"`. The SQL runs on a copy of the selection's rows only, so it cannot read outside the scope and window. These tables are available: `issues`, `issue_parents`, `session_links`, `session_activity`, `issue_events` and `pull_request_events`. Work time is not available. Check the SQL and the rows in `answer.queries` before you use an exploratory answer. Report it as a lead, not as a verified result.
 

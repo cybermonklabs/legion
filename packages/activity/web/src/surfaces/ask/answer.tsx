@@ -41,7 +41,9 @@ export function AskSelection({
             ? scope.roots.join(" + ")
             : scope.kind === "project"
               ? `${scope.project} project`
-              : "All projects"}
+              : scope.kind === "experiments"
+                ? scope.ids.join(" + ")
+                : "All projects"}
         </dd>
       </div>
       {focus && (

@@ -118,9 +118,7 @@ function sessionsInSelection(model: ReadModel, selection: Selection) {
 /** A question that names no issue, and does not ask about the whole selection, keeps the
  * previous question's issues. */
 export function focusFor(parsed: ParsedQuestion, prior: { focus: string[] } | undefined): string[] {
-  return parsed.focus.length || parsed.whole || parsed.named.length
-    ? parsed.focus
-    : (prior?.focus ?? []);
+  return parsed.named.length ? parsed.focus : (prior?.focus ?? []);
 }
 
 /** Answers one question. Cancel and the deadline kill this process, which also stops its SQLite

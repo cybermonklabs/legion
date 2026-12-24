@@ -1,3 +1,4 @@
+import * as chrono from "chrono-node";
 import type { Scope, Selection } from "../../../shared/contract";
 import { HttpError } from "../../http";
 
@@ -9,18 +10,24 @@ type Period = { phrase: string } & (
 
 export type ParsedQuestion = {
   text: string;
+  /** Every issue key the question names. */
   named: string[];
-  excluded: string[];
+  /** Keys named after a word such as "on" or "under", in a clause with no negation: Ask reads these. */
   focus: string[];
+  /** Keys in a clause that negates, compares or limits: Ask cannot tell which issues to read. */
+  unclear: string[];
+  /** Keys named any other way; allowed only when they are selected roots. */
+  neutral: string[];
   scope: {
     phrase: string;
     negated: boolean;
     target: { kind: "all" } | { kind: "project"; project: string };
   }[];
-  whole: boolean;
   period: Period | null;
   projects: string[];
   sessions: string[];
+  /** The host named with a session, as in "session X on host-b". */
+  sessionHost: string | null;
 };
 
 const hourMs = 3_600_000;
@@ -78,22 +85,26 @@ const sessionToken = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // across all projects" or "do not select all projects"; "not blocked across all projects" filters.
 const negation =
   /\b(?:not|never|rather than|instead of|without)\s+(?:(?:select|selecting|use|using|count|counting|include|including|read|reading)\s+)?$/i;
-const exclusion =
-  /\b(?:except(?: for)?|with the exception of|excluding|omitting|not including|skip|skipping|without(?: counting)?|other than|but not|not counting|leaving out|leave out|apart from|aside from|besides|minus|ignoring|not under|not below|not in|not)\s+(?:either\s+)?(?:the\s+)?(?:issues?\s+)?$/i;
+// Ask reads a named issue only after one of these words. Any other use of an issue key is refused
+// unless the key is a selected root, so a wording Ask does not know cannot make it read the wrong
+// issues.
+const asksAbout =
+  /\b(?:on|under|below|beneath|in|for|about|of|to|regarding|concerning|investigate|investigating)\s+(?:the\s+)?(?:issue\s+)?$/i;
+// A clause with one of these words may leave a named issue out, compare it, or limit the read.
+const negative =
+  /\b(?:not|no|never|none|nor|neither|without|except|exception|excluding|exclude|omit|omitting|skip|skipping|besides|apart|aside|other|others|minus|ignore|ignoring|disregard|disregarding|leave|leaving|but|beyond|outside|remove|removing|drop|dropping|less|only|just|rest|compare|comparing|versus|vs)\b/i;
 const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
-const asideAfter = /^\s+(?:aside|excluded|left out)\b/i;
-const notOnly = /\bnot\s+(?:only|just)\s+(?:the\s+)?(?:issues?\s+)?$/i;
-const wholeSelection =
-  /\b(?:all (?:the |of the )?issues|every issue|(?:whole|entire|full) (?:tree|trees|scope|selection)|rest of|other issues|across (?:the )?(?:tree|trees|selection|scope))\b/i;
+const sessionWithHost =
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+on\s+(?:host\s+)?([A-Za-z0-9][A-Za-z0-9._-]*)/i;
 const allProjects =
-  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?projects?|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+fleet)\b/gi;
+  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?projects?|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+fleet|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
 // Lower case and plural only: "the OTHER project" names a project called OTHER.
 const otherProjects = /\b(?:in|across|from|among)\s+(?:the\s+)?other\s+projects\b/g;
-// Project names count only in capitals, as projects are written: "the ops project" is prose.
+// The word "project" marks a project name in any case; a bare name counts only in capitals.
 const projectPhrases = [
-  /\b(?:in|for|across|within|of|from|on)\s+(?:the\s+)?([A-Z][A-Z0-9-]*)(?:'s)?\s+project\b/g,
-  /\b(?:the\s+)?([A-Z][A-Z0-9-]*)(?:'s)?\s+project(?:'s)?\b/g,
-  /\bproject\s+([A-Z][A-Z0-9-]*)\b/g,
+  /\b(?:in|for|across|within|of|from|on)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)(?:'s)?\s+project\b/gi,
+  /\b(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)(?:'s)?\s+project(?:'s)?\b/gi,
+  /\bproject\s+([A-Za-z][A-Za-z0-9-]*)\b/gi,
 ];
 const projectToken = /\b([A-Z][A-Z0-9]*)\b(?!-[A-Za-z0-9])/g;
 const rolling =
@@ -130,6 +141,17 @@ function before(text: string, index: number) {
   return text.slice(Math.max(0, index - 40), index);
 }
 
+/** The clause around a match: the text between the punctuation marks on each side of it. */
+function clauseAround(text: string, start: number, end: number) {
+  const from = Math.max(
+    ...[".", ",", ";", ":", "?", "!"].map((mark) => text.lastIndexOf(mark, start - 1))
+  );
+  const ends = [".", ",", ";", ":", "?", "!"]
+    .map((mark) => text.indexOf(mark, end))
+    .filter((index) => index >= 0);
+  return text.slice(from + 1, ends.length ? Math.min(...ends) : text.length);
+}
+
 function utcMidnight(ms: number) {
   const date = new Date(ms);
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
@@ -140,7 +162,8 @@ function periodOf(text: string, now: number): Period | null {
   const vaguePeriod = vague.exec(text);
   if (vaguePeriod) return { phrase: vaguePeriod[0], vague: true };
   const window = rolling.exec(text);
-  if (window && !insideWindow.test(text.slice(window.index + window[0].length))) {
+  if (window && insideWindow.test(text.slice(window.index + window[0].length))) return null;
+  if (window) {
     const [phrase, amount, unit = ""] = window;
     const count = amount === undefined ? 1 : (numbers[amount.toLowerCase()] ?? Number(amount));
     const key = unit.toLowerCase().replace(/s$/, "").replace(/^hr$/, "h");
@@ -214,7 +237,11 @@ function periodOf(text: string, now: number): Period | null {
     const open = /since/i.test(year[1] ?? "");
     return { phrase: year[0], from, to: open || end > now ? now : end };
   }
-  return null;
+  // Any other date or time the question names cannot be matched to the window, so it is refused.
+  const other = chrono
+    .parse(text, { instant: new Date(now), timezone: 0 }, { forwardDate: false })
+    .find(({ text: found }) => !/^may\b/.test(found));
+  return other ? { phrase: other.text, vague: true } : null;
 }
 
 /** `exists` returns the keys the snapshot holds. A key written in lower case counts only when it
@@ -232,21 +259,24 @@ export function parseQuestion(
   const loose = tokens.map(([token]) => token).filter((token) => token !== token.toUpperCase());
   const real = new Set(loose.length ? exists(loose.map((token) => token.toUpperCase())) : []);
   const named: string[] = [];
-  const excluded: string[] = [];
-  let whole = wholeSelection.test(text);
-  let previous: { end: number; excluded: boolean } | undefined;
+  const focus: string[] = [];
+  const unclear: string[] = [];
+  const neutral: string[] = [];
+  let previous: { end: number; focus: boolean } | undefined;
   for (const match of tokens) {
     const key = match[0].toUpperCase();
     if (match[0] !== key && !real.has(key)) continue;
-    const lead = before(text, match.index);
     const end = match.index + match[0].length;
     const listed =
-      previous?.excluded === true && listedAfter.test(text.slice(previous.end, match.index));
-    const out = exclusion.test(lead) || listed || asideAfter.test(text.slice(end));
-    if (notOnly.test(lead)) whole = true;
-    else if (out && !excluded.includes(key)) excluded.push(key);
+      previous?.focus === true && listedAfter.test(text.slice(previous.end, match.index));
+    const kind = negative.test(clauseAround(text, match.index, end))
+      ? unclear
+      : asksAbout.test(before(text, match.index)) || listed
+        ? focus
+        : neutral;
+    if (!kind.includes(key)) kind.push(key);
     if (!named.includes(key)) named.push(key);
-    previous = { end, excluded: out };
+    previous = { end, focus: kind === focus };
   }
 
   const scope: ParsedQuestion["scope"] = [];
@@ -260,7 +290,7 @@ export function parseQuestion(
   const seen = new Set<number>();
   for (const pattern of projectPhrases) {
     for (const match of text.matchAll(pattern)) {
-      const project = match[1];
+      const project = match[1]?.toUpperCase();
       if (!project || !projects.has(project) || seen.has(match.index)) continue;
       seen.add(match.index);
       scope.push({
@@ -277,16 +307,18 @@ export function parseQuestion(
       if (project && projects.has(project)) mentioned.add(project);
     }
 
+  const session = sessionWithHost.exec(text);
   return {
     text,
     named,
-    excluded,
-    focus: whole ? [] : named.filter((key) => !excluded.includes(key)),
-    whole,
+    focus: focus.filter((key) => !unclear.includes(key)),
+    unclear,
+    neutral: neutral.filter((key) => !unclear.includes(key) && !focus.includes(key)),
     scope,
     period: periodOf(text, now),
     projects: [...mentioned],
     sessions: [...new Set([...text.matchAll(sessionToken)].map(([id]) => id.toLowerCase()))],
+    sessionHost: session?.[1] ?? null,
   };
 }
 
@@ -335,8 +367,14 @@ export function checkQuestion(
         `The question says "${request.phrase}", but the selected scope is ${describeScope(scope)}.`
       );
   }
-  if (parsed.excluded.length)
-    throw conflict(`Ask cannot leave ${parsed.excluded.join(", ")} out of the selected scope.`);
+  const unsure = [
+    ...parsed.unclear,
+    ...parsed.neutral.filter((key) => scope.kind !== "roots" || !scope.roots.includes(key)),
+  ];
+  if (unsure.length)
+    throw conflict(
+      `Ask cannot tell how the question uses ${unsure.join(", ")}. To ask about one issue, write "on ${unsure[0]}" or "under ${unsure[0]}" in a sentence with no other condition, or select it as the scope.`
+    );
   const check = (names: string[], held: ((names: string[]) => string[]) | undefined) => {
     if (!names.length || !held) return [];
     const found = new Set(held(names));

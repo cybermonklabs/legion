@@ -116,7 +116,11 @@ function isBareCount(text: string, named: readonly string[]) {
   rest = rest.replace(selectionWords, " ").replace(/\s+/g, " ").trim();
   return bareCount.test(rest);
 }
-const pullNumber = /\b(?:pull requests?|prs?)\b[^.?!]*?(?:\bnumber\s*#?\s*|#\s*)(\d+)\b/i;
+// Bare shapes only: a question with any other condition goes to the planner, whose typed reads
+// then run as exploratory SQL that shows its filter.
+const barePull =
+  /^(?:show(?: me)? |list )?(?:the )?(merged )?(?:pull requests?|prs?) (?:number |#)\s*(\d+)[?.!]?$/i;
+const bareInvestigate = /^investigate (?:the )?(?:issue )?[A-Za-z][\w-]*-\d+[.!]?(?:\s|$)/i;
 const evidenceRequest =
   /^(?:show|give|list)(?: me)? (?:the )?(?:source )?(?:evidence|sources?|links?)\b/i;
 const transcriptRequest = /^(?:show|open|give)(?: me)?\b.*\btranscripts?\b/i;
@@ -128,14 +132,14 @@ function fixedPlan(
   prior: Prior | undefined
 ): Plan | undefined {
   if (isBareCount(text, named)) return { read: "count" };
-  const pull = pullNumber.exec(text);
+  const pull = barePull.exec(text);
   if (pull) {
-    const number = Number(pull[1]);
+    const number = Number(pull[2]);
     if (!Number.isSafeInteger(number) || number < 1)
       throw new HttpError(400, "invalid_pull_number", "Use a positive pull request number.");
-    return { read: "pulls", mergedOnly: /\bmerged?\b/i.test(text), number };
+    return { read: "pulls", mergedOnly: pull[1] !== undefined, number };
   }
-  if (/^investigate\b/i.test(text) && focus.length === 1) return { read: "investigate" };
+  if (bareInvestigate.test(text) && focus.length === 1) return { read: "investigate" };
   if (prior && evidenceRequest.test(text)) return { read: "evidence" };
   if (prior && transcriptRequest.test(text)) return { read: "transcript" };
   if (sessions.length === 1 && sessionWork.test(text)) return { read: "transcript" };
@@ -198,7 +202,8 @@ export function createQuery({
             }),
           read.receipt.generation
         ).filter(({ source }) => source === "transcripts");
-      } catch {
+      } catch (cause) {
+        if (!(cause instanceof HttpError && cause.code === "stale_generation")) throw cause;
         return [
           {
             source: "transcripts",
@@ -228,7 +233,8 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
           }),
         read.receipt.generation
       ).filter(({ source }) => source === "transcripts");
-    } catch {
+    } catch (cause) {
+      if (!(cause instanceof HttpError && cause.code === "stale_generation")) throw cause;
       return [
         {
           source: "transcripts",
@@ -255,12 +261,12 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
       dispatch: ["dispatch", "investigate", "evidence"].includes(plan),
     };
     const { read, result } = readOnce(run, (resolved) => {
-      const all = statements(resolved, run.focus, run.parsed.sessions);
+      const all = statements(resolved, run.focus, run.parsed.sessions, run.parsed.sessionHost);
       return (Object.keys(needs) as (keyof typeof needs)[])
         .filter((name) => needs[name] && !(name === "keys" && allIssues(run)))
         .map((name) => all[name]);
     });
-    const built = statements(read, run.focus, run.parsed.sessions);
+    const built = statements(read, run.focus, run.parsed.sessions, run.parsed.sessionHost);
     const results = result.results;
     const ctx: StoreContext = {
       read,
@@ -485,7 +491,9 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
           truncated: false,
         },
         text: "",
-        coverage: copied.some(({ name }) => name === "session_links" || name === "session_activity")
+        coverage: copied.some(({ name }) =>
+          ["session_links", "session_activity", "issue_events"].includes(name)
+        )
           ? linkedHostCoverage(run, read)
           : [],
       });
@@ -534,9 +542,11 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
       if (!parsed.success)
         throw new HttpError(502, "invalid_plan", "The model did not return an approved read plan.");
       plan = parsed.data;
-      // The server confirms only a bare count by itself. A count or list the model chose may drop
-      // a condition the question names, so it runs as exploratory SQL, which shows its filter.
-      if (plan.read === "count" || plan.read === "issues") plan = { read: "explore" };
+      // The server confirms a typed read only for a bare question shape (fixedPlan). A typed read
+      // the model chose may drop a condition the question names, so it runs as exploratory SQL,
+      // which shows its filter. Transcript and evidence reads name their sources, not a filter.
+      if (!["transcript", "evidence", "unsupported"].includes(plan.read))
+        plan = { read: "explore" };
     }
     if (plan.read === "unsupported")
       throw new HttpError(

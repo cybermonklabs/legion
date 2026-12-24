@@ -35,7 +35,15 @@ mock.module("./routes", () => ({
 const { App } = await import("./app");
 
 const fetchSpy = spyOn(globalThis, "fetch");
-afterEach(() => fetchSpy.mockClear());
+const startAddress = `${location.pathname}${location.search}`;
+afterEach(() => {
+  fetchSpy.mockClear();
+  history.replaceState(null, "", startAddress);
+});
+
+const experimentAddress =
+  "/probe?experiment=exp-1&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
+const experimentNote = "Ask reads issue scopes. Select issues or a project to ask a question.";
 
 function renderShell() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -111,4 +119,26 @@ test("closing the drawer returns focus to the header Ask button", async () => {
   fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
   await waitFor(() => expect(page.queryByRole("dialog")).toBeNull());
   expect(document.activeElement).toBe(button);
+});
+
+// Fails if the header button opens Ask on an experiment selection, or does not say why it cannot.
+test("on an experiment selection, the header Ask button says why it does not open", () => {
+  history.replaceState(null, "", experimentAddress);
+  const page = renderShell();
+  const button = page.getByRole("button", { name: "Ask" });
+  fireEvent.click(button);
+  expect(page.queryAllByRole("dialog")).toHaveLength(0);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  const reasons = (button.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .map((id) => document.getElementById(id)?.textContent);
+  expect(reasons).toContain(experimentNote);
+});
+
+// Fails if Ctrl+K opens Ask on an experiment selection, or keeps the key from the browser.
+test("on an experiment selection, Ctrl+K does nothing", () => {
+  history.replaceState(null, "", experimentAddress);
+  const page = renderShell();
+  expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(true);
+  expect(page.queryAllByRole("dialog")).toHaveLength(0);
 });

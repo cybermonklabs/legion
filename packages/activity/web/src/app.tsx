@@ -1,5 +1,5 @@
 import { EmptyState } from "@legion/design/compositions";
-import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import { Button, Popover, PopoverPopup, PopoverTrigger, Tooltip } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, useCallback, useEffect, useState } from "react";
 import {
   type Scope,
@@ -11,7 +11,7 @@ import {
 import { pageHref, readAddress, replaceParameters } from "./address";
 import { resolveSurface, surfaces } from "./routes";
 import type { SurfaceProps } from "./surface";
-import { AskDrawer, type AskRequest } from "./surfaces/ask/drawer";
+import { AskDrawer, type AskRequest, askRefusal } from "./surfaces/ask/drawer";
 
 function currentAddress() {
   const { pathname, search } = location;
@@ -277,8 +277,9 @@ export function App() {
 
   const selection = address.selection;
   const askOpen = asking?.open ?? false;
+  const refusal = selection ? askRefusal(selection.scope) : undefined;
   useEffect(() => {
-    if (!selection) return;
+    if (!selection || refusal !== undefined) return;
     const shortcut = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
       if (!event.metaKey && !event.ctrlKey) return;
@@ -288,7 +289,7 @@ export function App() {
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [ask, askOpen, selection]);
+  }, [ask, askOpen, refusal, selection]);
 
   function scopeReset(scope: Scope) {
     return selection && JSON.stringify(scope) !== JSON.stringify(selection.scope)
@@ -336,9 +337,15 @@ export function App() {
               availableWindow={windowRead?.selection === selection ? windowRead.window : undefined}
               commit={(values) => update(windowKeys, values)}
             />
-            <Button aria-keyshortcuts="Control+K Meta+K" onClick={() => ask(selection)}>
-              Ask
-            </Button>
+            {refusal === undefined ? (
+              <Button aria-keyshortcuts="Control+K Meta+K" onClick={() => ask(selection)}>
+                Ask
+              </Button>
+            ) : (
+              <Tooltip label={refusal}>
+                <Button refused={refusal}>Ask</Button>
+              </Tooltip>
+            )}
           </div>
         )}
       </header>

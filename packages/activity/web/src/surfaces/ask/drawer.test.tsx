@@ -350,6 +350,17 @@ test("a requested question waits in the composer until the person asks it", asyn
   expect(sent[0]?.body).toEqual({ question: "What happened on DEMO-7?", mode: "scoped" });
 });
 
+// Fails if the drawer offers a question on an experiment selection, or names it as all projects.
+test("on an experiment selection, the drawer says why Ask cannot answer instead of the composer", () => {
+  const page = renderDrawer({
+    selection: { ...selection, scope: { kind: "experiments", ids: ["exp-1", "exp-2"] } },
+  });
+  page.getByText("Ask reads issue scopes. Select issues or a project to ask a question.");
+  expect(page.queryAllByRole("textbox")).toHaveLength(0);
+  expect(page.queryAllByRole("button", { name: /^(Ask|Send follow-up)$/ })).toHaveLength(0);
+  expect(page.getByText("Scope").nextElementSibling?.textContent).toBe("exp-1 + exp-2");
+});
+
 // Fails if the mode control loses its label or its warning about model-written SQL.
 test("the exploratory mode says a model writes SQL over the selected rows", () => {
   const page = renderDrawer({ selection });

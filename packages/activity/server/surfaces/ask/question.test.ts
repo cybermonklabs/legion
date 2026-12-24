@@ -77,8 +77,7 @@ test("does not refuse words that only look like dates or projects", () => {
     "What is decision 9 about?",
     "Which issues are marked 5?",
     "Which of these may 2 sessions share a host?",
-    "Show the project roadmap.",
-    "What did the ops project do?",
+    "Which issues have a roadmap?",
   ])
     expect(check(question)).not.toThrow();
   expect(
@@ -229,7 +228,10 @@ test("refuses a named issue outside the selection or left out of it", () => {
   expect(check("How many issues are in scope without DEMO-16?")).toThrow(
     expect.objectContaining({ code: "scope_conflict" })
   );
-  expect(check("Count all issues in this tree, not only DEMO-16.")).not.toThrow();
+  expect(check("Count all issues in this tree, not only DEMO-16.")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
+  expect(check("Summarize DEMO-3 and DEMO-11.")).not.toThrow();
 });
 
 test("refuses a period that is not the selected window", () => {
@@ -281,18 +283,41 @@ test("a rolling window matches only a rolling period of the same length", () => 
     );
 });
 
-test("names the issues that narrow the read unless the question asks for the whole selection", () => {
-  expect(parseQuestion("Why does DEMO-16 have no pull request?", projects, now).focus).toEqual([
-    "DEMO-16",
-  ]);
-  expect(parseQuestion("investigate demo-16 and DEMO-11", projects, now).focus).toEqual([
-    "DEMO-16",
-    "DEMO-11",
-  ]);
+// Fails if an issue named any way other than after "on", "under" or a similar word narrows the
+// read, or if an issue in a negating or comparing clause is not marked unclear.
+test("only an issue named after a word like 'on' or 'under' narrows the read", () => {
+  const parse = (question: string) => parseQuestion(question, projects, now);
+  expect(parse("investigate demo-16 and DEMO-11").focus).toEqual(["DEMO-16", "DEMO-11"]);
+  expect(parse("Count all issues under DEMO-16.").focus).toEqual(["DEMO-16"]);
+  expect(parse("What happened on DEMO-16? Why is it stuck?").focus).toEqual(["DEMO-16"]);
   for (const question of [
+    "Why does DEMO-16 have no pull request?",
     "Count all issues in this tree, not only DEMO-16.",
     "Compare DEMO-16 with the rest of the tree.",
-    "How many issues are in scope?",
+    "Disregarding DEMO-16, how many issues are there?",
+    "Do not count DEMO-16.",
   ])
-    expect(parseQuestion(question, projects, now).focus).toEqual([]);
+    expect(parse(question)).toMatchObject({ focus: [], unclear: ["DEMO-16"] });
+  expect(parse("DEMO-16 has many sessions.")).toMatchObject({ focus: [], neutral: ["DEMO-16"] });
+  expect(parse("How many issues are in scope?").named).toEqual([]);
+});
+
+// Fails if a project named in lower case before "project", or "globally", escapes the scope check.
+test("refuses a project named in any case before 'project', and global scope words", () => {
+  for (const question of [
+    "How many issues are in the lab project?",
+    "How many issues are there globally?",
+    "Count issues everywhere.",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+});
+
+// Fails if a time the explicit rules do not know reaches the model.
+test("refuses any other date or time the question names", () => {
+  for (const question of [
+    "What happened two days ago?",
+    "What happened at 10am?",
+    "What changed since december 1?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
 });

@@ -52,10 +52,11 @@ export type Statements = Record<
 export function statements(
   read: SelectionRead,
   focus: readonly string[],
-  sessions: readonly string[] = []
+  sessions: readonly string[] = [],
+  sessionHost: string | null = null
 ): Statements {
   const { cte, params: bound } = selected(read, focus);
-  const params = { ...bound, sessions: JSON.stringify(sessions) };
+  const params = { ...bound, sessions: JSON.stringify(sessions), sessionHost };
   const statement = (name: string, sql: string, limit: number): ReadStatement => ({
     name,
     sql: `${cte}\n${sql}`,
@@ -83,6 +84,7 @@ ORDER BY i.issue_key`,
 FROM memberships m JOIN selected USING (issue_key)
 WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)
   AND (json_array_length($sessions) = 0 OR lower(m.session_id) IN (SELECT value FROM json_each($sessions)))
+  AND ($sessionHost IS NULL OR m.host = $sessionHost)
 ORDER BY EXISTS (
   SELECT 1 FROM activity a WHERE a.host = m.host AND a.session_id = m.session_id
     AND a.at >= $from AND a.at < $to
