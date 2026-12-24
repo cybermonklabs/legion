@@ -103,6 +103,54 @@ func TestARedeliveryItsEventSettlesIsNeverReadBack(t *testing.T) {
 	}
 }
 
+// The wait for a redelivery's event never costs a pull request or a workflow run the last request
+// decide leaves it room for (retryDeadline): its index entry is due by that deadline however long
+// EventWait is. Here a delivery first failed 72 hours less three minutes ago, so its deadline is a
+// minute on and GitHub drops it in three; the sweep asks for it, GitHub's redelivery gets no HTTP
+// answer, so neither listing shows it and no event settles it, and with an EventWait of two
+// intervals the sweep one interval later reads the OK attempts back to the request, finds none and
+// asks again: two requests (checkpoint last-request). The check_suite row is the control: no
+// deadline holds its entry, which is due only at EventWait, past GitHub's 72 hours, and that sweep
+// asks for nothing more, one request. Without the cap the pull request and the workflow run are
+// due at EventWait too and get one request each, as the control does, and fail.
+func TestTheEventWaitLeavesAPriorityDeliveryItsLastRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		event    string
+		requests int
+	}{
+		{event: "pull_request", requests: 2},
+		{event: "workflow_run", requests: 2},
+		{event: "check_suite", requests: 1},
+	} {
+		t.Run(row.event, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+			failed := h.deliverAt("guid-near-its-expiry", row.event, http.StatusServiceUnavailable, h.clock.Now().Add(-(72*time.Hour - 3*time.Minute)))
+			sweeper := h.sweeper()
+			sweeper.EventWait = 2 * redeliver.Interval
+			sweep := func() redeliver.Report {
+				t.Helper()
+				report, err := sweeper.Sweep(t.Context())
+				if err != nil {
+					t.Fatalf("sweep: %v", err)
+				}
+				return report
+			}
+			if got := outcome(sweep(), failed.GUID); got != redeliver.Redelivered {
+				t.Fatalf("the first sweep decided %q, want %q", got, redeliver.Redelivered)
+			}
+			h.clock.Advance(redeliver.Interval)
+			sweep()
+			if got := len(h.requests()); got != row.requests {
+				t.Fatalf("checkpoint last-request: a %s delivery three minutes from GitHub's 72 hours got %d redelivery requests by the sweep one interval after the first, want %d:\n%s",
+					row.event, got, row.requests, h.logs)
+			}
+		})
+	}
+}
+
 // Settle closes only an open record: a GUID with no record, and a record a sweep already closed,
 // are left as they are, and Settle answers false for each. Fails if the listener writes a record
 // for every delivery it accepts, or rewrites a closed one.

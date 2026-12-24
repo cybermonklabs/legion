@@ -21,8 +21,9 @@
 // its failures, and the OK attempt a GUID with a failure can have is a redelivery's answer. So each
 // request GitHub accepted, or whose answer was lost, marks its record awaiting that answer
 // (record.Awaiting; a request GitHub refused with a status sent nothing), the record is due
-// Sweeper.EventWait after the request, at once for a sweeper with no EventWait, and the first sweep
-// then reads GitHub's OK attempts (status=success) logged since the last read began, less
+// Sweeper.EventWait after the request, at once for a sweeper with no EventWait, and for a pull
+// request or workflow run no later than its next request's deadline (retryDeadline), and the
+// first sweep then reads GitHub's OK attempts (status=success) logged since the last read began, less
 // listingLookback (answersProgress.Top), and closes the record on its OK answer; a
 // failed answer is in the listing of failed attempts. A read settles that no OK answer came only
 // for a request whose claim is listingLookback or more older than the moment the read began
@@ -203,8 +204,11 @@
 // else; it counts standby in SweepsMetric and logs no line of its own, only an INFO line each time
 // the holder it finds changes. The holder checks the lease again before each request (limitHeld),
 // so a holder another sweeper replaced after its lease lapsed stops before its next request, with
-// that request's claim undone. A lease lapses LeaseFor, five minutes, after its holder last wrote
-// it, and another sweeper takes it at its first sweep after that. The lease is among sweepers and
+// that request's claim undone. A holder that stops (Run's context ends) releases the lease as it
+// returns: it writes until as now, by compare-and-set over the revision it read, so another
+// sweeper takes the lease at its next sweep. A lease whose holder died without stopping, or whose
+// release the bucket refused, lapses LeaseFor, five minutes, after its holder last wrote it, and
+// another sweeper takes it at its first sweep after that. The lease is among sweepers and
 // the gate is Dispatch's: a holder still sends only while the gate is open. Two sweepers sweeping
 // at once, through a lapse a slow holder did not see, still take a delivery only through the
 // compare-and-set claim on its record, so neither asks for one twice.
@@ -266,8 +270,9 @@
 //   - pending.<YYYYMMDD>.<HH>.<MM>.<GUID> (pendingKey, pendingLayout): one index entry per open
 //     record, keyed by the UTC minute that delivery next needs a sweep, with an empty value; an
 //     awaiting record needs one Sweeper.EventWait after its request, at the minute of its request
-//     for a sweeper with none, until a read marks it unanswered, and then at the minute its next
-//     request is due (attention).
+//     for a sweeper with none, and for a pull request or workflow run no later than its next
+//     request's deadline (retryDeadline), until a read marks it unanswered, and then at the minute
+//     its next request is due (attention).
 //   - listing (progressKey): a running sweep's unfinished listing (listingProgress): at, the start
 //     of the sweep that last read the newest attempts; judged, left out when zero, the id of the
 //     newest attempt that sweep judged; and owed, newest first, at most four stretches (maxOwed),
@@ -290,9 +295,9 @@
 //     which a bucket may still hold until its TTL; no sweep reads or writes it.
 //   - gate (gateKey): the gate (GateState) that Dispatch, not a sweep, writes while it holds the earlier Dispatch sweep's lease (cmd/dispatch, redelivery_gate.go): until, zero once closed, and holder; a sweep with Sweeper.Gate sends GitHub a request only while until is more than gateSendBound ahead.
 //   - lease (leaseKey): the hook's lease among its sweepers (lease): holder, the Sweeper.Holder of
-//     the sweeper that holds it, and until, when it lapses on that sweeper's clock. Only a sweeper
-//     with a Holder reads or writes it, by compare-and-set over the revision it read from the
-//     stream's leader.
+//     the sweeper that holds it, and until, when it lapses on that sweeper's clock, which a holder
+//     that stops sets to its own now (releaseLease). Only a sweeper with a Holder reads or writes
+//     it, by compare-and-set over the revision it read from the stream's leader.
 //
 // The rules the bytes do not carry:
 //
@@ -323,8 +328,9 @@
 //     settle; a progress that loses a race makes a later sweep read again what one of them read.
 //   - The pending index follows each open record. pendingFor is the entry a record must have once
 //     it is written at now: none once it is delivered or expired, and otherwise the minute of the
-//     claim's end while it is in_flight, else of its awaiting plus Sweeper.EventWait while that is
-//     set and no read has marked it unanswered, else of its next_attempt_at (attention), but never a
+//     claim's end while it is in_flight, else of its awaiting plus Sweeper.EventWait, capped for a
+//     pull request or workflow run at retryDeadline, while that is set and no read has marked it
+//     unanswered, else of its next_attempt_at (attention), but never a
 //     minute before now. writeRecord, which every record write but undoClaim's goes through, writes
 //     that entry first (putPending), then the record with pending naming it (putRecord), then
 //     deletes the entry the record named before (dropPending). undoClaim keeps the claim's entry.

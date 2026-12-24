@@ -209,9 +209,10 @@ var jittered = func(interval time.Duration) time.Duration {
 // sweep, until ctx ends. Each sweep logs the counts of failed attempts, deliveries and outcomes. A
 // sweeper with a Holder sweeps only while it holds the hook's lease (leased), and a pass it finds
 // another's lease on sends GitHub nothing and logs nothing but the line that says who holds it,
-// once each time that holder changes. Every redelivery is still claimed by a compare-and-set on
-// the delivery's record, so a sweeper with no Holder beside another asks GitHub for no delivery
-// twice.
+// once each time that holder changes. A holder whose ctx ends releases the lease as it returns
+// (releaseLease), so another sweeper takes it at its next sweep. Every redelivery is still claimed
+// by a compare-and-set on the delivery's record, so a sweeper with no Holder beside another asks
+// GitHub for no delivery twice.
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	c := s.clock()
 	for {
@@ -220,6 +221,7 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			s.releaseLease(ctx)
 			return
 		case <-timer.C():
 		}
@@ -592,13 +594,10 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 	}
 	next := backoff(requests + 1)
 	answered.NextAttemptAt = claim.ClaimedAt.Add(next - next/10)
-	if recoveryPriority(newest.Event) {
+	if deadline, priority := retryDeadline(newest.Event, first); priority && deadline.Before(answered.NextAttemptAt) {
 		// Leave at least one interval for this retry, or make it due now if it is
 		// already inside the last interval that GitHub keeps the delivery.
-		deadline := first.Add(retention - Interval)
-		if deadline.Before(answered.NextAttemptAt) {
-			answered.NextAttemptAt = later(deadline, s.now())
-		}
+		answered.NextAttemptAt = later(deadline, s.now())
 	}
 	answered.FirstDeliveredAt = first
 	answered.Delivery = newest

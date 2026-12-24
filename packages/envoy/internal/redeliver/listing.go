@@ -139,6 +139,16 @@ func recoveryPriority(event string) bool {
 	return event == "pull_request" || event == "workflow_run"
 }
 
+// retryDeadline is when a delivery of a recoveryPriority event, whose first failed attempt GitHub
+// logged at first, must next be decided so that one sweep interval of GitHub's 72 hours is left
+// for its request; priority is false for every other event, which has no such deadline.
+func retryDeadline(event string, first time.Time) (deadline time.Time, priority bool) {
+	if !recoveryPriority(event) {
+		return time.Time{}, false
+	}
+	return first.Add(retention - Interval), true
+}
+
 func compareCandidates(a, b deliveryCandidate) int {
 	if pa, pb := recoveryPriority(a.attempt.Event), recoveryPriority(b.attempt.Event); pa != pb {
 		if pa {

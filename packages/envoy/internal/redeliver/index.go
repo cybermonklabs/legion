@@ -46,14 +46,19 @@ func (s *Sweeper) pendingPrefix() string { return s.key(pendingPrefix) }
 // attention is when record r next needs a sweep: its claim's end while it is in flight; while it
 // awaits the answer to its last request and no read has marked it unanswered, EventWait after that
 // request, by when the listener has closed it on the redelivered event in all but the cases the
-// read of GitHub's OK attempts is left for (Sweeper.EventWait); and otherwise its next request's
-// time.
+// read of GitHub's OK attempts is left for (Sweeper.EventWait), but no later than the deadline of
+// a pull request's or workflow run's next request (retryDeadline), so the wait never costs such a
+// delivery the last request decide left it room for; and otherwise its next request's time.
 func (s *Sweeper) attention(r record) time.Time {
 	switch {
 	case r.InFlight:
 		return r.claimEndsAt()
 	case !r.Awaiting.IsZero() && !r.unanswered():
-		return r.Awaiting.Add(s.EventWait)
+		at := r.Awaiting.Add(s.EventWait)
+		if deadline, priority := retryDeadline(r.Delivery.Event, firstDeliveredAt(r, time.Time{})); priority && deadline.Before(at) {
+			at = deadline
+		}
+		return at
 	}
 	return r.NextAttemptAt
 }

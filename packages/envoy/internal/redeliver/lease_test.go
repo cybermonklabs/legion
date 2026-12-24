@@ -9,12 +9,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
 	leaseTakenLine = "webhook redelivery lease taken: this sweeper sweeps the hook, and every other sweeper of it waits"
 	leaseHeldLine  = "webhook redelivery lease held by another sweeper: this sweeper sends GitHub nothing until that lease lapses"
 	leaseLostLine  = "webhook redelivery lease lost: another sweeper took it, so this sweeper sends GitHub nothing until that lease lapses"
+	leaseFreedLine = "webhook redelivery lease released: this sweeper stops, and another sweeper of the hook takes the lease at its next sweep"
 )
 
 func (h *harness) holding(holder string) *redeliver.Sweeper {
@@ -31,10 +33,11 @@ func (h *harness) holding(holder string) *redeliver.Sweeper {
 // as many listing requests and redelivery requests as the one, which sent some of each (checkpoint
 // one-sweeper's-requests), and the waiting sweeper counts each of its sweeps standby and logs no
 // pass line (checkpoint standby). Each logs one INFO line for the lease, not one a sweep: the first
-// that it took it, the other that another holds it (checkpoint lines-once). Then the first stops:
-// a sweep of the other a second before the first's lease lapses, LeaseFor after its last sweep,
-// sends nothing (checkpoint lease-held), and its sweep at the lapse takes the lease, logs so and
-// lists (checkpoint takes-over).
+// that it took it, the other that another holds it (checkpoint lines-once). Then the first dies
+// without stopping, so nothing releases its lease (a stopping holder's release is
+// TestAHolderThatStopsHandsTheLeaseOnAtTheNextSweep): a sweep of the other a second before the
+// first's lease lapses, LeaseFor after its last sweep, sends nothing (checkpoint lease-held), and
+// its sweep at the lapse takes the lease, logs so and lists (checkpoint takes-over).
 //
 // Without the lease each sweeper lists GitHub's failed attempts at each sweep, so the pair sends
 // twice the control's listing requests and checkpoint one-sweeper's-requests fails.
@@ -147,6 +150,65 @@ func TestAHolderThatLosesTheLeaseMidSweepSendsNoMoreRequests(t *testing.T) {
 			}
 			if lost := h.logs.count(leaseLostLine, " holder=replica-a", "lease_holder=replica-b"); lost != 1 {
 				t.Errorf("the sweeper logged the lease lost %d times, want once:\n%s", lost, h.logs)
+			}
+		})
+	}
+}
+
+// A holder whose loop stops, as a listener's does at a restart or a rollout, releases the hook's
+// lease as it returns, so another sweeper takes the lease at its next sweep rather than LeaseFor
+// after the holder's last write. Here the holder runs its loop (Run) for one sweep and stops; the
+// other sweeper's sweep one interval later takes the lease, logs so naming the holder before it,
+// and lists (checkpoint handed-on), and the holder logs one line that it released the lease. In
+// the control row the holder sweeps once and dies without stopping, so nothing releases its lease:
+// the other's sweep one interval later finds it live and counts standby (checkpoint control-waits).
+// Without the release the stopping row behaves as the control does, and checkpoint handed-on
+// fails.
+func TestAHolderThatStopsHandsTheLeaseOnAtTheNextSweep(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		stops bool
+	}{
+		{name: "the holder's loop stops", stops: true},
+		{name: "control: the holder dies without stopping"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.fail("guid-handed-on", http.StatusServiceUnavailable, time.Minute)
+			holder, waiting := h.holding("replica-a"), h.holding("replica-b")
+			if row.stops {
+				ctx, cancel := context.WithCancel(t.Context())
+				stopped := make(chan struct{})
+				go func() {
+					defer close(stopped)
+					holder.Run(ctx, redeliver.Interval)
+				}()
+				testwait.Until(t, "the holder's first sweep to log its pass line", func() (string, bool) {
+					return h.logs.String(), h.logs.count("webhook redelivery sweep") == 1
+				})
+				cancel()
+				testwait.Receive(t, "the holder's loop to stop", stopped)
+			} else {
+				holder.SweepAndReport(context.Background())
+			}
+			h.clock.Advance(redeliver.Interval)
+			before := h.webhook.Listings()
+			waiting.SweepAndReport(context.Background())
+			listed := h.webhook.Listings() - before
+			if !row.stops {
+				if listed != 0 || h.sweepCount("standby") != 1 {
+					t.Fatalf("checkpoint control-waits: with the holder dead, the other sweeper's sweep one interval later sent %d listing requests and counted standby %d times, want none and once:\n%s",
+						listed, h.sweepCount("standby"), h.logs)
+				}
+				return
+			}
+			taken := h.logs.count(leaseTakenLine, " holder=replica-b", "previous_holder=replica-a")
+			freed := h.logs.count(leaseFreedLine, " holder=replica-a")
+			if listed == 0 || taken != 1 || freed != 1 {
+				t.Fatalf("checkpoint handed-on: after the holder stopped, the other sweeper's sweep one interval later sent %d listing requests and logged the lease taken %d times, and the holder logged its release %d times; want some, once and once:\n%s",
+					listed, taken, freed, h.logs)
 			}
 		})
 	}

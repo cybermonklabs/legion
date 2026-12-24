@@ -37,9 +37,13 @@ body: |-
   names itself in the hook's lease, the bucket key `lease` (`<hook>.lease` for a named hook), with
   `holder` and `until`, and only the holder sweeps. The holder takes or renews the lease by
   compare-and-set at the start of each sweep and before each request once 30 seconds of it are
-  spent; it lapses five minutes after the holder last wrote it, and another sweeper takes it at its
-  first sweep after that. A holder another sweeper replaced stops before its next request, with
-  that request's claim undone. A sweep that finds another's lease asks GitHub nothing, logs no
+  spent. A holder that stops, at a restart or a rollout, releases the lease as it stops (it writes
+  `until` as its own now, by compare-and-set, within 3 seconds; a refused write is logged at WARN),
+  so another sweeper takes it at its next sweep and logs `webhook redelivery lease released`. A
+  holder that dies without stopping keeps it until it lapses, five minutes after the holder last
+  wrote it, and another sweeper takes it at its first sweep after that. A holder another sweeper
+  replaced stops before its next request, with that request's claim undone. A sweep that finds
+  another's lease asks GitHub nothing, logs no
   pass line and counts `standby` in `envoy_webhook_redelivery_sweeps_total`; each sweeper logs one
   INFO line each time the holder it finds changes (lease taken, lost, or held by another). The
   lease is among sweepers; the gate is still Dispatch's, and the holder sends only while it is open.
@@ -50,7 +54,9 @@ body: |-
   request's path, so a bucket write that is slow or refused neither delays nor fails the delivery's
   answer (a WARN line, at most once a minute, names what it could not settle). The listener's sweep
   reads GitHub's OK attempts for a redelivery only if its record is still open two sweep intervals,
-  four minutes, after the request, reading back to the request less 30 seconds: 32 to 203 pages at
+  four minutes, after the request, or, for a `pull_request` or `workflow_run` delivery, at its next
+  request's deadline if that is sooner (the interval before GitHub's 72 hours end, which the wait
+  never takes from it), reading back to the request less 30 seconds: 32 to 203 pages at
   700 to 4,500 deliveries a minute, once, then as before. With every redelivery settled by its
   event, a hook's sweep sends one listing request for failed attempts a sweep, about 30 an hour,
   and one request for each redelivery; with none settled, one sweeper's cap, about 9,000 listing
