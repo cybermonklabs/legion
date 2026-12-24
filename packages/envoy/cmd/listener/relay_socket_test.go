@@ -761,7 +761,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 				withPendingLimits(1<<16, 1<<30))
 			const session = "ses_edge_reads_nothing"
 			token := "access-token-of-a-client-that-reads-nothing"
-			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), testwait.PastTheRun, relaySocketProject))
+			rig.broker.Says(token, ciphertoken.Introspection{})
 
 			conn, counted, socket := rig.dialCounted(t, session, token)
 			subscribed := counted.read.Load()
