@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -238,7 +239,7 @@ func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftR
 }
 
 func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
@@ -283,6 +284,11 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	}
 	contract := templateContract(annotations)
 	narrowed := r.contracts.NarrowedGitHub(contract)
+	repo, _ := fetchRepository(pod)
+	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
+	for _, app := range appauth.Roles {
+		owners[app] = ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{app}))
+	}
 	readHolders := r.podSlotHolders(ctx, pod)
 	_, stored := runtime.StoredReads(ctx)
 	pending := false
@@ -290,8 +296,8 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	for _, role := range roles {
 		lacked := slices.Contains(lacking, role)
 		facets := r.driftedFacets(pod, role, lacked)
-		if narrowed && !lacked {
-			dirs, lacks, err := r.narrowedOwners(ctx, pod, u.GetUID(), role, readHolders)
+		if !lacked {
+			facet, err := r.slotOwnerDrift(ctx, pod, u.GetUID(), role, narrowed, owners, readHolders)
 			if errors.Is(err, runtime.ErrReadPending) {
 				pending = true
 				continue
@@ -305,9 +311,8 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 				}
 				continue
 			}
-			if lacks {
-				facets = slices.DeleteFunc(facets, func(f driftedFacet) bool { return f.kind == runtime.DriftGhOwner })
-				facets = append(facets, driftedFacet{runtime.DriftGhNarrowedOwner, dirs})
+			if facet.kind != "" {
+				facets = append(facets, facet)
 			}
 		}
 		for _, facet := range facets {
@@ -333,7 +338,7 @@ func (r *Runtime) podSlotHolders(ctx context.Context, pod *corev1.Pod) func() (m
 			return holders, nil
 		}
 		var issues []string
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+		if issue, provisioned := podIssue(pod); provisioned {
 			issues = []string{issue}
 		}
 		read, err := r.slotHolders(ctx, issues)
@@ -342,20 +347,20 @@ func (r *Runtime) podSlotHolders(ctx context.Context, pod *corev1.Pod) func() (m
 	}
 }
 
-func (r *Runtime) narrowedOwners(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role,
-	holders func() (map[slotKey]slotHolder, error)) (movedAddress, bool, error) {
+func (r *Runtime) slotOwnerDrift(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role, narrowed bool,
+	owners map[appauth.AppRole][]string, holders func() (map[slotKey]slotHolder, error)) (driftedFacet, error) {
 	landed, stored := runtime.StoredReads(ctx)
-	if !stored {
-		return r.narrowedGhOwners(ctx, pod, uid, role, holders)
+	if _, _, reads := ghOwnerProjection(pod, role, owners); !stored || !reads {
+		return r.slotGhOwnerDrift(ctx, pod, uid, role, narrowed, owners, holders)
 	}
 	answer, held := r.narrowed.take(narrowedSlot{pod: pod.UID, role: role}, r.now(), r.lifetime, landed, func(reading context.Context) narrowedAnswer {
-		moved, lacks, err := r.narrowedGhOwners(reading, pod, uid, role, r.podSlotHolders(reading, pod))
-		return narrowedAnswer{moved: moved, lacks: lacks, err: err}
+		facet, err := r.slotGhOwnerDrift(reading, pod, uid, role, narrowed, owners, r.podSlotHolders(reading, pod))
+		return narrowedAnswer{facet: facet, err: err}
 	})
 	if !held {
-		return movedAddress{}, false, runtime.ErrReadPending
+		return driftedFacet{}, runtime.ErrReadPending
 	}
-	return answer.moved, answer.lacks, answer.err
+	return answer.facet, answer.err
 }
 
 const narrowedAnswerLife = time.Hour
@@ -372,8 +377,7 @@ type narrowedSlot struct {
 }
 
 type narrowedAnswer struct {
-	moved movedAddress
-	lacks bool
+	facet driftedFacet
 	err   error
 	asked time.Time
 }
@@ -445,7 +449,7 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 }
 
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
@@ -453,7 +457,7 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 }
 
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
 	}
@@ -568,7 +572,7 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 }
 
 func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil, err
 	}

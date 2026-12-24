@@ -255,7 +255,7 @@ func TestALaunchWhoseRolesNameDifferentDefaultsFails(t *testing.T) {
 	}
 }
 
-func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testing.T) {
+func TestAnOwnerOnlyOneAppCanMintDriftsItsSlots(t *testing.T) {
 	t.Parallel()
 	var implement, review atomic.Bool
 	implement.Store(true)
@@ -283,8 +283,16 @@ func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testin
 	if len(named) != 1 || !strings.Contains(named[0], "acme") {
 		t.Errorf("the controller's pod holds %q, want one reason naming acme: the review App, which is the controller's own, reaches it", named)
 	}
-	if named := ghDriftReasons(t, g, issue, claim.RoleTester); len(named) != 0 {
-		t.Errorf("the issue pod reads %q as drift, want none: the implement App reaches no acme repository, so no pod of both Apps projects acme", named)
+	tester := slotGhReasons(t, g, issue, claim.RoleTester)
+	if len(tester) != 1 || tester[0].Kind != runtime.DriftGhOwner || !strings.Contains(tester[0].Text, "acme") {
+		t.Errorf("the tester slot's drift = %v, want one draining reason for the review App's acme owner", tester)
+	}
+	implementer, err := g.r.IssuePodDrift(g.ctx, testTree, issue.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named := ghVolumeReasons(implementer, claim.RoleImplementer); len(named) != 0 {
+		t.Errorf("the implementer slot has drift %v for an owner its App cannot mint", named)
 	}
 }
 
@@ -417,7 +425,7 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 // as the synchronous read does. A Secret read that fails is an answer too: the walk's read then
 // answers that failure, not pending again.
 //
-// The negative controls: narrowedOwners reading the Secret whatever the reading (the flag ignored)
+// The negative controls: slotOwnerDrift reading the Secret whatever the reading (the flag ignored)
 // fails the hanging row on the walk's first read, which does not return; and a failed read whose
 // answer is not held fails the failing row, whose walk reads stay pending.
 func TestTheWalksDriftReadOfANarrowedPodWaitsOnNoSecretRead(t *testing.T) {
@@ -729,16 +737,17 @@ func TestTheWalkRefreshesEveryNarrowedSlotAfterASecretOutage(t *testing.T) {
 
 // A pod its Sandbox makes again, as Agent Sandbox does after an eviction or a node loss, is another
 // pod under the same Sandbox uid, built from the template as it stands then: here a template whose
-// tester projection lacks acme, where the pod before it projected acme too. The walk's stored reads
-// keep each pod's answers and reads apart. The new pod's first read is pending on its own Secret
-// read, whether the old pod left an answer held or a read in flight, and once its answer lands it
-// reads its own missing acme directory. An old read that ends after the new pod's answer leaves that
-// answer as it was. The old pod's read is held on the client's rate limiter, outside the fake
-// client's lock, so the new pod's read runs while it waits.
+// tester projection holds sjawhar alone, where the pod before it held acme alone. Each lacks an
+// owner, so each reads its slot's Secret. The walk's stored reads keep each pod's answers and reads
+// apart. The new pod's first read is pending on its own Secret read, whether the old pod left an
+// answer held or a read in flight, and once its answer lands it reads its own projection. An old
+// read that ends after the new pod's answer leaves that answer as it was. The old pod's read is held
+// on the client's rate limiter, outside the fake client's lock, so the new pod's read runs while it
+// waits.
 //
 // The negative control: keying a slot's answers and reads by the Sandbox's uid fails the held row,
-// whose new pod reads the old pod's complete projection at once, and the flight row, whose new pod
-// starts no read of its own while the old pod's runs, so its own answer never calls the walk back.
+// whose new pod reads the old pod's answer at once, and the flight row, whose new pod starts no read
+// of its own while the old pod's runs, so its own answer never calls the walk back.
 func TestARecreatedNarrowedPodsStoredReadsBelongToItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -756,9 +765,10 @@ func TestARecreatedNarrowedPodsStoredReadsBelongToItsPod(t *testing.T) {
 			loc := g.spawn(workerSpec(t))
 			name := loc.Sandbox.Name
 			holdContract(t, g, g.r, name, strconv.Itoa(contract))
+			projectGhItems(t, g, g.r, name, ghItemsFor("acme"))
 			old := g.pod(name)
-			if held := ghItems(t, old, claim.RoleTester); !slices.Equal(held, ghItemsFor("acme", "sjawhar")) {
-				t.Fatalf("setup: the old pod's tester projection = %+v, want acme's and sjawhar's directories", held)
+			if held := ghItems(t, old, claim.RoleTester); !slices.Equal(held, ghItemsFor("acme")) {
+				t.Fatalf("setup: the old pod's tester projection = %+v, want acme's directory alone", held)
 			}
 			oldLanded, newLanded := make(chan struct{}, 8), make(chan struct{}, 8)
 			oldReading := runtime.WithStoredReads(g.ctx, func() { oldLanded <- struct{}{} })
@@ -804,8 +814,8 @@ func TestARecreatedNarrowedPodsStoredReadsBelongToItsPod(t *testing.T) {
 				if err != nil {
 					t.Fatalf("the walk's read of the recreated pod %s = %+v, %v; want its own answer", when, reasons, err)
 				}
-				if named := ghReasonsOf(reasons, claim.RoleTester); len(named) != 1 || named[0].Kind != runtime.DriftGhNarrowedOwner || !strings.Contains(named[0].Text, "acme") {
-					t.Fatalf("the walk's read of the recreated pod's tester slot %s = %+v, want one narrowed-owner reason naming the acme directory it lacks, not the old pod's complete projection", when, named)
+				if named := ghReasonsOf(reasons, claim.RoleTester); len(named) != 1 || named[0].Kind != runtime.DriftGhNarrowedOwner || !strings.Contains(named[0].Text, " sjawhar, now ") {
+					t.Fatalf("the walk's read of the recreated pod's tester slot %s = %+v, want one narrowed-owner reason for the sjawhar projection it holds, not the old pod's answer", when, named)
 				}
 			}
 			readsItsOwn("once its own answer landed")
