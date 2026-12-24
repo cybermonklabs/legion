@@ -95,11 +95,9 @@ type Owner struct {
 	missed      uint64
 	missedFirst time.Time
 
-	// retirementMu serializes retirement requests and resolution of their uncertain publications;
-	// retirements holds the copy fence each uncertain publication was sent under. A caller whose
-	// context ended can resolve its pending request on its next call.
-	retirementMu sync.Mutex
-	retirements  map[retirementKey]Fence
+	retirementMu         sync.Mutex
+	retirements          map[retirementKey]keptRetirement
+	resolveRetirementsAt time.Time
 }
 
 // owedDelete is the mailbox-fence version at replaced that a takeover's store at stored replaced.

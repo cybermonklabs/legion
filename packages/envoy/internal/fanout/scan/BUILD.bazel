@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "scan",
     srcs = [
+        "acquire_retry.go",
         "hold.go",
         "owed.go",
         "partition.go",
@@ -33,6 +34,8 @@ go_test(
     name = "scan_test",
     srcs = [
         "absence_live_test.go",
+        "acquire_backoff_live_test.go",
+        "acquire_retry_test.go",
         "cadence_live_test.go",
         "deposed_live_test.go",
         "drain_live_test.go",

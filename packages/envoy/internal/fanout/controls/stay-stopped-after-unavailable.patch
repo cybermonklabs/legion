@@ -8,10 +8,9 @@ TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader, each in bo
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -368,6 +368,11 @@
+@@ -559,6 +559,11 @@
  		if ctx.Err() == nil {
- 			a.log.Info("the scan arm did not acquire a partition; it contends again next round",
- 				"partition", partition, "holder", a.cfg.Holder, "error", err)
+ 			a.failed(partition, err)
  		}
 +		// Control stay-stopped-after-unavailable: a takeover that reported NATS unavailable ends
 +		// the arm's contention until it stops, so answers that come back resume nothing.
@@ -20,12 +19,12 @@ TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader, each in bo
 +		}
  		return
  	}
- 	a.mu.Lock()
+ 	acquired := a.cfg.clock().Now()
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -187,6 +187,11 @@
+@@ -241,6 +241,11 @@
  		if ctx.Err() == nil {
- 			a.log.Info("the arm did not acquire a partition; it contends again next round", "partition", partition, "holder", a.cfg.Holder, "error", err)
+ 			a.failed(partition, err)
  		}
 +		// Control stay-stopped-after-unavailable: a takeover that reported NATS unavailable ends
 +		// the arm's contention until it stops, so answers that come back resume nothing.
@@ -34,4 +33,4 @@ TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader, each in bo
 +		}
  		return
  	}
- 	a.mu.Lock()
+ 	acquired := a.cfg.clock().Now()

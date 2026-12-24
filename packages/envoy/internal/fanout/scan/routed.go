@@ -8,7 +8,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A routed owner is a partition's owner as the read-once router arm (internal/fanout/router) runs
@@ -211,11 +210,15 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 // each context's absence (store.PresenceReader.CheckAbsence), then requests the retirement of
 // each context absent for protocol.AbsenceLimit, naming the revision of the head the core applied
 // for it (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits
-// one while the head key still holds that revision. A request the owner could not store, a full
-// stream's refusal among the causes, is requested again at the next check while the core still
-// holds that context registered at that revision; so is a request of a session whose view is
-// pending (SetPending), at each check until one after EndPending. The core's state holds from then
-// on each presence the reader took, which the next checkpoint names (Partition.presenceAt).
+// one while the head key still holds that revision. The owner's retirement requests whose answer
+// did not come, and those stored whose retirement has not landed, it resolves at most hourly
+// (store.Owner.ResolveRetirements), and requests again each the resolution answers. A request the
+// owner could not store, a full stream's refusal among the causes, is requested again at the next
+// check. Each is requested again only while the core still owes it
+// (protocol.Partition.RetirementOwed): the context registered at that revision, and no presence of
+// its session since. A request of a session whose view is pending (SetPending) is requested again
+// at each check until one after EndPending. The core's state holds from then on each presence the
+// reader took, which the next checkpoint names (Partition.presenceAt).
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	if !p.started {
 		return errNotStarted
@@ -225,11 +228,17 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 		return err
 	}
 	p.presenceAt = p.presence.Applied()
-	requests := append(p.retirements, owed...)
+	again, err := p.owner.ResolveRetirements(ctx, now)
+	if err != nil {
+		if stop := p.stopped(ctx); stop != nil {
+			return stop
+		}
+		p.log.Warn("the owner could not resolve its kept retirement requests; it resolves them again at its next check", "error", err)
+	}
+	requests := append(append(p.retirements, owed...), again...)
 	p.retirements = nil
 	for _, w := range requests {
-		st, ok := p.core.Context(protocol.ContextKey{Session: w.Session, Context: w.Context})
-		if !ok || st.Status != listenerwire.FanoutContextStatusRegistered || st.Revision != w.Revision {
+		if !p.core.RetirementOwed(w.Session, w.Context, w.Revision) {
 			continue
 		}
 		if _, pending := p.pending[w.Session]; pending {

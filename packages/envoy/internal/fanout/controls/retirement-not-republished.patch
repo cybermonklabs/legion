@@ -1,0 +1,18 @@
+Control retirement-not-republished of R6's hourly re-publish: an owner never answers a stored
+retirement request to be published again, so a request whose retirement never lands is published
+once per activation, as before the re-publish.
+It must fail TestAStoredRetirementRequestIsPublishedAgainEachHourItsRetirementDoesNotLand:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAStoredRetirementRequestIsPublishedAgainEachHourItsRetirementDoesNotLand$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/retirement.go
++++ b/packages/envoy/internal/fanout/store/retirement.go
+@@ -146,7 +146,8 @@
+ 				o.retirements[key] = keptRetirement{fence: kept.fence, sent: now, answered: true}
+ 				continue
+ 			}
+-		case !kept.answered || !due(kept):
++		// Control retirement-not-republished: a stored request is never published again.
++		case kept.answered || !due(kept):
+ 			continue
+ 		}
+ 		delete(o.retirements, key)

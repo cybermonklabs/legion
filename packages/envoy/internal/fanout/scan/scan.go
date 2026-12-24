@@ -23,6 +23,18 @@
 // recipient: one storage connection serves every partition of a replica, and one durable on
 // ENVOY_NOTIFICATIONS and one on each bucket each partition.
 //
+// # Retried acquisitions
+//
+// An arm attempts each partition no live owner holds at its next liveness round, unless its last
+// attempts at the partition stored their copy fence's version and made no owner
+// (store.ErrCopyFenceStored): each such failure extends a streak that sets when the next attempt
+// may start (AcquisitionRetries), 1, 2, 4 and 8 s after the starts of the attempts that failed, then
+// each 10 s until 120 s from the streak's first failure, then each 15 minutes, with at most one fast
+// phase in any hour, so a partition that fails at every attempt costs at most 20 copy-fence
+// versions in an hour of each replica. The liveness reads keep their rhythm meanwhile, and an
+// attempt that stored nothing waits for nothing. A liveness read that finds another replica holding
+// the partition, and the end of an owner of the replica's that held it for an hour, end the streak.
+//
 // # A source's two steps
 //
 // Each source is processed in two steps, which the model of delivery promises names and its
@@ -449,9 +461,10 @@ type Arm struct {
 	// under way; ended counts what the partitions it ran before counted; damaged holds each
 	// partition whose owner stopped at a broken lead.
 	owned     map[uint32]*Partition
-	acquiring map[uint32]bool
+	acquiring map[uint32]time.Time
 	ended     Counts
 	damaged   map[uint32]*store.DamageHold
+	retries   AcquisitionRetries
 	runs      sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
@@ -464,7 +477,7 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 		return nil, err
 	}
 	cfg = cfg.withShared()
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, acquiring: map[uint32]bool{}, damaged: map[uint32]*store.DamageHold{}}, nil
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, acquiring: map[uint32]time.Time{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
 
 // ClockSkew is the replica's reading of its clock against the NATS servers', which every owner the
@@ -570,8 +583,10 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 // for, unless one of partition's is under way already.
 func (a *Arm) acquire(ctx context.Context, partition uint32) {
 	a.mu.Lock()
-	busy := a.acquiring[partition]
-	a.acquiring[partition] = true
+	_, busy := a.acquiring[partition]
+	if !busy {
+		a.acquiring[partition] = a.cfg.clock().Now()
+	}
 	a.mu.Unlock()
 	if busy {
 		return
@@ -594,11 +609,11 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 	p, err := activate(ctx, a.conn, a.cfg, partition, false, true)
 	if err != nil {
 		if ctx.Err() == nil {
-			a.log.Info("the scan arm did not acquire a partition; it contends again next round",
-				"partition", partition, "holder", a.cfg.Holder, "error", err)
+			a.failed(partition, err)
 		}
 		return
 	}
+	acquired := a.cfg.clock().Now()
 	a.mu.Lock()
 	a.owned[partition] = p
 	a.mu.Unlock()
@@ -622,11 +637,26 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 		a.mu.Lock()
 		delete(a.owned, partition)
 		a.ended.add(p.Counts())
+		a.retries.OwnerEnded(partition, acquired, a.cfg.clock().Now())
 		if damaged {
 			a.damaged[partition] = hold
 		}
 		a.mu.Unlock()
 	}()
+}
+
+func (a *Arm) failed(partition uint32, err error) {
+	if !errors.Is(err, store.ErrCopyFenceStored) {
+		a.log.Info("the scan arm did not acquire a partition; it contends again next round",
+			"partition", partition, "holder", a.cfg.Holder, "error", err)
+		return
+	}
+	a.mu.Lock()
+	attempted := a.acquiring[partition]
+	next := a.retries.Failed(partition, attempted)
+	a.mu.Unlock()
+	a.log.Info("the scan arm did not acquire a partition once it had stored its copy fence; it contends for the partition again once its wait ends",
+		"partition", partition, "holder", a.cfg.Holder, "attempted", attempted, "next", next, "error", err)
 }
 
 // release reads again the lead of each damaged partition whose read is due
@@ -688,6 +718,13 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 			live[uint32(p)] = r.holder
 		}
 	}
+	a.mu.Lock()
+	for p, holder := range live {
+		if holder != a.cfg.Holder {
+			a.retries.Reset(p)
+		}
+	}
+	a.mu.Unlock()
 	return live, true
 }
 
@@ -698,7 +735,7 @@ func (a *Arm) free(live map[uint32]string, partition uint32) bool {
 	_, mine := a.owned[partition]
 	_, owned := live[partition]
 	_, held := a.damaged[partition]
-	return !mine && !owned && !held
+	return !mine && !owned && !held && a.retries.Due(partition, a.cfg.clock().Now())
 }
 
 // order is every partition, starting from one the holder's name chooses, so replicas that start
