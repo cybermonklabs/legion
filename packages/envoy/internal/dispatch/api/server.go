@@ -913,6 +913,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	deps.CloseBasisRefresh = newCloseBasisRefresh(deps.Events, deps.Attributor, deps.ParentStatusRule)
 	deps.Attributor.WithCloseBasisRefresh(deps.CloseBasisRefresh)
+	wireVerificationCloseBasis(deps.Docs, deps.CloseBasisRefresh)
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
@@ -1427,7 +1428,6 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
 	}
-	s.wireVerificationCloseBasis()
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
 	// The relay's settle notices the waiting requests of this process read (R5,

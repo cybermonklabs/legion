@@ -19,13 +19,11 @@ func newCloseBasisRefresh(broker *events.Broker, attributor *delivery.Attributor
 	return s.captureCloseBasis
 }
 
-func (s *server) wireVerificationCloseBasis() {
-	if s.deps.Docs != nil {
-		s.deps.Docs.SetVerificationRefresh(docs.VerificationRefresh{
-			QueueTarget: queueVerificationCloseBasisTarget,
-			Refresh:     s.captureCloseBasis,
-		})
-	}
+func wireVerificationCloseBasis(documents docs.API, refresh delivery.CloseBasisRefresh) {
+	documents.SetVerificationRefresh(docs.VerificationRefresh{
+		QueueTarget: queueVerificationCloseBasisTarget,
+		Refresh:     refresh,
+	})
 }
 
 func queueVerificationCloseBasisTarget(batch *store.WriteBatch, artifactID string, key *string) {

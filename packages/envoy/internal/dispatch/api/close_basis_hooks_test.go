@@ -9,7 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -68,6 +70,78 @@ func TestConfirmedMergeRefreshesCloseBasisWithoutRegisteredAPI(t *testing.T) {
 		}
 	}
 	t.Fatal("finalizer did not return the close-basis event for publication")
+}
+
+func TestVerificationDocumentRefreshesCloseBasisWithoutRegisteredAPI(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const project, key = "VERIFY", "VERIFY-1"
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('VERIFY', 'Verification', 'alice')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, mode)
+		 values ('VERIFY-1', 'VERIFY', 1, 'Verify a delivery', 'todo', '{"kind":"user","id":"alice"}', 'U', 'a2')`,
+		`insert into work_records (issue_key, record_revision) values ('VERIFY-1', 8)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deps, err := NewDeps(withDocumentService(t, DepsInput{Store: database}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := deps.Events.LockOwners(ctx, tx, model.Event{IssueKey: new(key)}); err != nil {
+		t.Fatal(err)
+	}
+	stream, cancel := deps.Events.Subscribe()
+	defer cancel()
+	documentCtx, ledger := deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	artifact, written, err := docs.CreateDocument(documentCtx, deps.Docs, docs.NewArtifact{
+		IssueKey: new(key), Project: new(project), RefPrefix: key, Slug: "verification-md",
+		Name: "verification.md", Role: new(model.ArtifactRoleVerification), CreatedBy: actor,
+	}, ":::check{#files when=\"before_merge\"}\nThe delivered files are present.\n:::\n")
+	if err != nil {
+		t.Fatalf("write the verification document: %v", err)
+	}
+	var created model.Event
+	if err := ledger.Queue(func(batch *store.WriteBatch) error {
+		event := model.Event{IssueKey: new(key), Type: "artifact.created", Actor: actor, Payload: docs.ArtifactCreatedEventPayload(artifact, written.Changes)}
+		if err := deps.Events.QueueAppend(batch, event, func(event model.Event) { created = event }); err != nil {
+			return err
+		}
+		graphstore.QueueCaused(batch, written.Node, graphstore.LatestEvent)
+		graphstore.QueueCaused(batch, written.Blocks, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the verification document: %v", err)
+	}
+	var eventID int64
+	if err := database.Pool.QueryRow(ctx, `select e.id from issue_close_basis b join events e on e.issue_key=b.issue_key
+		where b.issue_key=$1 and b.work_record_revision=8 and not b.holds and b.verification_version is null
+		and b.unmet @> '[{"condition":"check","ref":"dispatch://VERIFY-1/artifact/verification-md#b-files"}]'::jsonb
+		and e.id>$2 and e.type='issue.close_basis' and e.payload->'payload'->'unmet'=b.unmet
+		and (e.engine_payload->'payload'->>'basis_revision')::bigint=b.basis_revision`, key, created.ID).Scan(&eventID); err != nil {
+		t.Fatalf("the verification write did not store a basis and event for its unmet check: %v", err)
+	}
+	select {
+	case event := <-stream:
+		if event.ID != eventID || event.Type != engineevent.EngineEventIssueCloseBasis {
+			t.Fatalf("published event = %d %s; want committed close-basis event %d", event.ID, event.Type, eventID)
+		}
+	default:
+		t.Fatal("the verification write did not publish its committed close-basis event")
+	}
 }
 
 func TestVerificationVersionWriteRefreshesLiveCloseBasis(t *testing.T) {
