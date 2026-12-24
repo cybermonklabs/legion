@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
 
 go_library(
     name = "splittest",
@@ -17,4 +17,32 @@ go_library(
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/transform",
     ],
+)
+
+go_binary(
+    name = "gosplit_fixture",
+    testonly = True,
+    srcs = ["testdata/gosplit.go"],
+    visibility = ["//tools/moves:__subpackages__"],
+)
+
+go_binary(
+    name = "join_fixture",
+    testonly = True,
+    srcs = ["testdata/join.go"],
+    visibility = ["//tools/moves:__subpackages__"],
+)
+
+go_binary(
+    name = "pysplit_fixture",
+    testonly = True,
+    srcs = ["testdata/pysplit.go"],
+    visibility = ["//tools/moves:__subpackages__"],
+)
+
+go_binary(
+    name = "split_fixture",
+    testonly = True,
+    srcs = ["testdata/split.go"],
+    visibility = ["//tools/moves:__subpackages__"],
 )

@@ -22,7 +22,7 @@ go_library(
 
 go_test(
     name = "carry_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "audit_test.go",
         "carry_test.go",
@@ -35,13 +35,28 @@ go_test(
         "split_test.go",
         "typescript_test.go",
     ],
-    data = ["//tools/moves/cmd/legion-carry"],  # keep
-    deadline = 300,  # keep
-    env = {"LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},  # keep
+    data = [
+        "//tools/moves/cmd/legion-carry",
+        "//tools/moves/internal/splittest:gosplit_fixture",
+        "//tools/moves/internal/splittest:join_fixture",
+        "//tools/moves/internal/splittest:pysplit_fixture",
+        "//tools/moves/internal/splittest:split_fixture",
+    ],  # keep
+    deadline = 60,  # keep
+    env = {
+        "LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)",
+        "LEGION_MOVES_GOSPLIT": "$(rlocationpath //tools/moves/internal/splittest:gosplit_fixture)",
+        "LEGION_MOVES_JOIN": "$(rlocationpath //tools/moves/internal/splittest:join_fixture)",
+        "LEGION_MOVES_PYSPLIT": "$(rlocationpath //tools/moves/internal/splittest:pysplit_fixture)",
+        "LEGION_MOVES_SPLIT": "$(rlocationpath //tools/moves/internal/splittest:split_fixture)",
+    },  # keep
     shards = 6,  # keep
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "bun",
+        "carry_typescript",
+        "git",
+        "go_stdlib",
+        "jj",
     ],  # keep
     deps = [
         ":carry",

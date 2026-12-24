@@ -30,7 +30,7 @@ go_binary(
 
 go_test(
     name = "legion-carry_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "bazelformat_test.go",
         "jj_immutable_test.go",
@@ -41,14 +41,21 @@ go_test(
     ],
     data = [
         ":legion-carry",  # keep
+        "//tools/moves/internal/splittest:split_fixture",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
     ],
-    deadline = 300,  # keep
+    deadline = 60,  # keep
     embed = [":legion-carry_lib"],
-    env = {"LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)"},  # keep
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {
+        "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
+        "LEGION_MOVES_SPLIT": "$(rlocationpath //tools/moves/internal/splittest:split_fixture)",
+    },  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "git",
+        "go_stdlib",
+        "jj",
     ],  # keep
     deps = [
         "//tools/moves/internal/check",

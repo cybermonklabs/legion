@@ -375,6 +375,21 @@ func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
 	testrepo.RequireBun(t)
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
+	if downloads := os.Getenv("LEGION_MOVES_BUN_DOWNLOADS"); downloads != "" {
+		entries, err := os.ReadDir(downloads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		private := t.TempDir()
+		for _, entry := range entries {
+			if entry.IsDir() {
+				if err := os.Symlink(filepath.Join(downloads, entry.Name()), filepath.Join(private, entry.Name())); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		t.Setenv("BUN_INSTALL_CACHE_DIR", private)
+	}
 	b, release, err := Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)

@@ -4,7 +4,10 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -29,8 +32,15 @@ func fileSplit(id, shared, dir string, splitter []string) manifest.Manifest {
 	}
 }
 
+func command(name string, args ...string) []string {
+	if path := os.Getenv("LEGION_MOVES_" + strings.ToUpper(name)); path != "" {
+		return append([]string{filepath.Join(os.Getenv("TEST_SRCDIR"), path)}, args...)
+	}
+	return append([]string{"go", "run", name + ".go"}, args...)
+}
+
 func Map(id, shared, dir, start string, settle ...string) manifest.Manifest {
-	m := fileSplit(id, shared, dir, []string{"go", "run", "split.go", shared, dir, start})
+	m := fileSplit(id, shared, dir, command("split", shared, dir, start))
 	m.Settle = settle
 	return m
 }
@@ -42,19 +52,19 @@ func JoinedMap(id, shared, dir, start string) manifest.Manifest {
 }
 
 func PythonMap(id, shared, dir string) manifest.Manifest {
-	m := fileSplit(id, shared, dir, []string{"go", "run", "pysplit.go", shared, dir})
+	m := fileSplit(id, shared, dir, command("pysplit", shared, dir))
 	m.Joiner = Joiner(shared, `^from [\w.]+ import \w+  # entry (\S+)$`)
 	return m
 }
 
 func GoMap(id, shared, dir string) manifest.Manifest {
-	m := fileSplit(id, shared, dir, []string{"go", "run", "gosplit.go", dir, shared})
+	m := fileSplit(id, shared, dir, command("gosplit", dir, shared))
 	m.Joiner = Joiner(shared, `^// entry (\S+)$`)
 	return m
 }
 
 func Joiner(shared, placeholder string) []string {
-	return []string{"go", "run", "join.go", placeholder, shared}
+	return command("join", placeholder, shared)
 }
 
 func Beside(m manifest.Manifest, glob string) manifest.Manifest {
@@ -73,6 +83,11 @@ func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) 
 	dir := manifest.RegistryDir + "/" + m.ID
 	files := map[string][]byte{"manifest.json": append(data, '\n')}
 	for _, arg := range slices.Concat(m.Splitter, m.Joiner) {
+		if filepath.IsAbs(arg) {
+			if name, ok := strings.CutSuffix(filepath.Base(arg), "_fixture"); ok {
+				arg = name + ".go"
+			}
+		}
 		if source, err := programs.ReadFile("testdata/" + arg); err == nil {
 			files[arg] = source
 		}

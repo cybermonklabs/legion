@@ -84,6 +84,8 @@ In a jj workspace, it uses the name and email from jj for the merge commit.
 It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
+The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`. Only the bridge's reinstall test runs `bun install`, from declared download inputs. The split and join fixtures run as Bazel-built executables. Tests that compile or vet a moved Go tree use a private cache seeded with the pinned Go standard library.
+
 ## The map
 
 ```json

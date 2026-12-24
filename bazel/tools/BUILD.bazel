@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_command.bzl", "go_module_command")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
+load("//bazel/go:stdlib_cache.bzl", "go_stdlib_cache")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 load(":quint_home.bzl", "quint_home")
 
@@ -43,6 +44,11 @@ sh_binary(
 go_sdk_tool(
     name = "go",
     visibility = ["//visibility:public"],
+)
+
+go_stdlib_cache(
+    name = "go_stdlib_cache",
+    visibility = ["//tools/moves:__subpackages__"],
 )
 
 go_sdk_command(

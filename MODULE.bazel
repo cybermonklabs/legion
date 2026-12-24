@@ -261,6 +261,15 @@ bun_toolchain(
     version_file = "//:.bun-version",
 )
 
+carry_typescript = use_repo_rule("//tools/moves/internal/tsbridge:dependencies.bzl", "carry_typescript")
+
+carry_typescript(
+    name = "carry_typescript",
+    bun = "@bun//:bun",
+    lock = "//tools/moves/internal/tsbridge:bun.lock",
+    manifest = "//tools/moves/internal/tsbridge:package.json",
+)
+
 bun_install = use_repo_rule("//bazel/bun:repositories.bzl", "bun_install")
 
 bun_install(

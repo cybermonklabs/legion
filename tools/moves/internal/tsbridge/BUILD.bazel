@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files([
+    "bun.lock",
+    "package.json",
+])
+
 go_library(
     name = "tsbridge",
     srcs = [
@@ -26,9 +31,13 @@ go_test(
         "resolve_test.go",
         "tsbridge_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 60,  # keep
     embed = [":tsbridge"],
-    tags = ["requires-network"],  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "carry_typescript_downloads",
+    ],  # keep
     deps = [
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
