@@ -1,13 +1,3 @@
-/**
- * The real Pi extension, receipt stores and shared attempt owner behind runOrder. The external
- * host is createQueuedInputHost: sendUserInput queues a tagged prompt, message_end is its native
- * row, and its returned typed result is a separate gate. A slash command waits at the existing
- * ensureOnDisk boundary before the extension marks it spent and invokes sendUserInput.
- *
- * Each simulated process has its own extension module, handlers, queue and fetch, and reloads
- * the same transcript and private receipt files. Dead host gates are abandoned, never answered.
- * One fetch router per order uses async-local process identity, not the latest generation.
- */
 import { jest, mock, setSystemTime } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -65,7 +55,6 @@ import { createQueuedInputHost, type SessionContext } from "./stand-in-host";
 export const PI_ORDER_KINDS: readonly AttemptKind[] = ["plain", "command"];
 const SESSION = ATTEMPT_SESSION_ID;
 const MESSAGE = ATTEMPT_MESSAGE_ID;
-/** The session's key of `attempt` of the message (`handledAttemptKey`). */
 const keyOf = (attempt: number): string => handledAttemptKey(MESSAGE, attempt);
 const DIRECT = `notifications.agent.${SESSION}`;
 const fixtureToken = fixtureSecret("ord");
@@ -98,7 +87,6 @@ interface PiProcess {
   agent?: SubscriptionControls;
   control?: SubscriptionControls;
   settingsReads: number;
-  /** How many of the fixture's `deliveries` (cards) the host has written. */
   cardsWritten: number;
   waitingStart: boolean;
   aborted: boolean;
@@ -106,9 +94,6 @@ interface PiProcess {
 }
 const processScope = new AsyncLocalStorage<PiProcess>();
 
-// Observe real asynchronous config reads so flush cannot mistake a pending disk read before a
-// Dispatch call for an external gate. Nothing is stubbed: this is the same pass-through pattern
-// as extension-harness's delivery-ledger observer. Outside this driver it is just the real call.
 const realReadEnvoyConfig = configModule.readEnvoyConfig;
 mock.module("@legion/envoy-client/envoy-config", () => ({
   ...configModule,
@@ -120,9 +105,6 @@ mock.module("@legion/envoy-client/envoy-config", () => ({
   },
 }));
 
-/** A frame of `attempt` of the person's Send. The person's Send steers, and their retry is an
- *  Aside: Dispatch keys a send by message and mode, so only a mode change is a frame the stream
- *  and the host do not drop as a repeat (`DELIVERY_DUPLICATE_WINDOW_MS`). */
 function personSend(body: string, eventId: string, attempt = 1): string {
   return JSON.stringify({
     event_id: eventId,
@@ -162,8 +144,6 @@ export class PiOrderDriver implements HostDriver {
   readonly #body: string;
   readonly #file: string;
   readonly #processes: PiProcess[] = [];
-  /** Each relay frame: the process it reached, its reply inbox, the event id the card of it
-   *  names, and the attempt it carries. */
   readonly #frames: { generation: number; inbox: string; eventId: string; attempt: number }[] = [];
   readonly #restoreEnvironment: () => void;
   readonly #priorFetch: typeof fetch;
@@ -191,8 +171,6 @@ export class PiOrderDriver implements HostDriver {
       "DISPATCH_SESSION_ID",
     ]);
     this.#priorFetch = rowFetch();
-    // Installed once for the order. A client captured by an old process still reaches that
-    // process's fetch, even after a restart, including requests made by async continuations.
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       if (url.hostname !== "dispatch.test" || !/^\/api\/v[12]\/messages\//.test(url.pathname))
@@ -231,9 +209,6 @@ export class PiOrderDriver implements HostDriver {
   get written(): number {
     return this.#written;
   }
-  /** The attempts of the message the session showed a card of. A card names the frame it
-   *  shows by its event id (`writtenCardIdentity`); one that names none shows the accepted
-   *  attempt. */
   get cards(): number {
     const carded = new Set<number>();
     const shown = (eventId: unknown): void => {
@@ -255,7 +230,6 @@ export class PiOrderDriver implements HostDriver {
   get relayAckCommitted(): boolean {
     return this.#acknowledged;
   }
-  /** The session's private native receipt of `attempt` (`NativeWriteReceipts`). */
   #receiptFile(attempt: number): string {
     return join(
       sessionDirectory(process.env, SESSION),
@@ -357,7 +331,6 @@ export class PiOrderDriver implements HostDriver {
     await processScope.run(process, async () => {
       const specifier = `../extensions/envoy.ts?attempt-orders-pi-${++moduleNumber}`;
       const { default: extension }: EnvoyModule = await import(specifier);
-      // The same stand-in subset and host-API narrowing as consumer-delivery-session.ts.
       await extension({
         ...fixture.pi,
         appendEntry: (type: string, data: unknown) => {
@@ -404,9 +377,6 @@ export class PiOrderDriver implements HostDriver {
     this.#enqueue();
     return Promise.resolve();
   }
-  /** The person's retry, an Aside of the message's next attempt, under a frame of its own:
-   *  Oh My Pi hands an accepted Aside to the host with `deliverAs: "aside"`, and shows a card of
-   *  an Aside frame as an aside. */
   retry(): Promise<void> {
     this.#enqueue(this.dispatch.attempts.at(-1));
     return Promise.resolve();
@@ -462,8 +432,6 @@ export class PiOrderDriver implements HostDriver {
 
   async write(notify = true): Promise<void> {
     const process = this.#live;
-    // Only the native host's actual queue can produce a row; an accept or a returned input
-    // handler promise is not evidence. A withdrawn or already-taken item is absent.
     if (!process.host.queued.some((input) => input.tag === MESSAGE)) return;
     const text = process.textByTag.get(MESSAGE);
     if (text === undefined) throw new Error("The queued native input lost its text");
@@ -479,9 +447,6 @@ export class PiOrderDriver implements HostDriver {
     this.#written++;
     if (notify) await this.#emit(process, "message_end", { message });
   }
-  /** The host writes the next card it was handed, as a turn takes it: the `custom_message` entry
-   *  in the transcript, then `message_start` and `message_end`, whose write settles the card's
-   *  frame (`UnwrittenFrames.written`). */
   async #writeCard(process: PiProcess): Promise<void> {
     const card = process.fixture.deliveries[process.cardsWritten++];
     if (card === undefined) return;
@@ -498,7 +463,6 @@ export class PiOrderDriver implements HostDriver {
     await this.#emit(process, "message_start", { message });
     await this.#emit(process, "message_end", { message });
   }
-  /** The host saves its tagged row, then dies before message_end can save the plugin's write. */
   async unsavedWrite(): Promise<void> {
     await this.write(false);
     await this.restart();
@@ -519,7 +483,6 @@ export class PiOrderDriver implements HostDriver {
   }
   async restart(): Promise<void> {
     this.#live.dead = true;
-    // No shutdown event: death cannot return a pending command or answer an old host gate.
     jest.clearAllTimers();
     resetUserTurnAcceptsForTests();
     resetEnvoyPluginInterfaceForTests();
@@ -562,7 +525,6 @@ export class PiOrderDriver implements HostDriver {
         return existsSync(file) ? readFileSync(file, "utf8") : null;
       }),
       this.#frames.filter((frame) => this.#answers(frame.inbox).includes("done")).length,
-      // A card handed and one written are native effects: settlement writes each card handed.
       this.#live.fixture.deliveries.length,
       this.#live.cardsWritten,
     ]);
@@ -600,8 +562,6 @@ export class PiOrderDriver implements HostDriver {
     );
   }
 
-  /** Release native effects first, then run each relay/recovery continuation once per saved
-   * state. A continuation leaving Dispatch, the native host and files unchanged is a fixed point. */
   async settle(): Promise<boolean> {
     const process = this.#live;
     if (process.waitingStart && !process.start.answered) {
@@ -631,7 +591,6 @@ export class PiOrderDriver implements HostDriver {
       this.#continued.clear();
     }
     const before = JSON.stringify([this.dispatch.posts.length, saved]);
-    // The broker sends each attempt's frame again where no live process acknowledged one.
     const done = (attempt: number): boolean =>
       this.#frames.some(
         (frame) =>

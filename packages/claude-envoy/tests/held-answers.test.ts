@@ -1,16 +1,3 @@
-/**
- * What the plugin decides from Dispatch's answers about a held Send (c-held-status-view's M1, the
- * plugin's arm, and Unknown-reason). The plugin reads the accept, `/recover` and written answers,
- * and a `message.delivery` event, through `@legion/envoy-client`'s `DispatchClient` and its
- * readers, which the contracts package's types build, so the stand-in Dispatch here is that client
- * over a fetch whose every answer is a value of the contracts type the route answers
- * (`AcceptedMessageDelivery`, `MessageDeliveryEventPayload`), never hand-written JSON. One Send runs
- * the same way in each arm: accepted in a first pane, whose bridge holds it undecided, then
- * recovered in a restarted pane, whose bridge's settled line ends the hold and posts the written
- * receipt, and recovered once more. Every decision the plugin makes, each call to Dispatch with its
- * body, each line to the bridge, each answer to the relay and the turn file, must be the same
- * whatever the held fields of Dispatch's answers say.
- */
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
 import { readFile } from "node:fs/promises"
@@ -67,7 +54,6 @@ const SESSION = "ses_claude"
 const MESSAGE = "55555555-5555-4555-8555-555555555555"
 const KEY = `${MESSAGE}#1`
 const DELIVERED = "66666666-6666-4666-8666-666666666666"
-/** A reason a later Dispatch may give that this release does not know. */
 const NEWER_REASON = "a_reason_a_later_dispatch_gives"
 
 interface Line {
@@ -79,9 +65,6 @@ interface Line {
   readonly of?: string
 }
 
-/** `legion claude-bridge`'s inbox: it answers a line of the Send undecided, takes every other
- *  delivery line, keeps each receipts connection, and writes the Send's settled line on the latest
- *  one when `settle` is called, again on each later one until the line is acknowledged. */
 async function inboxBridge(path: string) {
   const lines: Line[] = []
   const receipts: Socket[] = []
@@ -126,8 +109,6 @@ async function inboxBridge(path: string) {
   }
 }
 
-/** The held fields one arm's answers carry, and the reply reason its answers and its delivery
- *  event carry where it gives one. */
 interface Arm {
   readonly held: Pick<AcceptedMessageDelivery, "held_reason" | "held_at">
   readonly replyReason?: string
@@ -135,7 +116,6 @@ interface Arm {
 
 const NO_REPORT: Arm = { held: { held_reason: null, held_at: null } }
 
-/** Attempt 1 of the Send as the accept, recover and written routes answer it, in `arm`. */
 function attemptAnswer(arm: Arm, written: boolean): AcceptedMessageDelivery {
   return {
     message_id: MESSAGE,
@@ -155,15 +135,12 @@ function attemptAnswer(arm: Arm, written: boolean): AcceptedMessageDelivery {
     write_receipt: written ? "written" : "pending",
     ...(written ? { written_at: "2026-12-17T00:00:02Z" } : {}),
     ...arm.held,
-    // A reply reason a later Dispatch gives is no member of this release's type.
     ...(arm.replyReason === undefined
       ? {}
       : { reply_reason: arm.replyReason as NonNullable<AcceptedMessageDelivery["reply_reason"]> }),
   }
 }
 
-/** `body` without the accept's timing (`envoy_stored_at`, `plugin_receipt_to_accept_ms`), which
- *  Dispatch only logs, and which differs from run to run. */
 function withoutTiming(body: string): string {
   if (body === "") return body
   const {
@@ -174,15 +151,10 @@ function withoutTiming(body: string): string {
   return JSON.stringify(sent)
 }
 
-/** Dispatch for one arm: a real `DispatchClient` over a fetch that records each request, its body
- *  without the accept's timing, and answers each delivery route with `attemptAnswer`, a `/recover`
- *  only once `holdRecovery`'s release, where one was asked for, is called. */
 function dispatchStandIn(arm: Arm) {
   const requests: string[] = []
   let written = false
   let recoveryHeld = Promise.resolve()
-  // The client takes a write's 2xx as its answer only where Dispatch names the write's
-  // Idempotency-Key back, which keyedLayer does as Dispatch's keyed-write layer does.
   const fetch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
     const request =
       input instanceof Request
@@ -212,8 +184,6 @@ function dispatchStandIn(arm: Arm) {
   }
 }
 
-/** A `message.delivery` event of another message this session sent, as Dispatch's outbox publishes
- *  it on the session's subject, carrying `arm`'s held fields and reply reason. */
 function deliveryEventFrame(arm: Arm): string {
   const payload: MessageDeliveryEventPayload = {
     message_id: DELIVERED,
@@ -247,8 +217,6 @@ function deliveryEventFrame(arm: Arm): string {
   })
 }
 
-/** A pane session over `directory` behind the inbox there, whose router reads Dispatch through
- *  `client`. */
 async function pane(directory: string, client: DispatchClient, takes: TakenMessage[]) {
   const lifetime = new AbortController()
   const path = join(directory, "inbox.sock")
@@ -312,8 +280,6 @@ async function pane(directory: string, client: DispatchClient, takes: TakenMessa
   }
 }
 
-/** The turn file as a decision states it: each instant, as text or as epoch milliseconds, read as
- *  "<time>". */
 async function turnFile(directory: string): Promise<string> {
   const raw = await readFile(userTurnStateFile(directory, SESSION), "utf8")
   return JSON.stringify(JSON.parse(raw), (_key, value: unknown) => {
@@ -329,7 +295,6 @@ async function turnFile(directory: string): Promise<string> {
   })
 }
 
-/** Every decision the plugin made in one arm (`decisions`). */
 interface Decisions {
   readonly requests: readonly string[]
   readonly lines: readonly Line[]
@@ -338,8 +303,6 @@ interface Decisions {
   readonly turnFiles: readonly string[]
 }
 
-/** Runs the Send, and the delivery event, through two panes in `arm`, and answers every decision
- *  the plugin made. */
 async function decisions(arm: Arm): Promise<Decisions> {
   const directory = scratch()
   const bridge = await inboxBridge(join(directory, "inbox.sock"))
@@ -365,9 +328,6 @@ async function decisions(arm: Arm): Promise<Decisions> {
   const second = await pane(directory, dispatch.client, takes)
   try {
     await until("the reopened receipts connection", () => bridge.receipts.length > opened)
-    // The restarted pane recovers on its own start. A recovery asked for while that pass runs
-    // joins it, and one asked for after it is a pass of its own, so the pass is held at its
-    // `/recover` until this one has joined it: the pane asks Dispatch once, whatever the timing.
     await until("the restarted pane's own recovery", () =>
       dispatch.requests.some((request) => request.includes("/recover")),
     )
@@ -391,8 +351,6 @@ async function decisions(arm: Arm): Promise<Decisions> {
       seq: 2,
       reply: "_INBOX.event",
     })
-    // The relay answers `received` before the session works on the frame, and `done` once the
-    // bridge has answered the card's line.
     await until("the bridge's line of the delivery event", () =>
       bridge.lines.some((line) => line.content?.includes(DELIVERED) === true),
     )
@@ -401,7 +359,6 @@ async function decisions(arm: Arm): Promise<Decisions> {
     )
     return {
       requests: dispatch.requests,
-      // The line's wait start is the time its queue took the frame, which differs from arm to arm.
       lines: bridge.lines
         .filter((line) => line.kind === undefined || line.kind === "ack")
         .map(
@@ -425,8 +382,6 @@ async function decisions(arm: Arm): Promise<Decisions> {
   }
 }
 
-/** `got` with the contents of the delivery event's line read as one text, so two arms whose card
- *  prints the event's held or reply reason differently still compare every other decision. */
 function withoutEventText(got: Decisions): Decisions {
   return {
     ...got,
@@ -438,19 +393,12 @@ function withoutEventText(got: Decisions): Decisions {
   }
 }
 
-/** That the bridge was handed the delivery event's card, and that the card read the frame as that
- *  event. */
 function expectEventRead(got: Decisions): void {
   const card = got.lines.find((line) => line.content?.includes(DELIVERED) === true)?.content
   expect(card).toContain("message.delivery")
   expect(card).not.toContain("unrecognised")
 }
 
-// M1, the plugin's arm: the accept, recover and written answers carry the held fields a session's
-// report set, as Dispatch answers them for a held Send, or carry none: the plugin's recovery,
-// resume and retry decisions, each call it makes to Dispatch with its body, each line it hands the
-// bridge, each answer to the relay and its turn file, are the same. The delivery event's card
-// prints the event's own held reason, so its text alone is left out of the comparison.
 test("the held fields of Dispatch's accept, recover and written answers change none of the plugin's decisions", async () => {
   const plain = await decisions(NO_REPORT)
   expectEventRead(plain)
@@ -473,11 +421,6 @@ test("the held fields of Dispatch's accept, recover and written answers change n
   ])
 })
 
-// Unknown-reason: an accept, `/recover` or written answer whose attempt carries a held reason this
-// release does not know, and a delivery event whose held and reply reasons it does not know, are
-// read with each reason as UNKNOWN_REASON, and acted on as with no reason: every decision but the
-// event's own card text is the arm's with no reason, and no line the plugin writes carries the
-// unknown word.
 test("a reason this release does not know is read as unknown and acted on as with no reason", async () => {
   const newer: Arm = {
     held: {

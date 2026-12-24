@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-claude-code-pin.sh`: each Claude Code pin, .claude-code-pin and the worker
-# image's lockfile, names a release the bridge's coverage list holds, and the list is one the
-# bridge's reader takes. The case that matters is a pin moved alone to a release the list lacks,
-# in each of the files it is read from; the control is that same move with the release added to
-# the list, which passes.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs.
-#
-# Run from anywhere: .github/scripts/check-claude-code-pin.test.sh
-# CI runs it as //.github/scripts:check_claude_code_pin_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -121,9 +110,7 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses what it cannot classify" "$(contains "$out" "must map each X.Y.Z release to its client_factory_calls")"
 
-# The bridge's reader (coverage.go, readCoveredVersions) refuses each of these entries, and so
-# panics at the start of every legion command; the check refuses each, naming it.
-refuses_entry() { # refuses_entry SLUG ENTRY WORDS: the list holds 2.1.310 and ENTRY
+refuses_entry() {
   local slug=$1 entry=$2 words=$3
   echo "case: a list holding $entry"
   root=$(fixture "entry-$slug")

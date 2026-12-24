@@ -1,46 +1,3 @@
-// The served fixture of the native Send proof's shared-app-server cases (`codexShared*` in
-// scripts/e2e/lib/session-recovery-codex-shared.ts); nothing else runs it. Only the model is a
-// stand-in: the published Codex 0.173.0 that `LEGION_TEST_CODEX_SHARED_BINARY` names runs a plain
-// `codex` client in a terminal of its own, whose thread runs in the shared app server
-// (`codex app-server --managed-daemon`), with the Codex plugin built from this checkout
-// (`LEGION_TEST_CODEX_PLUGIN`) installed through the host's own marketplace commands and pointed at
-// the served stack (`LEGION_TEST_ENVOY_CONFIG`, which the daemon passes on as `ENVOY_CONFIG_FILE`,
-// with the caller's `ENVOY_HEARTBEAT_MS`, the run's heartbeat, where it sets one).
-//
-//   codex-shared-admission.ts trusted|untrusted|control [--force-ready]
-//
-// - trusted: every hook of the plugin is trusted.
-// - untrusted: every hook of the plugin but `UserPromptSubmit` is trusted, so the thread still
-//   registers (its `SessionStart` hook writes the record the plugin reads); the client's own hook
-//   review is left with "Continue without trusting".
-// - control: the plugin's `UserPromptSubmit` hook is taken out of the installed plugin, every other
-//   hook is trusted, and the plugin's admission readiness answers ready.
-// - `--force-ready`, with untrusted only: the plugin's admission readiness answers ready.
-// Readiness is forced in this fixture's installed copy of `dist/envoy-channel.js` alone, whose
-// `nativeAdmissionReady` then returns true at once; the shipped bundle has no such switch.
-//
-// A wrapper around the shipped admission hook records each `UserPromptSubmit` decision, and a
-// prelude of the installed `dist/envoy-channel.js` records each plugin process with its parent and
-// copies each line it writes on stderr to `plugin-stderr/<pid>.log` under the fixture's evidence.
-// Once the thread's first turn has ended, the fixture prints one `served-codex-shared-ready` record
-// with the thread id (the Dispatch session id), the processes and the paths the driver reads, and
-// the plugin's own refusal texts. It then reads one JSON command per line on stdin until EOF, and
-// answers each with one record that carries the command's `sequence`:
-//
-//   {"op":"queue","sequence":<n>,"text":"...","dispatchMessageId":"..."}
-//     runs `codex queue` for the thread with `text`, as that Dispatch message's marked prompt when
-//     `dispatchMessageId` is given, and prints `served-codex-queued` or `served-codex-queue-failed`.
-//   {"op":"end","sequence":<n>}
-//     ends the shared app server as a killed process ends (`endAppServer`), and prints
-//     `served-codex-app-server-ended` with each process it ended.
-//   {"op":"resume","sequence":<n>,"admission":"trusted"|"untrusted"}
-//     starts the daemon again on the same Codex home and resumes the thread in a new plain client
-//     (`resumeThread`), with the plugin's `UserPromptSubmit` hook no longer trusted where
-//     `admission` is untrusted, and prints `served-codex-resumed` with the new app server, its
-//     plugin server and the client.
-//
-// At EOF, and on any failure, it stops the client, the daemon and its app server, the daemon's
-// updater and every plugin process, each by its exact pid and start, then prints its result.
 import {
   appendFileSync,
   cpSync,
@@ -87,8 +44,6 @@ const codex = z.string().startsWith("/").parse(process.env["LEGION_TEST_CODEX_SH
 const built = z.string().min(1).parse(process.env["LEGION_TEST_CODEX_PLUGIN"])
 const envoyConfig = z.string().min(1).parse(process.env["LEGION_TEST_ENVOY_CONFIG"])
 
-// Short names: Codex binds its daemon's control socket under the Codex home, and a socket path
-// longer than 107 bytes cannot bind.
 const root = mkdtempSync(join(tmpdir(), "csa-"))
 const home = join(root, "h")
 const codexHome = join(root, "c")
@@ -107,7 +62,6 @@ const env: Record<string, string> = {
   ...NO_TRANSPILER_CACHE,
   HOME: home,
   CODEX_HOME: codexHome,
-  // The plugin's MCP server and hooks run `bun`.
   PATH: `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`,
   TMPDIR: join(root, "t"),
   TERM: "xterm-256color",
@@ -128,7 +82,6 @@ for (const directory of [
   join(market, ".agents", "plugins"),
 ])
   mkdirSync(directory, { recursive: true })
-// With this Codex home, so the version check writes nothing under the caller's.
 const version = Bun.spawnSync([codex, "--version"], { env, cwd, stderr: "ignore" })
   .stdout.toString()
   .trim()
@@ -187,7 +140,6 @@ const model = Bun.serve({
       whole: JSON.stringify(body.input ?? []),
     })
     const number = requests.length
-    // A thread title request asks for JSON; every other request gets one plain answer.
     const text =
       body.text?.format?.type === "json_schema"
         ? JSON.stringify({ title: "Shared Codex admission" })
@@ -226,7 +178,6 @@ const model = Bun.serve({
   },
 })
 
-/** A live process: its start (`/proc/<pid>/stat` field 22), arguments and Codex home. */
 interface Running {
   readonly pid: number
   readonly start: string
@@ -234,8 +185,6 @@ interface Running {
   readonly codexHome: string | undefined
 }
 
-/** The start (`/proc/<pid>/stat` field 22) of the process `pid`; undefined once it has exited
- *  (state Z or X) or when its stat cannot be read. */
 function startOf(pid: number): string | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
@@ -266,7 +215,6 @@ function running(pid: number): Running | undefined {
 
 const alive = (known: { pid: number; start: string }): boolean => startOf(known.pid) === known.start
 
-/** Waits up to `ms` for the process to exit; true when it has. */
 async function exited(known: { pid: number; start: string }, ms: number): Promise<boolean> {
   const end = Date.now() + ms
   while (alive(known)) {
@@ -276,7 +224,6 @@ async function exited(known: { pid: number; start: string }, ms: number): Promis
   return true
 }
 
-/** SIGKILL for the process with this exact pid and start, if it still runs, and its exit. */
 async function kill(known: { pid: number; start: string }, what: string): Promise<void> {
   if (!alive(known)) return
   process.stderr.write(`shared Codex fixture: SIGKILL ${what} ${known.pid}\n`)
@@ -284,7 +231,6 @@ async function kill(known: { pid: number; start: string }, what: string): Promis
   if (!(await exited(known, 5_000))) throw new Error(`${what} ${known.pid} survived SIGKILL`)
 }
 
-/** Codex's own `config/batchWrite`, through a `codex app-server` of this fixture's own. */
 async function batchWrite(edits: readonly object[]): Promise<void> {
   const server = Bun.spawn([codex, "app-server"], {
     env,
@@ -305,9 +251,7 @@ async function batchWrite(edits: readonly object[]): Promise<void> {
         try {
           const message = JSON.parse(line) as { id?: number; error?: { message: string } }
           if (typeof message.id === "number") answers.set(message.id, message)
-        } catch {
-          // A line that is not JSON-RPC answers no call.
-        }
+        } catch {}
       }
     }
   })()
@@ -331,7 +275,6 @@ async function batchWrite(edits: readonly object[]): Promise<void> {
   }
 }
 
-/** Whether `pid` is the shared app server that Codex's daemon manages for this Codex home. */
 function managedAppServer(pid: number): Running | undefined {
   const found = running(pid)
   return found !== undefined &&
@@ -350,8 +293,6 @@ interface PluginProcess {
   readonly standby: boolean
 }
 
-/** Each plugin process the launch log records. Plugin servers append to the log while the fixture
- *  reads it, so only complete lines are parsed. */
 function pluginProcesses(): PluginProcess[] {
   if (!existsSync(launchLog)) return []
   return completeLines(readFileSync(launchLog, "utf8")).map(
@@ -363,8 +304,6 @@ function pluginHooks(hooks: readonly NativeHook[]): readonly NativeHook[] {
   return hooks.filter((hook) => hook.command?.includes(installed) === true)
 }
 
-/** The plugin's hooks as Codex resolves them for `cwd` now, its `UserPromptSubmit` hooks, and
- *  whether Codex resolves its admission hook enabled and trusted. */
 async function resolvedPluginHooks() {
   const resolved = await listNativeHooks(command, cwd)
   const hooks = pluginHooks(resolved).map((listed) => ({
@@ -387,9 +326,6 @@ const OTHER_ESCAPE = new RegExp(
   `${ESCAPE}(?:\\[[\\d;?<>=]*[ -/]*[@-~]|\\][^${BELL}${ESCAPE}]*(?:${BELL}|${ESCAPE}\\\\)|[()][0-9A-Za-z]|[=>78DEHMc])`,
   "g",
 )
-/** What the client has drawn in `log`, its terminal log's text, with each cursor move to the
- *  right as that many spaces, each cursor placement as a new line, and every other escape
- *  sequence taken out. */
 function screen(log: string): string {
   return log
     .replaceAll(CURSOR_RIGHT, (_, count: string) => " ".repeat(Number(count || "1")))
@@ -397,28 +333,19 @@ function screen(log: string): string {
     .replaceAll(OTHER_ESCAPE, "")
 }
 
-/** The menus the client may show before its first turn or its resume, and the option this fixture
- *  takes. */
 const MENUS = [
-  // Shown only for a hook that is not trusted; the fixture leaves it untrusted where
-  // `runClient`'s `review` allows a review.
   { caption: "Hooks need review", choice: "Continue without trusting" },
   { caption: "Meet GPT-6 Sol", choice: "Use existing model" },
 ] as const
 
 let terminal: Bun.Terminal | undefined
 let client: Subprocess | undefined
-/** The plain client attached to the shared app server now. */
 let attachedClient: Running | undefined
 let daemonStarted = false
 let thread: string | undefined
-/** The shared app server that runs the thread; undefined once `end` has ended it, until `resume`
- *  starts another. */
 let appServer: Running | undefined
 const failures: unknown[] = []
 
-/** Starts Codex's daemon for this Codex home, its output in `<label>.log`. The daemon, and every
- *  plugin server its app server starts, run in this fixture's environment. */
 async function startDaemon(label: string): Promise<void> {
   const start = Bun.spawn([codex, "app-server", "daemon", "start"], {
     env,
@@ -440,9 +367,6 @@ async function startDaemon(label: string): Promise<void> {
   }
 }
 
-/** Stops Codex's daemon for this Codex home and waits for every app server it ran, read from the
- *  plugin processes' parents before the stop, to exit. Codex's own daemon stop can hang: an app
- *  server still running 10 s after it is ended by its exact identity. */
 async function stopDaemon(): Promise<void> {
   const appServers = [...new Set(pluginProcesses().map((row) => row.parent))].flatMap((pid) => {
     const found = managedAppServer(pid)
@@ -467,7 +391,6 @@ async function stopDaemon(): Promise<void> {
   }
 }
 
-/** Sends `name` to the process with this exact pid and start, if it still runs. */
 function signalProcess(known: { pid: number; start: string }, name: NodeJS.Signals): void {
   if (!alive(known)) return
   try {
@@ -477,21 +400,12 @@ function signalProcess(known: { pid: number; start: string }, name: NodeJS.Signa
   }
 }
 
-/** A process `endAppServer` ended, and what it was. */
 interface Ended {
   readonly role: string
   readonly pid: number
   readonly start: string
 }
 
-/**
- * Ends the shared app server that runs the thread as a killed process ends: nothing of it takes
- * another step after the end. Alone, a killed app server leaves processes that act for it: the
- * plugin server sees its stdin close and stops, a standby deregisters the thread once the app
- * server has exited, and the plain client attached to it starts the daemon again itself. So the
- * app server, every plugin process still running and that client are each stopped (SIGSTOP) first,
- * then each is killed (SIGKILL) and awaited, each by its exact pid and start.
- */
 async function endAppServer(server: Running): Promise<Ended[]> {
   const ended: Ended[] = [
     { role: "shared app server", pid: server.pid, start: server.start },
@@ -512,14 +426,6 @@ async function endAppServer(server: Running): Promise<Ended[]> {
   return ended
 }
 
-/**
- * Starts a plain `codex` client with `args` in a terminal of its own, whose screen goes to `log`,
- * and answers the menus it shows until `done` returns a value. A menu is answered with its
- * option's number, never Enter, once the client has drawn nothing for 300 ms, and again when the
- * client drew nothing in the 2 s after a press. Once the client draws after a press without
- * drawing the menu again, the menu is left: later menus are read from there on. The hook review is
- * left with "Continue without trusting" where `review` allows one, and fails the fixture where not.
- */
 async function runClient<T>(
   what: string,
   args: readonly string[],
@@ -549,7 +455,6 @@ async function runClient<T>(
   let readFrom = 0
   let drawn = 0
   let drawnAt = Date.now()
-  // What the client has drawn, decoded again only when the log grew: it only grows.
   let text = ""
   let pressed: { at: number; length: number } | undefined
   const presses: Record<string, number> = {}
@@ -597,7 +502,6 @@ async function runClient<T>(
   return { value, process: started, hookReview: presses["Hooks need review"] ?? 0 }
 }
 
-/** The thread's rollouts under this Codex home. */
 function rollouts(session: string): string[] {
   const sessions = join(codexHome, "sessions")
   if (!existsSync(sessions)) return []
@@ -606,8 +510,6 @@ function rollouts(session: string): string[] {
   )
 }
 
-/** A running plugin server whose parent is a shared app server of this Codex home, and that app
- *  server, once the thread's record names it. */
 function threadServer(
   session: string,
 ): { readonly server: PluginProcess; readonly appServer: Running } | undefined {
@@ -623,8 +525,6 @@ function threadServer(
   return undefined
 }
 
-/** The processes a record names: `pid`, `start` and the arguments of the shared app server that
- *  runs the thread, its plugin server, and the plain client. */
 function threadProcesses(
   found: { readonly server: PluginProcess; readonly appServer: Running },
   plain: Running,
@@ -638,15 +538,6 @@ function threadProcesses(
   }
 }
 
-/**
- * Starts the daemon again on this Codex home and resumes the thread in a new plain client, as a
- * person comes back to it and types: `codex resume <thread> <prompt>`. Codex runs a resumed
- * thread's `SessionStart` hooks, whose record the plugin registers the thread from, at its first
- * turn, not at the resume. Where `admission` is untrusted, the plugin's `UserPromptSubmit` hook is
- * first left with no trusted hash, through Codex's own `config/batchWrite`, and the client's hook
- * review is left with "Continue without trusting". Resolves once a plugin server of the new app
- * server runs and the thread's record names that app server.
- */
 async function resumeThread(session: string, admission: "trusted" | "untrusted", order: number) {
   if (admission === "untrusted")
     await batchWrite(
@@ -687,8 +578,6 @@ async function resumeThread(session: string, admission: "trusted" | "untrusted",
 
 try {
   cpSync(resolve(built), plugin, { recursive: true })
-  // The decision recorder: the shipped hook runs as it would, beside this wrapper in the installed
-  // copy, and the wrapper records its control output for the prompt.
   const hook = join(plugin, "dist", "codex-admission-hook.js")
   renameSync(hook, join(plugin, "dist", "codex-admission-hook.real.js"))
   writeFileSync(
@@ -723,10 +612,6 @@ process.stdout.write(output);
       throw new Error(`the built bundle defines nativeAdmissionReady ${found} times, not once`)
     bundle = bundle.replace(readiness, (line) => `${line}\n  return true;`)
   }
-  // Each plugin process, with its start and its parent: the shared app server, or the plugin
-  // server a standby (`--codex-standby`) was started by. Each line it writes on stderr goes both to
-  // Codex and to `plugin-stderr/<pid>.log`: Codex commits its log rows in batches,
-  // late for a run that reads a line while it holds an accept open.
   writeFileSync(
     channel,
     `import { appendFileSync as fixtureAppendFileSync, mkdirSync as fixtureMkdirSync, readFileSync as fixtureReadFileSync } from "node:fs";
@@ -788,8 +673,6 @@ ${bundle}`,
   if (!existsSync(join(installed, "dist", "envoy-channel.js")))
     throw new Error(`Codex installed no plugin at ${installed}`)
 
-  // What a person's review in /hooks writes, through Codex's own config writer: the hash Codex
-  // resolved for each hook the person trusts.
   await batchWrite(
     pluginHooks(await listNativeHooks(command, cwd)).flatMap((listed) =>
       capability === "untrusted" && listed.eventName === "userPromptSubmit"
@@ -839,8 +722,6 @@ ${bundle}`,
   await until("the thread's first turn to end", () =>
     completedTurns(transcriptPath) > 0 ? true : undefined,
   )
-  // The thread runs in the shared app server: the plugin server's parent is the app server
-  // Codex's daemon manages, not the client.
   const setUp = await until(
     "the plugin server of the shared app server and its thread record",
     () => threadServer(session),
@@ -852,7 +733,6 @@ ${bundle}`,
     readyForced,
     version,
     sessionId: session,
-    // The process that runs the thread, its plugin server and the plain client.
     ...threadProcesses(setUp, first.process),
     hooks,
     hookReview: first.hookReview,
@@ -882,7 +762,6 @@ ${bundle}`,
       admission: z.enum(["trusted", "untrusted"]),
     }),
   ])
-  // The parent holds stdin open until it has its browser and HTTP evidence.
   for await (const line of console) {
     if (line.trim() === "") continue
     const order = Command.parse(JSON.parse(line))
@@ -899,7 +778,6 @@ ${bundle}`,
         kind: "served-codex-resumed",
         sequence: order.sequence,
         admission: order.admission,
-        // The process that runs the thread now, its plugin server and the plain client.
         ...threadProcesses(resumed, resumed.client),
         prompt: resumed.prompt,
         hooks: resumed.hooks,
@@ -921,7 +799,6 @@ ${bundle}`,
       }
     }
   }
-  // An app server the proof ended stays ended; the one that runs the thread must still run.
   if (appServer !== undefined && !alive(appServer))
     throw new Error("the shared app server must stay live during the proof")
 } catch (error) {
@@ -944,7 +821,6 @@ ${bundle}`,
   if (daemonStarted) {
     await step(stopDaemon)
     await step(async () => {
-      // Codex's daemon stop leaves its updater running; its pid record belongs to this home.
       const file = join(codexHome, "app-server-daemon", "daemon-updater.pid")
       if (!existsSync(file)) return
       const record = z
@@ -970,8 +846,6 @@ ${bundle}`,
     }
   })
   await step(async () => {
-    // What is left with this fixture's own Codex home is a child of one of its processes, such as
-    // the `git ls-remote` of Codex's plugin catalog that a stopped `codex app-server` leaves.
     for (const name of readdirSync("/proc")) {
       const pid = Number(name)
       if (!Number.isInteger(pid) || pid === process.pid) continue

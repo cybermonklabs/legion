@@ -25,8 +25,6 @@ func TestAFrameQueuedBehindALapsedStartedFrameIsDecidedAtItsOwnBound(t *testing.
 	later := r.dialInbox()
 	later.writeLine(map[string]any{"id": "later", "uuid": otherUUID, "message": "dispatch-later", "content": "script queued"})
 	r.waitFor("the later Send to be handed over past the undecided frame", func() bool { return r.writes(otherUUID) == 1 })
-	// Its bound starts once the bridge reads its queued row, which no log line marks, so the ceiling
-	// moves a bound at a time until that bound decides it; a stopped bound never does.
 	decided := "Envoy delivery later is undecided: it stayed queued with no turn running for " + unreadBound.String()
 	ceiling := unreadBound
 	r.waitFor("the later Send to be undecided at its own bound", func() bool {
@@ -46,7 +44,6 @@ func TestAStartedFrameInAnOpenStepWaitsPastTheEvidenceBound(t *testing.T) {
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,line:after-started,init,assistant,gate:tool,result:self:1,completed"))
-	// The marker line follows the started state, so the bridge has read that state once it logs it.
 	r.logged(notJSONLogged("after-started"))
 	clock.raise(5 * unreadBound)
 	inbox.noAnswer()

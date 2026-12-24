@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// journalOf is every record of kind the journal file holds, durable or not.
 func (r *rig) journalOf(kind JournalKind) []JournalRecord {
 	r.t.Helper()
 	var records []JournalRecord
@@ -37,8 +36,6 @@ func (r *rig) journalOf(kind JournalKind) []JournalRecord {
 	return records
 }
 
-// tool is the name of the tool the next frame the bridge wrote starts, failing where that frame
-// starts none.
 func (r *rig) tool() string {
 	r.t.Helper()
 	frame := r.nextWithSummaries()
@@ -49,7 +46,6 @@ func (r *rig) tool() string {
 	return name
 }
 
-// failNextSync makes the sync the test holds fail, and frees it, leaving later syncs unheld.
 func failNextSync(t *testing.T, files *journalFiles, held journalHeld) {
 	t.Helper()
 	files.mu.Lock()
@@ -101,8 +97,6 @@ func TestAnOutputRecordNamesEveryFrameOfItsTurn(t *testing.T) {
 	first := r.dialInbox()
 	first.writeLine(marked("first", dispatchUUID, "script started,init,row,result:empty:1"))
 	r.expect("agent_start", nil)
-	// The second frame is another message's: a UUID of dispatchUUID's family, such as exactUUID,
-	// is superseded once a read records the first frame's row (superseded).
 	const secondUUID = "44444444-4444-4444-8444-444444444444"
 	second := r.dialInbox()
 	second.writeLine(marked("second", secondUUID, "script init,echo,tool:toolu_2,result:both:1"))
@@ -472,13 +466,9 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 		}
 		return fires
 	}
-	// The frame's started state armed the read gap for its row (seekRow), a timer of the press
-	// bound's length: the press bound is the timer of that length armed after the stop.
 	gaps := timers(pressBound)
 	stopped := r.requestStop("stop", turn)
 	r.waitFor("a stop bound to be armed", armed(stopBound))
-	// The store holds the first output, so the stop's records of its turn are not durable: it
-	// sends its interrupt at pressBound with them pending.
 	var press chan time.Time
 	r.waitFor("the stop's press bound to be armed", func() bool {
 		for _, fires := range timers(pressBound) {
@@ -491,8 +481,6 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 	})
 	press <- time.Unix(0, 0)
 	r.waitInterrupts(1)
-	// One spool file for the long line and one for each of the three lines Claude Code writes
-	// after it, each read past the cap: all four lines are read before the Stop's bound.
 	r.waitFor("the lines after the long one to be spooled", func() bool {
 		storage.mu.Lock()
 		defer storage.mu.Unlock()
@@ -778,14 +766,8 @@ func TestNativeMetadataSkipsUnretainedValidShapes(t *testing.T) {
 	}
 }
 
-// stoppedSend is the fixture interruptedSend's lines are played from, as the turn of the Send
-// "stoppable stopped-send.jsonl unechoed" (playStopFixture).
 const stoppedSend = "stopped-send.jsonl"
 
-// interruptedSend is the lines Claude Code 2.1.310 wrote for a tool call a Stop's interrupt ended
-// (testdata/interrupt-tool.jsonl), in a turn the person's Send of dispatchUUID started: its echo
-// names that UUID, its tool call has an id, and results, the tool call's output, come before
-// Claude Code's answer to the interrupt.
 func interruptedSend(t *testing.T, results []string) []string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(packageTestdata, "interrupt-tool.jsonl"))
@@ -800,10 +782,6 @@ func interruptedSend(t *testing.T, results []string) []string {
 	return append(lines, recorded[3:]...)
 }
 
-// stoppedSendRig runs a bridge whose journal syncs through files, each sync held until the test
-// frees it, and appends to sink, over a fake that plays lines as the turn of stoppedSend and reads
-// the package's other fixtures as they are. storage, where set, holds Claude Code's unconfirmed
-// output (Config.outputLines), and held, where set, takes its held reports (Config.Held).
 func stoppedSendRig(t *testing.T, files *journalFiles, sink *journalStore, clock *stopClock, storage *nativeLines, held *fakeHeld, lines []string) *rig {
 	t.Helper()
 	testdata := t.TempDir()
@@ -829,8 +807,6 @@ func stoppedSendRig(t *testing.T, files *journalFiles, sink *journalStore, clock
 			cfg.Held = held
 		}
 	}, "-p", "--resume", sessionID)
-	// A row that fails while the store refuses leaves held output the bridge cannot drain: the
-	// store takes appends again, and every bound runs out, so the rig's cleanup can end it.
 	t.Cleanup(func() {
 		storeRecordsAgain(files, sink, clock)
 		clock.raise(time.Hour)
@@ -838,24 +814,18 @@ func stoppedSendRig(t *testing.T, files *journalFiles, sink *journalStore, clock
 	return r
 }
 
-// refuse has the store refuse every append with err from now on, or take appends again where err
-// is nil.
 func (s *journalStore) refuse(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failure = err
 }
 
-// storeRecordsAgain has the store take appends again, syncs no longer held, and lets the bridge's
-// journal try again on its clock.
 func storeRecordsAgain(files *journalFiles, sink *journalStore, clock *stopClock) {
 	freeHeldSyncs(files)
 	sink.refuse(nil)
 	clock.raise(rereadDelay)
 }
 
-// stopAnsweredOrBound gives the stop id until its bound to be answered, and fires that bound on
-// clock where nothing answered it, so that a stop only its bound answers is answered not_taken.
 func (r *rig) stopAnsweredOrBound(clock *stopClock, id string) {
 	r.t.Helper()
 	if testwait.Holds(stopBound, 5*time.Millisecond, func() bool { return strings.Contains(r.log.String(), "stop "+id+" of turn ") }) {
@@ -872,10 +842,6 @@ func (r *rig) stopAnsweredOrBound(clock *stopClock, id string) {
 	r.t.Fatalf("stop %s has no bound armed", id)
 }
 
-// heldUntilMargin holds that the stop id, settled from lines held behind its pending records, has
-// no answer and, within a few seconds, says it waits for those lines, its press being past; and
-// then fires its margin, pendingMargin before its bound, alone on clock, so that the stop's next
-// answer is the one its margin gives.
 func (r *rig) heldUntilMargin(clock *stopClock, stop *inboxClient, id string) {
 	r.t.Helper()
 	stop.noAnswer()
@@ -892,7 +858,6 @@ func (r *rig) heldUntilMargin(clock *stopClock, stop *inboxClient, id string) {
 	r.t.Fatalf("stop %s has no margin armed", id)
 }
 
-// stopTook is how long the bridge logged the stop id took to be answered.
 func (r *rig) stopTook(id string) time.Duration {
 	r.t.Helper()
 	for _, line := range strings.Split(r.log.String(), "\n") {
@@ -911,8 +876,6 @@ func (r *rig) stopTook(id string) time.Duration {
 	return 0
 }
 
-// abortedTurnEnds reads the frames of the held lines of stoppedSend's turn, acted on in order: its
-// tool call, then the aborted step's end and the turn's.
 func (r *rig) abortedTurnEnds() {
 	r.t.Helper()
 	if name := r.tool(); name != "Bash" {
@@ -924,8 +887,6 @@ func (r *rig) abortedTurnEnds() {
 	r.expect("agent_end", nil)
 }
 
-// spooledLines is the lines records hold the bytes of: the data of their output records, in
-// order, cut after each newline.
 func spooledLines(t *testing.T, records []JournalRecord) []string {
 	t.Helper()
 	var data []byte
@@ -1015,15 +976,11 @@ func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) 
 	}
 }
 
-// restarted ends r and runs a bridge of the same session from the journal r left, with its
-// syncs free and no store.
 func (r *rig) restarted() *rig {
 	r.t.Helper()
 	return r.restartedWith(nil)
 }
 
-// restartedWith is restarted with prepare, where set, readying the Claude configuration directory
-// of the restarted bridge, the restored transcript among it, before Run starts.
 func (r *rig) restartedWith(prepare func(config string)) *rig {
 	r.t.Helper()
 	r.end()
@@ -1076,7 +1033,6 @@ func TestAStopAtTheReadCapReadsOnIntoTheSpool(t *testing.T) {
 	}
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
-	// The fake takes the release only as it reaches its result, behind every line before it.
 	if err := os.WriteFile(filepath.Join(filepath.Dir(r.record), "stop-result"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1097,10 +1053,6 @@ func TestAStopAtTheReadCapReadsOnIntoTheSpool(t *testing.T) {
 	if got := inbox.answer(); got.ID != "send" || got.Code != codeTakeUnrecorded {
 		t.Fatalf("the Send was answered %+v, want its take, which the store refused, %s", got, codeTakeUnrecorded)
 	}
-	// Each tool result is spooled for its length, and each line after them for being read past
-	// the cap: the journal holds their bytes, and those of no line kept in memory. The fake writes
-	// its answer to the interrupt with the interrupt's request id (fakeClaudeReply), and names the
-	// Send in its result, as Claude Code 2.1.310 does (named).
 	want := make([]string, 0, len(lines)-3)
 	for _, line := range lines[3:] {
 		switch {

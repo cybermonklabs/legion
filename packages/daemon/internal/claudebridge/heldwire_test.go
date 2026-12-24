@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldCall is one call a fakeHeld took: Attempt, Message, Session, Withdrawal, WithdrawalReply,
-// GivenUpReply, CannotTellReply or Close, with its arguments.
 type heldCall struct {
 	method   string
 	attempt  HeldAttempt
@@ -34,8 +32,6 @@ type heldCall struct {
 	why      string
 }
 
-// fakeHeld is a HeldReporter that keeps every call, in order. Its Withdrawal answers what
-// withdrawal answers, and that Dispatch's record shows nothing withdrawn where it is nil.
 type fakeHeld struct {
 	mu         sync.Mutex
 	calls      []heldCall
@@ -95,8 +91,6 @@ func (f *fakeHeld) taken() []heldCall {
 	return slices.Clone(f.calls)
 }
 
-// guardedSend is a person's Send as a plugin with attempt row ids writes it (heldAttemptOf): its
-// attempt's UUID and its message's legacy UUID.
 func guardedSend(t *testing.T, id, message string, attempt uint32, content string) (map[string]any, HeldAttempt) {
 	t.Helper()
 	legacy := heldTag(message)
@@ -120,8 +114,6 @@ func heldCallsString(calls []heldCall) string {
 	return strings.Join(lines, "\n")
 }
 
-// heldRig runs a bridge reporting to held, with its journal's file under the test (files), and
-// prepare, where set, readying the Claude configuration directory before Run starts.
 func heldRig(t *testing.T, held *fakeHeld, files *journalFiles, clock Clock, seed []JournalRecord, prepare func(config string)) *rig {
 	t.Helper()
 	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
@@ -135,8 +127,6 @@ func heldRig(t *testing.T, held *fakeHeld, files *journalFiles, clock Clock, see
 	return r
 }
 
-// quietHeldRig is heldRig on a fresh session whose Claude Code is quietRig's: of unknown version
-// and reporting no lifecycle state.
 func quietHeldRig(t *testing.T, held *fakeHeld, files *journalFiles, clock Clock) *rig {
 	t.Helper()
 	r := quietRig(t, clock, func(cfg *Config) { cfg.journalFile, cfg.Held = files.open, held })
@@ -144,20 +134,14 @@ func quietHeldRig(t *testing.T, held *fakeHeld, files *journalFiles, clock Clock
 	return r
 }
 
-// quietFirstScript is quietScript with the frame's echo once the test releases "start" and the end
-// of Claude Code's own turn once it releases "end".
 const quietFirstScript = "script init:self,gate:ends,result:self:0,init,gate:start,echo,gate:end,assistant,result:none:1"
 
-// reported waits for held to have taken want, and answers every call it took.
 func (r *rig) reported(held *fakeHeld, want heldCall) []heldCall {
 	r.t.Helper()
 	r.waitFor(fmt.Sprintf("the held report %+v", want), func() bool { return slices.Contains(held.taken(), want) })
 	return held.taken()
 }
 
-// reportedWithin is reported for a report that is due, its bound passed on the rig's clock: it
-// waits within's few seconds, so a bridge that never reports fails at once rather than at the
-// binary's deadline.
 func (r *rig) reportedWithin(held *fakeHeld, want heldCall) {
 	r.t.Helper()
 	within(r.t, r, fmt.Sprintf("the held report %+v", want), func() bool { return slices.Contains(held.taken(), want) })
@@ -232,9 +216,6 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 					t.Fatalf("the unmarked Send got %+v, want taken only once durable", got)
 				}
 			} else {
-				// Its take_unrecorded answer owes a settled line, and no read has found its row yet:
-				// the hold goes straight to awaiting_take, and only that line, which goes out on a
-				// receipts connection once a sync covers the row, ends it.
 				awaiting := report
 				awaiting.reason = HeldAwaitingTake
 				calls := r.reported(held, awaiting)
@@ -302,14 +283,11 @@ func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 				r.logged("Envoy delivery send waits behind an input Claude Code has not decided")
 			}
 			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
-			// The session counts the undecided first frame and the Send behind it, under the
-			// Send's stronger reason.
 			r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
 			send.undecidedAnswer("send")
 			receipts := r.receiptClient("receipts")
 			r.release("start")
 			r.release("end")
-			// The first frame was answered undecided too, so its take sends its settled line first.
 			receipts.receipt(JournalAckSettled, "first", exactUUID, 0)
 			receipts.receipt(JournalAckSettled, "send", line["uuid"].(string), 0)
 			send.noAnswer()
@@ -350,8 +328,6 @@ func TestARestartClearsHeldStatesAndRunClosesTheReporter(t *testing.T) {
 			r := heldRig(t, held, &journalFiles{}, nil, row.seed, prepare)
 			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
 			calls := r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
-			// A take the restart decides is held until its decided record is durable; one the
-			// journal already holds is never held again.
 			unsaved := slices.Index(calls, heldCall{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved})
 			if cleared := slices.Index(calls, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}); row.restored != (unsaved >= 0 && unsaved < cleared) {
 				t.Fatalf("want the Send held record_unsaved before it is cleared: %v; the reporter took:\n%s", row.restored, heldCallsString(calls))
@@ -399,8 +375,6 @@ func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: row.reason})
 			report := heldCall{method: "Session", count: 1, reason: row.reason}
 			calls := r.reported(held, report)
-			// A replayed frame's take may clear its hold right after the restart's reports, so only
-			// the reports up to the restart's count are the restart's own.
 			if restart := calls[:slices.Index(calls, report)]; slices.Contains(restart, heldCall{method: "Session", count: 0, reason: HeldNone}) {
 				t.Fatalf("the restart reported a count of 0 beside an unsettled Send:\n%s", heldCallsString(calls))
 			}
@@ -417,12 +391,6 @@ func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 	}
 }
 
-// heldBehindFirst starts a rig whose first frame Claude Code, of unknown version and reporting no
-// lifecycle state, ends its step on without echoing or writing it, so the read after that step
-// leaves it undecided before its bound, and the person's Send line that follows it is held
-// behind_undecided (quietFirstScript); Claude Code then runs a turn of its own, in which it echoes
-// the first frame once the test releases "start", and which it ends once the test releases "end".
-// It answers the rig, the Send's client and its attempt.
 func heldBehindFirst(t *testing.T, held *fakeHeld, script string) (*rig, *inboxClient, HeldAttempt) {
 	t.Helper()
 	r := quietHeldRig(t, held, &journalFiles{}, &stopClock{})
@@ -462,8 +430,6 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 		receipts := r.receiptClient("receipts")
 		r.release("start")
 		r.release("end")
-		// The first frame's settled line waits for its row's sync, so the two lines come in
-		// either order.
 		lines := make(map[string]receiptLine)
 		for range 2 {
 			var line receiptLine
@@ -502,9 +468,6 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 			t.Fatalf("exiting cleared an unresolved attempt:\n%s", heldCallsString(calls))
 		}
 	})
-	// The restart's owed frame holds the undecided input. An answer that no read of the transcript
-	// decided it ends only the transport wait, so it stays in the local count; the frame given up at
-	// its third refusal is the control that leaves it.
 	for _, row := range []struct {
 		name    string
 		after   []JournalRecord
@@ -627,7 +590,6 @@ func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 			if row.queued {
 				b.queue = []delivery{d}
 			} else {
-				// The bridge wrote the Send's line in the step the stop ended (handOver).
 				b.handed = map[string]*handedFrame{d.uuid: {}}
 				p.taking = []delivery{d}
 			}
@@ -729,8 +691,6 @@ func TestHeldAgentFramesCountWithoutAttemptReportsAndKeepALaterSendPending(t *te
 			clock.raise(rereadDelay)
 			heldSync(t, files, "the journal's reopened sync").free()
 			heldSyncOf(t, r, files, JournalHandover, settledUUID).free()
-			// The journal records again, and no frame holds the queue: each held frame, and the
-			// refused Send's attempt, waits for its own take, out of the session's count.
 			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
 			r.reported(held, heldCall{method: "Attempt", attempt: refusedAttempt, reason: HeldAwaitingTake})
 			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldAwaitingTake})
@@ -760,8 +720,6 @@ func TestHeldAgentFramesCountWithoutAttemptReportsAndKeepALaterSendPending(t *te
 			if got := send.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
 				t.Fatalf("the person's Send got %+v, want taken after its own durable take", got)
 			}
-			// The refused Send, which its plugin has not offered again, keeps its hold on its
-			// attempt, awaiting its take.
 			calls := held.taken()
 			var last heldCall
 			for _, c := range calls {
@@ -1055,16 +1013,12 @@ func TestTheSessionsCountStays0OnceClaudeCodeHasEnded(t *testing.T) {
 	}
 }
 
-// isSessionCount0 is whether wire is the session's held count of 0, as the reporter posts it.
 func isSessionCount0(wire heldWire) bool {
 	var body heldSessionBody
 	return wire.path == "/api/v2/agents/"+sessionID+"/held-reports" && json.Unmarshal([]byte(wire.body), &body) == nil &&
 		body.Count == 0 && body.Reason == HeldNone
 }
 
-// exitStore is the journal's store under an exit row: while hold is set, each batch that holds a
-// capture's response record waits for release, or, where heedsContext, for the end of its call's
-// context, whichever comes first.
 type exitStore struct {
 	journalStore
 	heedsContext     bool
@@ -1122,7 +1076,6 @@ func TestAStoreAppendHungAtExitKeepsNeitherTheCountOf0NorTheExit(t *testing.T) {
 				cfg.Held = NewHeldReporter(HeldReporterConfig{DispatchURL: dispatch.URL, SessionID: sessionID, HTTP: dispatch.Client(), Clock: clock})
 				reporter = cfg.Held.(*heldReports)
 			}, "-p", "--resume", sessionID)
-			// The release lets a bridge that waits on the store for ever end once the row is over.
 			release := sync.OnceFunc(func() { close(sink.release) })
 			t.Cleanup(release)
 			inbox := r.dialInbox()
@@ -1192,8 +1145,6 @@ func TestADispatchThatNeverAnswersTheCountOf0HoldsTheExitOnlyUntilTheStopBound(t
 	r.done <- testwait.Receive(t, "Run to return once its stop bound passed", r.done)
 }
 
-// heldTargets is the reports that hold a Send whose line names message, and attempt where it is
-// nonzero, awaiting_take and that clear it.
 func heldTargets(message string, attempt HeldAttempt) (awaiting, cleared heldCall) {
 	target := heldCall{method: "Message", message: message}
 	if attempt != (HeldAttempt{}) {
@@ -1204,14 +1155,12 @@ func heldTargets(message string, attempt HeldAttempt) (awaiting, cleared heldCal
 	return awaiting, cleared
 }
 
-// heldOnlyOn is whether every attempt or message report calls holds is one of reports.
 func heldOnlyOn(calls []heldCall, reports ...heldCall) bool {
 	return !slices.ContainsFunc(calls, func(c heldCall) bool {
 		return (c.method == "Attempt" || c.method == "Message") && !slices.Contains(reports, c)
 	})
 }
 
-// counted is whether calls hold a session count above 0.
 func counted(calls []heldCall) bool {
 	return slices.ContainsFunc(calls, func(c heldCall) bool { return c.method == "Session" && c.count > 0 })
 }
@@ -1453,7 +1402,6 @@ func TestASupersededUnmarkedLineEndsItsHoldAndTheSendsNextLineKeepsItsOwn(t *tes
 	}
 }
 
-// attemptReasons is the reasons of the Attempt reports calls holds of a, in their order.
 func attemptReasons(calls []heldCall, a HeldAttempt) []HeldReason {
 	var reasons []HeldReason
 	for _, c := range calls {
@@ -1464,7 +1412,6 @@ func attemptReasons(calls []heldCall, a HeldAttempt) []HeldReason {
 	return reasons
 }
 
-// messageReasons is the reasons of the Message reports calls holds of message, in their order.
 func messageReasons(calls []heldCall, message string) []HeldReason {
 	var reasons []HeldReason
 	for _, c := range calls {
@@ -1475,25 +1422,16 @@ func messageReasons(calls []heldCall, message string) []HeldReason {
 	return reasons
 }
 
-// handedOver is whether the bridge has handed the frame of uuid to Claude Code: its handover record
-// is in the journal's file, and the bridge writes Claude Code the frame once that record is durable.
-// A fake Claude Code held by a frozen frame reads one line past it (readAhead) and no more until it
-// thaws, so a later frame's write shows only in this record until then.
 func handedOver(r *rig, uuid string) bool {
 	return r.journalHolds(JournalHandover, uuid) != nil
 }
 
-// boundStarted waits for the bridge to start the bound of a frame handed over at clock's time, which
-// ends unreadBound on. The bridge starts it as it writes the frame, once the frame's handover record
-// is durable (handOver), which comes after handedOver holds: a row that moves the clock on in
-// between has the bound start late, past every time the row moves the clock to.
 func boundStarted(r *rig, clock *advanceClock) {
 	r.t.Helper()
 	at := clock.time() + unreadBound
 	r.waitFor(fmt.Sprintf("the bridge to start the frame's bound, which ends at %v", at), func() bool { return clock.waiting(at) })
 }
 
-// waiting is whether a timer that ends at at waits on the clock.
 func (c *advanceClock) waiting(at time.Duration) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1658,8 +1596,6 @@ func TestASendWhoseLineCameLateIsHeldTwentySecondsFromItsWaitStart(t *testing.T)
 	r.release("thaw")
 }
 
-// runningScript is a frame the fake Claude Code starts and takes at once, echoing it, and whose
-// turn then runs until the test releases "run".
 const runningScript = "script queued,started,init,echo,gate:run,assistant,result:self:1,completed"
 
 // A Send G waits behind a running turn and behind the frame queued after that turn. G's own 20 s
@@ -1796,9 +1732,6 @@ func TestAnAnnouncedCommandBehindFrozenLinesIsHeldUntilItsAnnouncementEnds(t *te
 	r.release("thaw")
 }
 
-// waitingLine is the waiting line that announces the frame of line, which its client keeps in its
-// own queue, under the id and row ids that line carries, its person's wait having begun at
-// waitStart on the test's clock.
 func waitingLine(line map[string]any, waitStart time.Duration) map[string]any {
 	return map[string]any{
 		"kind": "waiting", "id": line["id"], "uuid": line["uuid"], "legacy_uuid": line["legacy_uuid"],
@@ -1931,8 +1864,6 @@ func TestASendAnnouncedBehindAWaitingCommandKeepsItsHoldOnceItsLineComes(t *test
 	r.release("thaw")
 }
 
-// syncGate holds each fsync of Claude Code's transcript while it is held, as a disk that has not
-// caught up does, so a take can come before its row's sync.
 type syncGate struct {
 	mu   sync.Mutex
 	held chan struct{}
@@ -1948,14 +1879,12 @@ func (g *syncGate) sync(file *os.File) error {
 	return file.Sync()
 }
 
-// hold holds each later fsync until release.
 func (g *syncGate) hold() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.held = make(chan struct{})
 }
 
-// release lets each held fsync and each later one go on.
 func (g *syncGate) release() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1980,7 +1909,6 @@ func TestASendHeldThenTakenBeforeItsRowsSyncGoesStraightToAwaitingTake(t *testin
 		t.Run(map[bool]string{false: "queued", true: "announced"}[announced], func(t *testing.T) {
 			held, clock, gate := &fakeHeld{}, &advanceClock{}, &syncGate{}
 			r := lifecycleShownWith(t, clock, func(cfg *Config) { cfg.Held, cfg.syncTranscript = held, gate.sync })
-			// Registered after the rig's cleanup, so it runs first: the bridge's end waits on no held fsync.
 			t.Cleanup(gate.release)
 			chain := r.dialInbox()
 			chain.writeLine(marked("frozen", dispatchUUID, frozenScript))

@@ -44,8 +44,6 @@ interface Line {
   content?: string
   count?: number
 }
-/** A channel session whose bridge holds `evt-42`'s line for `code` and takes every other line,
- *  but a failure notice's line where `notice` names a code to hold it for too. */
 async function rig(
   code: "undecided" | "take_unrecorded" | "frame_unrecorded",
   notice?: "undecided",
@@ -103,7 +101,6 @@ async function rig(
     receipts,
     session,
     directory,
-    /** Writes the bridge's `kind` line of the line of `id` on the newest receipts connection. */
     receipt: async (kind: "settled" | "refused", count?: number, id = "evt-42") => {
       const socket = await until("the receipts connection", () => receipts.at(-1))
       const uuid = lines.find((line) => line.id === id)?.uuid
@@ -191,10 +188,6 @@ test("relay third refused receipt gives up with today's failure notice once with
   }
 })
 
-// A notice names no message, so the bridge can hold its line as it holds a frame's, and refuse it
-// later. The give-up notice is shown, and the frame it names reported, only once the bridge takes
-// that line; a refused one leaves the frame reported to nobody, so it goes back to the stream,
-// unrecorded.
 for (const [receipt, answer] of [
   ["settled", "done"],
   ["refused", "nak"],
@@ -214,8 +207,6 @@ for (const [receipt, answer] of [
           (line) => line.kind === undefined && line.content?.includes("message not shown"),
         ),
       )
-      // The frame's hold ended at its third refusal, which closed the receipts connection; the
-      // notice's hold opens the next one.
       await until("the notice's receipts connection", () => r.receipts.length === 2)
       await r.receipt(receipt, receipt === "refused" ? 1 : undefined, notice.id)
       expect(await settled("the given-up frame's answer", r.nats.settled("_INBOX.held"))).toBe(

@@ -31,7 +31,6 @@ import {
   settleOrderState,
 } from "./attempt-table";
 
-/** Build scenario witnesses by selecting real, individually identified model boundaries. */
 function scenario(
   events: readonly OrderEvent[],
   host: AttemptHost,
@@ -53,10 +52,6 @@ function scenario(
   return { order, variant };
 }
 
-/**
- * Each operation the reference makes arrive at Dispatch along `order`, as
- * generation/route/ordinal: every request any prefix's state holds, and the Stop's answer.
- */
 function referenceArrivals(order: AttemptOrder, variant: OrderVariant): string[] {
   const arrived = new Set<string>();
   let state = initialOrderState();
@@ -98,8 +93,6 @@ test("Stop before a host effect stays schedulable, including before the restored
       initialOrderState()
     );
     expect(state.passes).toEqual([0, 2]);
-    // Claude Code's bridge may still hold the line it was handed before the restart, so the Stop
-    // leaves that Send unknown and a pass posts its cannot-tell reply; Oh My Pi's Stop withdraws it.
     expect(modelExpectation(settleOrderState(state, variant), variant.kind)).toMatchObject(
       host === "pi" ? { sees: "not-run" } : { sees: "stop-failed", replyPosts: 1, written: 0 }
     );
@@ -123,16 +116,6 @@ test("an unsent Stop answer becomes a Stop error, not a silently recorded withdr
   }
 });
 
-// The host writes the tagged row of the Send it holds, and the process dies before the plugin
-// saves that write. The restarted process reads the row back from the host's own transcript
-// before any Stop can withdraw the Send, so the Send counts as written: the Stop withdraws and
-// names nothing, no frame hands the Send over again, and recovery confirms its write. Claude
-// Code's recovery asks Dispatch to recover the attempt first: the bridge's row names the attempt,
-// but the restore holds that evidence in memory alone until Dispatch authorizes the attempt, and
-// never saves it as the attempt's own write. Oh My Pi's startup recovery confirms the attempt its
-// saved acceptance names. Where the restore cannot read the write back, the order is not
-// enumerated: a Claude Code terminal prompt's row carries no tag, and Codex reads its marked row by
-// a rule of its own.
 test("a write whose save the process's death interrupts counts as written after the restart: the Stop names it not, and recovery confirms it", () => {
   for (const [host, mode, events, recovered] of [
     ["claude", "bridge", ["pass", "recover"], ["1/recover/1", "1/written/1"]],
@@ -318,8 +301,6 @@ test("a pass while an earlier pass still runs the step it started is coalesced, 
     for (const kind of ATTEMPT_KINDS) {
       for (const mode of handoffModesFor(host)) {
         const variant = { host, kind, mode };
-        // An Oh My Pi pass walks no restored accepted Send, so its passes coalesce into the step
-        // its restart's startup recovery starts at once for a restored withdrawal.
         const coalesced = [
           "frame@0.1",
           host === "pi" ? "stop@0.1" : "accept(0/accept/1)",
@@ -328,11 +309,8 @@ test("a pass while an earlier pass still runs the step it started is coalesced, 
           "pass@1.2",
           "recover(1/recover/1)",
         ];
-        // A Codex recovery hands the Send over inside the first pass's step.
         if (host === "codex" && kind === "plain") coalesced.push("handoff-complete@1.1");
         const cases: [readonly string[], string[]][] = [[coalesced, ["1/recover/1"]]];
-        // Each step of an Oh My Pi pass settles what the pass walked, so no later pass of this
-        // model recovers the attempt again.
         if (host === "claude")
           cases.push([
             [
@@ -364,8 +342,6 @@ test("a recovery answer captured before the dead process's /written committed ma
   for (const host of ATTEMPT_HOSTS) {
     for (const mode of handoffModesFor(host)) {
       const variant = { host, kind: "plain", mode } as const;
-      // Oh My Pi's startup recovery confirms its saved write at the restart, with no recovery
-      // read, although the dead process's `/written` has committed.
       const order = labelledOrder(
         variant,
         host === "pi"
@@ -391,7 +367,6 @@ test("a recovery answer captured before the dead process's /written committed ma
               "redeliver@1.1",
             ]
       );
-      // The redelivered frame waits behind the new confirmation and makes no request of its own.
       expect({ variant, arrivals: referenceArrivals(order, variant) }).toEqual({
         variant,
         arrivals:
@@ -430,7 +405,6 @@ test("a Claude Code restart answers a command whose result it never saved as int
           ? ["reply(1/reply/1)", "reply(0/reply/1)"]
           : ["reply(0/reply/1)", "reply(1/reply/1)"]),
       ]);
-      // The old process's result can still commit first; the new process holds no saved result.
       const stored = host === "claude" && newFirst ? "unknown" : "ran";
       const outcome = expectedOutcome(order, host, "command", mode);
       expect({ order: formatOrder(order), key: outcome.key }).toEqual({
@@ -454,16 +428,10 @@ test("Dispatch's record of the Stop's answer is no host knowledge: the restarted
     for (const kind of ATTEMPT_KINDS) {
       for (const mode of handoffModesFor(host)) {
         const variant = { host, kind, mode };
-        // Claude Code's frame or pass asks; Oh My Pi's startup recovery asks at the restart, and
-        // its frame or pass then waits behind that step.
         const cases: [readonly string[], readonly string[]][] = [
           [[...stopped, "restart@0.1", "redeliver@1.1"], restarted],
           [[...stopped, "restart@0.1", "pass@1.1"], restarted],
         ];
-        // The accept's answer was computed before the Stop's answer was recorded, so the live
-        // host learns of that record only from the recovery its redelivered frame asks for. Oh My
-        // Pi's frame reads its saved withdrawal instead, while no answer is owed (its case is in
-        // the test of the frame of an attempt a Stop withdrew).
         if (host === "claude")
           cases.push([
             [
@@ -527,7 +495,6 @@ test("a Stop withdraws no prompt the Claude mod holds, from the router's handoff
       key: `claude/plain/${mode}/${stored}/0`,
     });
   }
-  // The table's cell for the Stop's answer of a prompt the Stop left to the mod is Claude's.
   const prefix = labelledOrder({ host: "claude", kind: "plain", mode: "mod-prompt" }, [
     ...handed,
     "stop@0.1",
@@ -562,9 +529,6 @@ test("a recovering frame posts its own confirmation of a saved write before it r
         mode === "mod-prompt"
           ? [...saved.slice(0, 3), "handoff-complete@0.1", ...saved.slice(3)]
           : saved;
-      // Oh My Pi's startup recovery confirms the saved write at the restart, before the frame's
-      // turn comes: its frame recovers nothing, and the frame and the pass both wait behind that
-      // confirmation.
       const recovered = host === "pi" ? [] : ["recover(1/recover/1)"];
       const recovery = host === "pi" ? [] : ["1/recover/1"];
       const cases: [readonly string[], readonly string[]][] = [
@@ -573,7 +537,6 @@ test("a recovering frame posts its own confirmation of a saved write before it r
           ["0/accept/1", "0/written/1", ...recovery, "1/written/1"],
         ],
       ];
-      // The Claude Code report's witness: the dead process's /written commits meanwhile.
       if (host !== "codex")
         cases.push([
           [
@@ -593,7 +556,6 @@ test("a recovering frame posts its own confirmation of a saved write before it r
           order,
           arrivals: [...arrivals],
         });
-        // Once the frame's confirmation is answered, the queued pass finds it and asks nothing.
         const steps = labelledOrder(variant, [
           ...labels,
           "reply(1/written/1)",
@@ -649,8 +611,6 @@ test("a recovery pass confirms a saved write inside its own step before it relea
         mode === "mod-prompt"
           ? [...saved.slice(0, 3), "handoff-complete@0.1", ...saved.slice(3)]
           : saved;
-      // Oh My Pi's restart confirms the saved write in its startup recovery's step, which the
-      // pass coalesces into: no recovery read, and the frame waits behind that confirmation.
       const labels = host === "pi" ? saved : [...prefix, "recover(1/recover/1)"];
       const arrivals =
         host === "pi"
@@ -662,7 +622,6 @@ test("a recovery pass confirms a saved write inside its own step before it relea
         order,
         arrivals,
       });
-      // Once the pass's confirmation is answered, the queued frame finds it and asks nothing.
       const steps = labelledOrder(variant, [
         ...labels,
         "reply(1/written/1)",
@@ -702,17 +661,13 @@ test("a frame recovering an already handed-off Send claims the handoff for its s
       arrivals: ["0/accept/1", "0/recover/1"],
       key: `${host}/plain/${mode}/none/0`,
     });
-    // The claim ends with that frame's step, not with another handoff event.
     expect(modelAfter(steps, host, "plain", mode).frameHolds).toBe(false);
   }
 });
 
 test("an Oh My Pi restart runs its startup recovery at once, one pass's walk that is no bounded pass, while a Claude Code or Codex restart restores only", () => {
   const accepted = ["frame@0.1", "accept(0/accept/1)", "answer(0/accept/1)"];
-  // Each order ends at the restart: what Oh My Pi's restarted process asks at once, and the
-  // outcome the order keeps.
   const cases: [AttemptKind, readonly string[], readonly string[], string][] = [
-    // A withdrawal an earlier process saved is owed its Stop answer at once.
     ["plain", ["frame@0.1", "stop@0.1", "restart@0.1"], ["1/recover/1"], "stop-error/1"],
     ["command", ["frame@0.1", "stop@0.1", "restart@0.1"], ["1/recover/1"], "stop-error/1"],
     [
@@ -721,9 +676,7 @@ test("an Oh My Pi restart runs its startup recovery at once, one pass's walk tha
       ["1/recover/1"],
       "withdrawn/0",
     ],
-    // A saved write not yet confirmed is confirmed directly, with no recovery read.
     ["plain", [...accepted, "write@0.1", "restart@0.1"], ["1/written/1"], "none/0"],
-    // A restored command gets its reply: not sent, interrupted, or the result Oh My Pi saved.
     ["command", [...accepted, "restart@0.1"], ["1/reply/1"], "not-sent/1"],
     ["command", [...accepted, "command-start@0.1", "restart@0.1"], ["1/reply/1"], "unknown/1"],
     [
@@ -735,7 +688,6 @@ test("an Oh My Pi restart runs its startup recovery at once, one pass's walk tha
   ];
   for (const host of ATTEMPT_HOSTS) {
     for (const [kind, labels, restarted, outcome] of cases) {
-      // Codex has no Stop and starts no command.
       if (
         host === "codex" &&
         labels.some((label) => label.startsWith("stop") || label.startsWith("command-"))
@@ -750,8 +702,6 @@ test("an Oh My Pi restart runs its startup recovery at once, one pass's walk tha
           restarted: referenceArrivals(steps, variant).filter((key) => key.startsWith("1/")),
         }).toEqual({ order, restarted: host === "pi" ? [...restarted] : [] });
         if (host !== "pi") continue;
-        // The restart's own effect: both bounded passes of the restarted process remain, and the
-        // order keeps its outcome.
         const state = modelAfter(steps, host, kind, mode);
         expect({
           order,
@@ -764,8 +714,6 @@ test("an Oh My Pi restart runs its startup recovery at once, one pass's walk tha
       }
     }
   }
-  // The startup step holds the attempt as a pass that started its step at once does, so the
-  // restarted process's passes meanwhile are coalesced into it.
   for (const kind of ATTEMPT_KINDS) {
     const variant = { host: "pi", kind, mode: "not-applicable" } as const;
     const steps = labelledOrder(variant, [
@@ -788,14 +736,10 @@ test("an Oh My Pi pass walks only what its heartbeat walks: nothing for an accep
   const reserved = ["frame@0.1", "accept(0/accept/1)", "restart@0.1", "pass@1.1", "pass@1.2"];
   const withdrawn = ["frame@0.1", "stop@0.1", "accept(0/accept/1)", "answer(0/accept/1)"];
   const cases: [AttemptKind, readonly string[], readonly string[], string][] = [
-    // The Pi report's witness: a restored accepted Send that was never written.
     ["plain", [...accepted, "restart@0.1", "pass@1.1"], ["0/accept/1"], "none/0"],
-    // A restored reservation whose accept committed unanswered, before any command record.
     ["plain", reserved, ["0/accept/1"], "none/0"],
     ["command", reserved, ["0/accept/1"], "ran/1"],
-    // The live process's accepted Send, once its handoff returned.
     ["plain", [...accepted, "handoff-complete@0.1", "pass@0.1"], ["0/accept/1"], "none/0"],
-    // A withdrawal whose Stop answer is not owed yet.
     ["plain", [...withdrawn, "pass@0.1"], ["0/accept/1", "0/stop-answer/1"], "stop-error/1"],
     ["command", [...withdrawn, "pass@0.1"], ["0/accept/1", "0/stop-answer/1"], "stop-error/1"],
   ];
@@ -809,7 +753,6 @@ test("an Oh My Pi pass walks only what its heartbeat walks: nothing for an accep
       key: expectedOutcome(steps, "pi", kind).key,
     }).toEqual({ order, arrivals: [...arrivals], key: `pi/${kind}/not-applicable/${outcome}` });
   }
-  // A Claude Code or Codex pass still asks Dispatch to recover the restored Send.
   for (const host of ["claude", "codex"] as const) {
     for (const mode of handoffModesFor(host)) {
       const variant = { host, kind: "plain", mode } as const;
@@ -827,14 +770,11 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
   const redelivered = ["frame@0.1", "accept(0/accept/1)", "answer(0/accept/1)", "redeliver@0.1"];
   for (const host of ATTEMPT_HOSTS) {
     for (const kind of ATTEMPT_KINDS) {
-      // Codex refuses a slash Send at its accept's answer.
       if (host === "codex" && kind === "command") continue;
       for (const mode of handoffModesFor(host)) {
         const variant = { host, kind, mode };
         const steps = labelledOrder(variant, redelivered);
         const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
-        // Only Oh My Pi leaves the typed input to its queue; its slash command's handoff work
-        // returns at the command's start, so that frame holds the attempt until then.
         expect({ order, arrivals: referenceArrivals(steps, variant) }).toEqual({
           order,
           arrivals:
@@ -844,8 +784,6 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
     }
   }
   const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
-  // A redelivery that waited behind the first frame's accept takes its turn while that frame's
-  // handoff work still runs: it finds the frame's claim and asks nothing.
   const queued = labelledOrder(variant, [
     "frame@0.1",
     "redeliver@0.1",
@@ -856,7 +794,6 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
     order: formatOrder(queued),
     arrivals: ["0/accept/1"],
   });
-  // The Pi report's plain order 7.
   const seven = labelledOrder(variant, [
     ...redelivered,
     "pass@0.1",
@@ -872,8 +809,6 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
     arrivals: ["0/accept/1", "0/recover/1", "0/stop-answer/1"],
     key: "pi/plain/not-applicable/stop-error/1",
   });
-  // The recovery's answer hands nothing over again: the queue's handoff returns, Oh My Pi writes
-  // the Send once, and the write's receipt is the only request after the recovery.
   const written = labelledOrder(variant, [
     ...redelivered,
     "recover(0/recover/1)",
@@ -895,15 +830,11 @@ test("an Oh My Pi frame's claim on a plain Send's handoff ends when its handoff 
 
 test("an Oh My Pi frame of an attempt a Stop withdrew reads the saved withdrawal and settles with no request while the Stop's answer is not owed", () => {
   const cases: [readonly string[], readonly string[], string][] = [
-    // The Pi report's order 4 of each kind: the redelivered frame waits for the first frame's
-    // accept, then reads the withdrawal.
     [
       ["frame@0.1", "stop@0.1", "redeliver@0.1", "accept(0/accept/1)", "answer(0/accept/1)"],
       ["0/accept/1", "0/stop-answer/1"],
       "stop-error/1",
     ],
-    // The Stop's answer reached Dispatch before the accept's answer: the live process's next
-    // frame still owes nothing.
     [
       [
         "frame@0.1",
@@ -924,7 +855,6 @@ test("an Oh My Pi frame of an attempt a Stop withdrew reads the saved withdrawal
         for (const [labels, arrivals, outcome] of cases) {
           const steps = labelledOrder(variant, labels);
           const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
-          // Claude Code's frame asks Dispatch what it holds.
           expect({
             order,
             arrivals: referenceArrivals(steps, variant),
@@ -1241,7 +1171,6 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
         withdrawn_attempts: [1, null],
       })
     );
-    // Attempt 3 opened after the press, so the null entry withdraws attempt 2.
     expect(dispatch.withdrawnAttempts).toEqual([1, 2]);
 
     const answered = new FakeDispatch();
@@ -1257,7 +1186,6 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
         withdrawn_attempts: [null, 1],
       })
     );
-    // The null entry chooses attempt 2, which the session already answered, so the Stop skips it.
     expect(answered.withdrawnAttempts).toEqual([1]);
   });
 
@@ -1282,8 +1210,6 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
       [{ body: "a first answer" }, false, 1],
       [{ body: "a later answer" }, true, 2],
     ];
-    // Each is judged on the withdrawn attempt it names, though attempt 3 is open: Dispatch stores
-    // nothing and answers that attempt as it stands.
     for (const [body, followUp, attempt] of kept) {
       const response = await reply(body, followUp, attempt);
       expect(response.status).toBe(200);
@@ -1292,36 +1218,29 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
         withdrawn_at: "2026-09-30T00:00:00Z",
       });
     }
-    // A command outcome is refused on attempt 1, which this session never accepted, and is not
-    // moved either.
     const outcome = await reply({ body: "the command ran", command_outcome: "ran" }, true);
     expect(outcome.status).toBe(403);
     expect(await outcome.json()).toMatchObject({ code: "REPLY_FORBIDDEN" });
     expect(dispatch.observation(1)).toMatchObject({ stored: "withdrawn", commandOutcome: null });
     expect(stored()).toEqual(["withdrawn", "withdrawn", "none"]);
-    // The earlier CLI's request moves to attempt 3, the session's one attempt no Stop withdrew.
     expect((await reply({ body: "The agent's answer." }, true)).status).toBe(201);
     expect(stored()).toEqual(["withdrawn", "withdrawn", "reply"]);
   });
 
   test("a moved follow-up lands on the session's accepted attempt no Stop withdrew, else its highest such attempt, else its highest", async () => {
     const cases = [
-      // Attempt 2 is the accepted turn: it takes the reply, though attempt 3 is higher.
       {
         withdrawn: [1],
         accepted: true,
         answer: { body: "The agent's answer." },
         stored: ["withdrawn", "reply", "none"],
       },
-      // No attempt is accepted: the highest attempt no Stop withdrew, attempt 2, takes it.
       {
         withdrawn: [1, 3],
         accepted: false,
         answer: { body: "The agent's answer." },
         stored: ["withdrawn", "reply", "withdrawn"],
       },
-      // Every later attempt is withdrawn: the reply lands on the highest, attempt 3, which stores
-      // nothing and answers as it stands.
       {
         withdrawn: [1, 2, 3],
         accepted: false,
@@ -1408,8 +1327,6 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
 });
 
 describe("Claude Code's refusal of a retry a Stop withdrew before its frame's prepare", () => {
-  // The retry's error reply posts only where Dispatch never recorded the Stop's answer naming
-  // it. The witness orders distinguish each first-attempt outcome and each Stop-answer outcome.
   for (const kind of ATTEMPT_KINDS) {
     const handed = ["frame@0.1", "restart@0.1", "redeliver@1.1", "pass@1.1", "pass@1.2"];
     const effect = kind === "plain" ? "write@1.1" : "command-start@1.1";
@@ -1422,8 +1339,6 @@ describe("Claude Code's refusal of a retry a Stop withdrew before its frame's pr
       "write@0.1",
       ...handed.slice(1),
     ];
-    // Each group's prefix before the retry and its Stop, the outcome where the Stop's answer is
-    // lost, and the outcome where Dispatch recorded it.
     const groups: [string[], string, string][] = [
       [
         [...handed, effect],
@@ -1471,7 +1386,6 @@ describe("Claude Code's refusal of a retry a Stop withdrew before its frame's pr
             stopDue: false,
             confirmed: false,
           });
-          // Attempt 1, which the same Stop withdrew and named, waits out that same window.
           expect(restarted).toMatchObject({ withdrawn: true, stopDue: false });
           expect(restarted.replyPosts).toBe(0);
           const settled = settleOrderState(restarted, variant);

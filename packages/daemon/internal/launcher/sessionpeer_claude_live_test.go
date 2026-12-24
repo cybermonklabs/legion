@@ -29,14 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The inputs of TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy, which skips
-// without both: a native Claude Code build and a `legion` built from this checkout, each an
-// absolute path. The guard keeps them (guardKeep).
 const (
 	liveClaudeCodeEnv = "LEGION_TEST_CLAUDE_CODE"
 	liveLegionEnv     = "LEGION_TEST_LEGION_BINARY"
-	// liveKeyVariable is where Claude Code reads its API key; the local Messages API checks none.
-	liveKeyVariable = "ANTHROPIC_API_KEY"
+	liveKeyVariable   = "ANTHROPIC_API_KEY"
 )
 
 func init() {
@@ -87,7 +83,6 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 		if err := copyExecutable(*path, to); err != nil {
 			t.Fatal(err)
 		}
-		// The exe link of a process names its executable with every link resolved.
 		resolved, err := filepath.EvalSymlinks(to)
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +150,6 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 		}) {
 			t.Fatalf("the bridge opened no inbox under %s; the launcher's log: %s", roleTmp, r.log.String())
 		}
-		// The inbox's path under the roles directory can be longer than a socket path holds.
 		short := filepath.Join(testtmp.Dir(t, filepath.Join("i", "inbox.sock")), "i")
 		if err := os.Symlink(filepath.Dir(found), short); err != nil {
 			t.Fatal(err)
@@ -261,9 +255,6 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 	t.Logf("the launcher's log, which holds the proxy's lines and the bridge's own:\n%s", log)
 }
 
-// requirePinnedBridge holds the running generation's process tree to the daemon's shape, as the
-// launcher's process table reads it: the role-init's shim has the bridge as its direct child,
-// running the executable the start names, and Claude Code runs under the bridge.
 func requirePinnedBridge(t *testing.T, r *writerRig, legion, claudeCode string) {
 	t.Helper()
 	r.m.mu.Lock()
@@ -307,8 +298,6 @@ func mustLauncherExecutable(t *testing.T) string {
 	return exe
 }
 
-// liveInbox is one connection to the bridge's inbox, as claude-envoy opens one: a first line, then
-// newline-delimited JSON both ways.
 type liveInbox struct {
 	conn   net.Conn
 	reader *bufio.Reader
@@ -354,7 +343,6 @@ func (c *liveInbox) read(t *testing.T) map[string]any {
 
 func (c *liveInbox) close() { _ = c.conn.Close() }
 
-// liveInboxRound delivers frame on a connection of its own and answers the bridge's answer.
 func liveInboxRound(t *testing.T, socket string, frame map[string]any) map[string]any {
 	t.Helper()
 	c := liveInboxOpen(t, socket, frame)
@@ -362,8 +350,6 @@ func liveInboxRound(t *testing.T, socket string, frame map[string]any) map[strin
 	return c.read(t)
 }
 
-// liveTaken is whether answer takes a person's Send: taken, or taken while no sync of the
-// transcript covers its row yet.
 func liveTaken(answer map[string]any) bool {
 	return answer["ok"] == true || answer["code"] == "take_unrecorded"
 }
@@ -380,7 +366,6 @@ func mapsEqual(a, b map[string]any) bool {
 	return true
 }
 
-// liveRecords is each whole record of a journal.
 func liveRecords(data []byte) []map[string]any {
 	var records []map[string]any
 	for _, line := range bytes.SplitAfter(data, []byte("\n")) {
@@ -396,8 +381,6 @@ func liveHas(records []map[string]any, kind, uuid string) bool {
 	return slices.ContainsFunc(records, func(record map[string]any) bool { return record["kind"] == kind && record["uuid"] == uuid })
 }
 
-// liveRowHolds waits until the session table's row of the journal at path, read straight from the
-// test's database, holds what ok asks, and answers it.
 func liveRowHolds(t *testing.T, dsn, path string, ok func([]map[string]any) bool) []byte {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "dsn")
@@ -423,9 +406,6 @@ func liveRowHolds(t *testing.T, dsn, path string, ok func([]map[string]any) bool
 	return row
 }
 
-// liveMessages is a Messages API that answers every model request with one text block and the end
-// of the turn, a token count with a count, and anything else with an empty object, as the crash
-// fixture's provider does (scripts/e2e/claude-crash-recovery/fixture.py).
 func liveMessages(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	path := r.URL.Path

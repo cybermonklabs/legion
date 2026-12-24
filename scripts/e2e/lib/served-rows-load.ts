@@ -1,5 +1,3 @@
-// c-output-durability's Load row, part (b), on one real session: the journal's size while one
-// delivery stays owed and 200 Sends are taken by their echo, and the never-written variant.
 import {
   chmodSync,
   existsSync,
@@ -35,9 +33,6 @@ function rssKiB(pid: number | undefined): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
-/** Samples the session's journal (local file, store row and the bridge's memory) every 10 s, and
- *  the local file's inode every 50 ms, which each rewrite replaces, sampling the journal again at
- *  once at each new inode (`points`), until `stop` is called. */
 function sampler(session: Session, owned: (record: Record<string, unknown>) => boolean) {
   const samples: LoadSample[] = [];
   const points: LoadSample[] = [];
@@ -90,10 +85,6 @@ function sampler(session: Session, owned: (record: Record<string, unknown>) => b
   };
 }
 
-/** Sends `count` Sends from the view, each once the turn before has ended at the bridge and on the
- *  page, so each is taken by its echo, and gives how many went through before `until` held or 25
- *  minutes passed. `progress` hears the count after each Send, since a failure ends the stream by
- *  its throw. */
 async function stream(
   ctx: RowContext,
   session: Session,
@@ -123,43 +114,11 @@ async function stream(
   return sent;
 }
 
-/** How many Sends phase 1 streams past F. Phase 1 appends fewer records than the journal's
- *  256-append rewrite point, so the journal's first rewrite after the first good read comes in
- *  phase 2, once the plugin has acked the settled lines that read lets go out: a rewrite before
- *  those acks would keep those Sends' records. */
 const PAST_F = 5;
 
-/** The limit the unread phase shows, as the row's record states it. */
 const UNREAD_LIMIT =
   "While every read of the transcript fails, the journal keeps each Send's records and grows, because no rewrite can tell which rows exist; the growth ends at the first good read.";
 
-/**
- * Load (b): F is handed over and the session is killed once the store holds F's handover; the
- * restart keeps F owed, since its read of the restored transcript fails. The stand-in still holds
- * the answer of any request that carries F, so F never runs, and F stays undecided and held, its
- * row showing the undecided input's line, until the run lifts every plant.
- *
- * Phase 1: a project directory planted beside the session's that no one may enter, which every
- * read of the transcript stats and opens as it does every project, makes each of them fail. Sends
- * go past F at its 30 s bound. Only a Send the journal proves new goes past F, one whose
- * published_at, the envelope's time floored to the second, is more than 2 s after the journal's
- * newest transcript_read record, so the first Send waits until one sent then is. No rewrite can
- * run, so the journal grows (UNREAD_LIMIT).
- *
- * Phase 2: a subagent file of the session that is a directory, which only the read of the
- * restored transcript reads, takes the first plant's place, so that read alone fails and F stays
- * owed while every other read succeeds. The first good read lets the next rewrite bring the
- * journal back within its bound: no more records than it held before the stream and one turn's.
- * 200 Sends go through the live view, each once the turn before has ended, so each is taken by its
- * echo. Every 10 s the run samples the local file, the store row and the bridge's RSS, and every
- * 50 ms the file's inode, which a rewrite replaces, sampling the journal again at each rewrite.
- * The size stays bounded while F stays owed: no rewrite leaves more records than the first after
- * the first good read left plus one turn's, and F's records are in every sample; the file and the
- * store row hold the same records.
- *
- * Then the subagent plant goes too, and a later read of the restored transcript succeeds and
- * decides F.
- */
 export async function loadStream(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const f = token("F");
@@ -206,8 +165,6 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       )
       .catch(() => undefined);
     ctx.facts.heldF = heldF;
-    // Dispatch's time of a Send's message reaches the bridge floored to the second, so a Send
-    // clicked 3 s after the newest read record is dated more than 2 s after it (goesPastOwed).
     const newestRead = Math.max(
       ...session
         .journalFile()
@@ -223,7 +180,6 @@ export async function loadStream(ctx: RowContext): Promise<void> {
     let swappedAt = 0;
     let firstGood: { at: number; line: string } | undefined;
     try {
-      // A Send that never gets past F ends its wait here, so the claim below is what fails.
       let pastSent = 0;
       pastF = await stream(ctx, session, view, "past", PAST_F, undefined, (sent) => {
         pastSent = sent;
@@ -260,8 +216,6 @@ export async function loadStream(ctx: RowContext): Promise<void> {
         { fRows }
       );
       await watch.sample();
-      // Claude Code's retention sweep removes every empty directory under projects/, whatever its
-      // age, and keeps a file younger than its retention period, so the plant holds one.
       const poisoned = join(sidechains, session.id, "subagents", "poison.jsonl");
       mkdirSync(poisoned, { recursive: true });
       writeFileSync(join(poisoned, "keep"), "");
@@ -354,15 +308,12 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       { liftedAt, decided }
     );
   } finally {
-    // Once lifted, the first plant is an empty directory, which Claude Code's sweep may remove.
     if (existsSync(poison)) chmodSync(poison, 0o700);
     rmSync(sidechains, { recursive: true, force: true });
     ctx.provider.release(f);
   }
 }
 
-/** What the journal keeps of N's take: its handover with its exact frame, its take (or a
- *  restart's decision of it), and how many output records of its turn. */
 interface KeptTake {
   frame: boolean;
   take: boolean;
@@ -387,20 +338,6 @@ function keptOf(journal: Record<string, unknown>[], id: string, line: unknown): 
   };
 }
 
-/**
- * Load (b)'s never-written variant: every append Claude Code makes to its transcript fails while
- * N's turn runs, and then A's, another agent's message, so each take rests on its echo and its row
- * is never written; writes then go on. Sends stream until two periodic rewrites have passed, the
- * session is killed and restarted, and Sends stream again until a periodic rewrite after the
- * restart's own. Appends to the transcript fail again from just before the kill to the end of the
- * run, so the start's repair cannot write N's or A's rows back from the bridge's observed rows and
- * they stay never written. At every rewrite N's and A's takes, their exact frames and their output
- * records survive, in the local file and in the store row, also after the restart, while the
- * journal stays bounded otherwise before the restart: each later take whose row a read found and
- * synced settles its attempt. N, a person's Send, owes its client a settled line until a sync
- * covers its row, which keeps its records by itself; A owes no receipt, so only its row's absence
- * keeps A's.
- */
 export async function loadNeverWritten(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const n = token("N");
@@ -473,7 +410,6 @@ export async function loadNeverWritten(ctx: RowContext): Promise<void> {
   };
   let sentBefore = 0;
   try {
-    // One Send at a time, so the journal is read right after each rewrite that Send caused.
     while (before.rewrites.length < 2 && sentBefore < 80) {
       sentBefore += await stream(ctx, session, view, `nwbefore${sentBefore + 1}x`, 1);
       await followRewrites();
@@ -500,8 +436,6 @@ export async function loadNeverWritten(ctx: RowContext): Promise<void> {
     await after.stop();
     writesKept();
   }
-  // What the start did with N: with appends failing it writes no lost row of N and leaves N's
-  // take as it was; where it could append, it wrote N back and settled N's take.
   ctx.facts.restart = session
     .lines(
       /the start writes (no lost row|\d+ lost rows)|the restart (takes|keeps) attempt|the lost rows are repaired/,

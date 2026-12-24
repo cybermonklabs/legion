@@ -7,7 +7,6 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import type { TargetedMessageAttempt } from "./DeliveryStatus";
 import { TargetedMessageCard } from "./TargetedMessageCard";
 
-/** The card as `TargetedMessageCard.test.tsx` renders it, for a session that takes every mode. */
 function card(attempts: readonly TargetedMessageAttempt[]) {
   return (
     <ul>
@@ -47,8 +46,6 @@ function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
   return acceptedRow({ withdrawn_at: "2026-10-12T01:00:06Z", ...overrides });
 }
 
-// A row an older writer left can hold both the session's reply and a Stop's withdrawal. The
-// reply means the Send reached the session, so the card reads it answered, not withdrawn.
 test("a delivery holding both a stored reply and a withdrawal reads answered", () => {
   const attempts = deliveryAttempts([row({ reply_id: "reply-1" })], "planner", "session:planner");
   const view = render(card(attempts));
@@ -180,8 +177,6 @@ const UNDECIDED_INPUT =
   "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 const WAITING = "Waiting for the session to confirm a transcript write or store a reply.";
 
-// The live undecided input shows one line, its held line in the waiting line's place. Control: the
-// same pending attempt with no hold reads the waiting line.
 for (const receipt of ["pending", "legacy"] as const) {
   test(`a live ${receipt} attempt held as the undecided input reads its held line alone in place of the waiting line, with no Retry`, () => {
     const held = acceptedRow({
@@ -208,9 +203,6 @@ for (const receipt of ["pending", "legacy"] as const) {
   });
 }
 
-// A Send re-reported awaiting_take waits behind a running turn: it shows the existing waiting line
-// alone, no held line and no Retry. Control: the same Send still held behind_undecided shows its
-// held line under the waiting line.
 test("an attempt awaiting its take reads the waiting line alone; behind the undecided input it adds its held line", () => {
   const awaiting = acceptedRow({
     write_receipt: "pending",
@@ -240,10 +232,6 @@ test("an attempt awaiting its take reads the waiting line alone; behind the unde
   }
 });
 
-/** The card of an accepted Send whose attempt carries `overrides`, once its session is gone (left
- *  the live list, as a session that stopped, was suspended or is only unlisted does) or once
- *  Dispatch's gone deadline expired the attempt; `receipt` is false for an attempt that carries no
- *  write receipt. */
 function endedCard(end: "gone" | "expired", overrides: Partial<MessageDelivery>, receipt = true) {
   const attempt = acceptedRow({
     ...(receipt ? { write_receipt: end === "expired" ? "unconfirmed" : "pending" } : {}),
@@ -259,10 +247,6 @@ function endedCard(end: "gone" | "expired", overrides: Partial<MessageDelivery>,
   );
 }
 
-// The undecided input keeps its held line alone, in the waiting line's place, once its session is
-// gone or Dispatch's expiry passes: never the late-resume words, and no Retry. Control: a Send held
-// behind the undecided input was never handed over, so it reads the late-resume words beside its
-// held line.
 for (const end of ["gone", "expired"] as const) {
   test(`a ${end} session's undecided input reads its held line alone, not the late-resume words`, () => {
     const view = render(endedCard(end, { held_reason: "undecided_input" }));
@@ -286,10 +270,6 @@ for (const end of ["gone", "expired"] as const) {
   });
 }
 
-// A Send awaiting its take was handed to the session too, so once its session is gone or
-// Dispatch's expiry passes it may already have arrived: it reads the undecided input's held line in
-// the waiting line's place, and with a cannot-tell reply that line above the reply's words, never
-// the late-resume words, and no Retry. Live, it reads the waiting line alone (the row above).
 for (const end of ["gone", "expired"] as const) {
   test(`a ${end} session's Send awaiting its take reads the undecided input's held line, not the waiting line`, () => {
     const view = render(endedCard(end, { held_reason: "awaiting_take" }));
@@ -318,8 +298,6 @@ for (const end of ["gone", "expired"] as const) {
   });
 }
 
-/** An accepted attempt whose session's reply said whether it arrived cannot be told
- *  (`reply_reason`), as Dispatch keeps it: its state, receipt and hold as they stood. */
 function codedReply(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
   return acceptedRow({
     write_receipt: "pending",
@@ -343,9 +321,6 @@ test("a cannot-tell reply on the undecided input reads not yet known with its he
   }
 });
 
-// A legacy_unknown line and a Send refused before the first snapshot are never held, so the
-// stored code alone draws the not-yet-known text. Control: the same error stored failed with no
-// code, as an older Dispatch stores it, reads as the failure.
 test("a cannot-tell reply with no hold reads not yet known from its code alone; without the code it reads Failed:", () => {
   const unheld = codedReply({ held_reason: null, held_at: null });
   const view = render(card(deliveryAttempts([unheld], "planner", "session:planner")));
@@ -367,9 +342,6 @@ test("a cannot-tell reply with no hold reads not yet known from its code alone; 
   }
 });
 
-// An attempt never accepted as a turn never waited on a transcript write, so a cannot-tell reply to
-// it heads the card in the waiting line's place, while the session lives and once it is gone. The
-// other mode stays offered, with no same-mode Retry and no "Failed:".
 for (const end of ["live", "gone"] as const) {
   test(`a ${end} session's cannot-tell reply to a never-accepted attempt heads its card, with no waiting line`, () => {
     const unaccepted = acceptedRow({
@@ -395,11 +367,6 @@ for (const end of ["live", "gone"] as const) {
   });
 }
 
-// An older plugin's acceptance carries no write receipt and alone reads "Delivered to". The
-// session's reply that it cannot tell whether it has the message ranks above it, live and once the
-// session is gone, held as the undecided input or not: the card reads the reply's words under the
-// waiting line or the held line, never "Delivered to", "Failed:" or Retry. Control: the same
-// acceptance without the reply reads "Delivered to", or the held line while the hold stands.
 for (const end of ["live", "gone"] as const) {
   for (const held of [false, true]) {
     test(`a ${end} session's cannot-tell reply to an older plugin's acceptance${held ? " held as the undecided input" : ""} reads not yet known, never Delivered`, () => {
@@ -433,9 +400,6 @@ for (const end of ["live", "gone"] as const) {
   }
 }
 
-// Dispatch's own gone-deadline expiry fails the attempt and keeps the reply's code and hold; the
-// reply ranks above it. Control: the same expiry with neither the code nor the hold reads the
-// late-resume words.
 test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; without it the expiry shows", () => {
   const expired = codedReply({
     write_receipt: "unconfirmed",
@@ -470,9 +434,6 @@ test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; 
   }
 });
 
-// A decided outcome outranks the reply, which Dispatch keeps beside it: the written receipt reads
-// delivered and the session's reply reads answered, never "It was not sent again" beside them.
-// Control: the same attempt before its receipt reads not yet known.
 test("a written receipt or a reply after a cannot-tell reply reads decided, not not yet known", () => {
   const view = render(card(deliveryAttempts([codedReply()], "planner", "session:planner")));
   try {
@@ -497,12 +458,6 @@ test("a written receipt or a reply after a cannot-tell reply reads decided, not 
 
 const NOT_DELIVERED = /^Not delivered: the session ended without confirming a transcript write/;
 
-// A Send of a session that records its handoffs reads, once its session is gone, by that record
-// alone. Never handed over, as one queued behind the session's running turn is, it reads the
-// late-resume words, since it never left the session's host. Handed over, with no hold or awaiting
-// its take alike, it reads the undecided input's held line in the waiting line's place, since it
-// may already have arrived. A Send of a plugin that records no handoff and asks no write receipt,
-// as claude-envoy 7.3.0 to 10.0.6, queued and awaiting its take, keeps that held line. No Retry.
 test("a gone session's Send queued behind its running turn, its handoff never recorded, reads not delivered", () => {
   const view = render(endedCard("gone", { handoff: "pending", held_reason: null }));
   try {
@@ -546,8 +501,6 @@ test("a gone session's Send of a plugin that records no handoff, queued and awai
   }
 });
 
-// A take whose transcript record is missing reads the session's report of it, on a live session
-// and a gone one alike, above a cannot-tell reply, never "Delivered", and with no Retry.
 for (const [name, taken, words] of [
   [
     "a row not saved yet",

@@ -1,39 +1,15 @@
 #!/usr/bin/env bun
-// The R2 rows of scripts/e2e/upgrade-row.sh: a Send written before a restart (cases T, B0, B1, B2
-// and B3), and a Send no restart decides (cases TW, TL, TG, VB and VG). Subcommands:
-//   dispatch-proxy  a proxy in front of Dispatch for one case (lib/served-rows-dispatch-proxy.ts),
-//                   which the case's claude-envoy reaches through DISPATCH_URL, with a control port
-//                   that holds a route's posts at the request, and sends on or drops what it holds
-//   watch-attempt   each change of Dispatch's record of one Send's latest attempt, with whether
-//                   Dispatch lists the session, until it is stopped
-//   snapshot        one read of Dispatch's record of a Send and of whether it lists the session
-//   sample-procs    the state of named processes, held to their start times, until it is stopped
-// It also exports the gates `upgrade-row.ts read` judges those Sends by.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DispatchProxy, type DispatchRule } from "./lib/served-rows-dispatch-proxy";
 
-/** The Sends judged by the receipt gate, as `<case>/<label>`, whose restart came after the write was
- *  saved and before its receipt posted: in a terminal session (T), and in the upgrade from a
- *  released bridge to this checkout's, which takes receipts (B3). */
 export const RECEIPT_SENDS: Record<string, true> = { "T/S1": true, "B3/S1": true };
-/** The Send judged by the receipt gate with no fault armed: written by a bridge that takes no
- *  receipts and answered by the model before a restart, so its row has landed and is taken by its
- *  words (B0). */
 export const ONCE_SENDS: Record<string, true> = { "B0/A0": true };
-/** The Sends whose turn runs at the restart, judged by the one-run gate. */
 export const ONE_RUN_SENDS: Record<string, true> = { "T/S0": true, "B1/S2": true, "B2/S2": true };
-/** The Send judged by the cannot-tell gate: queued at a bridge that takes no receipts behind a held
- *  turn when the restart comes, so handed over with no row, its line dying with that bridge (B2). */
 export const UNTOLD_SENDS: Record<string, true> = { "B2/S3": true };
-/** The R2 cases, with the restarts each stages. */
 export const R2_RESTARTS: Record<string, number> = { T: 1, B0: 1, B1: 2, B2: 1, B3: 1 };
-/** The reason claude-envoy's cannot-tell reply carries (`NATIVE_WRITE_UNKNOWN_REPLY`), which
- *  Dispatch's record of the attempt keeps as its `reply_reason`. */
 export const UNTOLD_REASON = "transcript_unread";
 
-/** What the driver recorded of a case's restarts (`restart.json`): each restart's kill, what the
- *  proxy held of the write-receipts route when it came, and the resume. */
 export type RestartRecord = {
   restarts: {
     held: { seq: number; path: string; at: number }[];
@@ -43,7 +19,6 @@ export type RestartRecord = {
   }[];
 };
 
-/** A case's restart.json, as upgrade-row.sh's r2_restart writes it. */
 export function readRestart(dir: string): RestartRecord | undefined {
   const path = join(dir, "restart.json");
   if (!existsSync(path)) return undefined;
@@ -65,11 +40,8 @@ export function readRestart(dir: string): RestartRecord | undefined {
   };
 }
 
-/** What the driver saw of the queued Send before the restart (`queued.json`): its id, the old
- *  bridge's line holding it for the next step, and when the driver saw that line. */
 export type QueuedRecord = { id: string; line: string; at: number };
 
-/** A case's queued.json, as upgrade-row.sh's mid_turn_case writes it. */
 export function readQueued(dir: string): QueuedRecord | undefined {
   const path = join(dir, "queued.json");
   if (!existsSync(path)) return undefined;
@@ -81,12 +53,6 @@ export function readQueued(dir: string): QueuedRecord | undefined {
   };
 }
 
-/** A Send's facts as the R2 gates read them, from Dispatch and the transcript: `rows` are the
- *  transcript's user rows that carry the Send's token, and `acceptPosts`, `receiptPosts` and
- *  `replyPosts` Dispatch's log of the session's accept, write-receipt and reply posts of it. The
- *  log, not Dispatch's record, says whether and when each came: the record leaves `accepted_at`
- *  and `reply_id` empty even where the accept or the reply landed, though it keeps a reply's
- *  `reply_reason`. */
 export type ReceiptFacts = {
   id: string;
   deliveries: Record<string, unknown>[];
@@ -95,13 +61,11 @@ export type ReceiptFacts = {
   replyPosts: { time: string; at: number; status: number }[];
   rows: { uuid?: string; timestamp?: string; carriedAs: string }[];
   restart?: RestartRecord;
-  /** For B2: what the driver saw of the queued Send before the restart. */
   queued?: QueuedRecord;
 };
 
 const ok = (post: { status: number }) => post.status >= 200 && post.status < 300;
 
-// field reads one member of a parsed JSON value, undefined where the value has no such member.
 export function field(value: unknown, name: string): unknown {
   return typeof value === "object" && value !== null && name in value
     ? Reflect.get(value, name)
@@ -109,10 +73,6 @@ export function field(value: unknown, name: string): unknown {
 }
 const timeOf = (row: { timestamp?: string }) => Date.parse(row.timestamp ?? "");
 
-/** Where the restarts leave the Send: UNSTAGED where the case staged no restart or the session did
- *  not come back, where the first restart held no receipt post of it (`held`, T), or where it was
- *  not a Send whose accept Dispatch's log holds, which the old bridge held queued and Claude Code
- *  had written no row of, all before the kill (`queued`, B2). */
 function staging(facts: ReceiptFacts, need: "held" | "restart" | "queued"): string | undefined {
   const first = facts.restart?.restarts[0];
   if (!first) return "UNSTAGED: no restart was recorded";
@@ -137,11 +97,6 @@ function staging(facts: ReceiptFacts, need: "held" | "restart" | "queued"): stri
   return undefined;
 }
 
-/** The one-run claim, which every gated Send of the R2 cases makes: Claude Code writes a row of each
- *  input it takes, so a Send the model ran once has one transcript row, its own body, written before
- *  the first restart, and none after it nor after a later restart. Model requests decide nothing
- *  here: a resumed conversation can put a row from before the restart in one user message with a
- *  later input. */
 function oneRun(facts: ReceiptFacts): string[] {
   const killedAt = facts.restart?.restarts[0]?.killedAt ?? Number.POSITIVE_INFINITY;
   const before = facts.rows.filter((row) => timeOf(row) < killedAt);
@@ -156,7 +111,6 @@ function oneRun(facts: ReceiptFacts): string[] {
   return faults;
 }
 
-/** The one-run gate (T/S0, B1/S2, B2/S2, the Sends whose turn runs at the restart). */
 export function oneRunVerdict(facts: ReceiptFacts): string {
   const unstaged = staging(facts, "restart");
   if (unstaged) return unstaged;
@@ -164,15 +118,8 @@ export function oneRunVerdict(facts: ReceiptFacts): string {
   return faults.length === 0 ? "PASS" : `ONE-RUN GATE: ${faults.join("; ")}`;
 }
 
-/** How long claude-envoy waits for a Send's row before its write cannot be told (`ROW_SYNC_WAIT_MS`
- *  in packages/claude-envoy/src/claude-transcript.ts at the final core; the rig's base has none to
- *  import). */
 export const ROW_SYNC_WAIT_MS = 10_000;
 
-/** For S2 in B1 and B2: how long after S2's first transcript row the kill came, against
- *  `ROW_SYNC_WAIT_MS`. The bridge answers S2's line taken as Claude Code writes that row, which
- *  starts the wait; a control fails S2's one run only where the kill comes first, so a control S2
- *  passes past it passed on timing. */
 export function restartTiming(facts: ReceiptFacts): string | undefined {
   const killedAt = facts.restart?.restarts[0]?.killedAt;
   const first = Math.min(...facts.rows.map(timeOf).filter(Number.isFinite));
@@ -183,8 +130,6 @@ export function restartTiming(facts: ReceiptFacts): string | undefined {
     : `the kill came ${gap} ms after its first row, past ROW_SYNC_WAIT_MS (${ROW_SYNC_WAIT_MS} ms): a control may pass on timing`;
 }
 
-/** The receipt claim: one attempt, its receipt `written` and posted once, and no reply, each as
- *  Dispatch's log holds the posts. */
 function receiptOnce(facts: ReceiptFacts): string[] {
   const faults: string[] = [];
   if (facts.deliveries.length !== 1) faults.push(`${facts.deliveries.length} attempts`);
@@ -197,7 +142,6 @@ function receiptOnce(facts: ReceiptFacts): string[] {
   return faults;
 }
 
-/** B0's gate: the receipt claim and the one-run claim, staged by the restart alone. */
 export function onceVerdict(facts: ReceiptFacts): string {
   const unstaged = staging(facts, "restart");
   if (unstaged) return unstaged;
@@ -205,9 +149,6 @@ export function onceVerdict(facts: ReceiptFacts): string {
   return faults.length === 0 ? "PASS" : `RECEIPT GATE: ${faults.join("; ")}`;
 }
 
-/** The receipt gate (T/S1, B3/S1): the receipt claim, posted after the restart, as the post before
- *  it was held and dropped, and the one-run claim, staged by the proxy's hold of the receipt post
- *  before the restart. */
 export function receiptVerdict(facts: ReceiptFacts): string {
   const unstaged = staging(facts, "held");
   if (unstaged) return unstaged;
@@ -218,12 +159,6 @@ export function receiptVerdict(facts: ReceiptFacts): string {
   return faults.length === 0 ? "PASS" : `RECEIPT GATE: ${faults.join("; ")}`;
 }
 
-/** The cannot-tell gate (B2/S3): one cannot-tell reply (one 2xx reply post in Dispatch's log, and an
- *  attempt whose record carries the reply's reason, `UNTOLD_REASON`), no written receipt and no
- *  receipt post, and never twice: no transcript row of it at all, as the old bridge's queued copy
- *  died with it and the cannot-tell hands nothing over again. Whether Claude Code has such a Send is
- *  known neither way, so R3's cannot-tell is its outcome, not R2's one run, which governs a Send
- *  known not taken; the person can send it again. */
 export function untoldVerdict(facts: ReceiptFacts): string {
   const unstaged = staging(facts, "queued");
   if (unstaged) return unstaged;
@@ -245,11 +180,6 @@ export function untoldVerdict(facts: ReceiptFacts): string {
   return faults.length === 0 ? "PASS" : `CANNOT-TELL GATE: ${faults.join("; ")}`;
 }
 
-// ---- the Sends no restart decides -----------------------------------------------------------
-
-/** The cases whose judged Send no restart decides (`sendVerdict`), each with whether it ends its
- *  session for real, so that Dispatch's own gone deadline decides what the Send reads; for those
- *  the run gives its listener and Dispatch short session windows (`session-windows.json`). */
 export const SEND_CASES: Record<string, { readonly endsSession: boolean }> = {
   TW: { endsSession: false },
   TL: { endsSession: false },
@@ -258,7 +188,6 @@ export const SEND_CASES: Record<string, { readonly endsSession: boolean }> = {
   VG: { endsSession: true },
 };
 
-/** The gate each judged Send of those cases makes, by `<case>/<label>`. */
 export const SEND_GATES: Record<string, "held-off" | "kept" | "late" | "gone" | "bound"> = {
   "TW/W": "held-off",
   "TW/A": "kept",
@@ -268,76 +197,39 @@ export const SEND_GATES: Record<string, "held-off" | "kept" | "late" | "gone" | 
   "VB/B": "bound",
 };
 
-// The lines the spec's reply table gives an attempt, which the card's rule over Dispatch's stored
-// fields must read: the waiting line, the undecided input's held line, and the taken status whose
-// transcript record is not saved yet.
 export const WAITING_LINE =
   "Waiting for the session to confirm a transcript write or store a reply.";
 export const UNDECIDED_LINE =
   "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 export const TAKEN_UNSAVED_LINE =
   "Taken by the session; its transcript record is not saved yet. It was not sent again.";
-/** The released bridge's answer of a line whose step ended before Claude Code echoed it (its
- *  `errNotTaken`): the words the run reads off the real bridge, not claude-envoy's copy of them. */
 export const RELEASED_NOT_TAKEN = "Claude Code ended the step without taking the delivery";
-/** The cause claude-envoy gives when its terminal admission's read of the mod's state
- *  (`session.state`), which comes before the accept, never left the mod link's queue
- *  (`ModRequestNotSentError`): the relay logs it with each offer of a frame that read failed. */
 const ADMISSION_READ_FAILED = /session\.state was not sent/;
-/** claude-envoy's line for each offer of a frame it naks as its own because the mod did not answer
- *  that read, which no failure of the frame counts. */
 const ADMISSION_WAIT =
   /frame \d+ waits for Claude Code's mod, which did not answer the admission read; it comes again — .*session\.state was not sent/;
-/** The offers a Send of a terminal session must be held off through while its mod polls no more:
- *  past the third, at which a relay that counts them as failures gives the frame up
- *  (`RELAY_ATTEMPTS_BEFORE_FAILED`). */
 export const HELD_OFF_OFFERS = 3;
-/** How long after an attempt Dispatch takes its first accept with no late reason
- *  (`DeliveryAcceptWindow`, packages/contracts). */
 export const DELIVERY_ACCEPT_WINDOW_MS = 60_000;
-/** How long the mod's poll is held (`MOD_POLL_HOLD_MS`, packages/claude-envoy/hooks/mod-protocol.ts):
- *  a Send later than this after Claude Code stops finds no poll to go to. */
 export const MOD_POLL_HOLD_MS = 5_000;
-/** claude-envoy's bound of a Send a host may still hold, counted from its hand-over
- *  (`UNKNOWN_SEND_BOUND_MS`), less the rounding of two times of Dispatch's log. */
 const SEND_BOUND_MS = 30_000 - 250;
 
 type Post = { time: string; at: number; status: number };
-/** One read of Dispatch's record of a Send's latest attempt, with whether Dispatch listed the
- *  session then (watch-attempt, snapshot). */
 export type AttemptRead = { at: number; listed?: boolean; delivery?: Record<string, unknown> };
-/** What the card's rule reads of a stored attempt: its outcome, and its lines, the first in the
- *  waiting line's place (`attemptOutcome`, `attemptLines`). */
 export type CardRead = { outcome: string; lines: string[] };
-/** A change of a process the driver named (sample-procs): its state, or that it is gone. */
 export type ProcSample = { at: number; name: string; state?: string; gone?: boolean };
 
-/** A Send's facts as the gates of a Send no restart decides read them. */
 export type SendFacts = {
   id: string;
-  /** Dispatch's record of the Send's attempts when the table is read. */
   deliveries: Record<string, unknown>[];
-  /** Dispatch's log of the session's posts of the Send. */
   posts: { accept: Post[]; handoffs: Post[]; clears: Post[]; receipts: Post[]; replies: Post[] };
-  /** The case's Dispatch proxy's record of the session's write requests of the Send. */
   proxied: { at: number; path: string; body?: string; status?: number; heldAt?: number }[];
-  /** Each change of Dispatch's record of the Send's latest attempt (watch-attempt). */
   watch: AttemptRead[];
-  /** The reads the driver made at a named point of the case (snapshot). */
   reads: Record<string, AttemptRead>;
-  /** What the driver recorded of the case (facts.json). */
   driven: Record<string, unknown>;
-  /** Every line the case's claude-envoy servers wrote to stderr. */
   stderr: string[];
-  /** When each main model request whose newest user text carries the Send came. */
   requests: number[];
-  /** The transcript's user rows that carry the Send. */
   rows: { timestamp?: string; carriedAs: string; text?: string }[];
-  /** What the driver sampled of Claude Code and the claude-envoy server (sample-procs). */
   procs: ProcSample[];
-  /** The listener's and Dispatch's session windows as each ran (session-windows.json). */
   windows: unknown;
-  /** The card's rule over a stored attempt, or why attempt-outcome.ts could not be read. */
   card: ((delivery: Record<string, unknown>, sessionGone: boolean) => CardRead) | string;
 };
 export type SendJudgement = { verdict: string; facts: Record<string, unknown> };
@@ -346,8 +238,6 @@ function stamp(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-/** The card's rule over `read`, the session gone where Dispatch no longer listed it, or why it
- *  cannot be read. */
 function cardOf(facts: SendFacts, read: AttemptRead | undefined): CardRead | string {
   if (typeof facts.card === "string") return `the card's rule could not be read: ${facts.card}`;
   if (read?.delivery === undefined) return "no read of the attempt";
@@ -355,7 +245,6 @@ function cardOf(facts: SendFacts, read: AttemptRead | undefined): CardRead | str
   return facts.card(read.delivery, !read.listed);
 }
 
-/** The cause the servers' relays logged with each frame they failed, in order. */
 function failures(stderr: string[]): string[] {
   return stderr.flatMap((line) => {
     const error = /consumer delivery: frame \d+ failed.*? — (.*)$/.exec(line)?.[1];
@@ -363,17 +252,12 @@ function failures(stderr: string[]): string[] {
   });
 }
 
-/** How many offers of a frame failed at the admission's read of the mod's state, from the servers'
- *  stderr: where the relay naks such a frame as its own, the line it writes for each offer that
- *  says the frame waits for the mod; else each failure of a frame whose cause is that read. */
 function admissionOffers(stderr: string[]): number {
   const waits = stderr.filter((line) => ADMISSION_WAIT.test(line)).length;
   if (waits > 0) return waits;
   return failures(stderr).filter((error) => ADMISSION_READ_FAILED.test(error)).length;
 }
 
-/** What each read's stored fields hold beyond an attempt no session accepted: an accept, a write
- *  receipt, a handoff record, an expiry, a hold, a reply or its reason, a withdrawal or a failure. */
 function beyondUnaccepted(reads: AttemptRead[]): string[] {
   const faults = new Set<string>();
   for (const { delivery } of reads) {
@@ -395,8 +279,6 @@ function beyondUnaccepted(reads: AttemptRead[]): string[] {
   return [...faults];
 }
 
-/** What each read's stored fields say beyond an attempt that waits: a receipt other than pending,
- *  Dispatch's expiry, a hold, a reply, a withdrawal, a cannot-tell or a failure. */
 function beyondWaiting(reads: AttemptRead[]): string[] {
   const faults = new Set<string>();
   for (const { delivery } of reads) {
@@ -416,8 +298,6 @@ function beyondWaiting(reads: AttemptRead[]): string[] {
   return [...faults];
 }
 
-/** Why the process `name` did not stay as the case needed from `from` to `to`, by its samples, the
- *  last one before `from` included: stopped (state T or t) where `stopped`, else alive. */
 function heldThroughout(
   procs: ProcSample[],
   name: string,
@@ -442,9 +322,6 @@ function durationMs(value: unknown): number | undefined {
   return Number(found[1]) * (units[found[2] ?? ""] ?? Number.NaN);
 }
 
-/** Why the run's short session windows were not in force where the case ended its session: the
- *  listener and Dispatch ran with one gone horizon under an hour (`windows`, read from each one's
- *  environment), and Dispatch stopped listing the session within twice it and 15 s of the end. */
 export function shortHorizon(
   windows: unknown,
   driven: Record<string, unknown>
@@ -462,7 +339,6 @@ export function shortHorizon(
   return undefined;
 }
 
-/** The reason a taken receipt's body carries, where the body is one. */
 function takenReason(body: string | undefined): unknown {
   try {
     return field(field(JSON.parse(body ?? ""), "taken"), "reason");
@@ -471,9 +347,6 @@ function takenReason(body: string | undefined): unknown {
   }
 }
 
-/** Why Claude Code was not held as the terminal cases need between the Send and the continue:
- *  stopped past the mod's held poll before the Send, stopped throughout, with the server below it
- *  alive. */
 function stopUnheld(f: SendFacts): string | undefined {
   const stoppedAt = stamp(f.driven.stoppedAt);
   const sentAt = stamp(f.driven.sentAt);
@@ -488,12 +361,6 @@ function stopUnheld(f: SendFacts): string | undefined {
   );
 }
 
-/** The Send of a terminal session whose mod polls no more: Claude Code stopped by its pid past the
- *  mod's held poll, then the Send. A terminal session admits a person's Send only once it has read
- *  the mod's state (`admitTerminal`), so each offer fails at that read, before the accept: through
- *  `HELD_OFF_OFFERS` offers Dispatch holds the attempt unaccepted, with no handoff record, and the
- *  card reads it sent. Once Claude Code continues, the next offer is accepted once and the Send
- *  goes on: one accept, one model request, one row of it and one receipt. */
 function heldOffVerdict(f: SendFacts): SendJudgement {
   const continuedAt = stamp(f.driven.continuedAt);
   const errors = failures(f.stderr);
@@ -562,10 +429,6 @@ function heldOffVerdict(f: SendFacts): SendJudgement {
   };
 }
 
-/** A Send of the same terminal session accepted, recorded and written before the mod went silent,
- *  its write receipt held at the case's proxy from before the stop: through the stop it keeps its
- *  handoff record and a pending receipt, so the card reads the waiting line while the session
- *  lives; once Claude Code continues and the hold ends, its written receipt lands. */
 function keptVerdict(f: SendFacts): SendJudgement {
   const stoppedAt = stamp(f.driven.stoppedAt);
   const read = f.reads.stopped;
@@ -618,13 +481,6 @@ function keptVerdict(f: SendFacts): SendJudgement {
   return { verdict: faults.length === 0 ? "PASS" : `KEPT GATE: ${faults.join("; ")}`, facts };
 }
 
-/** The Send of a terminal session whose mod polls no more for longer than Dispatch's minute of a
- *  first accept (`DELIVERY_ACCEPT_WINDOW_MS`): Claude Code stopped past the mod's held poll, then
- *  the Send, through at least `HELD_OFF_OFFERS` offers that each fail at the admission's read of the
- *  mod's state. Once Claude Code continues, the next offer's accept comes past the minute, which a
- *  terminal session states no late reason for, so Dispatch refuses it stale, and the Send reaches
- *  Claude Code once as a card, never its own turn and never the notice of a frame not shown, while
- *  Dispatch keeps it unaccepted and its card reads it sent. */
 function lateVerdict(f: SendFacts): SendJudgement {
   const sentAt = stamp(f.driven.sentAt);
   const continuedAt = stamp(f.driven.continuedAt);
@@ -689,10 +545,6 @@ function lateVerdict(f: SendFacts): SendJudgement {
   return { verdict: faults.length === 0 ? "PASS" : `LATE GATE: ${faults.join("; ")}`, facts };
 }
 
-/** A Send handed over, its session then ended for real before any receipt: the case's Dispatch
- *  proxy held its write receipt when the session's host was killed. Once Dispatch stops listing
- *  the session it keeps the attempt's recorded handoff, from before the end, and the card reads
- *  the Send undecided, never "Not delivered". */
 function goneVerdict(f: SendFacts): SendJudgement {
   const killedAt = stamp(f.driven.killedAt);
   const gone = f.reads.gone;
@@ -748,12 +600,6 @@ function goneVerdict(f: SendFacts): SendJudgement {
   return { verdict: faults.length === 0 ? "PASS" : `GONE GATE: ${faults.join("; ")}`, facts };
 }
 
-/** A Send the released bridge holds for the step after F's held turn past the Send's bound, so its
- *  write to that bridge is still open when the cannot-tell posts there; F's release then lets the
- *  bridge write it and answer it taken, on which the plugin posts the taken receipt with reason
- *  `row_unsaved`, and the card reads the taken status whose record is not saved yet. A written
- *  receipt of its words row may replace that status after. Where the bridge answers it not taken
- *  (its exact words, no code) the run proves nothing here. */
 function boundVerdict(f: SendFacts): SendJudgement {
   const releasedAt = stamp(f.driven.releasedAt);
   const queuedAt = stamp(field(f.driven.queued, "at"));
@@ -840,7 +686,6 @@ function boundVerdict(f: SendFacts): SendJudgement {
   return { verdict: faults.length === 0 ? "PASS" : `BOUND GATE: ${faults.join("; ")}`, facts };
 }
 
-/** The gate of the judged Send `key` (`SEND_GATES`). */
 export function sendVerdict(key: string, facts: SendFacts): SendJudgement {
   switch (SEND_GATES[key]) {
     case "held-off":
@@ -858,8 +703,6 @@ export function sendVerdict(key: string, facts: SendFacts): SendJudgement {
   }
 }
 
-/** The verdict of a case of a Send no restart decides itself: where it ends its session, whether
- *  the short horizon was in force (`shortHorizon`); otherwise its Sends' gates alone decide it. */
 export function sendCaseVerdict(
   name: string,
   windows: unknown,
@@ -877,13 +720,6 @@ function flag(args: string[], name: string, fallback?: string): string {
   throw new Error(`${name} is required`);
 }
 
-// ---- dispatch-proxy ------------------------------------------------------------------------
-// The control port answers POST /hold {"path": <regex>} with the rule it made, which holds each
-// later POST to a matching path at the request; GET /held?rule=<rule> with what that rule holds
-// now; POST /forward {"rule": <rule>} by sending on to Dispatch what the rule holds now, the rule
-// holding each later post still; POST /end {"rule": <rule>} by sending on what it holds and ending
-// it; and POST /drop {"rule": <rule>} by closing each held connection unanswered, so none of them
-// reaches Dispatch, and ending the rule, so every later post passes.
 async function dispatchProxy(args: string[]) {
   const proxy = new DispatchProxy(flag(args, "--upstream"), flag(args, "--log"), () => ({
     tree: [],
@@ -931,7 +767,6 @@ async function dispatchProxy(args: string[]) {
   writeFileSync(flag(args, "--control-file"), `http://127.0.0.1:${control.port}`);
 }
 
-// ---- watch-attempt, snapshot, sample-procs --------------------------------------------------
 async function latestAttempt(
   dispatch: string,
   user: string,
@@ -949,7 +784,6 @@ async function latestAttempt(
     : undefined;
 }
 
-/** Whether Dispatch's list of sessions, the one the card reads a session gone by, names `session`. */
 async function listsSession(dispatch: string, user: string, session: string): Promise<boolean> {
   const answer = await fetch(`${dispatch}/api/v1/agents`, {
     headers: { "X-Dispatch-User": user },
@@ -961,8 +795,6 @@ async function listsSession(dispatch: string, user: string, session: string): Pr
   return Array.isArray(agents) && agents.some((agent) => field(agent, "session_id") === session);
 }
 
-// watch-attempt appends each change of the Send's latest attempt and of whether Dispatch lists the
-// session to --out, the attempt read every 100 ms and the list every second, until it is stopped.
 async function watchAttempt(args: string[]) {
   const [dispatch, user, id, session, out] = [
     "--dispatch",
@@ -993,8 +825,6 @@ async function watchAttempt(args: string[]) {
   }
 }
 
-// snapshot writes one read of the Send's latest attempt and of whether Dispatch lists the session
-// to --out, the read the card's rule is judged over at that point of the case.
 async function snapshot(args: string[]) {
   const dispatch = flag(args, "--dispatch");
   const user = flag(args, "--user");
@@ -1006,9 +836,6 @@ async function snapshot(args: string[]) {
   writeFileSync(flag(args, "--out"), `${JSON.stringify({ at, listed, delivery }, null, 2)}\n`);
 }
 
-// sample-procs reads, every 250 ms until it is stopped, each process `--pid PID:START:NAME` names,
-// held to the start time /proc gives it, and appends to --out each change of its state, or that it
-// is gone: no process of that pid started then.
 async function sampleProcs(args: string[]) {
   const out = flag(args, "--out");
   const named = args

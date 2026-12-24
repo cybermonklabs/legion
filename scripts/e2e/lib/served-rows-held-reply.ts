@@ -1,9 +1,3 @@
-// c-held-status-view's served rows on a person's Send whose client posted the cannot-be-told
-// reply with the reason code transcript_unread (Coded-gone, Inbox-thread, Coded-written's and
-// Coded-reply's cards, Reply-gone's replacement and M3's host refusal), on many such Sends and a
-// restart of claude-envoy (Watch-65, Merged-row), and on the session's Dispatch proxy (Resend,
-// M4), under the check's named test "held status reaches the live view and changes no delivery
-// decision".
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
@@ -32,41 +26,31 @@ import { check, field, jsonLines, PERSON, sleep, token, waitFor } from "./served
 import type { Delivery, SentMessage } from "./served-rows-view";
 import type { OwnedProcess } from "./session-recovery-host";
 
-/** claude-envoy's error reply of a Send answered transcript_unread whose later evidence decided
- *  that Claude Code did not take it (NATIVE_WRITE_REFUSED_REPLY, src/user-turn-router.ts). */
 const REFUSED_REPLY =
   "Claude Code did not run this message: the session never took it. Send it again to run it.";
 
-/** The headline of a card whose Send's native write is confirmed. */
 const DELIVERED = "Delivered to";
 
 const WRITE_RECEIPT_ROUTE = /^\/api\/v2\/messages\/([^/]+)\/deliveries\/\d+\/write-receipts$/;
 
-/** The session line of `n` messages held because their records cannot be saved. */
 function recordUnsavedLine(n: number): string {
   return n === 1
     ? "1 message held: the session's record cannot be saved"
     : `${n} messages held: the session's record cannot be saved`;
 }
 
-/** Whether controls offer Retry, or a send in another mode. */
 function offersResend(controls: string[] | undefined): boolean {
   return (controls ?? []).some((control) => /retry|instead/i.test(control));
 }
 
-/** The status lines a live row and an Inbox thread draw for a Send whose reply carries
- *  transcript_unread. */
 const CODED_LINES = [WAITING_LINE, UNDECIDED_LINE, NOT_YET_KNOWN];
 
-/** The journal's handover records of the person's Send `message`. */
 function handovers(session: Session, message: string): Record<string, unknown>[] {
   return session
     .journalFile()
     .filter((record) => record.kind === "handover" && record.message === message);
 }
 
-/** claude-envoy's posts of each message's write receipt that the session's Dispatch proxy saw,
- *  by message. */
 function writeReceiptPosts(session: Session): Map<string, DispatchExchange[]> {
   const posts = new Map<string, DispatchExchange[]>();
   for (const exchange of proxyOf(session).exchanges) {
@@ -77,8 +61,6 @@ function writeReceiptPosts(session: Session): Map<string, DispatchExchange[]> {
   return posts;
 }
 
-/** Holds claude-envoy's posts of the write receipts of `messages` at the session's Dispatch
- *  proxy, so a row can kill the server that posts them and drop what it posted. */
 function holdWriteReceipts(session: Session, messages: string[]): KillHold {
   return proxyOf(session).holdForKill({
     method: "POST",
@@ -87,9 +69,6 @@ function holdWriteReceipts(session: Session, messages: string[]): KillHold {
   });
 }
 
-/** Kills claude-envoy and restarts it, so that no write receipt `hold` keeps of the old server
- *  reaches Dispatch: the hold keeps the old server's posts until it has ended, and drops what the
- *  proxy reads of it after that until the new server runs. */
 async function restartDroppingReceipts(
   ctx: RowContext,
   session: Session,
@@ -102,14 +81,11 @@ async function restartDroppingReceipts(
   }
 }
 
-/** Whether the bridge proved the take of the Send `message` by its echo or a result, not by its
- *  row: its stderr, since a rewrite of its journal drops a settled delivery's take record. */
 function takenOffRow(session: Session, message: string): boolean {
   const proof = new RegExp(`Envoy delivery ${message} is taken: its (?:echo|result)$`);
   return session.lines(proof).length > 0;
 }
 
-/** The newest attempt of each of `sends`, as Dispatch holds it now. */
 function attemptsOf(
   ctx: RowContext,
   sends: { sent: SentMessage }[]
@@ -117,8 +93,6 @@ function attemptsOf(
   return Promise.all(sends.map(({ sent }) => ctx.dispatch.latest(sent.id)));
 }
 
-/** Reads `surface` every half second until `holds` is true of what it shows or `capMs` passed,
- *  and gives what it showed last. */
 async function readUntil(
   surface: SendSurface,
   holds: (shown: ShownSend) => boolean,
@@ -133,7 +107,6 @@ async function readUntil(
   return shown;
 }
 
-/** When `probe` first held, reading it every half second for `capMs` at most. */
 async function heldAt(probe: () => Promise<boolean>, capMs: number): Promise<number | undefined> {
   const until = Date.now() + capMs;
   for (;;) {
@@ -143,8 +116,6 @@ async function heldAt(probe: () => Promise<boolean>, capMs: number): Promise<num
   }
 }
 
-/** The text of the card of each message on an Agents page that `openCard` opened, its row's
- *  older exchanges shown. */
 async function cardTexts(page: Page, ids: string[]): Promise<Record<string, string | undefined>> {
   const texts: Record<string, string | undefined> = {};
   for (const id of ids) {
@@ -154,8 +125,6 @@ async function cardTexts(page: Page, ids: string[]): Promise<Record<string, stri
   return texts;
 }
 
-/** Why coded-gone's M0 is a message an agent sends for the person, by the code that decides each
- *  step; the row's facts and the run record carry it. */
 const AGENT_ROOT_TRACE = {
   inboxLists: [
     "packages/envoy/internal/dispatch/api/replies_agent.go:127-136 (myAgentRootFilter): an Inbox agent thread's root is a message of the person's that no session accepted as a user turn; the filter reads the root alone",
@@ -181,23 +150,6 @@ const AGENT_ROOT_TRACE = {
   ],
 };
 
-/**
- * Coded-gone and Inbox-thread: a fresh session's transcript is unreadable before its first Send,
- * so the bridge's first read of it fails, and each Send waits in the bridge's queue until its
- * 30 s bound, where the bridge answers it transcript_unread without ever handing it over; its
- * client posts the cannot-be-told reply with that reason code. The Inbox lists an agent thread
- * only for a root that no session took as its turn, and only once the session replied in it. So
- * M0, the root, is a message an agent sends for the person under the person's own token: its
- * author carries that act, so the session's accept is refused and M0 stays the session's card.
- * M0 then gets the session's reply, posted as an agent's reply is, and F, the person's Send, goes
- * in M0's thread. F's live row, card and the thread show F's not-yet-known outcome and text, the
- * thread the lines the row shows. Then the session is killed whole: Dispatch's gone-deadline pass
- * still reaches F, whose handoff was never recorded, and expires it, keeping its reply's reason,
- * and F's row, card and Inbox thread keep the reply's text above the expiry, never "Not
- * delivered", with no Retry, also after a reload. (A Send handed over has its handoff recorded,
- * and the pass keeps such a Send unexpired: an undecided Send's coded reply past the deadline is
- * gone-replied's.)
- */
 export async function codedGone(ctx: RowContext): Promise<void> {
   ctx.facts.agentRoot = AGENT_ROOT_TRACE;
   ctx.record.emit({
@@ -217,8 +169,6 @@ export async function codedGone(ctx: RowContext): Promise<void> {
   );
   const readable = session.unreadableTranscript();
   try {
-    // Dispatch's read of a message answers its whole thread, the root as `message`, so F, a
-    // message in M0's thread, is found among the thread's entries by its own id.
     const attemptOf = async (id: string): Promise<Delivery | undefined> => {
       const answer = await fetch(`${ctx.stack.dispatch}/api/v1/messages/${id}`, {
         headers: { "X-Dispatch-User": PERSON },
@@ -392,7 +342,6 @@ export async function codedGone(ctx: RowContext): Promise<void> {
       "Coded-gone: Dispatch's gone-deadline pass still reaches F after its coded reply: past the deadline it holds F's write_receipt_expired_at, with the reply's reason kept",
       expired ?? (await attemptOf(sent.id))
     );
-    // The open pages read the expiry's receipt event; each surface is then read again as loaded.
     await sleep(10_000);
     const cardPast = await card.read();
     await view.reload();
@@ -433,8 +382,6 @@ export async function codedGone(ctx: RowContext): Promise<void> {
       "Coded-gone: past the deadline F's live row, reloaded, keeps the reply's text above the expiry: never Not delivered, no Failed: headline, no Retry",
       rowPast
     );
-    // The Agents page draws only live sessions' rows, so past the gone horizon F's card may be
-    // drawn nowhere; where it is still drawn, it must rank the reply as the row does.
     check(
       [cardPast, cardReloaded].every(
         (shown) => shown === undefined || typeof shown === "string" || keepsReply(shown)
@@ -454,19 +401,6 @@ export async function codedGone(ctx: RowContext): Promise<void> {
   }
 }
 
-/**
- * Coded-written's card, Coded-reply's card, Reply-gone's replacement and M3's host refusal:
- * Claude Code is frozen with its transcript unreadable, and W, then R, are handed over: each is
- * undecided at its bound, goes past at its pass bound, and gets the cannot-be-told reply with
- * its reason code, keeping its undecided_input hold. The session's own prompt hook is set to block
- * R. Then the transcript is readable and Claude Code continues: W runs, and the bridge's settled
- * line has its client post W's written receipt, which Dispatch records over the coded reply; R is
- * blocked by the hook at its own turn's start, which the bridge's later read decides not taken,
- * and its client posts its error reply with no reason code, a host refusal, which Dispatch
- * settles failed with the hold cleared. Within 30 s W's card and row read delivered and R's card
- * shows the refusal reply, with no Retry and no other mode, so a new Send from the composer is the
- * way on, also after a reload; the session line drops the holds.
- */
 export async function codedLaterOutcome(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored({ promptHook: true });
   const hook = promptHook(session);
@@ -655,8 +589,6 @@ export async function codedLaterOutcome(ctx: RowContext): Promise<void> {
 
 const WATCHED = 65;
 
-/** The attempt keys of the watched Sends claude-envoy's saved turn state names (`late_writes` of
- *  `turns/<session>.json` below its data directory), or undefined where it saved none. */
 function savedWatches(session: Session): string[] | undefined {
   const name = `${encodeURIComponent(session.id)}.json`;
   const find = (directory: string, depth: number): string | undefined => {
@@ -686,18 +618,6 @@ function savedWatches(session: Session): string[] | undefined {
   }
 }
 
-/**
- * Watch-65: Claude Code is frozen with its transcript unreadable, and 65 Sends go: each goes past
- * the one ahead at that one's 30 s bound, is undecided at its own, and gets the cannot-be-told
- * reply with its reason code, so claude-envoy watches all 65 at once, each named in its saved
- * state. Then the session's Dispatch proxy holds claude-envoy's write receipts, the transcript is
- * readable, Claude Code continues, and claude-envoy is killed at once and restarted, the receipts
- * the old server posted dropped, so every outcome comes after the restart: the restarted
- * claude-envoy posts each Send's written receipt once, the oldest's included, and no card keeps
- * the cannot-be-told text after its outcome. A Send whose take Claude Code's echo or a result
- * proves before a read finds its row gets the taken receipt of the bridge's taken line first,
- * once, which its written receipt replaces.
- */
 export async function watch65(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const readable = session.unreadableTranscript();
@@ -788,10 +708,6 @@ export async function watch65(ctx: RowContext): Promise<void> {
     sends.map(({ sent }) => sent.id)
   );
   await card.shot("cards");
-  // The Agents page reads a session's 50 conversations that moved last, and no older page
-  // (packages/envoy/internal/dispatch/api/messages.go:1359-1371), so the oldest Sends of 65 have
-  // no card a person reaches; Dispatch's written receipt, which a card draws from, stands for
-  // them, and the card's ranking of it is TargetedMessageCard.reply-first.test.tsx:477's.
   const undrawn = sends.filter(({ sent }) => cards[sent.id] === undefined);
   const undrawnAreOldest = sends
     .slice(0, undrawn.length)
@@ -870,8 +786,6 @@ export async function watch65(ctx: RowContext): Promise<void> {
   );
 }
 
-/** The Sends of `sends`, whose lines have the row ids `uuids`, that Claude Code wrote only into a
- *  later user row's mergedSendUuids, with that row. */
 function foldedSends<T>(
   session: Session,
   sends: T[],
@@ -889,17 +803,6 @@ function foldedSends<T>(
   });
 }
 
-/**
- * Merged-row: Claude Code is frozen with its transcript unreadable, and F, G and H go: G goes past
- * F at F's 30 s bound and H past G at G's, so all three wait on Claude Code's stdin, F and G
- * answered with the cannot-be-told reply. The session's Dispatch proxy holds claude-envoy's
- * write receipts of the three, the transcript is readable, and Claude Code continues: it runs F,
- * and takes the inputs queued behind it in one later turn whose user row names the earlier ones
- * in mergedSendUuids. Once the bridge holds the take of each Send that row names, read from that
- * row, claude-envoy is killed and restarted, and the receipts the old server posted are dropped.
- * The restarted claude-envoy posts each such Send's written receipt once; the Send is handed
- * over once, and its card reads delivered.
- */
 export async function mergedRow(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const readable = session.unreadableTranscript();
@@ -1043,7 +946,6 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
   );
 }
 
-/** A held report the bridge sends. */
 interface Wanted {
   name: string;
   is: (report: HeldReport) => boolean;
@@ -1066,8 +968,6 @@ function countReport(count: number): Wanted {
   };
 }
 
-/** The session's held reports `rule` answered with `outcome`, once each of `wanted` is among
- *  them, or as they stand after `capMs`. */
 async function reportsOf(
   session: Session,
   rule: DispatchRule,
@@ -1090,13 +990,10 @@ async function reportsOf(
   ).catch(() => of());
 }
 
-/** Whether each of `wanted` is among `reports`. */
 function each(reports: HeldReport[], wanted: Wanted[]): boolean {
   return wanted.every(({ is }) => reports.some(is));
 }
 
-/** The session's held reports Dispatch took after `since`, once each of `wanted` is among them,
- *  or as they stand after `capMs`. */
 async function takenAfter(
   session: Session,
   since: number,
@@ -1119,7 +1016,6 @@ async function takenAfter(
   ).catch(() => of());
 }
 
-/** A held report as the run's record keeps it. */
 function brief(report: HeldReport) {
   return {
     seq: report.seq,
@@ -1132,21 +1028,6 @@ function brief(report: HeldReport) {
   };
 }
 
-/**
- * Resend, on a session whose store is down at its bridge's start, with a turn of the daemon's
- * running whose answer the stand-in holds. Three outages of Dispatch for the bridge's held
- * reports, each refusing them (503) until the first of each kind is refused, then dropping them
- * unanswered until each has been sent again, then over:
- * (1) a person's Send S is refused unrecorded: its record_unsaved hold and the session's count 1;
- *     within 30 s of the recovery S's live row and card show its held line and the session line
- *     counts it.
- * (2) a second Send S2: its hold and the count 2; a Stop while those are dropped answers within
- *     its 4 s bound, naming S and S2; the count 0 that follows is dropped too; within 30 s of the
- *     recovery the session line is gone and S's row and card drop the held line.
- * (3) a third Send S3, held as S was with Dispatch up; then the store returns and S3 is taken: the
- *     clear of S3's hold and the count 0; within 30 s of the recovery S3's row and card drop the
- *     held line and the session line is gone.
- */
 export async function heldResend(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
   const p = token("P");
@@ -1179,8 +1060,6 @@ export async function heldResend(ctx: RowContext): Promise<void> {
     }
     dropping.end();
     const recoveredAt = Date.now();
-    // A newer state replaces the report its chain has not got taken yet, so after the act only
-    // the act's newer state is owed to Dispatch on that chain.
     const newest = whileDropped?.wanted ?? wanted;
     const again = await takenAfter(session, recoveredAt, newest, 45_000);
     outages[name] = {
@@ -1333,8 +1212,6 @@ export async function heldResend(ctx: RowContext): Promise<void> {
   );
 }
 
-/** Every held report the Dispatch proxies of the rows that ran before this one on its pin
- *  recorded (`rows/<row>-<pin>/dispatch-<session>.jsonl`), by row. */
 function earlierHeldReports(ctx: RowContext): Record<string, Record<string, unknown>[]> {
   const rows = join(ctx.stack.evidence, "rows");
   const found: Record<string, Record<string, unknown>[]> = {};
@@ -1355,15 +1232,6 @@ function earlierHeldReports(ctx: RowContext): Record<string, Record<string, unkn
   return found;
 }
 
-/**
- * M4: only the bridge writes the held fields, traced to the process that sent each report, not
- * only to its token's subject. This row's own session holds an undecided F, with G behind it and
- * then past it, with Claude Code frozen and its transcript unreadable; then Claude Code continues
- * and both are written, so the bridge sends attempt holds, clears and session counts. Every held
- * report of that session reached Dispatch from the bridge's own process, as its Dispatch proxy
- * traced it; and so did every held report of each row that ran before this one on its pin, read
- * from those rows' proxy records.
- */
 export async function heldWriter(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const readable = session.unreadableTranscript();

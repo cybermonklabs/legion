@@ -66,10 +66,10 @@ type delivery struct {
 	id                string
 	uuid              string
 	legacy            string
-	derived           bool   // the bridge derived uuid from the inbox wire id
-	message           string // Dispatch message id; empty for agent and phase deliveries
-	published         string // its line's published_at (InboxDelivery.PublishedAt); "" where it gives none
-	stored            string // its line's stored_at (InboxDelivery.StoredAt); "" where it gives none
+	derived           bool
+	message           string
+	published         string
+	stored            string
 	content           string
 	blocks            []json.RawMessage
 	carried           string
@@ -164,7 +164,7 @@ type bridge struct {
 	seeding bool
 	held    [][]byte
 
-	turn string // nonempty from agent_start through agent_end
+	turn string
 	stepState
 	initializeBound <-chan time.Time
 	claudeExited    bool

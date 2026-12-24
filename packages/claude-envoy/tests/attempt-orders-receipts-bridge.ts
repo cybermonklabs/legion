@@ -1,16 +1,6 @@
-/**
- * `legion claude-bridge`'s inbox as the Claude Code order driver's receipts host reaches it: the
- * plugin's real inbox notifier (`createInboxNotifier`, ../src/legion-inbox.ts) on a Unix socket
- * this bridge serves. It answers each line other than a person's Send taken at once. It holds a
- * person's line, as the bridge keeps it queued whatever becomes of the connection it came on, until
- * the driver answers it: taken, with the `settled` receipt once its row is durable, or withdrawn
- * by a Stop. Each receipts line goes on the latest receipts connection, and again on each later
- * one, until the plugin acknowledges it (`Journal.Receipts`).
- */
 import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 
-/** One line the plugin wrote, as the bridge reads it. */
 export interface BridgeLine {
   readonly id: string
   readonly uuid: string
@@ -20,8 +10,6 @@ export interface BridgeLine {
   readonly of?: string
 }
 
-/** A person's line the bridge holds, the connection it came on, and whether it is out of a Stop's
- *  reach (`ClaudeOrderDriver.lineUnreached`). */
 export interface HeldLine {
   readonly line: BridgeLine
   readonly socket: Socket
@@ -34,9 +22,7 @@ export class ReceiptsBridge {
   readonly #server: Server
   readonly #person: (content: string) => void
   readonly #sockets = new Set<Socket>()
-  /** The ids of the lines the plugin wrote that the bridge has not read yet (`expect`). */
   readonly #coming = new Set<string>()
-  /** The receipts lines no acknowledgement has reached yet. */
   readonly #owed: Record<string, unknown>[] = []
   #receipts: Socket | undefined
 
@@ -45,7 +31,6 @@ export class ReceiptsBridge {
     this.#person = person
   }
 
-  /** Serves `path`; `person` hears the words of each person's line the bridge reads. */
   static async start(path: string, person: (content: string) => void): Promise<ReceiptsBridge> {
     let bridge: ReceiptsBridge | undefined
     const server = createServer((socket) => {
@@ -73,7 +58,6 @@ export class ReceiptsBridge {
     })
   }
 
-  /** The plugin writes the line `id` names: the bridge is settled only once it has read it. */
   expect(id: string): void {
     this.#coming.add(id)
   }
@@ -102,8 +86,6 @@ export class ReceiptsBridge {
     this.held.push({ line, socket, answered: false, unreached: false })
   }
 
-  /** Writes `receipt` about `line` on the latest receipts connection, and on each later one until
-   *  the plugin acknowledges it. */
   #receipt(line: BridgeLine, receipt: Record<string, unknown>): void {
     const owed = { ...receipt, id: line.id, uuid: line.uuid }
     this.#owed.push(owed)
@@ -111,9 +93,6 @@ export class ReceiptsBridge {
     if (socket !== undefined && !socket.destroyed) socket.write(`${JSON.stringify(owed)}\n`)
   }
 
-  /** Claude Code took the line, and a sync covered its row: the line's taken answer, where its
-   *  connection still stands, and the `settled` receipt, each naming the row `row` where Claude
-   *  Code wrote the line under a row id of its own. */
   take(held: HeldLine, row?: string): void {
     held.answered = true
     const named = row === undefined ? {} : { row_uuid: row }
@@ -123,8 +102,6 @@ export class ReceiptsBridge {
     this.#receipt(held.line, { kind: "settled", ...named })
   }
 
-  /** A Stop withdrew the line untaken: its withdrawn answer, or, where its connection ended, the
-   *  refused receipt that says a Stop withdrew it. */
   withdraw(held: HeldLine, reason: string): void {
     held.answered = true
     if (!held.socket.destroyed) {
@@ -133,21 +110,16 @@ export class ReceiptsBridge {
     } else this.#receipt(held.line, { kind: "refused", count: 1, error: reason, withdrawn: true })
   }
 
-  /** Ends the connection `held` came on before the bridge answers it, leaving the line queued. */
   hangUp(held: HeldLine): void {
     held.socket.destroy()
   }
 
-  /** Ends every connection a process that died held open; the bridge keeps the lines queued. */
   dropConnections(): void {
     for (const socket of this.#sockets) socket.destroy()
     this.#receipts = undefined
     this.#coming.clear()
   }
 
-  /** Whether the bridge read every line the plugin wrote it, and the plugin acknowledged every
-   *  receipts line the bridge could write it: a line owed while no receipts connection stands
-   *  waits for the next one. */
   settled(): boolean {
     return (
       this.#coming.size === 0 &&
@@ -155,7 +127,6 @@ export class ReceiptsBridge {
     )
   }
 
-  /** The person's lines the bridge holds unanswered. */
   unanswered(): HeldLine[] {
     return this.held.filter((each) => !each.answered)
   }

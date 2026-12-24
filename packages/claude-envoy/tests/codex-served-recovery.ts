@@ -1,24 +1,3 @@
-// The session process of the served Codex recovery proof (`codexRecovery` in
-// scripts/e2e/lib/session-recovery-codex.ts); nothing else runs it. It is the Codex plugin's
-// session side with no native host: the real router (`createCodexUserTurnRouter`), the real
-// persistent user-turn state, the channel delivery path a relay frame takes
-// (`createChannelDelivery`), and the plugin's own Dispatch client and reply function
-// (`codexDispatchClient`, `postDispatchReply`), against the listener and Dispatch that
-// `ENVOY_CONFIG_FILE` names. Only the native host is a stand-in: its queue call never answers, and
-// `nativeAdmission.ready()` answers what the driver names.
-//
-//   take <session> <state directory> <heartbeat ms>
-//     registers the session, hands the one stored frame `{subject, raw}` on stdin to the channel
-//     delivery path with the admission hook ready, runs the router's recovery at start and at
-//     each heartbeat meanwhile, and runs until the driver kills it.
-//   resume <session> <state directory> <ready|untrusted> <heartbeat ms>
-//     registers the session, then runs the router's recovery at start and at each heartbeat, as
-//     the channel session does, until the driver ends it.
-//
-// It writes one JSON record per line on stdout: `registered`, `queue-called`, `card`,
-// `handed-off`, `recovered` after each recovery pass, `warning` for each line the session would
-// warn, so the driver can fail on one, and `log` for each line it would log that is no failure
-// (a recovery step that waits behind another action on its attempt, and that step's end).
 import { writeSync } from "node:fs"
 import { DELIVERY_CAPABILITIES, legacyAgentSubject } from "@legion/contracts"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
@@ -82,9 +61,6 @@ const listener = createEnvoyClient({
   fetch: globalThis.fetch,
 })
 const clientInstanceID = newClientInstanceID()
-// The registration the Codex plugin's session makes, with its package and delivery modes, so the
-// listener stores a person's Send for this id and the live view offers Send. No relay subject is
-// subscribed: the driver hands this process the frame the listener stored.
 const register = () =>
   listener.subscribe({
     sessionID: session,
@@ -121,7 +97,6 @@ const router = createCodexUserTurnRouter({
       CODEX_ENVOY_USER_AGENT,
       acceptingSessionId,
     ),
-  // The native queue call that never answers: the process ends before the turn is queued.
   deliver: (item) => {
     emit({ kind: "queue-called", messageId: item.dispatchMessageId })
     return new Promise<void>(() => undefined)
@@ -145,8 +120,6 @@ emit({
   admissionRefusal: CODEX_ADMISSION_REFUSAL,
 })
 
-// The channel session's heartbeat (`startChannelSession`): the router's recovery at start and at
-// each beat, and the registration it refreshes.
 const heartbeats = async (heartbeatMs: number): Promise<never> => {
   for (let pass = 1; ; pass++) {
     await router.recover()
@@ -162,8 +135,6 @@ const heartbeats = async (heartbeatMs: number): Promise<never> => {
 }
 
 if (args[0] === "take") {
-  // The heartbeat keeps the process, whose pending queue call or reply holds no timer, until it
-  // is killed.
   const beating = heartbeats(args[3])
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(session, cwd),

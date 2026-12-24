@@ -1,38 +1,3 @@
-/**
- * The batches of one shard of the Oh My Pi attempt orders, and the launcher that runs a shard in
- * them (package.json's test:orders:pi):
- *
- *   bun ./test/attempt-orders-pi-batches.ts bun test <flags> ./test/attempt-orders-pi-transitions.ts
- *
- * Every simulated process of an order loads the extension afresh, under a module specifier of its
- * own (`PiOrderDriver.start`), and Bun keeps each module a process loads until the process ends:
- * it has no API that unloads one, so one process of a whole shard grows with each order it runs.
- * So the launcher runs the shard's orders in batches of at most BATCH_ORDERS, one after another,
- * each a `bun test` of the command it is given that registers only its own batch's orders
- * (`orderBatch`). A batch process holds at most one batch, while the launcher retains the shard's
- * plan beside it.
- *
- * The launcher picks the fixed seed once, drawing one where ATTEMPT_ORDERS_SEED is unset, reads
- * the eighth of the transition cover and the second seed once (`orderDraw`: from
- * ATTEMPT_ORDERS_EIGHTH and ATTEMPT_ORDERS_SECOND_SEED, or else from the digest file
- * ATTEMPT_ORDERS_DIGEST_FILE names), builds the shard's plan once and prints each kind's plan and
- * the line that runs the shard again. It writes each batch's own orders, with their row
- * names, to a file of its scratch directory that ATTEMPT_ORDERS_BATCH_FILE names, so a batch
- * builds no graph, cover or plan of its own. It hands each batch Bun's JUnit reporter with a
- * report of its own and reads it: the run fails when a batch exits non-zero, writes no report, or
- * reports other rows than its orders in their order, or a row skipped. Given Bun's
- * `--reporter=junit --reporter-outfile=<path>`, as Bazel's runner appends them, it writes one report
- * there: each batch's testsuites as Bun wrote them, and a failed entry of the launcher's own for
- * each batch whose report is missing or does not hold its orders. After the batches it prints, for
- * each kind, its passed orders of the whole shard and the seconds Bun's reports give their rows,
- * and one `pi-shard-memory` line: the memory of the launcher and its batches (ShardMemory).
- *
- * The launcher ends the run RUN_BOUND_MS after its start: it stops the batch process that is
- * running, starts no other, and fails, naming the shard, the eighth, both seeds, the line that
- * runs the shard again and how many orders ran. Bazel bounds the order targets, long tests, at
- * 900 s in CI, so this is their 480 s bound; each order
- * keeps the row guard of the command it is given (`--timeout`).
- */
 import {
   appendFileSync,
   createReadStream,
@@ -68,33 +33,15 @@ import {
 } from "@legion/pi-shared/test/attempt-orders";
 import { ATTEMPT_KINDS } from "@legion/pi-shared/test/attempt-table";
 
-/**
- * Each kind's fixed count of seeded random orders, for each of the run's two seeds. One seed's
- * orders may add a tenth of the whole cover's time. After the batches the launcher prints, for
- * each kind, the milliseconds its passed cover orders and seeded orders took, so a reader can
- * compare them with that bound; nothing enforces it
- * (`.github/ci-notes/ci-job-test-arm64.md#the-attempt-order-targets` gives the readings).
- */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, command: 500 };
 
-/**
- * The orders one batch holds at most. Each batch starts Bun, loads the harness and reads its
- * orders from its batch file, so a smaller batch gives a shard more of those starts, and a larger
- * one a higher peak.
- */
 const BATCH_ORDERS = 300;
-/**
- * The bound on a whole run of the launcher, from its start. Bazel bounds the order targets, long
- * tests, at 900 s in CI, so the launcher holds their 480 s itself.
- */
 const RUN_BOUND_MS = 480_000;
-/** The path of the file that holds the orders of the batch one `bun test` process runs. */
 const BATCH_FILE_VARIABLE = "ATTEMPT_ORDERS_BATCH_FILE";
 const USAGE = `the launcher, \`bun run test:orders:pi\`, writes each batch of the shard's orders to a file of its own and names it in ${BATCH_FILE_VARIABLE}`;
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-/** One order of the shard, with the kind whose driver runs it. */
 interface PiShardOrder {
   readonly kind: AttemptKind;
   readonly held: ShardOrder;
@@ -102,25 +49,19 @@ interface PiShardOrder {
 
 interface PiShard {
   readonly shard: OrderShard;
-  /** The fixed seed. */
   readonly seed: number;
-  /** The eighth of the transition cover and the second seed. */
   readonly draw: OrderDraw;
   readonly plans: readonly { readonly kind: AttemptKind; readonly plan: ShardPlan }[];
-  /** Each kind's orders, in the order of ATTEMPT_KINDS: the order the batches take them in. */
   readonly orders: readonly PiShardOrder[];
   readonly batches: number;
 }
 
-/** One order of a batch as its batch file holds it: the kind whose driver runs it, the name of
- *  its row, which its failure starts with, and the order. */
 export interface BatchOrder {
   readonly kind: AttemptKind;
   readonly name: string;
   readonly order: AttemptOrder;
 }
 
-/** A batch file: the line the batch prints first, and its orders in the order it runs them. */
 interface BatchFile {
   readonly summary: string;
   readonly orders: readonly BatchOrder[];
@@ -140,7 +81,6 @@ function piShard(environment: Environment, seed: number): PiShard {
   return { shard, seed, draw, plans, orders, batches: Math.ceil(orders.length / BATCH_ORDERS) };
 }
 
-/** The eighth of the transition cover and the seeds `shard`'s orders come from. */
 function drawn(shard: PiShard): string {
   const { eighth, secondSeed } = shard.draw;
   const seeds =
@@ -152,7 +92,6 @@ function batchOrders(shard: PiShard, index: number): readonly PiShardOrder[] {
   return shard.orders.slice(index * BATCH_ORDERS, (index + 1) * BATCH_ORDERS);
 }
 
-/** The batch file of batch `index` of `shard`, whose orders are `orders`. */
 function batchFile(shard: PiShard, index: number, orders: readonly PiShardOrder[]): BatchFile {
   const first = index * BATCH_ORDERS;
   return {
@@ -165,11 +104,6 @@ function batchFile(shard: PiShard, index: number, orders: readonly PiShardOrder[
   };
 }
 
-/**
- * The orders of the batch this `bun test` process runs, from the batch file that
- * ATTEMPT_ORDERS_BATCH_FILE names, which the launcher writes. A process without it is refused,
- * since its orders could be no batch of a run.
- */
 export function orderBatch(environment: Environment = process.env): BatchFile {
   const path = environment[BATCH_FILE_VARIABLE];
   if (path === undefined || path === "")
@@ -182,7 +116,6 @@ export function orderBatch(environment: Environment = process.env): BatchFile {
 
 const LAUNCHER = "bun ./test/attempt-orders-pi-batches.ts bun test <flags> <file>";
 
-/** The `bun test` command each batch runs, less its first word, and the report it was asked for. */
 function batchCommand(argv: readonly string[]): {
   readonly command: readonly string[];
   readonly outfile: string | undefined;
@@ -221,19 +154,13 @@ const TOTALS = ["tests", "assertions", "failures", "skipped", "time"] as const;
 type Totals = Record<(typeof TOTALS)[number], number>;
 type Outcome = "passed" | "failed" | "skipped";
 
-/** One batch's JUnit report, read against the orders the batch holds. */
 interface BatchReport {
-  /** What Bun wrote between `<testsuites>` and `</testsuites>`, as it wrote it. */
   readonly suites: string;
   readonly totals: Totals;
-  /** Each row's outcome and seconds, in the report's order. */
   readonly rows: readonly { readonly outcome: Outcome; readonly seconds: number }[];
-  /** Each way the rows are not the batch's orders, one row each, in order, none skipped. */
   readonly faults: readonly string[];
 }
 
-// The tags and attributes Bun 1.4.4 writes: an attribute's value holds no `"`, which Bun writes
-// `&quot;`, and a row's body no `<` but its tags', so its first `</testcase>` ends it.
 const ROOT = /<testsuites((?:\s+[\w:-]+="[^"]*")*)\s*(\/?)>/;
 const TESTCASE = /<testcase((?:\s+[\w:-]+="[^"]*")*)\s*(?:\/>|>([\s\S]*?)<\/testcase>)/g;
 const ATTRIBUTE = /([\w:-]+)="([^"]*)"/g;
@@ -275,7 +202,6 @@ function escaped(value: string): string {
   return value.replace(/[&<>"\n]/g, (character) => ESCAPED[character] ?? character);
 }
 
-/** The report Bun wrote at `path`, or why there is none to read. */
 function readBatchReport(path: string, orders: readonly BatchOrder[]): BatchReport | string {
   if (!existsSync(path)) return "it wrote no report";
   const xml = readFileSync(path, "utf8");
@@ -325,8 +251,6 @@ function readBatchReport(path: string, orders: readonly BatchOrder[]): BatchRepo
   return { suites, totals, rows, faults };
 }
 
-/** A failed entry of the launcher's own, for a batch whose report does not hold its orders, or
- *  for the batch the launcher's bound stopped or kept from starting. */
 function launcherEntry(name: string, message: string): string {
   const file = escaped(relative(process.cwd(), import.meta.path));
   return `\n  <testsuite name="${file}" file="${file}" tests="1" assertions="0" failures="1" skipped="0" time="0">\n    <testcase name="${escaped(name)}" classname="" time="0" file="${file}"><failure message="${escaped(message)}" /></testcase>\n  </testsuite>\n`;
@@ -346,50 +270,25 @@ interface Tally {
   readonly seeded: { orders: number; ms: number };
 }
 
-/** How often, in ms, the launcher samples its process tree's memory while a batch runs. */
 const MEMORY_SAMPLE_MS = 50;
 
-/** The errno code of a failed read, or else its message. */
 function failure(error: unknown): string {
   if (error instanceof Error && "code" in error && typeof error.code === "string")
     return error.code;
   return String(error);
 }
 
-// The fields of /proc/<pid>/status the samples read.
 const PPID = /^PPid:\s*(\d+)$/m;
 const VM_RSS = /^VmRSS:\s*(\d+) kB$/m;
 const VM_HWM = /^VmHWM:\s*(\d+) kB$/m;
 const ZOMBIE = /^State:\s*Z\b/m;
 
-/** The kB value `field` matches in a /proc status file, in bytes, or undefined if none. */
 function statusBytes(status: string, field: RegExp): number | undefined {
   const value = field.exec(status);
   return value === null ? undefined : Number(value[1]) * 1024;
 }
 
-/**
- * The memory of one shard's run, which the line `pi-shard-memory {…}` reports after the batches.
- *
- * Its measure, sampled_peak_tree_rss_bytes, is the largest of its samples. A sample, taken every
- * MEMORY_SAMPLE_MS while the launcher awaits a batch, sums VmRSS over the launcher, which holds
- * the whole shard's plan, and every live process below it, each found through the PPid its
- * /proc/<pid>/status gives; a page two of those processes share counts once for each. The sum
- * holds the launcher and its descendants only: the processes above the launcher, `bun run` and
- * Bazel's runner.sh among them, and the leg's other processes are not in it. A process whose
- * status shows State Z counts no bytes, and a sample in which any other process of the tree shows
- * no VmRSS, or the launcher's status cannot be read, is dropped (dropped_samples). The timer fires
- * only while the launcher's event loop is idle, so no sample falls while the launcher builds the
- * plan or reads a batch's report. So launcher_vmhwm_after_plan_bytes, the kernel's high-water mark
- * of the launcher's own RSS once the plan is built, holds the planning peak, and
- * launcher_vmhwm_bytes the launcher's own peak over the run. child_max_rss_bytes is the largest
- * maxRSS that Bun reports in the resource usage of a batch process once it has exited. It is the
- * runtime's figure, not one the launcher measures for a batch alone, and it shows nothing of the
- * tree's sum. A value no read gave is null, and `unavailable` says why the measure has none;
- * nothing here changes a batch's verdict.
- */
 class ShardMemory {
-  /** This process's number in /proc, or undefined where /proc names none. */
   readonly #root: number | undefined;
   readonly #errors = new Map<string, string>();
   readonly #unavailable: string | undefined;
@@ -397,16 +296,13 @@ class ShardMemory {
   #highWater: number | undefined;
   #peak: number | undefined;
   #samples = 0;
-  /** Samples dropped because a read left the tree's sum unknown. */
   #dropped = 0;
   #largestFamily = 0;
   #childMaxRss: number | undefined;
-  /** The sample timer while it runs. */
   #timer: ReturnType<typeof setInterval> | undefined;
   #started = 0;
   #windowMs = 0;
 
-  /** Made once the plan is built, before the first batch. */
   constructor() {
     if (process.platform !== "linux") {
       this.#unavailable = `the samples read /proc/<pid>/status, which is Linux's, and this host is ${process.platform}`;
@@ -427,14 +323,12 @@ class ShardMemory {
     this.#highWaterAfterPlan = this.#ownHighWater();
   }
 
-  /** Starts the samples, before the first batch. */
   start(): void {
     if (this.#root === undefined || this.#timer !== undefined) return;
     this.#started = performance.now();
     this.#timer = setInterval(() => this.#sample(), MEMORY_SAMPLE_MS);
   }
 
-  /** Ends the samples, after the last batch; a later call does nothing. */
   stop(): void {
     if (this.#timer === undefined) return;
     clearInterval(this.#timer);
@@ -443,7 +337,6 @@ class ShardMemory {
     this.#highWater = this.#ownHighWater();
   }
 
-  /** Takes the maxRSS that Bun reports for a batch process that has exited. */
   batchEnded(batch: string, child: { resourceUsage(): { maxRSS: number } | undefined }): void {
     try {
       const usage = child.resourceUsage();
@@ -454,7 +347,6 @@ class ShardMemory {
     }
   }
 
-  /** The line that reports the run's memory. */
   line(shard: PiShard): string {
     const unavailable =
       this.#unavailable ??
@@ -478,7 +370,6 @@ class ShardMemory {
     })}`;
   }
 
-  /** Keeps the first error of each kind, so a read that fails in every sample is printed once. */
   #error(kind: string, detail: string): void {
     if (!this.#errors.has(kind)) this.#errors.set(kind, detail);
   }
@@ -499,9 +390,7 @@ class ShardMemory {
     if (root === undefined) return;
     try {
       const children = new Map<number, number[]>();
-      // Each process's VmRSS in bytes, undefined where its status holds none.
       const resident = new Map<number, number | undefined>();
-      // The processes whose status shows State Z: a zombie holds no resident memory.
       const zombies = new Set<number>();
       for (const name of readdirSync("/proc")) {
         if (!/^\d+$/.test(name)) continue;
@@ -510,7 +399,6 @@ class ShardMemory {
           status = readFileSync(`/proc/${name}/status`, "utf8");
         } catch (error) {
           const code = failure(error);
-          // A process can exit between the read of /proc and the read of its status.
           if (code !== "ENOENT" && code !== "ESRCH")
             this.#error(`status ${code}`, `/proc/${name}/status: ${code}`);
           continue;
@@ -537,7 +425,6 @@ class ShardMemory {
         const rss = resident.get(pid);
         if (rss !== undefined) bytes += rss;
         else if (!zombies.has(pid)) {
-          // A live process of the tree with no VmRSS leaves the sum unknown: drop the sample.
           this.#error("VmRSS", `/proc/${pid}/status, a live process of the tree, holds no VmRSS`);
           this.#dropped++;
           return;
@@ -554,11 +441,6 @@ class ShardMemory {
   }
 }
 
-/**
- * Runs the shard ATTEMPT_ORDERS_SHARD names in batches, each a run of `argv`, a `bun test`
- * command, and answers the exit status: 0 when every batch passed whole within RUN_BOUND_MS of
- * the launcher's start.
- */
 async function runOrderBatches(argv: readonly string[]): Promise<number> {
   const launched = performance.now();
   const { command, outfile } = batchCommand(argv);
@@ -581,20 +463,17 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
   };
   const totals: Totals = { tests: 0, assertions: 0, failures: 0, skipped: 0, time: 0 };
   let failed = 0;
-  // The orders of the batches that ended, and how many batches those are.
   let ran = 0;
   let ended = 0;
   const scratch = mkdtempSync(join(tmpdir(), "pi-order-batches-"));
   const suites = join(scratch, "testsuites.xml");
   const started = performance.now();
   let rowSeconds = 0;
-  /** Adds the launcher's own failed entry for `batch`, with `message`, to the report. */
   const launcherFailure = (batch: string, message: string): void => {
     appendFileSync(suites, launcherEntry(batch, message));
     totals.tests++;
     totals.failures++;
   };
-  /** Fails the run at the launcher's bound, which kept `batch` from ending: `what` says how. */
   const outOfTime = (batch: string, what: string): void => {
     const message = `${named} reached the launcher's ${RUN_BOUND_MS / 1000} s bound ${((performance.now() - launched) / 1000).toFixed(1)} s after its start, so ${what}, and the run fails: ${ran} of its ${total} orders ran, in the ${ended} of its ${shard.batches} batches that ended; it holds ${drawn(shard)}, and ${again}`;
     console.error(message);

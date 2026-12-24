@@ -35,15 +35,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-// Claude Code drops a stdin line at a Stop's cancel and skips a line whose uuid it has already
-// read, so the Legion bridge hands such a line over again under a row id of its own and names it
-// (`row_uuid`) on the line that carries the take: the taken answer, or the `settled` receipts
-// line. These rows hold the plugin's side: the mark on the line, the row recorded as the Send's
-// whichever comes first, its write receipt posted once, and the row found again after a restart.
-//
-// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds and so holds to
-// the 107 bytes a socket path holds on Linux (`socketPathRefusal`). The maker names a directory
-// <prefix>-XXXXXX, which also holds the session's state.
 const prefix = "inbox-rehand-uuid"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("inbox-rehand-uuid.test.ts's inbox", (root) =>
@@ -64,7 +55,6 @@ afterEach(resetUserTurnAcceptsForTests)
 const SESSION = "ses_claude"
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const KEY = `${MESSAGE}#1`
-/** The row id the bridge handed the Send's line over again under. */
 const ROW = "44444444-4444-4444-8444-444444444444"
 
 interface Line {
@@ -77,10 +67,6 @@ interface Line {
   readonly row_seen?: boolean
 }
 
-/** `legion claude-bridge`'s inbox. It answers a line of a person's Send with `code` (`ok` for a
- *  take) once `answered` settles where it is given, and every other line taken; a taken answer
- *  names `row` as its `row_uuid` where it is given. It keeps each receipts connection, and writes
- *  each receipts line again on each later one until it is acknowledged. */
 async function bridge(
   path: string,
   code: string,
@@ -123,7 +109,6 @@ async function bridge(
   servers.push(server)
   server.listen(path)
   await once(server, "listening")
-  /** Writes a receipts line about the Send's line on the latest receipts connection. */
   const receipt = async (fields: Record<string, unknown>) => {
     const socket = await until("the receipts connection", () => receipts.at(-1))
     const about = lines.find((line) => line.message === MESSAGE && line.kind === undefined)
@@ -137,14 +122,11 @@ async function bridge(
     receipts,
     send: () => lines.find((line) => line.message === MESSAGE && line.kind === undefined),
     acks: () => lines.filter((line) => line.kind === "ack"),
-    /** A settled line of the Send's line, naming `rowUuid` where it is given. */
     settle: (rowUuid?: string) =>
       receipt({ kind: "settled", ...(rowUuid === undefined ? {} : { row_uuid: rowUuid }) }),
   }
 }
 
-/** A receipts host that records, in `events`, each row a take names (`row <id>`) and each take it
- *  saves (`take`), the first resolving once `rowSaved` does where that is given. */
 function recordingHost(events: string[], rowSaved?: Promise<void>): InboxReceiptsHost {
   return {
     saved: [],
@@ -164,8 +146,6 @@ function recordingHost(events: string[], rowSaved?: Promise<void>): InboxReceipt
   }
 }
 
-/** A notifier of the bridge at `path` that takes attempt rows, and receipts where `receipts` names
- *  `path`, with its lifetime. */
 function notifier(path: string, receipts: string | undefined) {
   const lifetime = new AbortController()
   lifetimes.push(lifetime)
@@ -238,9 +218,6 @@ test("a settled line that names another row id has the host save that row before
   expect(events).toEqual([`row ${ROW}`, "take"])
 })
 
-/** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
- *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
- *  Code's transcript finds; `clock`, where given, sets the router's clock `offset` ms ahead. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string>,
@@ -337,12 +314,10 @@ async function pane(
       if (turns === undefined) throw new Error("the session restored no turn state")
       return turns
     },
-    /** The turn file, once every write the state queued has ended. */
     saved: async () => {
       await turns?.idle()
       return await readUserTurnState(userTurnStateFile(directory, SESSION))
     },
-    /** Hands the relay's frame of the Send over, as its `delivered`th delivery. */
     emit: (delivered = 1) =>
       nats.emitRelay(SESSION, {
         ...personSend(MESSAGE, 1),
@@ -350,7 +325,6 @@ async function pane(
         reply: `_INBOX.send-${delivered}`,
         delivered,
       }),
-    /** How the session settled the Send's `delivered`th frame, once it did. */
     frame: (delivered = 1) => nats.settled(`_INBOX.send-${delivered}`),
     close: async () => {
       await session.shutdown()
@@ -361,11 +335,8 @@ async function pane(
 
 type Pane = Awaited<ReturnType<typeof pane>>
 
-/** Every action queued on the Send's attempt, a write receipt's among them, has ended. */
 const attemptQuiet = () => actOnAttempt(KEY, () => undefined)
 
-/** The row is tagged as the Send's message (`UserTurnState.messageOf`, the live view's and
- *  history's `dispatchMessageId`), and the turn file holds the row id for a restart. */
 async function rowIsTheSends(session: Pane): Promise<void> {
   expect(session.state().messageOf(ROW)).toBe(MESSAGE)
   expect((await session.saved()).row_uuids).toEqual([[KEY, ROW]])
@@ -416,10 +387,6 @@ test("a held person's Send whose settled line names another row id gets its writ
   }
 })
 
-// Claude Code reports its row of the Send as it writes it, and a bridge that takes receipts
-// answers the take only once it has synced that row, so the row usually comes first, while no
-// line has named its id yet: the plugin keeps it among the rows that matched no message, and the
-// take line takes it from there.
 for (const take of ["the taken answer", "the settled line"] as const) {
   test(`Claude Code's row under the row id the bridge handed a Send over again under, which comes before ${take} that names it, is taken as the Send's own: the row is tagged as the message, and the write receipt posts once`, async () => {
     const directory = scratch()
@@ -457,10 +424,6 @@ for (const take of ["the taken answer", "the settled line"] as const) {
   })
 }
 
-// The plugin keeps a row that matched no message for an hour at most (`UNMATCHED_ROW_MS`). Past
-// that, the take line still saves the row id, so the next restart's read of the transcript finds
-// the row by it. The bridge's settled line of the take, which reached no process before the first
-// closed, comes on the receipts connection the restarted server reopens for its watch of the Send.
 test("Claude Code's row under the row id a later taken answer names, a day after the row came, is not taken then, and the next restart finds it by the saved row id and posts the write receipt once", async () => {
   const directory = scratch()
   const answer = Promise.withResolvers<void>()
@@ -500,10 +463,6 @@ test("Claude Code's row under the row id a later taken answer names, a day after
   }
 })
 
-/** Runs a first pane whose Send the bridge answers taken under `ROW` before Claude Code's row of
- *  it comes, and closes it: the turn file holds the row id, and no write receipt has posted. The
- *  attempt's owner and its frame's claim live for one process, so a restart starts with
- *  neither. */
 async function takenThenClosed(directory: string): Promise<void> {
   const first = await pane(directory)
   try {
@@ -519,11 +478,6 @@ async function takenThenClosed(directory: string): Promise<void> {
   }
 }
 
-// The restarted pane finds the Send's row by the row id its turn file saved, in the restore's
-// read of Claude Code's transcript (`read`) or as a row Claude Code appends after it (`live`). The
-// bridge's settled line of the take, which reached no process before the first closed, comes on
-// the receipts connection the restarted pane reopens for its watch of the Send, and posts the write
-// receipt: once, whatever later passes run, and with no line of the Send handed over again.
 for (const row of ["read", "live"] as const) {
   test(`a restarted server finds the Send's row by the row id the bridge handed its line over again under, which its turn file saved, and posts the write receipt once (${row})`, async () => {
     const directory = scratch()
@@ -551,10 +505,6 @@ for (const row of ["read", "live"] as const) {
   })
 }
 
-// The bridge answers a marked Send `transcript_unread` where no sync covered its row within its
-// bound, and the plugin posts the cannot-tell reply and watches the line for its later settled
-// line, which posts the write receipt. A settled line that names another row id has that row
-// stand for the line's own, tagged as the message whether it comes before the line or after.
 for (const order of ["the settled line, then the row", "the row, then the settled line"] as const) {
   test(`a Send the bridge answered transcript_unread whose row came under the row id its later settled line names gets one write receipt at that line, and the row tagged as the message (${order})`, async () => {
     const directory = scratch()

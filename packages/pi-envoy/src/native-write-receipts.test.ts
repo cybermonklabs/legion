@@ -1,8 +1,3 @@
-/**
- * The Oh My Pi plugin's native write receipts (`./native-write-receipts`) against the attempt's
- * one owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`): a recovery pass and a frame of
- * the same attempt never act on it at once.
- */
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
@@ -21,8 +16,6 @@ import {
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { NATIVE_WRITE_RECEIPT_ENTRY, NativeWriteReceipts } from "./native-write-receipts";
 
-// The owner's records are this process's, and `bun test` runs every row in one process: each row
-// starts as a fresh process does.
 afterEach(resetUserTurnAcceptsForTests);
 
 const stateRoots = temporaryDirectories("pi-native-receipts");
@@ -30,7 +23,6 @@ const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;
 const MESSAGE = "44444444-4444-4444-8444-444444444444";
 
-/** A person's direct Send of MESSAGE to this session, as the listener publishes it. */
 function personSends(body: string): string {
   return JSON.stringify({
     dedupe_key: `agent.${SESSION}.${MESSAGE}:steer`,
@@ -61,12 +53,6 @@ function personSends(body: string): string {
   });
 }
 
-// A transcript from before receipt records holds the attempt's reservation and the Send's native
-// row, tagged with its message: on restore, the receipt waits for recovery to prove the write
-// (`recoverNative`). A frame of the attempt comes back meanwhile and recovers it, and a recovery
-// pass runs while that frame's request is still open. The pass's step waits behind the frame on
-// the attempt's owner and asks Dispatch nothing; once the frame has settled the attempt, the step
-// finds nothing left to recover, posts nothing and writes nothing. The attempt settles once.
 test("a recovery pass while a frame's accept of its attempt is open posts nothing and writes nothing, and the frame settles the attempt once", async () => {
   const key = handledAttemptKey(MESSAGE, 1);
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
@@ -127,7 +113,6 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
     ],
     [{ type: "message", message: { role: "user", tag: MESSAGE, content: "stored words" } }]
   );
-  // The frame, as the extension's accept step takes it (`acceptedUserTurn`).
   const frameEnded = Promise.withResolvers<void>();
   const frame = acceptUserTurn({
     rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
@@ -146,7 +131,6 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
   try {
     await recovering.promise;
     receipts.flush();
-    // The pass's step waits behind the frame's request, and asked Dispatch nothing.
     expect(waited).toHaveLength(1);
     expect(requests).toEqual(["recover"]);
   } finally {
@@ -155,7 +139,6 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
   const accepted = await frame;
   if (accepted === undefined) throw new Error("the frame took no turn");
   expect(accepted.receipt).toBe("written");
-  // The extension's settle of the frame's answer, one action on the attempt (`acceptForHandoff`).
   await actOnAttempt(key, () => receipts.accepted(address, accepted));
   frameEnded.resolve();
   await Promise.all(waited);
@@ -236,11 +219,6 @@ test("a restored legacy native row is not a Stop candidate or withdrawable while
   expect(warnings).toEqual([]);
 });
 
-// The Send's tagged row can stand before the transcript's latest compaction, where the live
-// context no longer holds it, as it does once a restart finds a session compacted after Oh My Pi
-// wrote the Send and before the process that handed it recorded the write. The restore still
-// reads the row's role and tag: the Send counts as written, no Stop withdraws it, and only
-// recovery, which names the attempt Dispatch holds, authorizes its receipt.
 test("a restored Send whose tagged row stands before a compaction is no Stop candidate and is confirmed only through recovery", async () => {
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
   const requests: string[] = [];
@@ -332,10 +310,6 @@ test("a restored Send whose tagged row stands before a compaction is no Stop can
   expect(warnings).toEqual([]);
 });
 
-// A crash before Oh My Pi wrote the Send leaves a candidate with no tagged row. The plugin records
-// a message's handled attempt before it hands any attempt of that message to Oh My Pi, so no row
-// older than that message's first handled record can be its write: the scan stops there and never
-// reads an older cold row's tag.
 test("a restored Send never written stays a Stop candidate, and the scan reads no row older than its first handled record", () => {
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
   const receipts = new NativeWriteReceipts({
@@ -373,10 +347,6 @@ test("a restored Send never written stays a Stop candidate, and the scan reads n
   expect(receipts.written(address)).toBe(false);
 });
 
-// A Stop's withdrawal is on disk before the receipt reads as withdrawn, and a withdrawal whose
-// record cannot be written leaves the receipt as it was: the Stop's answer names only what a
-// restart would find withdrawn. A restart finds the withdrawal's answer owed, so recovery may still
-// read the attempt until that answer is finished.
 test("a withdrawal is on disk before it counts, and one whose record cannot be written withdraws nothing", async () => {
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
   const root = stateRoots();
@@ -406,7 +376,6 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
   expect(recorded.withdrawn(address)).toBe(true);
   expect(recorded.recoverable(address)).toBe(false);
   expect(records).toEqual([{ ...address, state: "withdrawn" }]);
-  // A restarted process reads the private record alone and finds the Send withdrawn.
   const restarted = receipts({ DISPATCH_STATE_DIR: root });
   restarted.restore(
     SESSION,
@@ -426,16 +395,8 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
   expect(restarted.recoverable(address)).toBe(false);
 });
 
-/** A custom entry of the session's transcript, as the receipts append one. */
 const customEntry = (customType: string, data: unknown) => ({ type: "custom", customType, data });
 
-// A frame of an attempt a process before this one reserved recovers it, Dispatch answers that the
-// session holds no acceptance, and the frame makes the ordinary accept: the attempt's unaccepted
-// path is settled in this process. The Send waits in Oh My Pi's queue, and a Stop withdraws it
-// there; its record is on disk, and its answer never reaches Dispatch. Once Dispatch can no longer
-// record that answer, a flush finishes the withdrawal from that path's accept, which Dispatch
-// answers accepted and unsettled: the Stop's error reply is posted once, and no answer is owed
-// after it.
 test("a flush answers once the owed withdrawal of an attempt whose unaccepted path this process took", async () => {
   const key = handledAttemptKey(MESSAGE, 1);
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
@@ -502,7 +463,6 @@ test("a flush answers once the owed withdrawal of an attempt whose unaccepted pa
     setSystemTime(new Date(Date.now() + STOP_ANSWER_WINDOW_MS + 1));
     for (let pass = 0; pass < 2; pass += 1) {
       receipts.flush();
-      // The flush's step is one action on the attempt's owner: this one waits for it to end.
       await actOnAttempt(key, () => undefined);
       expect(answered).toEqual([MESSAGE]);
       expect(requests).toEqual(["recover", "accept", "accept"]);
@@ -514,9 +474,6 @@ test("a flush answers once the owed withdrawal of an attempt whose unaccepted pa
   expect(warnings).toEqual([]);
 });
 
-// A restart finds a Stop's withdrawal owed at once, and its flush finishes it: Dispatch answers the
-// attempt settled. The record says so from then on, in the transcript and in the private file, and
-// a process after that, which reads either one, finds nothing owed and asks Dispatch nothing.
 test("a withdrawal a restart finished is asked of Dispatch by no later restart", async () => {
   const key = handledAttemptKey(MESSAGE, 1);
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
@@ -558,8 +515,6 @@ test("a withdrawal a restart finished is asked of Dispatch by no later restart",
   first.reserve(address);
   expect(first.withdraw(address)).toBe(true);
   const reservation = entries.slice(0, 1);
-  // Each restart's flush runs its step as one action on the attempt's owner, which the next action
-  // there waits for.
   const restart = async (transcript: readonly unknown[]): Promise<NativeWriteReceipts> => {
     const restarted = receipts();
     restarted.restore(SESSION, transcript, []);
@@ -609,7 +564,6 @@ test("Stop candidates include only this session's restored reservations and acce
     ),
     reservation(8),
   ];
-  // A repeated restore must not turn this process's own reservation into a restored Send.
   receipts.reserve(address(8));
   receipts.restore(SESSION, entries, []);
   receipts.restore(SESSION, entries, []);
@@ -764,7 +718,6 @@ test("many completed receipts retain late-frame evidence while live native candi
   await actOnAttempt(handledAttemptKey(MESSAGE, 2), () => undefined);
   expect(confirmations).toEqual([2]);
   expect(receipts.confirmed(address(2))).toBe(true);
-  // A stale same-process restore cannot resurrect completed candidates or erase late evidence.
   receipts.restore(SESSION, entries, []);
   receipts.seenMessage(SESSION, MESSAGE);
   receipts.flush();
@@ -819,8 +772,6 @@ test("a failed acceptance save keeps its native candidate and unfinished write r
   expect(warnings).toEqual([]);
 });
 
-/** The reservation of the Send's first attempt, and Dispatch's acceptance of it, as a session's
- *  transcript records them. */
 const firstReservation = customEntry(WRITE_RESERVATION_ENTRY, {
   message_id: MESSAGE,
   attempt: 1,
@@ -833,18 +784,9 @@ const firstAcceptance = customEntry(NATIVE_WRITE_RECEIPT_ENTRY, {
   state: "accepted",
 });
 
-// A frame keeps its card only once no restart can recover the reservation behind it (`retire`):
-// the private record or the session's own transcript holds the cancellation. An append to a
-// transcript the host does not have open writes nothing and answers false, as one that throws
-// does. Where neither store takes the record, the retirement throws the private record's failure
-// and leaves the receipt as it was: still recoverable and still the message's one native
-// candidate, so the next frame recovers it rather than reading it retired. Where either store
-// takes it, a restart that reads both finds nothing to recover.
 test("a retirement that neither the private record nor the session's own transcript takes throws and keeps the reservation, and one that either takes holds across a restart", () => {
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
   const blocked = () => ({ DISPATCH_STATE_DIR: `${import.meta.path}/not-a-directory` });
-  /** Receipts whose transcript is `transcript`: the entries an append adds to, one the host does
-   *  not have open, or one whose append throws. */
   const receipts = (
     env: { readonly DISPATCH_STATE_DIR: string },
     transcript: unknown[] | "closed" | "refusing"
@@ -868,11 +810,9 @@ test("a retirement that neither the private record nor the session's own transcr
     neither.restore(SESSION, [firstReservation, firstAcceptance], []);
     expect(() => neither.retire(address)).toThrow(/ENOTDIR/);
     expect(neither.recoverable(address)).toBe(true);
-    // Still the message's one accepted candidate: its native row is evidence of the write.
     neither.seenMessage(SESSION, MESSAGE);
     expect(neither.written(address)).toBe(true);
   }
-  // The transcript alone, with the private record refused.
   const entries: unknown[] = [firstReservation];
   const transcriptOnly = receipts(blocked(), entries);
   transcriptOnly.restore(SESSION, [...entries], []);
@@ -881,7 +821,6 @@ test("a retirement that neither the private record nor the session's own transcr
   const afterTranscript = receipts(blocked(), []);
   afterTranscript.restore(SESSION, [...entries], []);
   expect(afterTranscript.recoverable(address)).toBe(false);
-  // The private record alone, with the transcript closed or refusing the append.
   for (const transcript of ["closed", "refusing"] as const) {
     const env = { DISPATCH_STATE_DIR: stateRoots() };
     const privateOnly = receipts(env, transcript);
@@ -894,11 +833,6 @@ test("a retirement that neither the private record nor the session's own transcr
   }
 });
 
-// A command that ran and wrote nothing natively cancels its reservation at once (`cancel`),
-// whatever the stores take: no native row of the message confirms a write the command never made.
-// Its saved command outcome, not this record, keeps the command from running again. A
-// cancellation neither store took is written by the next flush, and a restart then finds nothing
-// to recover.
 test("a command's cancellation counts at once, and the next flush writes the record neither store took", () => {
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
   const env = { DISPATCH_STATE_DIR: `${import.meta.path}/not-a-directory` };

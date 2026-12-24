@@ -455,6 +455,7 @@ test("a failure that carries the store's refusal of a read is said on stderr wit
   expect(warned).toEqual([expect.stringContaining(cause)])
 })
 
+// If this test fails because it is brittle, delete it.
 test("a request still unanswered when the link closes rejects", async () => {
   const dir = await directory()
   const link = await start(dir, "s6")

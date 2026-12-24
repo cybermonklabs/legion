@@ -1126,14 +1126,8 @@ test("a gap the registration reports is told once, through the notice path", asy
   }
 })
 
-/** The line the relay writes for each offer of a frame it naks because the tmux mod did not answer
- *  the admission read. */
 const ADMISSION_UNANSWERED = "waits for Claude Code's mod, which did not answer the admission read"
 
-/** A mod link of a terminal session whose mod sends nothing while `silent()` holds, as when Claude
- *  Code is stopped: no request of it is sent. Otherwise its `session.state` reads an interactive,
- *  idle session with no unread rows, and each `session.message` is pushed to `writes` and answered
- *  as `answer` gives, else as a prompt the engine took. */
 function terminalModLink(
   silent: () => boolean,
   writes: ModCallArguments["session.message"][],
@@ -1162,10 +1156,6 @@ function terminalModLink(
   }
 }
 
-/** A terminal session in tmux whose one mod serves both its router and its Stop, so the relay reads
- *  the mod's unread messages before each accept (`terminalModLink`). Dispatch accepts each Send as
- *  `accept` answers, after pushing the options of each accept to `accepts`, and recovers each with
- *  a write receipt still to post, pushed to `recoveries`. */
 async function tmuxSession(
   link: Pick<ModLink, "request" | "connected">,
   accept: (id: string) => unknown,
@@ -1222,8 +1212,6 @@ async function tmuxSession(
         }),
     }),
   )
-  /** Offers the frame of attempt 1 of the Send `messageId` the `delivered`th time, and answers how
-   *  the relay settled it. */
   const offer = async (messageId: string, delivered: number): Promise<string> => {
     const reply = `_INBOX.${messageId}-${delivered}`
     nats.emitRelay(SESSION, { ...personSend(messageId, 1), seq: 1, reply, delivered })
@@ -1232,7 +1220,6 @@ async function tmuxSession(
   return { session, notifier, accepts, recoveries, offer }
 }
 
-/** The stderr lines written while `act` runs. */
 async function stderrDuring(act: () => Promise<void>): Promise<string[]> {
   const stderr = spyOn(process.stderr, "write")
   try {
@@ -1243,14 +1230,6 @@ async function stderrDuring(act: () => Promise<void>): Promise<string[]> {
   }
 }
 
-// A person's Send reaches a tmux terminal session while Claude Code is stopped, so the mod answers
-// nothing and the relay cannot read its unread messages before the accept. That read failing is no
-// failed offer: the relay naks each offer as one it owns, with one stderr line, and the frame
-// comes again. Past the third offer and inside Dispatch's minute the mod answers: the Send is
-// accepted once as the person's turn and handed over once, and no failure notice is shown.
-// Controls: today's give-up at the third offer (`admission-read-gives-up`); the read's failure
-// counted as a failed offer (`admission-read-counted`); the relay's "a delivery failed" line beside
-// its own line at each offer.
 test("in a tmux terminal session, a Send whose admission read the silent mod never answers is offered again past the third offer, then accepted once and handed over once when the mod answers", async () => {
   const messageId = "55555555-5555-4555-8555-555555555555"
   let silent = true
@@ -1292,12 +1271,6 @@ test("in a tmux terminal session, a Send whose admission read the silent mod nev
   }
 })
 
-// The same Send, whose mod answers only past Dispatch's minute, which takes a first accept only
-// within a minute of the attempt: the plugin states no late reason, Dispatch refuses the accept as
-// stale, and the Send goes to the agent once as a card. Nothing is written as the person's turn,
-// and no failure notice is shown. Controls: today's give-up at the third offer
-// (`admission-read-gives-up`); the read's failure counted as a failed offer
-// (`admission-read-counted`).
 test("in a tmux terminal session, a Send whose silent mod answers its admission read only past Dispatch's minute is shown once as a card, and nothing is written as the person's turn", async () => {
   const messageId = "66666666-6666-4666-8666-666666666666"
   let silent = true
@@ -1334,10 +1307,6 @@ test("in a tmux terminal session, a Send whose silent mod answers its admission 
   }
 })
 
-// A Send Dispatch accepted while the mod answered, whose first write the mod refused having
-// written nothing, so its reservation stands: once the mod goes silent the relay naks its offers as
-// the accepted Send's own, as before, with no admission line, and once the mod answers it is
-// recovered and written once more, with no second accept and no failure notice.
 test("in a tmux terminal session, a Send accepted before its mod went silent has its frames nak'd as its own, with no admission line, and is written once when the mod answers", async () => {
   const messageId = "77777777-7777-4777-8777-777777777777"
   let silent = false

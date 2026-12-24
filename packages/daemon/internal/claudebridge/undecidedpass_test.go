@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Later frames wait behind an undecided frame F only until F's evidence bound, unreadBound from
-// F's hand-over, or from an offer of F the bridge held with no sign it left Claude Code's queue:
-// at that bound they go past it, however long F took to become undecided. Each row has a Send G
-// wait behind F and asserts that G is handed over at that bound, not a second unreadBound after F
-// became undecided, and that F, undecided and owned, is never written to Claude Code again.
-
-// fNeverWrittenAgain writes F's line, id, again on f and fails t unless the bridge answers it
-// undecided and has written F's frame to Claude Code once only, before G's.
 func fNeverWrittenAgain(t *testing.T, r *rig, f *inboxClient, line any, id, fUUID, gUUID string) {
 	t.Helper()
 	f.writeLine(line)
@@ -27,26 +19,12 @@ func fNeverWrittenAgain(t *testing.T, r *rig, f *inboxClient, line any, id, fUUI
 	writtenInOrder(t, r, fUUID, gUUID)
 }
 
-// unknownVersion configures a rig's Claude Code to print no version for --version, as a release
-// the bridge cannot name: with noLifecycle it is the Claude Code that reports no lifecycle state
-// whose step a frame's evidence bound ends (endUndecidedStep).
 func unknownVersion(t *testing.T) func(*Config) {
 	return func(cfg *Config) { answerVersion(t, cfg, "garbage") }
 }
 
-// quietScript is a frame that a Claude Code of unknown version reporting no lifecycle state ends
-// its step on, once the test releases "ends", without echoing or writing it: a result names it
-// alone with no turn, which decides nothing, so the read of the transcript after that step finds no
-// row of it and leaves it undecided, before its evidence bound. Claude Code then runs a turn of its
-// own and goes quiet until the test releases "thaw": it then writes the frame's row and echoes it,
-// either of which takes it (takenByEchoOrRow), and ends that turn.
 const quietScript = "script init:self,gate:ends,result:self:0,init,gate:thaw,echo,assistant,result:none:1"
 
-// quietRig starts a fresh session on clock whose Claude Code is of unknown version and reports no
-// lifecycle state (unknownVersion), recording each line the bridge writes as it is written, with
-// configure, where set, changing the bridge's Config. Its frames are the ones a read can leave
-// undecided before their evidence bound (quietScript), so later frames wait behind them until that
-// bound.
 func quietRig(t *testing.T, clock Clock, configure func(*Config)) *rig {
 	t.Helper()
 	return startRigWith(t, slices.Concat(noLifecycle, readAhead), clock, func(cfg *Config) {
@@ -57,14 +35,8 @@ func quietRig(t *testing.T, clock Clock, configure func(*Config)) *rig {
 	}, "-p", "--session-id", sessionID)
 }
 
-// quietLostScript is quietScript but for the echo: at "thaw" Claude Code ends its own turn and
-// never names the frame, which stays undecided.
 const quietLostScript = "script init:self,gate:ends,result:self:0,init,gate:thaw,assistant,result:none:1"
 
-// quietFrame writes on c the marked line id of the frame uuid, which plays script (quietScript or
-// quietLostScript) on r, releases the frame's step end, and waits for the read after that step to
-// leave it undecided, its line answered undecided. It answers the turn Claude Code then runs of
-// its own, which w, a watch that has reported the session idle, reports.
 func quietFrame(t *testing.T, r *rig, w, c *inboxClient, id, uuid, script string) string {
 	t.Helper()
 	c.writeLine(marked(id, uuid, script))

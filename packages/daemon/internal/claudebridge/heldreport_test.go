@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldWire is one request as the stand-in Dispatch received it.
 type heldWire struct{ method, path, query, body string }
 
 type heldLog struct {
@@ -37,7 +36,6 @@ func (l *heldLog) String() string {
 	return l.buf.String()
 }
 
-// heldDispatch is a stand-in Dispatch that records every request before handle answers it.
 func heldDispatch(t *testing.T, handle func(http.ResponseWriter, *http.Request)) (*httptest.Server, chan heldWire) {
 	t.Helper()
 	requests := make(chan heldWire, 64)
@@ -69,8 +67,6 @@ func newTestHeldReporter(t *testing.T, server *httptest.Server, logged io.Writer
 	return reports
 }
 
-// untilHeldIdle waits until no report and no lookup of r is in flight or queued, so a row can say
-// what was never sent.
 func untilHeldIdle(t *testing.T, r *heldReports) {
 	t.Helper()
 	testwait.Eventually(t, "the reporter to have nothing in flight", func() bool {
@@ -217,8 +213,6 @@ func TestHeldSessionCountIsSerialAndCoalescesToTheNewestCount(t *testing.T) {
 	requireNoRequest(t, requests, "the 1000 counts were superseded before they were sent")
 }
 
-// heldClock hands the row each report's bound, which passes only when the row fires it, and, where
-// asked is set, the length of each bound first.
 type heldClock struct {
 	bounds chan chan time.Time
 	asked  chan time.Duration
@@ -235,15 +229,11 @@ func (c heldClock) After(d time.Duration) <-chan time.Time {
 	return fires
 }
 
-// heldTimer is one timer a reporter asked heldTimers for: its length, and the channel it fires on
-// once the row fires it.
 type heldTimer struct {
 	length time.Duration
 	fires  chan<- time.Time
 }
 
-// heldTimers is a reporter's clock that hands the row each timer the reporter asks for, with its
-// length, and fires none of them itself.
 type heldTimers chan heldTimer
 
 func (heldTimers) Now() time.Time { return time.Unix(0, 0) }
@@ -254,9 +244,6 @@ func (c heldTimers) After(d time.Duration) <-chan time.Time {
 	return fires
 }
 
-// next is the next timer of length the reporter asks for. Looking for another length, it passes
-// over each call's bound (heldReportTimeout) unfired: every call asks for one from a goroutine of
-// its own, so the bound comes at no fixed place among the other timers.
 func (c heldTimers) next(t *testing.T, length time.Duration) heldTimer {
 	t.Helper()
 	for {
@@ -271,8 +258,6 @@ func (c heldTimers) next(t *testing.T, length time.Duration) heldTimer {
 	}
 }
 
-// heldBoundPassed is a bound for Close that has passed already: Close gives the session's count
-// no time.
 func heldBoundPassed() <-chan time.Time {
 	passed := make(chan time.Time)
 	close(passed)
@@ -518,7 +503,6 @@ func TestHeldCloseWaitsForTheSessionsCountOnlyUntilItsBound(t *testing.T) {
 	}
 }
 
-// isClosed is whether ch is closed.
 func isClosed(ch <-chan struct{}) bool {
 	select {
 	case <-ch:
@@ -846,8 +830,6 @@ func TestHeldReporterOfAPaneWithoutDispatchIsANoOp(t *testing.T) {
 		r.Attempt(HeldAttempt{MessageID: "a", Attempt: 1}, HeldRecordUnsaved)
 		r.Session(1, HeldRecordUnsaved)
 		r.Message("m", HeldRecordUnsaved)
-		// A reporter that does send is waited for, so what it sent is in requests before the
-		// row reads them.
 		if reports, _ := r.(*heldReports); reports != nil {
 			untilHeldIdle(t, reports)
 		}

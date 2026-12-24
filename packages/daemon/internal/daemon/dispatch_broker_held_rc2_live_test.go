@@ -32,30 +32,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldBaseDispatchEnv and heldBaseLegionEnv name main's builds, made from the merge base of main
-// and the head (scripts/e2e/dispatch-broker.sh builds them under LEGION_E2E_HELD=1): a Dispatch
-// with no held route, and a `legion` whose bridge makes no held report.
 const (
 	heldBaseDispatchEnv = "LEGION_E2E_HELD_BASE_DISPATCH"
 	heldBaseLegionEnv   = "LEGION_E2E_HELD_BASE_LEGION"
 )
 
-// heldWithdrawalReason is the words of the Stop a seeded journal's withdrawn record names, and
-// heldWithdrawalReply the reply the bridge posts for that withdrawal (claudebridge's
-// withdrawalReply), word for word.
 const (
 	heldWithdrawalReason = "withdrawn by a stop of turn rc2"
 	heldWithdrawalReply  = "Claude Code did not run this message: the Legion bridge withdrew it (" + heldWithdrawalReason + "). Send it again to run it."
 )
 
-// heldServiceAccount is the Kubernetes service account the rig's OIDC issuer mints Dispatch's
-// service-account token for.
 const heldServiceAccount = "system:serviceaccount:example-ns:held-worker"
 
-// heldAttemptRow is the row id claude-envoy gives attempt of a Dispatch message whose id is a UUID
-// (packages/claude-envoy/src/inbox-uuid.ts), which the bridge reads the attempt back from
-// (claudebridge's heldAttemptOf): the message id lowercased, its last 8 hex digits XORed with the
-// attempt.
 func heldAttemptRow(t *testing.T, message string, attempt uint32) string {
 	t.Helper()
 	legacy := strings.ToLower(message)
@@ -66,10 +54,6 @@ func heldAttemptRow(t *testing.T, message string, attempt uint32) string {
 	return legacy[:28] + fmt.Sprintf("%08x", uint32(low)^attempt)
 }
 
-// announce writes to the bridge's inbox the waiting line claude-envoy writes for a person's Send
-// it cannot yet tell Claude Code has (InboxWaitingVariable, reason undecided_input): the bridge
-// reports attempt of message held undecided_input, and its session's count with it, at once, and
-// clears both once the connection closes, which the answered function does.
 func (b *heldBridge) announce(message string, attempt uint32) func() {
 	b.t.Helper()
 	socket := testwait.Until(b.t, "the bridge's inbox", func() (string, bool) {
@@ -101,10 +85,6 @@ func (b *heldBridge) announce(message string, attempt uint32) func() {
 	return func() { _ = conn.Close() }
 }
 
-// heldWorld is the rig of these proofs: Dispatch behind the proxy, the broker, a database
-// connection, `legion` built from the checkout, one registered role whose session the rig's
-// listener lists as live and P's daemon publishes as the implementer of P's issue, and the pane's
-// DISPATCH_TOKEN_FILE, the deployment's shared agent token.
 type heldWorld struct {
 	t      *testing.T
 	r      *dispatchBrokerRig
@@ -115,8 +95,6 @@ type heldWorld struct {
 	actor  map[string]string
 }
 
-// newHeldWorld starts the rig on the Dispatch executable binary (this process's own build where it
-// is empty) with extra settings of its own.
 func newHeldWorld(t *testing.T, lifetime time.Duration, binary string, extra []string) *heldWorld {
 	t.Helper()
 	var listed atomic.Pointer[string]
@@ -136,8 +114,6 @@ func newHeldWorld(t *testing.T, lifetime time.Duration, binary string, extra []s
 	return w
 }
 
-// tieToP has P's daemon publish the role's session as the implementer of P's issue, one of the
-// ways Dispatch's held rule finds a session's projects (refuseUnprovenHeldReport).
 func (w *heldWorld) tieToP() {
 	w.t.Helper()
 	subject, _ := w.r.daemonSubject()
@@ -156,9 +132,6 @@ func (w *heldWorld) proven(on bool) {
 	w.r.call(method, "/api/v1/projects/"+rigP+"/proven-sessions", true, nil, http.StatusOK, nil)
 }
 
-// send writes a person's fresh direct Send to session straight into Dispatch's tables, as
-// delivery_held_policy_test.go writes one (the rig's listener takes no send): its one attempt sent
-// as the person asked for it, and where accepted is set, accepted by the session as its turn.
 func (w *heldWorld) send(session string, accepted bool) string {
 	w.t.Helper()
 	message := uuid.NewString()
@@ -176,7 +149,6 @@ func (w *heldWorld) send(session string, accepted bool) string {
 	return message
 }
 
-// heldAttempt is what the tests read of an attempt's row.
 type heldAttempt struct {
 	state, err, held, receipt string
 	replied                   bool
@@ -199,8 +171,6 @@ func (w *heldWorld) attempt(message string) heldAttempt {
 	return heldAttempt{state: state, err: deref(failure), held: deref(held), receipt: deref(receipt), replied: reply != nil}
 }
 
-// row is attempt 1 of message as stored, every field a decision writes, with the held fields, the
-// message's own id and each instant left out (heldDecision).
 func (w *heldWorld) row(message string) string {
 	w.t.Helper()
 	var raw []byte
@@ -210,8 +180,6 @@ func (w *heldWorld) row(message string) string {
 	return heldDecision(w.t, raw)
 }
 
-// sessionLine is what the live view's session line shows (GET /api/v1/agents/states, as the
-// person), heldNone for none.
 func (w *heldWorld) sessionLine() string {
 	w.t.Helper()
 	var states struct {
@@ -232,9 +200,6 @@ func (w *heldWorld) sessionLine() string {
 	return heldNone
 }
 
-// heldLine is the held reason the live view's read of the session's conversations (GET
-// /api/v1/agents/{session_id}/messages, as the person) gives attempt 1 of message, heldNone for
-// none.
 func (w *heldWorld) heldLine(message string) string {
 	w.t.Helper()
 	var conversations []struct {
@@ -259,8 +224,6 @@ func (w *heldWorld) heldLine(message string) string {
 	return heldNone
 }
 
-// post sends body to route through the proxy under transport, and answers the proxy's record of it
-// and Dispatch's answer.
 func (w *heldWorld) post(transport http.RoundTripper, route string, body any) (proxyRecord, []byte) {
 	w.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -288,8 +251,6 @@ func (w *heldWorld) post(transport http.RoundTripper, route string, body any) (p
 	return posts[0], answer
 }
 
-// heldDecision is raw, an attempt or a route's answer, as the decision it states: the message's
-// id, its body, the held fields and the envelope left out, and every instant read as "<time>".
 func heldDecision(t *testing.T, raw []byte) string {
 	t.Helper()
 	var value any
@@ -329,7 +290,6 @@ func heldDecision(t *testing.T, raw []byte) string {
 	return string(encoded)
 }
 
-// requireRecord fails where record is not a POST under scheme answered status and code.
 func requireRecord(t *testing.T, what string, record proxyRecord, scheme string, status int, code string) {
 	t.Helper()
 	if record.Method != http.MethodPost || record.Scheme != scheme || record.Status != status || record.Code != code {
@@ -338,8 +298,6 @@ func requireRecord(t *testing.T, what string, record proxyRecord, scheme string,
 	}
 }
 
-// startHeldIssuer starts dev-oidc-issuer minting a token of heldServiceAccount for the audience
-// dispatch, and answers its URL and the file the token is in.
 func startHeldIssuer(t *testing.T) (string, string) {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/dev-oidc-issuer")
@@ -364,29 +322,14 @@ func startHeldIssuer(t *testing.T) (string, string) {
 	return match[1], file
 }
 
-// heldBridgeRun is one run of the bridge built from the checkout, in env under one credential,
-// with P's proof rule on or off.
 type heldBridgeRun struct {
 	name   string
 	env    []string
 	on     bool
 	scheme string
-	// taken is whether Dispatch takes the bridge's held reports under the credential; the
-	// mirror-gap reply is taken under every one.
-	taken bool
+	taken  bool
 }
 
-// runBridge starts the bridge on a journal whose withdrawn record names a Send the session
-// accepted that nothing settled, which an earlier bridge withdrew and Dispatch never heard of, so
-// at its journal's open the bridge posts that withdrawal's reply (the mirror gap,
-// claudebridge's replyWithdrawals). Then a waiting line announces another Send undecided, so the
-// bridge reports its attempt held and its session's count, until the line's connection closes;
-// once Dispatch has answered the bridge's clear of the attempt, the bridge is hung up. Each post
-// the bridge made reaches the proxy under run.scheme. Taken, the held reports are answered 200
-// and the live view shows the session line and the attempt's held line while the Send is
-// announced; refused, each is answered 403 HELD_NOT_PROVEN, and nothing is stored or shown. The
-// withdrawal reply settles its attempt failed with the reply's text either way. It answers every
-// post the run made.
 func (w *heldWorld) runBridge(run heldBridgeRun) []proxyRecord {
 	t, r := w.t, w.r
 	t.Helper()
@@ -427,8 +370,6 @@ func (w *heldWorld) runBridge(run heldBridgeRun) []proxyRecord {
 		})
 	}
 	end()
-	// The clear goes on the attempt's own chain, which the hang-up cancels (claudebridge's
-	// heldReports.Close), and a clear cut in flight is recorded as the proxy's own 502.
 	testwait.Until(t, run.name+": Dispatch's answer to the attempt's clear", func() (int, bool) {
 		bridge.alive("its clear of the attempt answered")
 		posts := len(heldReportsTo(r.proxy.since(t, mark), attemptRoute))
@@ -635,9 +576,6 @@ func TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHoldLive(t *testing.T) {
 			t.Errorf("another session's token on %s changed the hold: %s, want %s", route, after, before)
 		}
 	}
-	// Each introspection spends the broker's bucket for this address, one each 20 ms past a burst
-	// of 200 (DefaultAccountLimit, internal/cipher/api), which Dispatch's own introspections spend
-	// too, so the broker is asked only once the token's expiry has passed, and then once a second.
 	last := "its expiry not passed"
 	if !testwait.Holds(testwait.Bounded(t, time.Until(token.Expiry)+time.Minute, 30*time.Second), time.Second, func() bool {
 		if !time.Now().After(token.Expiry) {
@@ -662,7 +600,6 @@ func TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHoldLive(t *testing.T) {
 	}
 }
 
-// roundTripperFunc is a function as an http.RoundTripper.
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }

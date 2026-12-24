@@ -16,20 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The pod-replacement upgrade driver (scripts/e2e/upgrade-row-kind.sh, whose driver is
-// upgrade_row_kind_live_test.go) boots the whole daemon twice on the legion.yaml written here: once
-// on the worker image the deployment runs and once on the branch head's.
-
-// rowKDeployedImage is the worker image every deployment on record runs: the one
-// .github/workflows/worker-image.yaml published for f050e034025bbf29e0a20e24251e38f65dc922c7
-// (ghcr.io/cybermonklabs/legion-worker:sha-f050e034025b), by its digest, whose bridge keeps no
-// journal (no packages/daemon/internal/claudebridge/journal.go at that commit).
 const rowKDeployedImage = "ghcr.io/cybermonklabs/legion-worker@sha256:65228db123a485da3cb12e49aa0be82a8e05ce81a63d540a6f591657568b0ba0"
 
-// rowKFile is what one boot of the pod-replacement driver configures: the project, the addresses
-// the run's own services answer on, the cluster and the worker image of the boot, the
-// implementer's Claude Code model route, and the run's secrets broker (kindBroker). Every path is
-// absolute.
 type rowKFile struct {
 	Dir, Project, StateDir, DSN       string
 	Bind, AdvertiseHost               string
@@ -42,19 +30,12 @@ type rowKFile struct {
 	Broker                            kindBroker
 }
 
-// The driver's clocks. The round's bound is the one the run stages its Sends at: four minutes is
-// room for the round's ask turn to end and for the three Sends of the last minute before the bound.
-// No idle release takes the pod or brings the implementer back within the driver's deadline, so the
-// round is the one replacement of the run.
 const (
 	rowKRoundGraceMinutes = 4
 	rowKIdleMinutes       = 240
 	rowKBackstopMinutes   = 300
 )
 
-// writeRowKConfig writes f's legion.yaml under f.Dir and answers its path. The implementer runs on
-// Claude Code; the project's controller is the operator's (`controller: operator`), and the driver
-// starts none.
 func writeRowKConfig(t testing.TB, f rowKFile) string {
 	t.Helper()
 	file := map[string]any{
@@ -65,7 +46,6 @@ func writeRowKConfig(t testing.TB, f rowKFile) string {
 		"nats_urls": f.NatsURLs, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0, "admission_cap": 10,
 		"pod_update_grace_minutes": rowKRoundGraceMinutes,
 		"projects":                 map[string]any{f.Project: map[string]any{}},
-		// overrides.workflowTokens stands in for both Apps, so neither key signs anything.
 		"github_apps": map[string]any{
 			"implement": map[string]string{"app_id": "1", "private_key": "implement-test-key"},
 			"review":    map[string]string{"app_id": "2", "private_key": "review-test-key"},

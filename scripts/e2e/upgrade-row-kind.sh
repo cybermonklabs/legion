@@ -1,35 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # lib/kind-sandbox.sh and lib/kind-broker.sh assign the kind_* variables
-# The first replacement of a Claude Code worker pod across the upgrade, on a kind cluster of its
-# own with Agent Sandbox v1.0.3 and gVisor: from the worker image every deployment on record runs
-# (built at f050e034, whose bridge keeps no journal) onto the image of this checkout's head, through
-# an update round that ends at its bound with a turn running. Three
-# person's Sends meet the replacement (one whose turn the bound steps over, one taken just before
-# the kill, one arriving during the stop grace), beside an anchor before and one after. The verdict:
-# no Send is lost, none reaches the model twice, none comes back as a card, and the session resumes
-# as the same session, each a gate. The driver is
-# packages/daemon/internal/daemon/upgrade_row_kind_live_test.go (-tags e2e); its header says what
-# each Send is and why the bound is where a Send can be in flight, and
-# scripts/e2e/docs/upgrade-row-kind.md lists its steps and its evidence.
-#
-# Run on an amd64 Linux host with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, GNU tar
-# (with --zstd), awk, sha256sum, sha512sum and timeout, as `bash scripts/e2e/upgrade-row-kind.sh`.
-# The images supply the real pinned Claude Code, its plugins, the bridge and the launcher of each
-# side; the model is the driver's stand-in, so no secret or model service is used. The run's
-# Dispatch, Envoy listener and NATS are this checkout's, in the driver's container on the kind
-# network beside a private Postgres. The daemon is on dispatch_token_broker: it trades its own
-# Dispatch token at the driver's broker, and its runtime.kubernetes.agent_secrets is
-# lib/kind-broker.sh's fake broker, served over https in the cluster under a CA of the run's, where
-# it registers each role's session for its pod and each role trades its pod's exchange identity for
-# the token the run's Dispatch reads back there. The head's image is the one
-# ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>),
-# which e2e.yaml's head-worker-image job builds first.
-#
-# The outer guard sends TERM at 135 minutes and allows five more for termination; the driver's own
-# bound is 100 minutes, and the hosted row's 150 adds ten for workflow setup and upload.
-# UPGRADE_ROW_KIND_EVIDENCE_DIR names the kept evidence directory (default under TMPDIR), which
-# holds the broker's log beside the driver's evidence. The cluster, the containers and the private
-# work directory are deleted on exit.
 set -euo pipefail
 
 if [ "${1:-}" != --bounded-proof ]; then
@@ -54,15 +24,9 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 
-# The worker image every deployment on record runs: worker-image.yaml's build of
-# f050e034025bbf29e0a20e24251e38f65dc922c7 (sha-f050e034025b), by its digest. The driver holds
-# the same digest (rowKDeployedImage).
 old_image=ghcr.io/cybermonklabs/legion-worker@sha256:65228db123a485da3cb12e49aa0be82a8e05ce81a63d540a6f591657568b0ba0
 old_commit=f050e034025bbf29e0a20e24251e38f65dc922c7
-# The store's image: pgvector with pg_textsearch preloaded (.github/ci-images.yaml's
-# pgvector-textsearch row), since the run's Dispatch migrates that extension.
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-# The nats-server the driver starts: the version packages/envoy/go.mod pins.
 nats_version=v2.15.1
 test_name=TestUpgradeRowCaseKLive
 cluster=legion-upgrade-row-k-$$
@@ -77,9 +41,6 @@ note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# cleanup keeps, on a failure, the project's pods' metadata and status and the namespace's events,
-# but no PodSpec, Sandbox spec or describe output, which can carry a launch's credentials, so the
-# shared teardown is called without its failure dump.
 cleanup() {
   local status=$?
   if ! run_passed "$status" && [ -n "$kind_cluster" ]; then
@@ -149,12 +110,10 @@ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/upgrade-
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "the Envoy listener did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "fixturebuckets did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -ldflags "-X main.buildCommit=$head" -o "$work/bin/dispatch" ./cmd/dispatch || fail "Dispatch did not build"
-# Dispatch's own identity at the listener, which the driver mints with it (rowKDispatchIdentity).
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/dev-oidc-issuer" ./cmd/dev-oidc-issuer || fail "dev-oidc-issuer did not build"
 goroot=$(go env GOROOT) || fail "go env GOROOT failed"
 CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
   fail "could not install nats-server $nats_version"
-# The driver's container has no kubectl; it runs the host's to read the new pod's transcript file.
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
 docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
   fail "the host's kubectl does not run in the driver's container"
@@ -191,8 +150,6 @@ docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null || fail
 docker exec "$pg" psql -q -U postgres -c 'create database sessions' || fail "could not create the pods' session database in $pg"
 pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$pg")
 [ -n "$pg_ip" ] || fail "docker names no address of $pg on the kind network"
-# The pods reach the session database by its address; the driver reaches the daemon's store and
-# Dispatch's database by the container's name.
 (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
 note "Postgres $pg at $pg_ip on the kind network"
 pass
@@ -218,7 +175,6 @@ cat "$evidence/table.md"
 grep '^upgrade row: ' "$evidence/proof.log" || fail "the driver printed no verdict line"
 pass
 
-# The proof went through the broker: the daemon registered at least one role's session there.
 begin broker-registrations
 registrations=$(kind_broker_registrations)
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"

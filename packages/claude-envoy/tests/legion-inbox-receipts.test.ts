@@ -16,9 +16,6 @@ import {
   InboxUnrecordedSendError,
 } from "../src/legion-inbox"
 
-// Each inbox's unix socket stands in for the bridge's, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`). The maker names a directory <prefix>-XXXXXX.
 const prefix = "inbox-receipts"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("legion-inbox-receipts.test.ts's inbox", (root) =>
@@ -48,9 +45,6 @@ interface Line {
   readonly handoff_record?: boolean
 }
 
-/** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line, keeps each
- *  receipts connection in `receipts`, and answers each delivery line with `answer`, or, where that
- *  gives nothing, when the test calls `answerLater`. */
 async function bridge(answer: (line: Line) => object | undefined) {
   const path = join(scratch(), "inbox.sock")
   const lines: Line[] = []
@@ -105,14 +99,6 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
   return outcome
 }
 
-/** A receipts host that records each list of holds the notifier saves, with the held lines saved
- *  beside it, each hold whose take it is asked to save, each row a take names beside its line's
- *  own, each hold no frame holds that it reports settled or refused, each hold a
- *  `transcript_unread` line names, with the take report the line carries, each hold a `taken`
- *  line names, with its report, and each hold whose handoff it is asked to record. `saveTake`,
- *  `save`, `unread`, `taken` and `handedOver` answer when a take, a list of holds, a
- *  `transcript_unread` line's reply, a taken receipt and a handoff record are saved; `savedHeld`
- *  is the held lines the saved turn state gives. */
 function recordingHost(
   saved: readonly InboxHold[] = [],
   {
@@ -221,8 +207,6 @@ for (const code of ["undecided", "take_unrecorded", "frame_unrecorded"] as const
       id: expect.any(String),
       reads: ["transcript_unread", "taken", "rehand", "handoff"],
     })
-    // The bridge answers in input order on a connection; this stand-in answers at once, so the
-    // held frame's own resubmission is answered before the later line is written.
     if (code === "frame_unrecorded") {
       await until("the frame's resubmission", () => inbox.deliveries("evt-agent").length === 2)
     }
@@ -351,7 +335,6 @@ test("a refused line the bridge sends again after a lost acknowledgement refuses
   const uuid = inbox.deliveries("evt-agent")[0]?.uuid
   send(receipts, { kind: "refused", id: "evt-agent", uuid, count: 1, error: "prompt_check" })
   await expect(first.decided).rejects.toThrow("the Legion inbox refused delivery evt-agent")
-  // The relay's redelivery of the frame is answered undecided again.
   const again = held(await notifier.notification({ content: "agent", eventId: "evt-agent" }))
   let ended: unknown
   void again.decided.then(
@@ -381,8 +364,6 @@ test("a person's Send answered frame_unrecorded is refused, never held", async (
       nativeAttempt: SEND,
     }),
   ).rejects.toThrow("the Legion inbox refused delivery evt-send")
-  // A marked line keeps a receipts connection open only until its answer: a refusal holds
-  // nothing, so none stays open.
   await until("every receipts connection closed", () =>
     inbox.receipts.every((socket) => socket.destroyed),
   )
@@ -507,9 +488,6 @@ test("a settled line is acknowledged only once the host has saved its take, and 
   expect(settles).toEqual([["evt-saved", "uuid-saved"]])
 })
 
-// A save that keeps failing leaves its line unacknowledged on each connection, and the receipts
-// connection reopens after a wait that doubles from 250 ms with each failure in a row, up to
-// 30 s. One line is logged as the failing starts and one as the ack after a save ends it.
 test("a save that keeps failing reopens the receipts connection after waits that grow to 30 s, logs the failing once and its end once, and the line is acknowledged once the save succeeds", async () => {
   const inbox = await bridge(({ id }) => ({ id, ok: true }))
   const waits: number[] = []
@@ -576,8 +554,6 @@ test("a frame's settled or refused line is acknowledged only once the hold's end
   })
   await settled("the take", taken.decided)
   await expect(refused.decided).rejects.toThrow("Claude Code did not take this delivery")
-  // A line of no hold changes nothing and is acknowledged at once, after any ack written before
-  // it on this connection.
   send(receipts, { kind: "settled", id: "evt-unknown", uuid: "uuid-unknown" })
   await until("the ack of the line of no hold", () => inbox.acks().length > 0)
   expect(inbox.acks().map(({ id }) => id)).toEqual(["evt-unknown"])
@@ -615,12 +591,9 @@ test("the host saves each hold as it begins, and the list without it once it end
   send(receipts, { kind: "settled", id: "evt-undecided", uuid: uuidOf("evt-undecided") })
   await settled("the undecided delivery's take", undecided.decided)
   expect(saves.at(-1)).toEqual([])
-  // Each hold a frame of this process holds reports its take through that frame alone.
   expect(settles).toEqual([])
 })
 
-// The bridge sends a settled line of every take of a person's Send's line, a take it answers
-// taken among them, and only that line proves the write where Claude Code reports no row of it.
 test("a person's Send answered taken is watched for the bridge's settled line of its take, which the host saves and reports settled, and an agent's line answered taken is not watched", async () => {
   const inbox = await bridge(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
@@ -648,9 +621,6 @@ test("a person's Send answered taken is watched for the bridge's settled line of
   await until("the closed receipts connection", () => receipts.closed || receipts.destroyed)
 })
 
-// A Send this session accepted as its user's turn is marked handoff_record, so the bridge hands it
-// to Claude Code only once its handoff is recorded in Dispatch; a card, which no accept reserved,
-// and an agent's message are not. The receipts connection lists handoff among what it reads.
 test("a line of a Send this session accepted is marked handoff_record, and a card's line is not", async () => {
   const inbox = await bridge(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
@@ -672,9 +642,6 @@ test("a line of a Send this session accepted is marked handoff_record, and a car
   expect(opening.reads).toContain("handoff")
 })
 
-// The bridge's handoff line is acknowledged only once the host recorded the handoff in Dispatch.
-// A host that rejects, as one whose save fails, sends no ack and reopens the receipts connection,
-// where the bridge sends the line again, and that line is acknowledged once the record is taken.
 test("a handoff line is acknowledged only once its handoff is recorded, and one whose record fails comes again on the reopened connection", async () => {
   const inbox = await bridge(() => undefined)
   const waits: number[] = []
@@ -713,9 +680,6 @@ test("a handoff line is acknowledged only once its handoff is recorded, and one 
   expect(inbox.acks()[0]).toMatchObject({ id: "evt-send", uuid: "uuid-send", of: "handoff" })
 })
 
-// Where Dispatch refused a Send's handoff record for good, its handoff line is acknowledged as
-// refused, in place of the handoff ack, so the bridge retires it and Claude Code never gets it.
-// Control: the plain handoff ack.
 test("a handoff line whose record Dispatch refused for good is acknowledged handoff_refused, never with the handoff ack", async () => {
   const inbox = await bridge(() => undefined)
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
@@ -732,11 +696,6 @@ test("a handoff line whose record Dispatch refused for good is acknowledged hand
   ])
 })
 
-// While Dispatch does not take a Send's handoff record, the host's answer to the bridge's handoff
-// line stays pending, as the host asks Dispatch again on its own timer: the line's ack waits with
-// the receipts connection kept open, so another line on it keeps its ack, and the handoff ack comes
-// on that same connection once the record is taken. Control: a teardown that ends the connection
-// at a record not taken.
 test("a handoff line whose record waits keeps the receipts connection open, another line on it is acknowledged, and its ack comes on that connection", async () => {
   const inbox = await bridge(() => undefined)
   const reopens: number[] = []
@@ -768,8 +727,6 @@ test("a handoff line whose record waits keeps the receipts connection open, anot
   expect(reopens).toEqual([])
 })
 
-// A transcript_unread line that carries the bridge's report of the take hands that report to the
-// host, which posts it as the attempt's taken receipt in place of the cannot-tell reply.
 test("a transcript_unread line hands the host the bridge's report of the take it carries", async () => {
   const inbox = await bridge(() => undefined)
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
@@ -805,10 +762,6 @@ test("a transcript_unread line hands the host the bridge's report of the take it
   ])
 })
 
-// The bridge's taken line carries its report of a take that evidence other than the Send's row
-// proved after the Send's transcript_unread answer or line went out. The host posts it over the
-// cannot-tell reply, so the taken line of a hold whose transcript_unread line was read before it
-// goes to the host only once what that line changes is saved, as a settled line waits for it.
 test("a taken line hands the host the bridge's report of the take once the transcript_unread line read before it on its hold is saved", async () => {
   const inbox = await bridge(() => undefined)
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
@@ -844,9 +797,6 @@ test("a taken line hands the host the bridge's report of the take once the trans
   ])
 })
 
-// A taken line names nothing to post where this session keeps no hold of it, as where the settled
-// line of its take ended the watch, or where its report is one Dispatch would refuse, which reads
-// as none: it is acknowledged, so the bridge sends it no more, and the host hears nothing of it.
 for (const [what, line] of [
   ["of no hold here", { id: "evt-gone", uuid: "uuid-gone", taken: { reason: "row_unsaved" } }],
   [
@@ -869,10 +819,6 @@ for (const [what, line] of [
   })
 }
 
-// The bridge owes a taken line until its ack and sends it again on each new receipts connection
-// meanwhile, so the line is acknowledged only once the host has posted its report. A post that
-// fails sends no ack and reopens the connection, where the bridge sends the line again, and that
-// line is acknowledged once the host has posted it.
 test("a taken line is acknowledged only once the host has taken its report, and one the host fails to take comes again on the reopened connection", async () => {
   const inbox = await bridge(() => undefined)
   const waits: number[] = []
@@ -912,11 +858,6 @@ test("a taken line is acknowledged only once the host has taken its report, and 
   expect(inbox.acks()).toEqual([{ kind: "ack", id: "evt-send", uuid: "uuid-send", of: "taken" }])
 })
 
-// The bridge's hold of this session's lines runs from the first line it holds unanswered to the end
-// of the last one, and its start goes to the turn state with the held lines. A person's Send the
-// bridge answered taken is watched, and holds nothing. Once no line is held the span ends, though a
-// watch remains: the gap until the next hold is held by none, and the span that ended still covers
-// what it covered.
 test("the bridge's hold of this session's lines runs from the first line it holds to the end of the last, is saved with them, and a watched Send is none", async () => {
   const answers: Record<string, object> = {
     "evt-undecided": { ok: false, code: "undecided", error: "undecided" },
@@ -986,9 +927,6 @@ test("the bridge's hold of this session's lines runs from the first line it hold
   expect(notifier.receipts?.heldThrough(1_000, 3_000)).toBe(true)
 })
 
-// A restarted plugin restores its saved holds: those its record shows held keep the span's saved
-// start through the restart, and a restored watch is no hold. Once the last held line ends, the
-// span ends, whatever watch remains.
 test("a restarted plugin keeps the span its saved record gives for the lines it restores as held, and a restored watch holds none", async () => {
   const inbox = await bridge(() => undefined)
   let clock = 9_000

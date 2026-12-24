@@ -48,15 +48,10 @@ const scratch = useScratchState()
 const SESSION = "ses_claude"
 const MESSAGE = "native-message-not-a-uuid"
 const KEY = `${MESSAGE}#7`
-/** The restored Send of attempt 7 whose frames the restarted pane's channel takes: a frame names
- *  its Dispatch message by a UUID, and the bridge's row of the Send names that and the attempt
- *  (`inboxAttemptUUID`). */
 const SEND = "55555555-5555-4555-8555-555555555555"
 const SEND_KEY = `${SEND}#7`
-/** A person's new Send to the restarted pane, unrelated to anything it restored. */
 const FRESH = "66666666-6666-4666-8666-666666666666"
 
-/** The row the Legion bridge writes for the Send of attempt `attempt` of `messageId`. */
 function sendRow(messageId: string, attempt: number): string {
   return bridgeRow(inboxAttemptUUID({ messageId, attempt }))
 }
@@ -169,8 +164,6 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
       }
       if (routing === undefined) throw new Error("the restored router is absent")
       if (mode !== "written") {
-        // A failed read proves neither way: the router stands, the restored candidate alone
-        // waits, and a recovery pass asks Dispatch nothing of it while the read keeps failing.
         await routing.router.recover()
         expect(routing.state.nativeWritten(KEY)).toBe(false)
         expect(requests).toEqual([])
@@ -181,8 +174,6 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
         return
       }
       expect(routing.state.nativeWritten(KEY)).toBe(true)
-      // Claude Code has the restored Send, its own row says, so the session whose record restored
-      // it records the Send's take, as the live path records one once the bridge took the Send.
       await waitFor(async () => takes.length > 0, "the take of the restored Send")
       expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
       expect((await readUserTurnState(file)).receipt_states).toEqual([[KEY, "reserved"]])
@@ -207,20 +198,6 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
   })
 }
 
-/**
- * A restarted Legion pane over a turn file holding `restored`, whose bridge transcript is at
- * `transcript` (`rows` written there before the start; none means no transcript at all) and is
- * read with Claude Code's own reader at each read, counted in `reads`, or with `nativeUserRows`,
- * given that read and the Claude Code config directory the transcript is under. Its router
- * answers on `replies`, records each take in `takes`, hands Sends to the bridge's inbox (`lines`),
- * and asks a Dispatch that answers each recovery accepted and unwritten, settled once a reply to
- * it was posted, here or before the restart where the file holds its attempt confirmed, and for
- * each message of `settled`, which an answer before the restart settled; it records each request
- * in `requests`; `cards` hears each card its channel
- * shows. `replying` runs each reply's post (`post`), as the test orders it, given the pane's
- * routing, also for the pass the restore starts before the pane is returned; `rowSync` makes a
- * Send's row durable before its write is saved, where given.
- */
 async function restartedPane(input: {
   readonly restored: Record<string, unknown>
   readonly rows?: readonly string[]
@@ -249,8 +226,6 @@ async function restartedPane(input: {
   const lines: string[] = []
   const cards: string[] = []
   const takes: TakenMessage[] = []
-  // Dispatch answers an attempt settled once a reply's reason is stored, as it is for each attempt
-  // the file holds confirmed.
   const { receipt_states: receipts = [] } = input.restored as {
     readonly receipt_states?: readonly (readonly [string, string])[]
   }
@@ -377,18 +352,6 @@ async function restartedPane(input: {
   }
 }
 
-// A process held Send A of attempt 7 reserved and handed it to the Legion bridge, then died
-// before the bridge answered; the bridge keeps the line. The turn file holds receipt states and
-// no records, and the restarted process reads the transcript before the bridge writes A, so the
-// read finds no row of it: A may have been handed over, so the restore's pass answers it
-// cannot-tell once and hands nothing over, a Stop leaves it, and its frame hands nothing over
-// again. The bridge then writes A, and Claude Code's live append of that row carries the bridge's
-// id of that attempt (`inboxAttemptUUID`): A's own row, which A's record then rests on, so a sync
-// that finds it durable supersedes the cannot-tell answer, which records A's take once, as the
-// live path records it, and the next pass posts A's write receipt once. A row of another id that
-// says the same, or an assistant row, is no row of A. Controls: the answered record not resting
-// on its own row (`restored-answer-unrested`); a supersession that records no take
-// (`superseded-take-unrecorded`).
 test("a restored Send of a file with no records whose own row the bridge writes after the restore's cannot-tell reply gets one written receipt and one take, and nothing is handed over again", async () => {
   const pane = await restartedPane({
     restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
@@ -435,17 +398,8 @@ test("a restored Send of a file with no records whose own row the bridge writes 
   }
 })
 
-/** A live append of the bridge's row of the restored Send of attempt 7 (`inboxAttemptUUID`). */
 const ownRow = () => liveRow(inboxAttemptUUID({ messageId: SEND, attempt: 7 }))
 
-// The restored Send A of attempt 7, of a file with receipt states and no records, whose restore
-// read found no row of it, gets the cannot-tell reply from a pass. A's own row lands while that
-// reply posts, or once it posted and before its record is saved, and rests A on that row
-// (`restOnOwnRow`). The record step saves the answer posted, the cannot-tell answer posted on that
-// row, not a receipt confirmed, and starts at once the sync that supersedes it: one cannot-tell
-// reply, then one write receipt at the next pass, and one take, which the row's count recorded.
-// Control: a record step that saves whatever record stands as answered, confirming a record that
-// rests on the attempt's own row (`posted-record-confirms-standing`).
 test.each([
   ["while that reply posts", "while"],
   ["after that reply posted and before its record", "after"],
@@ -482,11 +436,6 @@ test.each([
   },
 )
 
-// The same Send, whose own row lands while its cannot-tell reply posts, and whose superseding sync
-// then waits for that row's fsync. That sync is an action on the attempt, so a frame of A that
-// comes meanwhile waits for it, then reads A written and takes its write: one write receipt in all,
-// and no second at the next pass. Control: a record step that saves whatever record stands as
-// answered (`posted-record-confirms-standing`).
 test("a frame of a restored Send that comes while the sync superseding its cannot-tell answer runs waits for that sync, and one write receipt posts in all", async () => {
   const fsync = Promise.withResolvers<void>()
   let syncs = 0
@@ -511,9 +460,6 @@ test("a frame of a restored Send that comes while the sync superseding its canno
   try {
     const routing = pane.routing()
     if (routing === undefined) throw new Error("the restored router is absent")
-    // A pass that starts while the superseding sync waits for its fsync waits for that sync too
-    // (`supersedable`), and the restore's own pass may have ended before this one starts, so the
-    // row releases the fsync before it awaits the pass.
     const passing = routing.router.recover()
     await waitFor(async () => syncs === 1, "the sync that supersedes the cannot-tell answer")
     expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
@@ -536,10 +482,6 @@ test("a frame of a restored Send that comes while the sync superseding its canno
   }
 })
 
-/** A turn file a pane whose bridge took receipts saved for the Send of attempt 7: the bridge
- *  answered its line transcript_unread, the cannot-tell reply confirmed its receipt, and the
- *  bridge's settled line came on the attempt's own row, so the watch holds its take. `withdrawn`
- *  adds a Stop's withdrawal, `after-write` one that owes its answer apart from the receipt. */
 function takenWatchFile(withdrawn?: "withdrawn" | "after-write"): Record<string, unknown> {
   return {
     handled: [SEND_KEY],
@@ -559,7 +501,6 @@ function takenWatchFile(withdrawn?: "withdrawn" | "after-write"): Record<string,
   }
 }
 
-/** A sync of the restored pane's rows that counts each sync in `syncs`. */
 function countedSync(syncs: { count: number }): NativeRowSync {
   return {
     sync: async () => {
@@ -572,13 +513,6 @@ function countedSync(syncs: { count: number }): NativeRowSync {
   }
 }
 
-// The pane of `takenWatchFile` comes back beside a bridge that takes no receipts, whose session
-// keeps records and no watches, and Dispatch answers the attempt settled, since its reply's reason
-// is stored. The restore rests the attempt on the watch's row, its own, by identity, and counts the
-// take as native evidence of its write, so the pass alone, with no frame, syncs the row once and
-// posts one write receipt. Controls: a restore that keeps the watch and posts its receipt with no
-// sync (`record-session-keeps-watches`); one that counts no native evidence for the take, so the
-// pass only confirms the record Dispatch answers settled (`taken-watch-unproven`).
 test("a watch whose take came, restored by a session that keeps records, gets one sync and one write receipt from its record, and nothing more", async () => {
   const syncs = { count: 0 }
   const pane = await restartedPane({
@@ -604,9 +538,6 @@ test("a watch whose take came, restored by a session that keeps records, gets on
   }
 })
 
-// The same pane, where the Send's frame comes back as well: the frame and the passes reach the
-// attempt one at a time, so one sync and one write receipt in all. Control:
-// `taken-watch-unproven`.
 test("a frame of a watched Send whose take came, restored by a session that keeps records, gets one sync and one write receipt in all", async () => {
   const syncs = { count: 0 }
   const pane = await restartedPane({
@@ -631,8 +562,6 @@ test("a frame of a watched Send whose take came, restored by a session that keep
   }
 })
 
-// A second restart over the file the first one saved once the write receipt posted: the record is
-// confirmed, so that restart syncs nothing and posts nothing. Control: `taken-watch-unproven`.
 test("a second restart after a restored watch's write receipt posted syncs and posts nothing", async () => {
   const own = inboxAttemptUUID({ messageId: SEND, attempt: 7 })
   const first = { count: 0 }
@@ -671,12 +600,6 @@ test("a second restart after a restored watch's write receipt posted syncs and p
   }
 })
 
-// The same watched Send, which a Stop withdrew and named Not run: the file holds the withdrawal,
-// which the restore keeps, so the take is no evidence and no receipt posts, while a withdrawal
-// that owes its answer apart from the receipt (`withdrawn_after_write`), whose receipt the
-// receipt bridge's session posted at the settled line, gets that one receipt. Controls: a
-// restore that counts every take, withdrawn or not (`taken-watch-over-withdrawal`), for the
-// first; `taken-watch-unproven` for the second.
 test.each([
   ["withdrawn keeps its withdrawal and gets no write receipt", "withdrawn", 0],
   ["withdrawn after its write gets its one write receipt", "after-write", 1],
@@ -707,14 +630,6 @@ test.each([
   },
 )
 
-// A pane whose bridge took receipts recorded the write of the Send of attempt 7 and saved it
-// written, its receipt waiting for the bridge's take, and the agent's own reply then settled the
-// attempt in Dispatch. The pane comes back beside a bridge that takes no receipts: the restore
-// reads the transcript for that Send alone, finds its own row, rests the attempt on it and counts
-// the recorded write, so the pass syncs that row once and posts one write receipt, though Dispatch
-// answers the attempt settled. Controls: a restore that counts no native evidence for such a write,
-// so the pass only confirms the record (`take-pending-unproven`); a restore that reads the
-// transcript for no such Send, which then has no read to count it on (`take-pending-not-read`).
 test("a Send saved written while its receipt awaited the bridge's take, which Dispatch answers settled, gets one sync and one write receipt after a restart that keeps records", async () => {
   const syncs = { count: 0 }
   const pane = await restartedPane({
@@ -745,12 +660,6 @@ test("a Send saved written while its receipt awaited the bridge's take, which Di
   }
 })
 
-// The same written Send, where the restore's read of the transcript holds no row of it or fails,
-// and the transcript holds no row of it for the pass's own read either, which the stand-in sync
-// answers as such a transcript does (`holds`): nothing counts its write, so it rests on its own row
-// as a Send no bridge took, and Dispatch's settled answer confirms it with no sync, no write receipt
-// and no reply. Control: a restore that counts every such Send written, read or not
-// (`take-pending-counted-unread`).
 test.each([
   ["holds no row of it", false],
   ["fails", true],
@@ -795,10 +704,6 @@ test.each([
   },
 )
 
-// The same written Send, where the restore's read fails and the transcript holds the Send's own row:
-// the first pass reads the transcript once, with no wait, finds that row and counts the write, so
-// Dispatch's settled answer gets one sync and one write receipt. Control: a pass that reads nothing
-// for such a Send (`take-pending-unread-by-pass`).
 test("a Send saved written while its receipt awaited the bridge's take, whose restore read fails, is counted by the pass's read of its row and gets one sync and one write receipt", async () => {
   const own = inboxAttemptUUID({ messageId: SEND, attempt: 7 })
   const syncs = { count: 0 }
@@ -836,8 +741,6 @@ test("a Send saved written while its receipt awaited the bridge's take, whose re
   }
 })
 
-/** A sync of the restored pane's rows that counts each sync in `syncs` and finds no row, as a
- *  transcript that lost the row after something counted its write. */
 function missingRowSync(syncs: { count: number }): NativeRowSync {
   return {
     sync: async () => {
@@ -850,12 +753,6 @@ function missingRowSync(syncs: { count: number }): NativeRowSync {
   }
 }
 
-// A write the restore counts on evidence other than a sync of its row, whose sync then finds that
-// row missing from the transcript: the pass that meets the missing row saves the cannot-tell answer
-// owed, which drops the count, and asks Dispatch once more. A Send still unwritten there gets the
-// cannot-tell reply once; a watch whose take came, which Dispatch answers settled, is confirmed
-// with nothing posted. No later pass syncs the row again or posts more. Control: a pass that only
-// warns of the missing row, as recovery does (`counted-missing-only-warns`).
 test.each([
   [
     "a Send saved written while its receipt awaited the bridge's take, unwritten at Dispatch,",
@@ -897,10 +794,6 @@ test.each([
   },
 )
 
-// The Send of the rows above whose own row lands while its cannot-tell reply posts, where the
-// first sync superseding that answer rejects: the answer stays as it was, and the next pass syncs
-// the row again and posts one write receipt. Control: a supersede sync that runs once
-// (`supersede-runs-once`).
 test("a restored Send whose first sync superseding its posted cannot-tell answer rejects gets one write receipt from the next pass", async () => {
   const rejection = Promise.withResolvers<void>()
   let syncs = 0
@@ -926,8 +819,6 @@ test("a restored Send whose first sync superseding its posted cannot-tell answer
   try {
     const routing = pane.routing()
     if (routing === undefined) throw new Error("the restored router is absent")
-    // The first sync rejects only once the row has seen it start: a pass that starts after it has
-    // rejected would start the second sync, which is the next pass's to start.
     const passing = routing.router.recover()
     await waitFor(async () => syncs === 1, "the first sync that supersedes the cannot-tell answer")
     rejection.resolve()
@@ -949,11 +840,6 @@ test("a restored Send whose first sync superseding its posted cannot-tell answer
   }
 })
 
-// The same Send, whose own row lands once its cannot-tell reply has posted and been saved, so the
-// row's count records no take, since the reply settled the reservation. The sync the row starts
-// rejects, and the next pass syncs the row again: that sync supersedes the answer and records the
-// Send's take as the live path records it, and the pass posts one write receipt. Control: a pass
-// whose sync records no take (`pass-supersede-take-unrecorded`).
 test("a restored Send whose own row lands after its cannot-tell reply, and whose first sync superseding it rejects, gets its take recorded by the pass that posts its write receipt", async () => {
   let syncs = 0
   const pane = await restartedPane({
@@ -992,11 +878,6 @@ test("a restored Send whose own row lands after its cannot-tell reply, and whose
   }
 })
 
-// The restore's read of the bridge transcript fails, so the restored Send A of attempt 7 waits
-// unknown, and a Stop withdraws A meanwhile. A's own row then lands live, or the next pass's read
-// finds it: either way that row is A's write, so the pass posts A's write receipt once and A's
-// take is recorded once, however the row was seen (`UserTurnState.nativeRow`, `readNativeWrites`).
-// Control: a live row of a withdrawn reservation counts nothing (`live-row-skips-withdrawn`).
 test.each([
   ["by the next pass's read", "read"],
   ["live", "live"],
@@ -1037,15 +918,6 @@ const COMMAND_KEY = `${COMMAND}#1`
 const WITHDRAWN = "native-withdrawn"
 const WITHDRAWN_KEY = `${WITHDRAWN}#1`
 
-// The restore's read of the bridge transcript fails: the transcript is not there yet. That read
-// proves neither that Claude Code has the restored Send of attempt 7 nor that it does not, so the
-// router stands and only that Send waits: no Stop withdraws it, no recovery settles it, and a
-// frame of it neither reaches the bridge nor becomes a card. Everything else the restart owes
-// recovers meanwhile: the reply of a slash command the process before never answered, and the
-// Stop's error reply of a withdrawal whose answer never reached Dispatch. Neither records a take:
-// the command's reply says it was not sent, and a Stop withdrew the other. Each recovery pass reads
-// the transcript again, and the first read that finds it, with the Send's tagged row in it, counts
-// the Send written and records its take, and recovery confirms its write without a restart.
 test("a failed transcript read at restore leaves a working router: only the restored Send waits, other recovery goes on, and a later pass's read settles it without a restart", async () => {
   const pane = await restartedPane({
     restored: {
@@ -1057,7 +929,6 @@ test("a failed transcript read at restore leaves a working router: only the rest
         [WITHDRAWN_KEY, "reserved"],
       ],
       withdrawn: [[WITHDRAWN_KEY, ""]],
-      // Recorded long before this restart: Dispatch can no longer record that Stop's answer.
       withdrawn_recorded_at: [[WITHDRAWN_KEY, 0]],
     },
   })
@@ -1065,7 +936,6 @@ test("a failed transcript read at restore leaves a working router: only the rest
     const routing = pane.routing()
     expect(routing).toBeDefined()
     if (routing === undefined) throw new Error("the restored router is absent")
-    // The restore's own pass, which the call joins where it still runs.
     await routing.router.recover()
     const failedReads = pane.reads.length
     expect(failedReads).toBeGreaterThanOrEqual(2)
@@ -1088,7 +958,6 @@ test("a failed transcript read at restore leaves a working router: only the rest
     expect(routing.state.receiptConfirmed(`${FRESH}#1`)).toBe(true)
     expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: FRESH }])
 
-    // Claude Code's transcript is there now, and holds the bridge's row of the restored Send.
     await writeFile(pane.transcript, sendRow(SEND, 7))
     await routing.router.recover()
     expect(pane.reads.length).toBe(failedReads + 1)
@@ -1114,15 +983,6 @@ test("a failed transcript read at restore leaves a working router: only the rest
   }
 })
 
-// Under the QA override (ENVOY_SESSION_ID) this session's id is fixed and follows no `/clear`, and
-// the transcript of its Claude Code is the one of the native session the mod reports. The
-// restore's read fails: the mod reports native session A, whose transcript is not there yet. A
-// `/clear` then moves Claude Code to native session B, which the mod reports, while this session's
-// id stays. B's transcript is another conversation's, which holds none of the restored record's
-// rows: a read of it would make the restored Send known unwritten, and a frame of it would hand it
-// to the bridge again. So a recovery pass reads nothing of B, the Send stays unknown, and its frame
-// hands nothing over. Once the mod names A again, as a resume of that conversation does, a pass
-// reads A's transcript, and the Send's row there counts it written and records its take.
 test("under the QA override, a recovery pass reads no other native session's transcript than the one the restore's first read named, so the restored Send stays unknown", async () => {
   let modSessionId = "native-before"
   let reader: ((sessionId: string) => Promise<ReadonlySet<string>>) | undefined
@@ -1181,8 +1041,6 @@ for (const moved of [false, true]) {
     const pane = await restartedPane({
       restored: { handled: [KEY], receipt_states: [[KEY, "reserved"]] },
       nativeUserRows: async () => {
-        // The initial restore read fails. Its first recovery read waits, so calls made while it
-        // runs must share it rather than start independent reads.
         if (paneReads++ === 0) throw new Error("the transcript is not readable yet")
         return await read.promise
       },

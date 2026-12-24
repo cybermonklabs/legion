@@ -14,9 +14,7 @@ import (
 // leaves that later Send unanswered for as long as the reads fail.
 func TestASettlingStopHoldsOnlyTheSendsItMayStillWithdraw(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// between is a Send queued after the Stop's press and before its step's end; later is one
-		// that comes after the Stop answered.
+		name           string
 		between, later bool
 	}{
 		{name: "a Send queued before the stop's end", between: true},
@@ -59,7 +57,6 @@ func TestASettlingStopHoldsOnlyTheSendsItMayStillWithdraw(t *testing.T) {
 			if row.later {
 				send.writeLine(InboxDelivery{ID: "later", UUID: sendUUID, Message: "dispatch-later", Content: "say later"})
 			}
-			// Past the bound the step's end started for its unechoed delivery, the reads still failing.
 			clock.raise(unreadBound)
 			if row.later {
 				r.waitFor("the later Send to be handed over while the reads fail", func() bool { return r.writes(sendUUID) == 1 })

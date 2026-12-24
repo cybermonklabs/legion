@@ -1,10 +1,3 @@
-// The session store's faults: a TCP proxy between every bridge's journal store and the run's
-// PostgreSQL, which the bridges reach through the DSN file the proxy's address is written into.
-// `pass` forwards both ways; `down` closes every open connection and every new one at once, as a
-// stopped server's host refuses; `stall` keeps each connection open and forwards nothing either
-// way, as a blocked server does, until the proxy passes again and sends on what it kept. The
-// journal store bounds each of its calls (ompsessions.journalCallTimeout), so a stall longer than
-// that bound fails the call that waits on it.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { pgUrl } from "./served-rows-stack";
@@ -14,7 +7,6 @@ export type StoreMode = "pass" | "down" | "stall";
 interface Pair {
   client: Socket;
   server: Socket | undefined;
-  // What either side sent while the proxy stalled, kept in order.
   toServer: Buffer[];
   toClient: Buffer[];
 }
@@ -53,7 +45,6 @@ export class StoreProxy {
     this.server?.close();
   }
 
-  /** Writes a DSN file naming the proxy in place of `dsn`'s host and port, for a bridge to read. */
   writeDsnFile(dsn: string, path: string): void {
     const url = pgUrl(dsn);
     url.hostname = "127.0.0.1";

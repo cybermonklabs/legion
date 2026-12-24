@@ -18,8 +18,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentConversationPage } from "./AgentConversationPage";
 import { liveViewsOf } from "./live-views";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -78,7 +76,6 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-/** Sami's Send to SESSION, accepted as a turn, with optional reply or failure facts. */
 function acceptedSend(
   answered: boolean,
   overrides: Partial<MessageDelivery> = {}
@@ -115,8 +112,6 @@ function acceptedSend(
   };
 }
 
-/** Sami's Send to SESSION, accepted as a turn, with a withdrawal and optional reply or failure
- *  facts an older writer can leave beside it. */
 function withdrawnSend(
   answered: boolean,
   overrides: Partial<MessageDelivery> = {}
@@ -124,8 +119,6 @@ function withdrawnSend(
   return acceptedSend(answered, { withdrawn_at: "2026-09-27T21:16:17Z", ...overrides });
 }
 
-/** The page as the shell mounts it: the session the address names, in front, keyed by that
- *  session, as `AgentConversationPage.test.tsx` mounts it. */
 function LiveView(): ReactNode {
   const { sessionId = "" } = useParams<{ sessionId: string }>();
   return <AgentConversationPage front key={sessionId} sessionId={sessionId} />;
@@ -136,8 +129,6 @@ function EventFeed(): null {
   return null;
 }
 
-/** SESSION's live view, signed in as sami, reading `read` as its stored conversation and `agents`
- *  as the listener's sessions, with the page's event feed where `events`. */
 function openLiveView(
   read: AgentConversationRead,
   agents: Agent[] | (() => Agent[]) = [agent],
@@ -154,7 +145,6 @@ function openLiveView(
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([])
   );
-  // The reply the page shows is read as it is shown, and that read mark is the page's one write.
   answerAgentStates().mockImplementation(async (_session, input) => ({
     ...(input.cleared_before == null ? {} : { cleared_before: input.cleared_before }),
     ...(input.read_through == null ? {} : { read_through: input.read_through }),
@@ -177,8 +167,6 @@ function openLiveView(
   return client;
 }
 
-// A reply means the Send reached the session, so a withdrawal beside it is no Stop's withdrawal of
-// that Send: its turn is not marked Not run and offers no Send again.
 test("a Send the session answered reads as run in the live transcript, though its attempt holds a withdrawal", async () => {
   openLiveView(withdrawnSend(true));
   const thread = await screen.findByTestId("agent-thread");
@@ -268,8 +256,6 @@ const UNDECIDED_INPUT =
   "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 const WAITING = "Waiting for the session to confirm a transcript write or store a reply.";
 
-// The live undecided input shows one line, its held line in the waiting line's place, on the
-// first read and after a reload.
 test("the live view shows the undecided input as its held line alone, and replays it", async () => {
   const read = acceptedSend(false, {
     write_receipt: "pending",
@@ -290,9 +276,6 @@ test("the live view shows the undecided input as its held line alone, and replay
   }
 });
 
-/** How a Send's session stands for its live row: listed, as it left the live list while the view
- *  was open, off the list when the view opened (a session that stopped, was suspended or is only
- *  unlisted), or listed while Dispatch's gone deadline expired the attempt. */
 const WHEN = {
   live: "while its session lives",
   left: "once its session leaves the live list",
@@ -302,10 +285,6 @@ const WHEN = {
 
 const ENDED = ["left", "unlisted", "expired"] as const;
 
-/** SESSION's live view of Sami's accepted Send, whose attempt carries `overrides`, as `when` says,
- *  where `live` is the line the row shows while the session is listed; `receipt` is false for an
- *  attempt that carries no write receipt. It resolves once the view shows the session off the live
- *  list, or otherwise the Send. */
 async function openSend(
   when: keyof typeof WHEN,
   live: string,
@@ -332,8 +311,6 @@ async function openSend(
   if (when === "left" || when === "unlisted") await screen.findByTestId("agent-not-listed");
 }
 
-// The undecided input keeps its held line alone once its session is gone or Dispatch's expiry
-// passes: never the late-resume words, and no Retry.
 for (const when of ENDED) {
   test(`the undecided input reads its held line alone in the live row ${WHEN[when]}`, async () => {
     try {
@@ -351,10 +328,6 @@ for (const when of ENDED) {
   });
 }
 
-// A Send awaiting its take was handed to the session too, so once its session is gone or
-// Dispatch's expiry passes it may already have arrived: it reads the undecided input's held line
-// in the waiting line's place, and with a cannot-tell reply that line above the reply's words,
-// never the late-resume words, and no Retry.
 for (const coded of [false, true]) {
   for (const when of ENDED) {
     test(`a Send awaiting its take${coded ? " with a cannot-tell reply" : ""} reads the undecided input's held line in the live row ${WHEN[when]}`, async () => {
@@ -385,9 +358,6 @@ for (const coded of [false, true]) {
   }
 }
 
-// A Send of a session that records its handoffs reads, once its session left the live list, by
-// that record alone in the live row: handed over, the undecided input's held line; never handed
-// over, as one queued behind the session's running turn is, the late-resume words. No Retry.
 for (const when of ["left", "unlisted"] as const) {
   test(`a Send whose handoff is recorded reads the undecided input's held line in the live row ${WHEN[when]}`, async () => {
     try {
@@ -418,9 +388,6 @@ for (const when of ["left", "unlisted"] as const) {
   });
 }
 
-// An attempt never accepted as a turn never waited on a transcript write, so a cannot-tell reply
-// to it reads alone in the live row, with no waiting line, while its session lives and once it is
-// gone.
 for (const when of ["live", "left", "unlisted"] as const) {
   test(`a cannot-tell reply to a never-accepted attempt reads alone in the live row ${WHEN[when]}`, async () => {
     try {
@@ -445,8 +412,6 @@ for (const when of ["live", "left", "unlisted"] as const) {
   });
 }
 
-// The session's reply that whether the Send arrived cannot be told keeps the not-yet-known text
-// and its held line after the session leaves the live list.
 test("a cannot-tell reply keeps the live row not yet known with its held line, also once the session is gone", async () => {
   const read = acceptedSend(false, {
     write_receipt: "pending",
@@ -473,8 +438,6 @@ test("a cannot-tell reply keeps the live row not yet known with its held line, a
   }
 });
 
-// A cannot-tell reply with no hold reads not yet known from its code alone; the same error stored
-// failed with no code, as an older Dispatch stores it, reads as the failure.
 for (const coded of [true, false]) {
   test(`a cannot-tell reply with no hold reads ${coded ? "not yet known from its code" : "Failed: without its code"} in the live row`, async () => {
     const read = acceptedSend(false, {
@@ -525,9 +488,6 @@ for (const [count, reason, line] of [
   });
 }
 
-// A change of the session's held count reaches the session line by its event, which refreshes the
-// states the line reads; the agents list's poll runs every 15 s. Control: with no event, the page
-// reads nothing again and the line stays as it was read.
 for (const sent of [true, false]) {
   test(`a session's held count change ${sent ? "reaches the session line by its event" : "with no event leaves the line for the poll"}`, async () => {
     let listed: Agent = agent;

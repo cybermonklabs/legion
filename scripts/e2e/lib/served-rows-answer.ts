@@ -1,5 +1,3 @@
-// c-recovery-answer-live's served row, under its named test "an assistant answer without
-// message.id remains visible after reload and in history".
 import { appendFileSync } from "node:fs";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { RowContext } from "./served-rows-run";
@@ -7,10 +5,6 @@ import type { Session } from "./served-rows-session";
 import { check, field, sleep, token, waitFor } from "./served-rows-stack";
 import type { HistoryReads, LiveView, RowState } from "./served-rows-view";
 
-/** Where a live answer that was never drawn got to: the stand-in, the transcript, the page, and
- *  Dispatch's history reads the page made; and, for a session and view that keep them, the
- *  claude-envoy server's stderr and the agent frames of the page's live socket, each whole in the
- *  row's directory (plugin-stderr-*.log, socket-*.jsonl) and its end here. */
 async function undrawnDiagnosis(
   ctx: RowContext,
   session: Session,
@@ -37,9 +31,6 @@ async function undrawnDiagnosis(
   };
 }
 
-/** The agent view's frames of the page's live socket, with every unsubscribe, each by its time, its
- *  socket, its way, and what names it: its type, subscription and event, and its data's kind,
- *  sequence and message. */
 function agentFrames(view: LiveView): Record<string, unknown>[] {
   return view.socketFrames().flatMap(({ at, socket, way, frame }): Record<string, unknown>[] => {
     if (typeof frame === "string") return [{ at, socket, way, frame }];
@@ -72,16 +63,12 @@ function agentFrames(view: LiveView): Record<string, unknown>[] {
   });
 }
 
-/** A resume after `kill`, a live Send from the page (reloaded after the new registration, or kept
- *  open across the restart), and whether the page drew its answer. */
 async function resumeAndSend(
   ctx: RowContext,
   kill: "crash" | "bridge",
   reload: boolean,
   shot: string
 ): Promise<boolean> {
-  // The overlap rows keep the claude-envoy server's stderr and the page's live socket frames,
-  // which tell where a live answer the page never drew stopped.
   const { session, view } = await ctx.anchored(kill === "bridge" ? { pluginStderr: true } : {}, {
     socketFrames: kill === "bridge",
   });
@@ -103,22 +90,11 @@ async function resumeAndSend(
   return drawn !== undefined;
 }
 
-/**
- * The comparison for L1's fixture: the same resume after every process of the session has ended,
- * with no fixture written, and a live Send. Where this draws the live answer and L1 does not, the
- * fixture is what L1 fails on.
- */
 export async function answerResumePlain(ctx: RowContext): Promise<void> {
   const drawn = await resumeAndSend(ctx, "crash", true, "resume-plain");
   check(drawn, "after a resume with no fixture, the live answer is drawn", { ...ctx.facts });
 }
 
-/**
- * The resume of a bridge killed alone, with no fixture: Claude Code and claude-envoy end on the
- * bridge's parent-death SIGTERM, cleanly and on their own time, while the next bridge starts on
- * the session at once; a page reloaded once the new claude-envoy has registered draws the live
- * Send's answer all the same.
- */
 export async function answerResumeOverlap(ctx: RowContext): Promise<void> {
   const drawn = await resumeAndSend(ctx, "bridge", true, "resume-overlap");
   check(
@@ -128,7 +104,6 @@ export async function answerResumeOverlap(ctx: RowContext): Promise<void> {
   );
 }
 
-/** As answerResumeOverlap, with the page kept open across the restart, as a person leaves it. */
 export async function answerResumeOverlapOpen(ctx: RowContext): Promise<void> {
   const drawn = await resumeAndSend(ctx, "bridge", false, "resume-overlap-open");
   check(
@@ -138,7 +113,6 @@ export async function answerResumeOverlapOpen(ctx: RowContext): Promise<void> {
   );
 }
 
-/** Each assistant row of the page whose text holds a run token: its identity and its text. */
 async function answers(page: Page): Promise<{ id: string | null; text: string }[]> {
   return page.evaluate(() =>
     [...document.querySelectorAll('[data-testid="agent-message-assistant"]')].map((row) => ({
@@ -148,8 +122,6 @@ async function answers(page: Page): Promise<{ id: string | null; text: string }[
   );
 }
 
-/** Presses "Load earlier turns" until every token shows in an assistant row, or no control is
- *  left, and gives how many presses it took. */
 export async function loadEarlier(view: LiveView, tokens: string[]): Promise<number> {
   let presses = 0;
   for (let i = 0; i < 30; i++) {
@@ -167,18 +139,8 @@ export async function loadEarlier(view: LiveView, tokens: string[]): Promise<num
   return presses;
 }
 
-/**
- * L1: a valid transcript fixture holds an assistant text row with no message.id, two consecutive
- * id-less rows, and an id-less recovery-record row that names a Legion display identity, joined to
- * their actual parent and branch, with enough later turns that they are past the live view's first
- * page; a live Send's answer is then observed on stdout and read from the transcript. Each answer
- * appears once, in order, with one identity that a reload keeps; the Legion one is labelled
- * Legion's and none claims a native message.id; Dispatch's history read gives the same texts.
- */
 export async function answerIdless(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
-  // Every process of the session ends before the fixture is appended: Claude Code outlives a
-  // killed bridge until its parent-death SIGTERM takes effect, and could still write the file.
   await session.crash();
   const rows = session.transcript();
   const userTemplate = [...rows].reverse().find((row) => row.type === "user" && !row.isMeta);
@@ -305,8 +267,6 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
       failures: histories.failures,
     }
   );
-  // The recovery answer is joined to its actual parent, so it is no new active leaf: the turns
-  // after it stay the conversation, between it and the live answer.
   const lastPadding = first.findIndex((row) => row.text.includes("Fixture padding answer 109."));
   ctx.facts.lastPaddingIndex = lastPadding;
   check(
@@ -317,7 +277,6 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
   );
 }
 
-/** The person's rows of the page whose text holds a run token, in order. */
 async function sends(page: Page): Promise<string[]> {
   return page.evaluate(() =>
     [
@@ -328,7 +287,6 @@ async function sends(page: Page): Promise<string[]> {
   );
 }
 
-/** For each token, the page's rows that hold it and the index of the first, in `rows`. */
 function placed(rows: string[], tokens: string[]) {
   return tokens.map((t) => ({
     token: t,
@@ -337,7 +295,6 @@ function placed(rows: string[], tokens: string[]) {
   }));
 }
 
-/** Whether each token shows once and the tokens keep their order. */
 function onceInOrder(found: { count: number; index: number }[]): boolean {
   return (
     found.every((f) => f.count === 1) &&
@@ -345,8 +302,6 @@ function onceInOrder(found: { count: number; index: number }[]): boolean {
   );
 }
 
-/** The user and assistant rows of the transcript that carry `token`: not the request-shape rows
- *  (api-request-blob) a later request writes, which hold the whole conversation it sends. */
 function conversationRows(
   rows: Record<string, unknown>[],
   token: string
@@ -357,13 +312,6 @@ function conversationRows(
   );
 }
 
-/**
- * Ends every process of the session, appends `count` question-and-answer exchanges after its
- * transcript's leaf, modelled on the transcript's own native rows, and starts it again, so the
- * rows before them are past the live view's first page and only earlier history, Dispatch's
- * transcript read, shows them. The leaf is the newest row no row names as its parent: a repaired
- * row where the repair wrote the end of the conversation back, else the native row after it.
- */
 export async function padAfterLeaf(
   ctx: RowContext,
   session: Session,
@@ -442,25 +390,6 @@ export async function padAfterLeaf(
   await session.registered(120_000, relaunchedAt);
 }
 
-/**
- * R's continuity through the served consumers: Q and its answer A are written;
- * then every append Claude Code makes to its transcript fails while LOST, a person's Send, and its
- * answer run, so the live page draws them from the plugin's events while the transcript loses
- * them; writes go on, and LATER, a later Send of the same Claude Code, is written, naming as its
- * parent a row the failed write took. The session is then killed whole and restarted, and the
- * start's repair writes LOST and its answer back (REPAIRED) from the bridge's observed-row
- * records, labelled as Legion's. Before the restart, by 15 s past the bridge's 30 s bound from
- * LOST's take, LOST's card shows its held or not-saved text, and it never reads Delivered at any
- * read; the live page's order then is kept as a fact only, since nothing repairs the live session
- * before a restart. A reload, and, once later turns push
- * them past the first page, a fetch of earlier history and Dispatch's transcript read each show
- * Q, A, LOST, its answer and LATER once, in order; the repaired answer's identity is the one the
- * live page showed for it before the restart or a Legion-labelled one, never another native
- * identity; nothing runs twice. The raw parent walk from LATER steps past a missing row only
- * where that row is one Claude Code never printed:
- * no observed-row record of the bridge names it, so the repair had no copy of it; any other
- * missing parent fails the row.
- */
 export async function answerRepaired(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const [q, lost, later] = [token("Q"), token("LOST"), token("LATER")];
@@ -492,12 +421,6 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   };
   await view.shot("r-live");
   const liveLostId = (await answers(view.page)).find((row) => row.text.includes(lost))?.id ?? null;
-  // LOST's take rests on its echo and no sync can cover its missing row. Until the bridge says so
-  // the card only waits for the row's sync (spec "The settlement point"); the bridge says so at
-  // its bound, 30 s after the take (`expireSyncWait`, "no sync of the transcript covered its row
-  // within 30s of its take"), and only then can the card read "Taken by the session; its
-  // transcript record is not saved yet". So the card is read until it shows held or not-saved
-  // text, up to 15 s past that bound, and every read is kept to judge Delivered.
   const lostTakeAt = session.lines(new RegExp(`Envoy delivery ${lostSent?.id} is taken`))[0]?.at;
   const lostReads: { at: number; cards: RowState[] }[] = [];
   const showsHeldOrUnsaved = (cards: RowState[]) =>
@@ -528,7 +451,6 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   ).catch(() => undefined);
   const histories = await view.historyReads();
   await view.reload();
-  // The reloaded page draws its rows after its frame, so it is read once every token shows.
   await view
     .until(
       "Q, LOST and LATER on the reloaded page",

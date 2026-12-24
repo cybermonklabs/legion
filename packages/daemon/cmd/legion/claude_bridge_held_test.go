@@ -23,15 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldBrokerToken is the stand-in broker's access token, a fixture with no meaning outside the test.
 const heldBrokerToken = "the-bridge-access-token"
 
 func heldClientEnv(values map[string]string) func(string) string {
 	return func(name string) string { return values[name] }
 }
 
-// requireHeldProof checks a DPoP proof as Dispatch and the broker judge one: signed ES256 by key,
-// which it embeds, for method and target, and bound to token where a token is presented.
 func requireHeldProof(t *testing.T, compact string, key *ecdsa.PrivateKey, method, target, token string) {
 	t.Helper()
 	parts := strings.Split(compact, ".")

@@ -17,19 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A session's reply to a Send and a Stop's withdrawal of the same attempt each say whether the
-// Send reached the session, and the one that commits first is the answer: a reply or a command
-// outcome stored first keeps the Stop from withdrawing the attempt, and a withdrawal stored first
-// keeps the session's reply, and its command outcome, from being stored (recordWithdrawals,
-// answerMessageDelivery). These tests hold each order through the real routes on a real store,
-// for an ordinary Send, whose reply carries no command metadata, and for a command whose reply
-// reports that it ran, through both reply routes.
-
-// stopOrderSend is one Send the tests order a Stop against.
 type stopOrderSend struct {
 	name, body string
-	// outcome is the command outcome the session's reply reports, "" for an ordinary Send.
-	outcome model.SessionAnswerCommandOutcome
+	outcome    model.SessionAnswerCommandOutcome
 }
 
 var stopOrderSends = []stopOrderSend{
@@ -37,8 +27,6 @@ var stopOrderSends = []stopOrderSend{
 	{name: "command outcome", body: "/cost", outcome: model.SessionAnswerCommandRan},
 }
 
-// stopOrderWorld is one server on a store of its own whose Stop relay answers as the session's
-// stand-in is told to (setStopped), with the reply and Stop routes of one API version.
 type stopOrderWorld struct {
 	t        *testing.T
 	handler  http.Handler
@@ -57,8 +45,6 @@ func newStopOrderWorld(t *testing.T, version int) stopOrderWorld {
 
 func (w stopOrderWorld) prefix() string { return fmt.Sprintf("/api/v%d", w.version) }
 
-// send is alice's direct Send of body to the Stop's session, which that session accepted as its
-// own turn: the one attempt a command outcome may be reported on.
 func (w stopOrderWorld) send(body string) model.Message {
 	w.t.Helper()
 	message := w.delivered(body)
@@ -71,9 +57,6 @@ func (w stopOrderWorld) send(body string) model.Message {
 	return message
 }
 
-// answerRequest is the session's answer to attempt 1 of message through the world's reply route:
-// kind is "body" or "error", and the command outcome is the Send's own, where it has one. It is
-// built here, on the test's goroutine, for a test that may serve it on another.
 func (w stopOrderWorld) answerRequest(message model.Message, send stopOrderSend, kind, text string, outcome model.SessionAnswerCommandOutcome) *http.Request {
 	w.t.Helper()
 	fields := map[string]any{kind: text}
@@ -83,22 +66,16 @@ func (w stopOrderWorld) answerRequest(message model.Message, send stopOrderSend,
 	return w.answerAs(interruptTestSession, message, 1, fields)
 }
 
-// answerAs is session's answer naming attempt of message through the world's reply route, under
-// the shared agent token, with fields beside the actor and the attempt in its body.
 func (w stopOrderWorld) answerAs(session string, message model.Message, attempt int, fields map[string]any) *http.Request {
 	w.t.Helper()
 	return w.answerAt("", session, message, attempt, fields)
 }
 
-// followUpAs is answerAs with ?follow_up=true: the request an older `dispatch message
-// --in-reply-to` sends, naming attempt 1, and the request of a plugin's second answer to an
-// attempt.
 func (w stopOrderWorld) followUpAs(session string, message model.Message, attempt int, fields map[string]any) *http.Request {
 	w.t.Helper()
 	return w.answerAt("?follow_up=true", session, message, attempt, fields)
 }
 
-// answerAt is answerAs with query after the reply route's path.
 func (w stopOrderWorld) answerAt(query, session string, message model.Message, attempt int, fields map[string]any) *http.Request {
 	w.t.Helper()
 	path := "/api/v1/messages/" + message.ID + "/reply"
@@ -112,23 +89,17 @@ func (w stopOrderWorld) answerAt(query, session string, message model.Message, a
 	return request
 }
 
-// replyRequest is the session's body reply to attempt 1, with the outcome the Send's command
-// reports.
 func (w stopOrderWorld) replyRequest(message model.Message, send stopOrderSend) *http.Request {
 	w.t.Helper()
 	return w.answerRequest(message, send, "body", "The session's answer to "+send.body, send.outcome)
 }
 
-// stop has the session's stand-in answer the next Stop by withdrawing message, and sends that
-// Stop through the world's Stop route as alice.
 func (w stopOrderWorld) stop(turn string, message model.Message) *httptest.ResponseRecorder {
 	w.t.Helper()
 	setStopped(w.t, w.stream, interruptTestSession, message.ID)
 	return dispatchRequest(w.t, w.handler, http.MethodPost, w.prefix()+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
 }
 
-// serveOn serves request through handler on a goroutine of its own and answers the channel its
-// answer lands on.
 func serveOn(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -139,9 +110,6 @@ func serveOn(handler http.Handler, request *http.Request) <-chan *httptest.Respo
 	return answered
 }
 
-// stopOrderRead is the Send as the store holds it: attempt 1 as the message's read gives it, the
-// replies that read lists under the message, the command outcome the attempt's row holds, the
-// message.answered events of replies to the message, and the message.withdrawn events naming it.
 type stopOrderRead struct {
 	attempt        model.MessageDelivery
 	replies        int
@@ -177,7 +145,6 @@ func (w stopOrderWorld) read(message model.Message) stopOrderRead {
 	return got
 }
 
-// answers is the session's answers list as a reader that marks commands reads it.
 func (w stopOrderWorld) answers() []displaymodel.SessionAnswerWithTrees {
 	w.t.Helper()
 	response := dispatchRequest(w.t, w.handler, http.MethodGet,
@@ -188,8 +155,6 @@ func (w stopOrderWorld) answers() []displaymodel.SessionAnswerWithTrees {
 	return decodeBody[displaymodel.SessionAnswersResponse](w.t, response).Items
 }
 
-// requireTheReplyStands fails the test unless the session's reply answer is the attempt's stored
-// answer, with the Send's command outcome, and no withdrawal of the attempt was recorded.
 func (w stopOrderWorld) requireTheReplyStands(message, answer model.Message, send stopOrderSend) {
 	w.t.Helper()
 	got := w.read(message)
@@ -435,18 +400,6 @@ func TestAStopAndAnAcceptOfOneAttemptLeaveItWithdrawnWhicheverCommitsFirst(t *te
 	}
 }
 
-// An older `dispatch message --in-reply-to` names attempt 1, with follow_up=true, whatever attempt
-// its session received, and a person's retry of a Send a Stop withdrew opens a later attempt. The
-// tests below hold the reply route to moving that request alone: a follow-up body naming attempt
-// 1, where attempt 1 is withdrawn or another session's that the replying session may not answer, is
-// answered on that session's later attempt (the one it accepted that no Stop withdrew, else its
-// latest no Stop withdrew, else its latest), and is judged on attempt 1 where it has none. Every
-// other reply is judged on the attempt it names: one naming a later attempt, one without
-// follow_up, an error report, a command outcome, and a follow-up from a session that may answer
-// attempt 1 (roleHolderReply) where no Stop withdrew attempt 1.
-
-// withdrawnSend is alice's direct Send to the Stop's session, which a Stop then withdrew before
-// any accept, as attempt 1 stands after that Stop.
 func (w stopOrderWorld) withdrawnSend(body string) (model.Message, model.MessageDelivery) {
 	w.t.Helper()
 	message := w.delivered(body)
@@ -458,8 +411,6 @@ func (w stopOrderWorld) withdrawnSend(body string) (model.Message, model.Message
 	return message, withdrawn[0]
 }
 
-// retriedToTheSession is the person's retry of message, which opens attempt 2 to the same session,
-// and that session's accept of it.
 func (w stopOrderWorld) retriedToTheSession(message model.Message) {
 	w.t.Helper()
 	retry := retryDelivery(w.t, w.handler, message.ID, "steer", "alice")
@@ -478,14 +429,11 @@ func (w stopOrderWorld) retriedToTheSession(message model.Message) {
 	}
 }
 
-// attempts is every attempt of message, as its read lists them.
 func (w stopOrderWorld) attempts(message model.Message) []model.MessageDelivery {
 	w.t.Helper()
 	return readWithdrawnMessage(w.t, w.handler, message.ID).Deliveries
 }
 
-// requireAsTheStopLeftIt fails the test unless got is attempt was as the Stop left it: withdrawn
-// at the same time, in the same state, with no reply and no error.
 func requireAsTheStopLeftIt(t *testing.T, got, was model.MessageDelivery) {
 	t.Helper()
 	if got.Attempt != was.Attempt || got.WithdrawnAt == nil || !got.WithdrawnAt.Equal(*was.WithdrawnAt) ||
@@ -494,7 +442,6 @@ func requireAsTheStopLeftIt(t *testing.T, got, was model.MessageDelivery) {
 	}
 }
 
-// delivered is alice's direct Send of body to the Stop's session, attempt 1, which no accept took.
 func (w stopOrderWorld) delivered(body string) model.Message {
 	w.t.Helper()
 	created := postAgentMessage(w.t, w.handler, interruptTestSession, map[string]any{"body": body, "delivery": "steer"}, "alice")
@@ -508,8 +455,6 @@ func (w stopOrderWorld) delivered(body string) model.Message {
 	return message
 }
 
-// seedAttempt adds attempt of message to session, sent, as a person's retry leaves it: the
-// session's accepted turn where accepted, withdrawn by a Stop where withdrawn.
 func (w stopOrderWorld) seedAttempt(message model.Message, attempt int, session string, accepted, withdrawn bool) {
 	w.t.Helper()
 	seedExec(w.t, w.database, fmt.Sprintf("attempt %d of %s to %s", attempt, message.ID, session), `
@@ -743,8 +688,6 @@ func TestAnErrorReportOrACommandOutcomeKeepsTheAttemptItNames(t *testing.T) {
 	}
 }
 
-// requireReplyForbidden fails the test unless response is the 403 REPLY_FORBIDDEN the world's API
-// version gives a session that may not answer the attempt it names.
 func (w stopOrderWorld) requireReplyForbidden(what string, response *httptest.ResponseRecorder) {
 	w.t.Helper()
 	code, status := apicode.ReplyForbidden.V1Name(), apicode.ReplyForbidden.V1Status()
@@ -756,8 +699,6 @@ func (w stopOrderWorld) requireReplyForbidden(what string, response *httptest.Re
 	}
 }
 
-// requireNoReplies fails the test unless no attempt among attempts, one read of a message's
-// attempts (stopOrderWorld.attempts), holds a reply.
 func (w stopOrderWorld) requireNoReplies(what string, attempts []model.MessageDelivery) {
 	w.t.Helper()
 	for _, attempt := range attempts {

@@ -32,9 +32,6 @@ export interface SessionProcess extends OwnedProcess {
   cwd: string;
 }
 
-/** The start of the process `pid`, field 22 of /proc/<pid>/stat: clock ticks since boot, which the
- *  kernel sets once, at the fork, so a pid and its start name one process even once the kernel
- *  has given the pid to another. Undefined for a process that has ended, a zombie included. */
 export function processStart(pid: number): string | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -45,20 +42,10 @@ export function processStart(pid: number): string | undefined {
   }
 }
 
-/** Whether `owned` is still the process it was recorded as: its pid, with the same start. */
 export function alive(owned: OwnedProcess): boolean {
   return processStart(owned.pid) === owned.start;
 }
 
-/**
- * The stack's session process `owned` as a replacement starts from it: its arguments, environment
- * and working directory, read while it is still that process (`alive`). Only this rig's real
- * processes are captured: an Oh My Pi whose arguments name `--session-dir` and the stack's Oh My
- * Pi session directory, or a `legion claude-bridge` whose arguments name the stack's Claude Code
- * MCP configuration; anything else throws. The stack resolves its directory with `pwd -P`, so
- * these comparisons use its real path even when TMPDIR names a symlink. The environment is never
- * logged.
- */
 export function sessionProcess(
   owned: OwnedProcess,
   host: "pi" | "cc",
@@ -97,12 +84,9 @@ export interface Attempt {
   accepted_at?: string | null;
   write_receipt?: string | null;
   written_at?: string | null;
-  // When Dispatch itself expired the attempt unconfirmed; cleared by a later host failure, stored
-  // reply or native write.
   write_receipt_expired_at?: string | null;
   reply_id?: string | null;
   error?: string | null;
-  // When a Stop withdrew the attempt from its session, before the session ran it.
   withdrawn_at?: string | null;
 }
 
@@ -114,7 +98,6 @@ export interface Stored {
   deliveries?: Attempt[];
 }
 
-// Bun supplies withResolvers; this program targets ES2022, whose lib has no named result type.
 export interface Release {
   promise: Promise<void>;
   resolve: () => void;
@@ -122,32 +105,22 @@ export interface Release {
 
 export interface Gate {
   kind: "accept" | "reply";
-  // A dropped request is answered 503 at its release and never reaches Dispatch.
   drop: boolean;
   id?: string;
   release: Release;
 }
 
-/** How the proxy ends a held answer (`AnswerHold`): `answer` gives the host Dispatch's own
- *  answer, and `fail` a 503 in its place, after Dispatch committed the request. */
 export type AnswerRelease = "answer" | "fail";
 
-/** A held answer: the proxy forwards the request, so Dispatch commits it, and holds Dispatch's
- *  answer from the host until `release` resolves. It holds the first such request after it is
- *  armed, beside any armed `Gate`. */
 export interface AnswerHold {
   kind: "accept";
   id?: string;
   attempt?: number;
-  // When Dispatch's answer came and the hold began, and that answer's status.
   heldAt?: number;
   status?: number;
   release: { promise: Promise<AnswerRelease>; resolve: (how: AnswerRelease) => void };
 }
 
-// The live view's row of the person's Send with Dispatch message id `id`. A stored row names the
-// message in `data-message-id`; a Send this page sent keeps its local row key there and names the
-// message in `data-dispatch-turn` (AgentThread's UserMessage), until the page is opened again.
 export function sendRowSelector(id: string): string {
   return `[data-message-id="dispatch:${id}"], [data-dispatch-turn="dispatch:${id}"]`;
 }
@@ -155,33 +128,20 @@ export function sendRowSelector(id: string): string {
 export interface HttpObservation {
   at: number;
   kind: "accept" | "recover" | "written" | "reply";
-  // A dropped request was held, then answered 503 by the proxy and never forwarded. A released
-  // answer was held after Dispatch answered (`AnswerHold`), then given to the host: `status` is
-  // what the host got.
   phase: "request" | "response" | "dropped" | "released";
   id: string;
-  // The attempt a delivery route names; a reply's path names none.
   attempt?: number;
   receipt: string | null;
   status?: number;
-  // The code of Dispatch's refusal, on a response that is not 2xx.
   code?: string;
-  // The `command_outcome` a reply's request body names, on that request's row; a body that is not
-  // JSON, or that names none, leaves it out.
   command_outcome?: string;
 }
 
-/** What a host's log says of the recovery steps of one attempt: the file of the line saying that
- *  a recovery pass's step waits behind another action on the attempt (`queued`), and of the line
- *  saying that this step has ended (`ended`). */
 export interface RecoveryLines {
   queued?: string;
   ended?: string;
 }
 
-/** Which of the two lines `line`, a line of a Claude Code or Codex channel, is for the attempt
- *  `key`: the channel's stderr words (`recoveryQueuedLine` and `recoveryEndedLine` in
- *  packages/claude-envoy/src/user-turn-router.ts), which a log may carry behind a prefix. */
 export function channelRecoveryStep(line: string, key: string): keyof RecoveryLines | undefined {
   if (line.includes(`the recovery of attempt ${key} waits behind another action on that attempt`))
     return "queued";
@@ -189,8 +149,6 @@ export function channelRecoveryStep(line: string, key: string): keyof RecoveryLi
   return undefined;
 }
 
-/** The same for a line of Oh My Pi's log: a JSON object whose `attempt` names the attempt
- *  (`nativeWrites`' `queued` in packages/pi-envoy/extensions/envoy.ts). */
 function piRecoveryStep(line: string, key: string): keyof RecoveryLines | undefined {
   let row: unknown;
   try {
@@ -207,14 +165,8 @@ function piRecoveryStep(line: string, key: string): keyof RecoveryLines | undefi
   return undefined;
 }
 
-// Every host's accept gives up 10 s after it is sent (`ACCEPT_TIMEOUT_MS`,
-// `USER_TURN_ACCEPT_TIMEOUT_MS`): a step that holds an accept's answer lets it go within this of
-// the hold's start, and what it requires while the answer is held comes by then.
 export const ANSWER_HOLD_MS = 7_000;
-// How soon after the hold's start a recovery pass's step queued behind it is seen: five of the
-// run's 1 s heartbeats, each of which starts a pass.
 const QUEUED_POINT_MS = 5_000;
-// How soon after the answer's release that step ends.
 const STEP_END_MS = 5_000;
 
 export interface RecoverySurface {
@@ -232,8 +184,6 @@ export function requireCondition(condition: boolean, reason: string): void {
   if (!condition) throw new Error(reason);
 }
 
-/** Reads the command outcome Dispatch stored through its command-history API. Delivery attempts
- *  in the thread response carry no command outcome, so a reply body alone cannot prove refusal. */
 export async function requireStoredCommandRefusal(
   surface: RecoverySurface,
   session: string,
@@ -259,15 +209,11 @@ export interface HostSetup extends RecoverySurface {
   initial: SessionProcess;
   session: string;
   listener: string;
-  // `drop` defaults to true for a reply and to false for an accept.
   arm: (kind: Gate["kind"], drop?: boolean) => Gate;
   holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
-  // Where each Claude Code channel process this driver starts writes its stderr, one file per
-  // pid (Claude Code itself keeps none of an MCP server's stderr once it has connected).
   channelStderr: string;
   stopGroup: (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
   capture: (owned: OwnedProcess, host: "pi" | "cc") => SessionProcess;
-  // The driver owns every long-lived descriptor and process, including replacements.
   launch: (
     initial: SessionProcess,
     argv: string[],
@@ -283,27 +229,18 @@ export interface NativeCounts {
 
 export interface HostProof extends HostSetup {
   readonly current: SessionProcess;
-  // Whether this driver started the current process, whose host log the run reads.
   readonly launched: boolean;
   transcriptFiles: () => string[];
   lastSeen: () => Promise<number>;
   gone: () => Promise<boolean>;
   start: (resume: boolean) => Promise<void>;
-  // Stops the current process, if it lives, and starts a new session in a process of its own.
   fresh: () => Promise<void>;
-  // Stops the current process, if it lives, and resumes the session `id` in a process of its own.
   resume: (id: string) => Promise<void>;
   open: () => Promise<void>;
   send: (body: string) => Promise<string>;
   counts: (token: string) => NativeCounts;
-  // What the current process's host log says of the recovery steps of the attempt `key`.
   recoveryLines: (key: string) => RecoveryLines;
-  // How many of Oh My Pi's queued inputs (`get_state`'s steering and follow-up queues) name
-  // `token`.
   piQueued: (token: string) => Promise<number>;
-  // The session's own record that a Stop withdrew the attempt `key`, once it is on disk: the
-  // Claude turn-state file's `withdrawn` entry, or Oh My Pi's private native-write receipt in
-  // the `withdrawn` state.
   withdrawalRecord: (key: string) => { file: string; record: unknown } | undefined;
   requireUnwrittenRefusal: (
     id: string,
@@ -319,7 +256,6 @@ export function hostProof(setup: HostSetup): HostProof {
   let current = initial;
   const home = join(stack, "sessions", host);
   let input = join(home, "stdin");
-  // The RPC log of the process this driver started last; the stack's first process has none here.
   let rpcOutput: string | undefined;
   let session = setup.session;
   requireCondition(typeof session === "string" && session.length > 0, "missing real session ID");
@@ -328,9 +264,7 @@ export function hostProof(setup: HostSetup): HostProof {
       ? readdirSync(join(home, "sessions"))
           .filter((file) => file.endsWith(".jsonl"))
           .map((file) => join(home, "sessions", file))
-      : // Claude Code keeps one directory of transcripts per project; the plugin's private
-        // row-identity index of a session is a file beside them (`.<session>.envoy-stream.jsonl`).
-        readdirSync(join(home, "config/projects"), { withFileTypes: true })
+      : readdirSync(join(home, "config/projects"), { withFileTypes: true })
           .filter((entry) => entry.isDirectory())
           .flatMap(({ name: directory }) =>
             readdirSync(join(home, "config/projects", directory))
@@ -408,7 +342,6 @@ export function hostProof(setup: HostSetup): HostProof {
         return true;
       });
       if (!resume) {
-        // Pi persists no empty session. Finish a distinct native turn before any tested Send.
         const bootstrap = `recovery-bootstrap-${crypto.randomUUID()}`;
         rpc({ type: "prompt", id: bootstrap, message: `${bootstrap}. Reply ok.` });
         await waitFor("the fresh Oh My Pi bootstrap to finish and persist", () => {
@@ -498,8 +431,6 @@ export function hostProof(setup: HostSetup): HostProof {
     return { users: kinds.user ?? 0, cards: kinds.card ?? 0, kinds };
   };
   const recoveryLines = (key: string): RecoveryLines => {
-    // Each Claude Code channel's stderr file (`channelStderr`), or the current Oh My Pi process's
-    // log, `omp.<date>.<pid>.log` under its home's `.omp/logs`.
     const directory =
       host === "cc" ? setup.channelStderr : join(current.env.HOME ?? "", ".omp", "logs");
     const files = existsSync(directory)
@@ -533,7 +464,6 @@ export function hostProof(setup: HostSetup): HostProof {
   };
   const withdrawalRecord = (key: string): { file: string; record: unknown } | undefined => {
     if (host === "cc") {
-      // The channel's state directory, which the session's MCP configuration names.
       const mcp = JSON.parse(readFileSync(join(home, "config/mcp.json"), "utf8"));
       const file = join(
         mcp.mcpServers.legion.env.CLAUDE_PLUGIN_DATA,
@@ -545,7 +475,6 @@ export function hostProof(setup: HostSetup): HostProof {
       const record = withdrawn.find((entry) => Array.isArray(entry) && entry[0] === key);
       return record === undefined ? undefined : { file, record };
     }
-    // The process's own state root (`sessionDirectory`), which defaults under its home.
     const { env } = current;
     const directory = sessionDirectory(
       { ...env, XDG_STATE_HOME: env.XDG_STATE_HOME || join(env.HOME ?? "", ".local", "state") },
@@ -655,7 +584,6 @@ export async function sendFromBrowser(
   const path = `/api/v1/agents/${session}/messages`;
   const isMessagePost = (request: BrowserRequest) =>
     request.method() === "POST" && new URL(request.url()).pathname === path;
-  // What the page does during this step, kept for a Send whose click or response wait fails.
   let postRequests = 0;
   const postFailures: string[] = [];
   const responseStatuses: number[] = [];
@@ -683,8 +611,6 @@ export async function sendFromBrowser(
   page.on("pageerror", pageError);
   try {
     await textarea.fill(body);
-    // Both settle before either is judged, so a failed step reports the click's own outcome
-    // beside the wait's.
     const [waited, clicked] = await Promise.allSettled([
       page.waitForResponse((answer) => isMessagePost(answer.request())),
       send.click(),
@@ -692,9 +618,6 @@ export async function sendFromBrowser(
     if (waited.status === "rejected" || clicked.status === "rejected") {
       const click = clicked.status === "rejected" ? String(clicked.reason) : "succeeded";
       const responseWait = waited.status === "rejected" ? String(waited.reason) : "succeeded";
-      // The composer as the failure left it. Each element is counted first: a Playwright read of
-      // an element that is there answers at once, and one of a missing element waits out a whole
-      // action timeout.
       const state: Record<string, unknown> = {};
       try {
         const buttons = await send.count();
@@ -703,8 +626,6 @@ export async function sendFromBrowser(
             ? { visible: await send.isVisible(), enabled: await send.isEnabled() }
             : { count: buttons };
         const areas = await textarea.count();
-        // Whether the composer still holds the Send's text, and its length, never the text:
-        // each record is printed.
         const value = areas === 1 ? await textarea.inputValue() : undefined;
         state.textarea =
           value === undefined
@@ -757,13 +678,6 @@ export async function sendFromBrowser(
   }
 }
 
-/**
- * Waits, as `what`, until the live view shows the person the Send with `token` once, as
- * delivered. It draws a Send its session's own stream carries as that conversation row, with no
- * notice, and a Send the stream does not carry as the stored message with its receipt's notice
- * ("Delivered to the session's conversation."). Either way, no Waiting, Not delivered or Failed
- * notice may remain.
- */
 export async function requireDelivered(page: Page, token: string, what: string): Promise<void> {
   await waitFor(what, async () => {
     const row = page.getByTestId("agent-message-user").filter({ hasText: token });
@@ -775,8 +689,6 @@ export async function requireDelivered(page: Page, token: string, what: string):
   });
 }
 
-/** A scenario's open-accept-recovery step (`openAcceptRecovery`): its Send, the held answer of its
- *  accept, and where the host says what its recovery passes do. */
 export interface OpenAcceptStep {
   surface: Pick<RecoverySurface, "emit">;
   wire: readonly HttpObservation[];
@@ -785,37 +697,12 @@ export interface OpenAcceptStep {
   scenario: string;
   id: string;
   hold: AnswerHold;
-  // What the host's log says so far of the recovery steps of the attempt `key`.
   lines: (key: string) => RecoveryLines | Promise<RecoveryLines>;
-  // The Send's user rows and cards in the session so far.
   reached: () => { users: number; cards: number } | Promise<{ users: number; cards: number }>;
-  // Throws once the session's process has ended, so that no wait outlives it.
   sound: () => void;
-  // Whether a recovery pass of this host steps on an attempt whose accept is open. Oh My Pi's
-  // does not: its pass recovers only a receipt waiting for recovery to prove its native write
-  // (`recoverNative`; `NativeWriteReceipts.flush` and `send` in
-  // packages/pi-envoy/src/native-write-receipts.ts), which `restore` sets only for a `reserved`
-  // receipt beside a native row of its message, and `acceptForHandoff`
-  // (packages/pi-envoy/extensions/envoy.ts) persists the `accepted` record before the turn
-  // reaches Oh My Pi, so no native row stands beside a `reserved` receipt.
   meets: boolean;
 }
 
-/**
- * The open-accept-recovery step: a frame's open accept and a recovery pass of the same process
- * meet on every run. The proxy holds the answer of the Send's accept, which Dispatch has committed
- * (`hold`). Within `QUEUED_POINT_MS` of the hold's start, the step waits for a recovery pass's step
- * for the attempt that waits behind the accept, and never for that step to run: the host's line
- * saying so, or, at a build with no owner of the attempt, the proxy's record of a `/recover` of
- * the attempt answered 200. Then it lets the answer go and waits, within `STEP_END_MS`, for that
- * step's end: the host's line saying so, or, at a build with no owner, the refusal post that ends
- * the handling of that `/recover`'s answer, when it posts one. Where no pass can meet the accept
- * (`meets`), it holds the answer for three heartbeats and requires that no line and no `/recover`
- * touched the attempt meanwhile. It records the hold, the point seen, the attempt's `/recover`
- * requests while the answer was held and every refusal post of the Send
- * (`open-accept-recovery`). It then requires one refusal post, two heartbeats after the first,
- * and at most one user row and no card of the Send.
- */
 export async function openAcceptRecovery(step: OpenAcceptStep): Promise<void> {
   const { wire, hold, id, heartbeatMs } = step;
   const heldAt = await waitFor("the held answer of the Send's accept", () => {
@@ -926,7 +813,6 @@ export async function openAcceptRecovery(step: OpenAcceptStep): Promise<void> {
   );
 }
 
-// The death and resume windows of `recoveryWindows`, in the order it runs them.
 export const RECOVERY_WINDOWS = [
   "accept-never",
   "accept-dropped",
@@ -943,19 +829,13 @@ export async function recoveryWindows(
   scenarios: readonly RecoveryWindow[] = RECOVERY_WINDOWS
 ): Promise<void> {
   const { host, page, emit, latest } = proof;
-  // The session the host's own scenarios ran on, whose process they leave ended. `accept-dropped`
-  // resumes it rather than start a new one, so that its Send reaches a session that already holds
-  // the state those scenarios' Sends left in the host and its plugin.
   const earlier = proof.session;
   for (const scenario of scenarios) {
     if (scenario === "accept-dropped") await proof.resume(earlier);
-    // The open-accept-recovery step reads the host's log; a Claude Code channel's stderr reaches
-    // the run only from a process this driver started (`channelStderr`).
     else if (!proof.alive(proof.current) || (scenario === "slash-never" && !proof.launched))
       await proof.fresh();
     await proof.open();
     const token = `recovery-${crypto.randomUUID()}`;
-    // Unknown Pi slash text is a prompt; /record has only a terminal handler at the host pin.
     let body = `${token}. Reply ok.`;
     if (scenario === "slash-never") body = host === "pi" ? "/record" : `/unknown-${token}`;
     const held =
@@ -1000,7 +880,6 @@ export async function recoveryWindows(
         id,
         ...(await proof.requireUnwrittenRefusal(id, refusedToken)),
       });
-    // The fields this scenario adds to its scenario-complete record.
     let outcome: Record<string, unknown> = {};
     if (scenario === "accept-dropped") {
       const dropped = await waitFor("the proxy to answer the held accept unforwarded", () =>
@@ -1011,8 +890,6 @@ export async function recoveryWindows(
         !unaccepted.accepted_as && !unaccepted.accepted_at,
         "the dropped accept reached Dispatch: the attempt holds an acceptance"
       );
-      // The stopped process had ended before the proxy dropped its accept, so each row after the
-      // drop is the resumed process's.
       const dropIndex = wire.indexOf(dropped);
       const isRecover = (row: HttpObservation) =>
         row.id === id && row.kind === "recover" && row.phase === "request";
@@ -1122,7 +999,6 @@ export async function recoveryWindows(
       }
     }
     emit({ kind: "scenario-complete", host, scenario, id, ...outcome });
-    // A never-resumed session stays stopped; later cases start a different session.
     if (proof.alive(proof.current)) await proof.stop("SIGTERM");
   }
 }

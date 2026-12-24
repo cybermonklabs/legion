@@ -1,7 +1,3 @@
-// Run after building --codex-out. This replaces only the model, never the native Codex host.
-// A wrapper around the shipped hook records its actual control output and can hold that output
-// after the durable claim, so SIGKILL hits the pre-rollout boundary without a timing guess.
-
 import { Database } from "bun:sqlite"
 import assert from "node:assert/strict"
 import {
@@ -211,11 +207,8 @@ process.stdout.write(output);`,
     assert.equal(result.exitCode, 0, result.stderr.toString())
   }
   const stateDirectory = join(codexHome, "plugins", "data", "codex-envoy-native-proof")
-  // Native installation copies the package; its hook wrapper must run the installed real bundle.
   const installed = join(codexHome, "plugins", "cache", "native-proof", "codex-envoy", "1.0.0")
   const rig = { work, cwd, env, codexHome, stateDirectory, installed, decisions, gate, held }
-  // What the person's own hook review writes: the hash Codex resolved for each installed hook,
-  // so the host runs them without `--dangerously-bypass-hook-trust`, as a reviewed install does.
   if (trust) {
     for (const hook of await listNativeHooks(codexCommand(rig), cwd)) {
       appendFileSync(
@@ -231,9 +224,6 @@ function codexCommand(rig: Rig) {
   return { codexHome: rig.codexHome, env: rig.env, executable: codex }
 }
 
-/** Starts a host in a terminal of its own. `args` are the host's own arguments; no
- *  `--dangerously-bypass-hook-trust` is ever passed, so each rig's own trust state decides
- *  whether its hooks run, as it does for a person. */
 function spawnHost(rig: Rig, args: readonly string[]) {
   const terminal = new Bun.Terminal({
     cols: 120,
@@ -270,7 +260,6 @@ function spawnHost(rig: Rig, args: readonly string[]) {
   return { child, terminal }
 }
 
-/** What the host has drawn so far, without the escape sequences that place it on the screen. */
 const ESCAPE = String.fromCharCode(27)
 function terminalText(rig: Rig): string {
   const log = join(rig.work, "terminal.log")
@@ -279,7 +268,6 @@ function terminalText(rig: Rig): string {
     : ""
 }
 
-/** A host that runs one control prompt, so its session is recorded and its first turn is done. */
 async function start(rig: Rig, sessionId?: string) {
   const beforeStart = posts
   let completedBefore = 0
@@ -317,8 +305,6 @@ async function queue(rig: Rig, session: string, message: string): Promise<void> 
   )
 }
 
-/** The router the plugin's MCP server builds, with the server's own admission decision for the
- *  live host `child`: its persisted hook observation, else the hooks Codex resolves for it. */
 function nativeRouter(options: {
   rig: Rig
   admission: { stateDirectory: string; sessionId: string; transcriptPath: string }
@@ -392,7 +378,6 @@ function nativeRouter(options: {
   })
 }
 
-// Shared native capability setup: the served mode changes neither the resolver nor the router.
 async function startCapability(rig: Rig, capability: string, profiled = false) {
   const rollouts = (): string[] => {
     const directory = join(rig.codexHome, "sessions")
@@ -406,12 +391,6 @@ async function startCapability(rig: Rig, capability: string, profiled = false) {
     "native-control",
   ])
   if (capability === "untrusted") {
-    // Continue without trusting at Codex's own review, as the person does in this control: `3`
-    // chooses it, and no Enter follows, since Enter on the default option opens Review hooks.
-    // The first `3` waits until the terminal has drawn no byte for 300 ms, so the key reaches
-    // Codex's input loop, and a `3` after which Codex draws nothing for 2 s is written again.
-    // The review is left once the session's initial prompt is drawn after the menu's last
-    // footer; no key is written after that. This one `until` bounds the menu and every press.
     const footer = "Press enter to confirm or esc to go back"
     const log = join(rig.work, "terminal.log")
     let drawn = 0
@@ -494,7 +473,6 @@ async function nativeProof(): Promise<void> {
       modelPosts:
         requests.filter((request) => request.thread_id === first.record.session_id).length - before,
       blocked: 1,
-      // Codex also makes independent system-thread title requests. They are not user turns.
       auxiliarySystemModelPosts: requests.filter((request) => request.thread_source === "system")
         .length,
     }),
@@ -502,8 +480,6 @@ async function nativeProof(): Promise<void> {
   first.child.kill("SIGKILL")
   await first.child.exited
 
-  // Remove only admission, not queueing or the native host. Without the hook both copies
-  // must reach the rollout, so the one-row case above cannot pass through native queue dedupe.
   const withoutHook = await prepare("duplicate-without-hook", true)
   const unguarded = await start(withoutHook)
   const unguardedId = "44444444-4444-4444-8444-444444444444"
@@ -570,11 +546,7 @@ async function nativeProof(): Promise<void> {
     if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error
   }
   rmSync(killed.gate)
-  // The person types nothing after the stop: the host is resumed idle, so no `SessionStart` hook
-  // runs and no prompt reaches it. Everything below is the plugin's own recovery.
   const decisionsBeforeResume = admissionDecisions(killed.decisions).length
-  // `resume --last` names no session in its own arguments, so the plugin can only bind the
-  // session by the transcript the host holds open.
   const { child: resumedChild } = spawnHost(killed, ["resume", "--last"])
   const resumedRecord = await until(
     () => resumedSessionRecord(resumedChild.pid, killed.env),
@@ -597,8 +569,6 @@ async function nativeProof(): Promise<void> {
     transcriptPath: resumedRecord.transcript_path ?? "",
   }
   const resumedHost = { pid: resumedChild.pid, started: processStarted(resumedChild.pid) ?? "" }
-  // The resumed host ran no hook of its own, so its capability can only come from the hooks
-  // Codex resolves for it.
   assert.equal(
     admissionHookReady(resumedOptions, resumedHost, killed.cwd, killed.installed, killed.env),
     false,
@@ -675,8 +645,6 @@ async function nativeProof(): Promise<void> {
     "profile-disabled",
     "untrusted-project-profile-disabled",
   ] as const) {
-    // Hook trust and project trust are different. The collision install trusts its hook but
-    // its project does not load: that project's hooks=true must not erase the profile's false.
     const collision = capability === "untrusted-project-profile-disabled"
     const profiled = capability === "profile-disabled" || collision
     const rig = await prepare(
@@ -690,8 +658,6 @@ async function nativeProof(): Promise<void> {
     if (collision) {
       mkdirSync(join(rig.cwd, ".codex"))
       writeFileSync(join(rig.cwd, ".codex", "config.toml"), "[features]\nhooks = true\n")
-      // Without the profile the native query must find the enabled, trusted admission hook.
-      // This ensures a config/RPC error cannot make the negative control pass vacuously.
       assert.equal(
         admissionHookResolved(await listNativeHooks(codexCommand(rig), rig.cwd), rig.installed),
         true,
@@ -723,7 +689,6 @@ async function nativeProof(): Promise<void> {
       )
     }
     const { child, transcript, sessionId } = await startCapability(rig, capability, profiled)
-    // The host ran a prompt and this plugin's admission hook did not run for it.
     assert.equal(admissionDecisions(rig.decisions).length, 0)
     let enqueued = 0
     let accepts = 0
@@ -785,7 +750,6 @@ async function nativeProof(): Promise<void> {
     assert.deepEqual(replies, [{ error: CODEX_ADMISSION_REFUSAL }])
     assert.equal(userCopies(transcript, dispatchPrompt(messageId, "")), 0)
     assert.deepEqual(state.receiptAttempts(), [])
-    // Reservations left by an older plugin settle visibly too, without another native handoff.
     await state.handle(`${messageId}#2`)
     await state.queuedAtHost(`${messageId}#2`)
     await router.recover?.()
@@ -821,8 +785,6 @@ async function nativeProof(): Promise<void> {
       join(rig.cwd, ".codex", "config.toml"),
       `[features]\nhooks = ${precedence === "trusted-project"}\n`,
     )
-    // Only the argument enables hooks in the second case. A project=true there would make
-    // argument-over-profile precedence pass without exercising the native session layer.
     const flags = precedence === "argument" ? ["-c", "features={hooks=true}"] : []
     const overrides = await hookResolutionArguments(
       ["codex", ...flags, "--profile", "off"],
@@ -857,9 +819,6 @@ async function nativeProof(): Promise<void> {
     await child.exited
   }
 
-  // A host that runs with `--dangerously-bypass-hook-trust` runs its enabled hooks without the
-  // trust a person's review writes, so the same untrusted install that queues nothing above
-  // admits a Send here. Only the host's own arguments say so, never a prompt's text.
   const bypassed = await prepare("hook-bypassed", false, false)
   const bypassId = "33333333-3333-4333-8333-333333333333"
   const hooks = await listNativeHooks(codexCommand(bypassed), bypassed.cwd)
@@ -870,7 +829,6 @@ async function nativeProof(): Promise<void> {
     dispatchPrompt(bypassId, "native-proof"),
   ])
   const bypassTranscript = await until(async () => {
-    // A review screen is never expected here; answering it would hide a bypass that did not work.
     if (terminalText(bypassed).includes("Hooks need review"))
       throw new Error("the bypassed host asked for a hook review")
     const found = await readCodexSessionRecord(
@@ -920,8 +878,6 @@ async function nativeProof(): Promise<void> {
 
 try {
   if (servedCapability !== undefined) {
-    // The browser uses the installed MCP server, listener relay and real DispatchClient, not
-    // nativeRouter's isolated fake client. The configuration belongs to the parent's served stack.
     const rig = await prepare(
       `served-hook-${servedCapability}`,
       servedCapability === "missing",
@@ -947,7 +903,6 @@ try {
         evidence: root,
       }),
     )
-    // The parent holds stdin open until it captures the browser and HTTP evidence.
     await Bun.stdin.text()
     assert.equal(live.child.exitCode, null, "the published host must stay live during the proof")
   } else await nativeProof()

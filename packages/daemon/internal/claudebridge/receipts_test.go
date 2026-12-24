@@ -39,14 +39,11 @@ func (c *inboxClient) receipt(kind, id, uuid string, count int) receiptLine {
 	return got
 }
 
-// receiptsReading is a receipts connection whose opening line lists transcript_unread, as a client
-// that reads those lines opens one.
 func (r *rig) receiptsReading(id string) *inboxClient {
 	r.t.Helper()
 	return r.receiptsReads(id, codeTranscriptUnread)
 }
 
-// receiptsReads is a receipts connection whose opening line lists reads.
 func (r *rig) receiptsReads(id string, reads ...string) *inboxClient {
 	r.t.Helper()
 	client := r.dialInbox()
@@ -54,14 +51,8 @@ func (r *rig) receiptsReads(id string, reads ...string) *inboxClient {
 	return client
 }
 
-// receiptWait bounds a wait for a receipts line the bridge owes once a sync of the transcript or
-// an append of the journal ends, which takes milliseconds here.
 const receiptWait = 30 * time.Second
 
-// receiptsOf reads c's receipts lines, each within receiptWait, until it has the line of kind of
-// each delivery of ids, and acknowledges each of those, as claude-envoy does once it has saved what
-// the line changes. Any other line, a refused line of one of ids among them, is passed over
-// unacknowledged.
 func (c *inboxClient) receiptsOf(kind string, ids ...string) map[string]receiptLine {
 	c.t.Helper()
 	got, err := c.readReceipts(kind, ids)
@@ -71,7 +62,6 @@ func (c *inboxClient) receiptsOf(kind string, ids ...string) map[string]receiptL
 	return got
 }
 
-// readReceipts is receiptsOf, answering why where a line does not come within receiptWait.
 func (c *inboxClient) readReceipts(kind string, ids []string) (map[string]receiptLine, error) {
 	c.t.Helper()
 	got := make(map[string]receiptLine)
@@ -99,11 +89,6 @@ func (c *inboxClient) readReceipts(kind string, ids []string) (map[string]receip
 	return got, nil
 }
 
-// takenOnceSynced reads the answer to the marked person's Send id on inbox as claude-envoy takes
-// it: taken, where a sync covered its row by its take, or take_unrecorded, and either way then its
-// settled line, which goes out once a sync covers the row (settleSynced, holdUnsynced), on a
-// receipts connection of its own, which acknowledges it; it returns once that ack is durable, so
-// no later receipts connection gets the line.
 func (r *rig) takenOnceSynced(inbox *inboxClient, id string) {
 	r.t.Helper()
 	if got := inbox.answer(); got != (InboxAnswer{ID: id, OK: true}) && (got.ID != id || got.OK || got.Code != codeTakeUnrecorded) {
@@ -112,9 +97,6 @@ func (r *rig) takenOnceSynced(inbox *inboxClient, id string) {
 	r.acknowledgedOnce(JournalAckSettled, id)
 }
 
-// takenAlone reads, within 30 s, the answer to id on inbox, a line whose client takes no
-// receipts: taken, with no settled line to follow, since only a receipts-taking line's take waits
-// for its row's sync and is settled on the receipts connection.
 func (r *rig) takenAlone(inbox *inboxClient, id string) {
 	r.t.Helper()
 	if got, answered := inbox.answerWithin(30 * time.Second); !answered || got.ID != id || !got.OK || got.Error != "" || got.Code != "" {
@@ -122,11 +104,6 @@ func (r *rig) takenAlone(inbox *inboxClient, id string) {
 	}
 }
 
-// unreadOnceSynced reads the answer to the marked person's Send id whose row no sync can cover as
-// claude-envoy takes it: transcript_unread, where the bridge knew that by its take, or
-// take_unrecorded and then its transcript_unread line, on a receipts connection of its own that
-// reads such lines, which acknowledges it (recordUnsynced); it returns once that ack is durable,
-// with the report of the take that answer or line carries.
 func (r *rig) unreadOnceSynced(inbox *inboxClient, id string) *takenReport {
 	r.t.Helper()
 	got := inbox.answer()
@@ -141,8 +118,6 @@ func (r *rig) unreadOnceSynced(inbox *inboxClient, id string) *takenReport {
 	return nil
 }
 
-// acknowledgedOnce reads the line of kind of delivery id on a receipts connection of its own that
-// reads every kind, acknowledges it, waits for the ack to be durable, and returns the line.
 func (r *rig) acknowledgedOnce(kind, id string) receiptLine {
 	r.t.Helper()
 	done := fmt.Sprintf("the %s line of Envoy delivery %s is acknowledged", kind, id)
@@ -155,7 +130,6 @@ func (r *rig) acknowledgedOnce(kind, id string) receiptLine {
 	return lines[id]
 }
 
-// failFileSyncs fails each fsync of a file of the transcript, and syncs each directory.
 func failFileSyncs(file *os.File) error {
 	if info, err := file.Stat(); err == nil && info.IsDir() {
 		return file.Sync()
@@ -193,7 +167,6 @@ func TestReceiptsReconnectResendsOnlyUnackedLines(t *testing.T) {
 					return strings.Count(r.log.String(), "line of Envoy delivery send is acknowledged") >= acks
 				})
 			}
-			// An ack that carries the wrong refusal number must retire no other line.
 			if count != 0 {
 				second.writeLine(map[string]any{"kind": "ack", "id": "send", "uuid": dispatchUUID, "of": kind, "count": count + 1})
 				acknowledged()
@@ -330,10 +303,6 @@ func TestAThirdJournaledRefusalGivesTheResubmittedFrameUp(t *testing.T) {
 	}
 }
 
-// unreadAtTheBound writes a marked person's Send with content to a Claude Code that reports no
-// lifecycle state, ends its step without its echo, fails the reads of the held transcript until
-// the step's bound, and reads its transcript_unread answer, as
-// TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound runs the clock.
 func unreadAtTheBound(t *testing.T, files *journalFiles, extra []string, content string) (*rig, *inboxClient, string) {
 	t.Helper()
 	clock := &stopClock{}
@@ -353,8 +322,6 @@ func unreadAtTheBound(t *testing.T, files *journalFiles, extra []string, content
 	return r, inbox, held
 }
 
-// lateDecisions fails the test unless the journal holds takes take records and refusals refused
-// records of the Send, and the bridge wrote it to Claude Code once.
 func (r *rig) lateDecisions(takes, refusals int) {
 	r.t.Helper()
 	if t, n := len(r.journalAll(JournalTake, dispatchUUID)), len(r.journalAll(JournalRefused, dispatchUUID)); t != takes || n != refusals {
@@ -365,8 +332,6 @@ func (r *rig) lateDecisions(takes, refusals int) {
 	}
 }
 
-// laterRead has the person's next Send end its step without its echo, which starts a read of the
-// transcript where none is under way, and ends the read under way with no row of its own.
 func laterRead(r *rig, inbox *inboxClient, held string) {
 	r.t.Helper()
 	inbox.writeLine(InboxDelivery{ID: "later", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-later",
@@ -388,10 +353,6 @@ func TestALaterReadThatFindsItsRowTakesASendAnsweredTranscriptUnread(t *testing.
 	r.lateDecisions(1, 0)
 }
 
-// lateOwedBridge is a bridge with no loop whose durable journal holds a marked person's Send it
-// handed over under the capture's start and then answered transcript_unread: its handover and its
-// owed mark. Claude Code has reported no state of the frame yet, and no delivery of it waits in the
-// bridge.
 func lateOwedBridge(t *testing.T) *bridge {
 	t.Helper()
 	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
@@ -424,7 +385,6 @@ func TestAHooksDropOrAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *tes
 		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Reason: reason},
 	}
 	withdrawnLine := receiptLine{Kind: JournalAckRefused, ID: "send", UUID: dispatchUUID, Error: reason, Count: 1, Withdrawn: true}
-	// The hook's refusal and the decision that Claude Code did not take the Send are one batch.
 	hooked := []JournalRecord{
 		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Drop: droppedByHook},
 		{Kind: JournalDecided, ID: "send", UUID: dispatchUUID, Outcome: JournalOutcomeNotTaken},
@@ -463,13 +423,10 @@ func TestAHooksDropOrAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *tes
 			}
 			switch row.hook {
 			case dropByHook:
-				// What a read keeps of the transcript's removal row before it decides the owed Sends
-				// (reconciled).
 				b.leftQueue(dispatchUUID, dropByHook)
 			case dropBlockedByHook:
 				b.resultEvidence(resultInputs{listed: true, named: []string{dispatchUUID}, blocked: true})
 			}
-			// The end of the next read that succeeds and finds no row of the Send.
 			b.decideLate()
 			recorded := len(b.journalOps) > 0 || b.journalFlight != nil
 			if row.records == nil {
@@ -508,7 +465,6 @@ func TestAHooksDropOrAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *tes
 // line, which names the hook's drop, the journal holds that one refusal and no take, and Claude
 // Code was written the Send once. A bridge that leaves such a Send owed sends no line.
 func TestAHooksDropRefusesASendAnsweredTranscriptUnreadAtTheNextRead(t *testing.T) {
-	// The shape of a hook's removal in Claude Code 2.1.310's transcript, naming the Send's line.
 	removal := `{"type":"queue-operation","operation":"remove","timestamp":"2026-12-13T18:46:40.512Z","sessionId":"s","commandUuid":"` +
 		dispatchUUID + `","reason":"dropped_by_hook"}` + "\n"
 	for _, row := range []struct {
@@ -523,7 +479,6 @@ func TestAHooksDropRefusesASendAnsweredTranscriptUnreadAtTheNextRead(t *testing.
 			receipts := r.receiptClient("receipts")
 			receipts.noAnswer()
 			if row.block {
-				// Claude Code starts the Send's own turn only now, and the hook blocks it there.
 				r.release("turn")
 				r.logged("ignoring a success result outside any turn")
 			}
@@ -607,8 +562,6 @@ func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMo
 		t.Run(row.name, func(t *testing.T) {
 			b := lateOwedBridge(t)
 			b.wrote = map[string]struct{}{dispatchUUID: {}}
-			// What a read keeps of the transcript's removal row before it decides the owed Sends
-			// (reconciled), and the end of that read, which finds no row of the Send.
 			b.leftQueue(dispatchUUID, dropByHook)
 			b.decideLate()
 			settleJournal(t, b)
@@ -689,11 +642,6 @@ func TestASendAnsweredTranscriptUnreadStaysOwedWhereALaterReadFindsNoRow(t *test
 	r.lateDecisions(0, 0)
 }
 
-// unreadAlone writes a marked person's Send with content to a Claude Code that reports no
-// lifecycle state and ends its step without its echo, holds the read of the transcript that step's
-// end starts until the Send's bound answers it transcript_unread, and then fails that read: no
-// delivery or stop waits for another read, so only the bridge's own clock reads the transcript
-// again. The clock stands at the bound.
 func unreadAlone(t *testing.T, content string) (*rig, *stopClock, string) {
 	t.Helper()
 	clock := &stopClock{}
@@ -711,10 +659,6 @@ func unreadAlone(t *testing.T, content string) (*rig, *stopClock, string) {
 	return r, clock, held
 }
 
-// owedWait waits for the nth wait the bridge sets before it reads the transcript again for an owed
-// mark (rereadOwed), and fails the test unless that wait is want. The bridge sets it from the
-// clock's time, so a row raises the clock only once it is set: a raise before then could fire
-// another timer of the rig's and move that time on.
 func (r *rig) owedWait(n int, want time.Duration) {
 	r.t.Helper()
 	waits := func() []string {
@@ -732,13 +676,6 @@ func (r *rig) owedWait(n int, want time.Duration) {
 	}
 }
 
-// owedReadEnds waits for the nth read of the restored transcript that the bridge's clock starts for
-// the owed marks a failed read at the restart left (decideOwed) to end, and fails the test unless
-// it failed where failed is set and succeeded where it is not. The read runs apart from the loop,
-// and the bridge sets the wait before the next one as it starts it (rereadOwed), so a row waits for
-// the read's end before it makes the transcript readable and before it raises the clock past that
-// wait: a read still under way could find the transcript either way, and a wait that ends while a
-// read is under way starts none, so the one after it comes twice as late.
 func (r *rig) owedReadEnds(n int, failed bool) {
 	r.t.Helper()
 	ends := func() []bool {
@@ -832,8 +769,6 @@ func TestAReplayOfASendAnsweredTranscriptUnreadSendsOneSettledLine(t *testing.T)
 	}
 }
 
-// seenLine is the line of the marked person's Send "send" whose client recorded Claude Code's own
-// row of it (InboxDelivery.RowSeen), with content where it is not "": claude-envoy writes none.
 func seenLine(content string) map[string]any {
 	line := marked("send", dispatchUUID, content)
 	line["row_seen"] = true
@@ -883,9 +818,6 @@ func TestALineWhoseClientSawItsRowIsNeverHandedOver(t *testing.T) {
 			}, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
 			inbox.writeLine(seenLine(row.content))
-			// The line is answered at once where the bridge refuses it or knows the mark, and
-			// otherwise once the reads decide it; the clock is raised only once the bridge has
-			// taken the line and read for it, so the bound a line waits on runs from before it.
 			if row.content == "" {
 				inbox.undecidedAnswer("send")
 			}
@@ -1065,10 +997,6 @@ func TestALineWhoseClientSawARowNoSyncCoversIsAnsweredTranscriptUnread(t *testin
 	}
 }
 
-// takenWhileSyncHeld runs a bridge whose fsyncs of the transcript's files wait for the returned
-// func and then fail, with a receipts connection that reads transcript_unread lines, and has the
-// marked person's Send "send" taken on its row while its model answer stalls: answered
-// take_unrecorded, its step open.
 func takenWhileSyncHeld(t *testing.T) (r *rig, clock *stopClock, provider *stalledProvider, receipts *inboxClient, failSyncs func()) {
 	t.Helper()
 	clock = &stopClock{}
@@ -1148,7 +1076,6 @@ func TestALaterLineOfATakeRecordedUnsyncedAtItsBoundIsAnsweredTranscriptUnreadOn
 	}
 }
 
-// nextReceipt is the next line the bridge sends c, within rigWait.
 func (c *inboxClient) nextReceipt() receiptLine {
 	c.t.Helper()
 	var line receiptLine
@@ -1156,15 +1083,11 @@ func (c *inboxClient) nextReceipt() receiptLine {
 	return line
 }
 
-// ack acknowledges the line of kind of of the Send "send", as claude-envoy does once it has saved
-// what the line changes.
 func (c *inboxClient) ack(of string) {
 	c.t.Helper()
 	c.writeLine(map[string]string{"kind": "ack", "id": "send", "uuid": dispatchUUID, "of": of})
 }
 
-// takenLine fails t unless c's next line is the taken line of the Send "send", with the report
-// row_unsaved alone.
 func takenLine(t *testing.T, r *rig, c *inboxClient) {
 	t.Helper()
 	if line := c.nextReceipt(); line.Kind != JournalAckTaken || line.ID != "send" || line.UUID != dispatchUUID || !reflect.DeepEqual(line.Taken, &takenReport{Reason: takenRowUnsaved}) {
@@ -1172,13 +1095,6 @@ func takenLine(t *testing.T, r *rig, c *inboxClient) {
 	}
 }
 
-// lateTakenRig runs a bridge whose fsyncs of the transcript's files wait for the returned func and
-// then succeed, and has the marked person's Send "send", run by script, taken on its row while its
-// model answer stalls. Its row's sync held, its take is recorded unsynced at its unread bound, and
-// its transcript_unread line goes out then with no report, since only its row proves the take, on
-// taking, a receipts connection that reads transcript_unread and taken lines, which acknowledges
-// it where acked, as claude-envoy does once it has posted the cannot-tell reply, and on older, one
-// that reads transcript_unread lines alone, as a client that predates the taken line opens.
 func lateTakenRig(t *testing.T, script string, acked bool) (r *rig, provider *stalledProvider, taking, older *inboxClient, syncs func()) {
 	t.Helper()
 	clock := &stopClock{}
@@ -1265,7 +1181,6 @@ func TestARowSyncedAfterItsTakenLineGetsOneSettledLineAndNoSecondReport(t *testi
 	}
 	settled(taking)
 	settled(older)
-	// Opened once the bridge has sent the settled line, so the sync has counted the row.
 	fresh := r.receiptsReads("after the sync", codeTranscriptUnread, JournalAckTaken)
 	settled(fresh)
 	for _, c := range []*inboxClient{taking, older, fresh} {
@@ -1509,7 +1424,6 @@ func TestARestartsDecidedTakeWithALineWaitingForItsAnswerGoesStraightToAwaitingT
 		writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 		seedJournal(t, *cfg, seed)
 	}, "-p", "--resume", sessionID)
-	// Registered after the rig's cleanup, so it runs first: the bridge's end waits on no held sync.
 	t.Cleanup(func() { freeHeldSyncs(files) })
 	heldSyncOf(t, r, files, JournalDecided, dispatchUUID)
 	r.reported(reports, heldCall{method: "Message", message: "dispatch-send", reason: HeldRecordUnsaved})
@@ -1555,7 +1469,6 @@ func TestATakesAnsweringCountEndsWithItsAnswer(t *testing.T) {
 				close(stop)
 				_ = j.Close()
 			})
-			// A read under way, so the answer's wish for a read of the transcript starts none here.
 			b := &bridge{log: log.New(io.Discard, "", 0), reading: make(chan nativeSnapshot)}
 			b.journal, b.journalDone, b.stop, b.recovered, b.restoredLoaded = j, make(chan error), stop, true, true
 			answer := make(chan InboxAnswer, 1)

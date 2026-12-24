@@ -69,7 +69,6 @@ func TestJournalStoreRepeatedBatchIsStoredOnce(t *testing.T) {
 	if err := journalStoreOn(t, file).Append(ctx, batch); err != nil {
 		t.Fatal(err)
 	}
-	// A new client has none of the first client's knowledge of the commit.
 	s := journalStoreOn(t, file)
 	if err := s.Append(ctx, batch); err != nil {
 		t.Fatal(err)
@@ -146,8 +145,6 @@ func TestJournalStoreReplaceFailureLeavesEarlierStoreUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, lines := range map[string]string{
-		// JSON takes the invalid UTF-8 string; Postgres refuses the part that holds it, after
-		// Replace has emptied the row and deleted its parts inside the transaction.
 		"text Postgres cannot store":  journalFirst + "{\"seq\":3,\"text\":\"\xff\"}\n",
 		"changed bytes at a held seq": "{\"seq\":2,\"kind\":\"owed\",\"id\":\"one\"}\n",
 		"lines out of seq order":      journalSecond + journalFirst,
@@ -299,7 +296,6 @@ func TestJournalStoreStalledServerFailsWithinTheCallBound(t *testing.T) {
 					if err != nil {
 						return
 					}
-					// A stalled server reads what the client sends and never answers it.
 					if stalled.Load() {
 						continue
 					}
@@ -378,8 +374,6 @@ func TestJournalStoreDialsTheAgentSocketURL(t *testing.T) {
 		}
 	}()
 	defer func() { _ = listener.Close(); <-done }()
-	// The URL file holds exactly what the launcher writes, which carries no password: the proxy
-	// signs in itself. A test server that asks for one takes it from libpq's own variable.
 	if cfg.Password != "" {
 		t.Setenv("PGPASSWORD", cfg.Password)
 	}

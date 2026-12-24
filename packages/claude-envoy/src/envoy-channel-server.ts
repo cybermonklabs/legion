@@ -591,9 +591,6 @@ class ClosedRelayError extends Error {
   }
 }
 
-/** The tmux mod did not answer the read of its unread messages that admits a person's Send before
- *  its accept, as while Claude Code is stopped. Nothing of the Send was accepted, so this is no
- *  failed offer: the relay naks the frame as its own, and it comes again (`deliverRelayed`). */
 class TerminalAdmissionUnansweredError extends Error {
   override readonly name = "TerminalAdmissionUnansweredError"
 
@@ -743,7 +740,6 @@ export function createChannelDelivery(input: {
       () => slot.resolve(),
       (error: unknown) => {
         slot.resolve()
-        // The relay names an unanswered admission read in its own line, as no failed delivery.
         if (
           error instanceof ClosedRelayError ||
           error instanceof TerminalAdmissionUnansweredError
@@ -1611,7 +1607,6 @@ export function createChannelDelivery(input: {
               const mayTake = (key: string): boolean =>
                 input.unreadPersonMessages === undefined ||
                 routing?.router.canWithdraw(key) === true
-              // A cannot-tell reply on its way counts as posted, as one Dispatch answered does.
               const cannotTellPosting = (key: string): boolean =>
                 routing?.router.cannotTellPosting?.(key) === true
               const unknownBy = new Set<"stop" | "tag" | "unread">()

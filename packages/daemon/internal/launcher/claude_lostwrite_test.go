@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The inputs of the real repaired-session row, which TestMain's guard keeps.
 const (
 	lostWriteConfigEnv  = "LEGION_LOST_WRITE_CONFIG"
 	lostWriteSessionEnv = "LEGION_LOST_WRITE_SESSION"

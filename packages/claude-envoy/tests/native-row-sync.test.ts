@@ -20,13 +20,11 @@ import {
 
 const scratch = temporaryDirectories("native-row-sync")
 
-/** The syncs a test made, each of which holds the transcript open until it is closed. */
 const opened: NativeRowSync[] = []
 afterEach(async () => {
   await Promise.all(opened.splice(0).map((sync) => sync.close()))
 })
 
-/** A row sync (`claudeTranscriptRowSync`) closed once the test ends. */
 function rowSync(...args: Parameters<typeof claudeTranscriptRowSync>): NativeRowSync {
   const sync = claudeTranscriptRowSync(...args)
   opened.push(sync)
@@ -39,13 +37,10 @@ const THIRD = "55555555-5555-4555-8555-555555555555"
 const keyOf = (messageId: string) => `${messageId}#1`
 const rowOf = (messageId: string) => inboxAttemptUUID({ messageId, attempt: 1 })
 
-/** The user row Claude Code writes for a Send of `messageId`. */
 function userRow(messageId: string): string {
   return `${JSON.stringify({ type: "user", uuid: rowOf(messageId), message: { role: "user" } })}\n`
 }
 
-/** The fold attachment Claude Code writes where it takes a Send of `messageId` into the turn that
- *  is running: the attachment names the Send's row id by `source_uuid`. */
 function foldRow(messageId: string): string {
   return `${JSON.stringify({
     type: "attachment",
@@ -54,8 +49,6 @@ function foldRow(messageId: string): string {
   })}\n`
 }
 
-/** A turn state holding each of `messageIds`' first attempt reserved, as this release saves it: its
- *  record, and its receipt state beside it. */
 function reserved(...messageIds: string[]): UserTurnStateFile {
   return {
     handled: messageIds.map(keyOf),
@@ -72,16 +65,11 @@ function reserved(...messageIds: string[]): UserTurnStateFile {
   }
 }
 
-/** Whether the turn state file `file` saves attempt `key` written. */
 async function savedWritten(file: string, key: string): Promise<boolean> {
   const saved = await readUserTurnState(file)
   return (saved.receipt_states ?? []).some(([each, status]) => each === key && status === "written")
 }
 
-/** The real file system, with each open, read (at its position) and fsync of a handle recorded
- *  in `events` (a directory's as `<name>/`); `syncing` runs before each fsync, and while `fail`
- *  names a code, read at each fsync, a file's fsync throws it, and while `failDirectory` names
- *  one, a directory's does. */
 function recordingFiles(
   events: string[],
   options: {
@@ -122,7 +110,6 @@ function recordingFiles(
   }
 }
 
-/** A transcript holding the rows of `messageIds`, in a project directory of a scratch config. */
 async function transcriptOf(...messageIds: string[]): Promise<string> {
   const path = join(scratch(), "projects", "project", "session.jsonl")
   await mkdir(dirname(path), { recursive: true })
@@ -130,9 +117,6 @@ async function transcriptOf(...messageIds: string[]): Promise<string> {
   return path
 }
 
-// The receipt of a Send's write is posted only after the fsync of the read-only handle that read
-// its row, and the write is saved only after that fsync: what the disk holds never claims a row it
-// may not hold.
 test("a written receipt is posted only after the fsync of the handle that read the Send's row, and the write is saved only after it", async () => {
   const transcript = await transcriptOf(MESSAGE)
   const file = join(scratch(), "turns.json")
@@ -163,9 +147,6 @@ test("a written receipt is posted only after the fsync of the handle that read t
   expect(state.receiptConfirmed(keyOf(MESSAGE))).toBe(true)
 })
 
-// The sync holds one handle to the transcript's inode from its first sync until it is closed, so a
-// writeback error the kernel records after that first sync reaches the handle that fsyncs; it is
-// closed when the session ends, and a sync after that rejects.
 test("the sync keeps one handle to the transcript open from its first sync until it is closed, after which a sync rejects", async () => {
   const transcript = await transcriptOf(MESSAGE)
   const events: string[] = []
@@ -197,9 +178,6 @@ test("the sync keeps one handle to the transcript open from its first sync until
   ])
 })
 
-// A failed fsync, EIO or ENOSPC, holds the receipt: nothing is posted, the write is saved as
-// unknown, and no later save of it fsyncs again, since a retried fsync can succeed though the
-// pages it should have written were dropped.
 for (const code of ["EIO", "ENOSPC"] as const) {
   test(`an fsync that fails with ${code} holds the receipt, posts nothing, and is never tried again`, async () => {
     const transcript = await transcriptOf(MESSAGE)
@@ -227,21 +205,14 @@ for (const code of ["EIO", "ENOSPC"] as const) {
     const saved = await readUserTurnState(file)
     expect(saved.sync_failed).toEqual([keyOf(MESSAGE)])
     expect(saved.receipt_states).toEqual([[keyOf(MESSAGE), "reserved"]])
-    // A restarted plugin keeps the write unknown: its read of the row counts nothing.
     const restored = userTurnState(file, saved, undefined, new Set([rowOf(MESSAGE)]), sync)
     expect(restored.nativeWritten(keyOf(MESSAGE))).toBe(false)
     expect(restored.writeUnknown(keyOf(MESSAGE))).toBe(true)
   })
 }
 
-/** The id of a person's message, one for each `n` from 1 to 9. */
 const messageOf = (n: number) => `0000000${n}-0000-4000-8000-00000000000${n}`
 
-// One failed fsync holds for good each Send whose row the file held when it failed, also one no
-// sync had asked for yet, since the kernel may have dropped those pages and a retried fsync can
-// succeed without writing them. The transcript is append-only, so a Send whose row comes after
-// the failure gets an fsync of its own and its written receipt, and a later failure holds what
-// the file held then.
 test("after a failed fsync, a Send written later gets its written receipt, and each Send whose row the file held at a failure never does", async () => {
   const first = messageOf(1)
   const unasked = messageOf(2)
@@ -293,10 +264,6 @@ test("after a failed fsync, a Send written later gets its written receipt, and e
   )
 })
 
-// A failed fsync is saved in the turn file before the Send's answer, so a restarted plugin, whose
-// new sync has seen no failure, still holds a Send whose row the file held at the failure, also
-// one no sync had asked for before the restart: its fresh fsync could succeed without writing
-// the pages the failure dropped. A Send written after the failure gets its written receipt.
 test("after a failed fsync and a restart, a Send whose row the file held at the failure, never asked before, stays held, and a Send written after it gets its written receipt", async () => {
   const first = messageOf(1)
   const unasked = messageOf(2)
@@ -341,11 +308,6 @@ test("after a failed fsync and a restart, a Send whose row the file held at the 
   ])
 })
 
-// A session that synced its own rows beside no bridge that takes receipts, and then runs beside
-// one, keeps what it saved. The bridge's handle cannot see a writeback error the earlier handle
-// saw, so each Send whose row the file held at that failure stays held, with no fsync of the
-// plugin's own; and each reservation restored, one made beside no such bridge among them, waits
-// for the bridge's take of its line before its receipt posts, as one made beside it does.
 test("after a failed fsync and a restart beside a bridge that takes receipts, a Send whose row the file held at the failure stays held with no fsync, and each restored reservation waits for the bridge's take", async () => {
   const first = messageOf(1)
   const unasked = messageOf(2)
@@ -384,9 +346,6 @@ test("after a failed fsync and a restart beside a bridge that takes receipts, a 
   expect((await readUserTurnState(file)).take_pending).toContain(keyOf(later))
 })
 
-// A failed fsync of the transcript's directory is saved the same way: after a restart every Send
-// of that file stays held, one written after the failure too, with no fsync, though the new
-// process has fsynced neither the file nor its directory.
 test("after a failed directory fsync and a restart, a Send written later to the same transcript stays held, with no fsync", async () => {
   const first = messageOf(1)
   const later = messageOf(2)
@@ -423,9 +382,6 @@ test("after a failed directory fsync and a restart, a Send written later to the 
   ).toEqual([{ size: 0, directory: true }])
 })
 
-// The transcript's directory is fsynced the first time the sync sees the file's inode, since a
-// new file's entry is not durable with its data, and not again for the same file. A transcript
-// replaced by another file, another inode, has its directory fsynced again.
 test("the transcript's directory is fsynced the first time its file's inode is seen, and only then", async () => {
   const transcript = await transcriptOf(MESSAGE, OTHER)
   const events: string[] = []
@@ -453,8 +409,6 @@ test("the transcript's directory is fsynced the first time its file's inode is s
   ])
 })
 
-/** A clock whose `sleep` records each wait in `events` and resolves only once the test calls the
- *  `wake` it leaves, and whose time never passes. */
 function heldClock(events: string[]): TranscriptClock & { wake?: () => void } {
   const clock: TranscriptClock & { wake?: () => void } = {
     now: () => 0,
@@ -468,8 +422,6 @@ function heldClock(events: string[]): TranscriptClock & { wake?: () => void } {
   return clock
 }
 
-// A row that has not reached the transcript yet is read on for: the sync waits, then reads from
-// where its last read ended, and fsyncs once the row has come.
 test("a Send's row written after the sync began is read on for, from where the last read ended, and fsynced once it comes", async () => {
   const transcript = await transcriptOf(OTHER)
   const events: string[] = []
@@ -500,8 +452,6 @@ test("a Send's row written after the sync began is read on for, from where the l
   ])
 })
 
-// A row longer than the reads' chunk, as tool output can make one, is read once, chunk after
-// chunk, and the Send's row after it is still found where it starts.
 test("a row that spans several of the sync's reads is read once, and the Send's row after it is fsynced", async () => {
   const transcript = await transcriptOf()
   await appendFile(
@@ -527,9 +477,6 @@ test("a row that spans several of the sync's reads is read once, and the Send's 
   ])
 })
 
-// Claude Code takes a Send that comes while a turn runs into that turn, and its transcript names
-// the Send's row id only in a fold attachment's `source_uuid`, as the Legion bridge reads it.
-// That row is the Send's write too, and is fsynced before its receipt.
 test("a Send taken into the running turn, which only a fold attachment names, is fsynced and its receipt posted", async () => {
   const transcript = await transcriptOf(OTHER)
   await appendFile(transcript, foldRow(MESSAGE))
@@ -557,9 +504,6 @@ test("a Send taken into the running turn, which only a fold attachment names, is
   ])
 })
 
-// A row that has not come within the sync's wait leaves the write unsaved and the receipt
-// unposted, with no fsync; the next save of the write reads on again, and posts once the row has
-// come.
 test("a Send's row that has not come within the sync's wait leaves the receipt unposted, and the next save reads on again", async () => {
   const transcript = await transcriptOf(OTHER)
   const file = join(scratch(), "turns.json")
@@ -578,7 +522,6 @@ test("a Send's row that has not come within the sync's wait leaves the receipt u
   await expect(state.settleNativeWrite(keyOf(MESSAGE), post)).rejects.toThrow(
     "the Send's row has not reached Claude Code's transcript",
   )
-  // A save of something else meanwhile keeps the unsynced write reserved on disk.
   await state.handle(keyOf(THIRD))
   expect((await readUserTurnState(file)).receipt_states).toEqual([
     [keyOf(MESSAGE), "reserved"],
@@ -593,8 +536,6 @@ test("a Send's row that has not come within the sync's wait leaves the receipt u
   expect(state.receiptConfirmed(keyOf(MESSAGE))).toBe(true)
 })
 
-// A host with no Claude transcript, Codex's, passes no sync: its writes are saved and posted as
-// before.
 test("a turn state with no row sync saves the write and posts the receipt with no transcript read", async () => {
   const file = join(scratch(), "turns.json")
   const state = userTurnState(file, reserved(MESSAGE))

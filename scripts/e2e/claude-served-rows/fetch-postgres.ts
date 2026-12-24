@@ -1,11 +1,4 @@
 #!/usr/bin/env bun
-// Fetches PostgreSQL 16's server and pgbouncer, as the PGDG packages of this Debian or Ubuntu
-// release, into a directory, with no root: each .deb is unpacked with dpkg-deb -x. A dependency the
-// system has not installed is fetched too, from the PGDG archive or from the release's own, one level
-// deep. Prints each package and version it unpacked, one per line. The release's own index is
-// xz-compressed, which xz decompresses.
-//
-//   bun scripts/e2e/claude-served-rows/fetch-postgres.ts <dir>
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
@@ -33,8 +26,6 @@ function field(fields: Stanza, key: string): string {
   return value;
 }
 
-/** value in quotes, its quote, backslashes and unprintable characters escaped, so the refusal of a
- * release shows an empty or odd os-release field as it is. */
 function repr(value: string): string {
   const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
   let out = quote;
@@ -58,8 +49,6 @@ function repr(value: string): string {
   return out + quote;
 }
 
-/** The body at url. seconds bounds each wait for the server, not the whole download, so a slow
- *  transfer that keeps arriving completes; with no seconds nothing bounds it. */
 async function download(url: string, seconds?: number): Promise<Uint8Array<ArrayBuffer>> {
   const abort = new AbortController();
   let timer: Timer | undefined;
@@ -110,7 +99,6 @@ function newer(a: string, b: string): boolean {
   );
 }
 
-/** The Packages index at url: each package's newest stanza, by name. */
 async function index(url: string): Promise<Map<string, Stanza>> {
   let data: Uint8Array<ArrayBuffer>;
   try {

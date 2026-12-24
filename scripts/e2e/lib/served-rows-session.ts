@@ -1,12 +1,3 @@
-// A served session: real Claude Code under the release `legion claude-bridge`, launched with the
-// command line and environment a Legion launch gives it (internal/claudelaunch: Argv, MCPConfig,
-// Environment), the claude-envoy server and the role plugins of the implementer, the session's
-// envoy.json naming the run's listener and Dispatch, the bridge's held reports on the agent
-// token (DISPATCH_URL, DISPATCH_TOKEN_FILE), and the journal in the session store through the
-// store proxy (OMP_SESSION_STORAGE=sql, OMP_SESSION_SQL_DSN_FILE). Its bridge and claude-envoy
-// server reach Dispatch through the session's own Dispatch proxy, which DISPATCH_URL names. The
-// driver stands where `legion worker-shim` stands: it holds the bridge's stdin open and keeps its
-// frames, and it stamps each line of the bridge's stderr with the time it read it.
 import {
   appendFileSync,
   chmodSync,
@@ -36,51 +27,16 @@ import { alive, type OwnedProcess, processStart } from "./session-recovery-host"
 
 export interface SessionOptions {
   pin: string;
-  // The journal in the session store as well as its local file (the default), or in the file alone.
   store?: boolean;
-  // The capture on (the default), or off: `false`, project settings of the working directory and
-  // of its repository's root that name different ANTHROPIC_BASE_URLs, both the stand-in's, so the
-  // capture cannot start; `managed`, managed settings that set ANTHROPIC_BASE_URL, on the seam
-  // bridge, which reads them from the session's own directory (SERVED_ROWS_MANAGED_DIR) since the
-  // run cannot write /etc/claude-code. Claude Code calls the stand-in its environment names, as it
-  // would the one managed settings name.
   capture?: boolean | "managed";
-  // The seam bridge (TestServedRowsSeamBridge) in place of the release one, naming the seam the row
-  // uses, for a fault local to the bridge's own files; with a rewrite every `rewriteEvery` appends.
   seam?: { name: string; rewriteEvery?: number };
-  // A Stop hook of the project's settings that runs this long, as a pod's Stop hooks wait on the
-  // daemon: Claude Code reads no input until its Stop hooks have run.
   stopHookSeconds?: number;
-  // A UserPromptSubmit hook of the project's settings, beside Legion's own (the person's hook, as
-  // the crash rig's install_check_hook and install_refusing_hook put it): it records each prompt it
-  // runs on, and refuses, holds or slows a prompt holding words the row names in its directory
-  // (served-rows-held-kit.ts, promptHook).
   promptHook?: boolean;
-  // The bridge's stdout read by the driver, as the shim reads it, and copied to the session's rpc
-  // file, where pauseShim stops that read: a shim that falls behind, which keeps the bridge from
-  // reading Claude Code's output and defers a Stop behind it. By default the bridge writes that
-  // file itself.
   pausableShim?: boolean;
-  // The Dispatch the session's bridge and claude-envoy server reach, through the session's
-  // Dispatch proxy where it has one: the stack's own by default.
   dispatch?: string;
-  // The claude-envoy server's stderr copied to plugin-stderr-<session>.log beside the session's
-  // other evidence, which pluginLines reads: the MCP document runs bun under a tee of it.
   pluginStderr?: boolean;
-  // The claude-envoy server started with LEGION_CLAUDE_INBOX_RECEIPTS unset, through
-  // plugin-bun-records.sh: it takes its bridge for one that takes no receipts, so it keeps each
-  // attempt's record and marks no line take_receipts, while Claude Code and the bridge run as in
-  // any session.
   pluginRecords?: boolean;
-  // Each error a socket of the claude-envoy server meets, its inbox connections' among them, kept
-  // in plugin-sockets-<session>.jsonl beside the session's other evidence, which socketErrors
-  // reads: the server runs under a preload that notes each socket's error event before it goes on
-  // as before, since the server logs no error of a connection that never opened.
   pluginSocketErrors?: boolean;
-  // Claude Code's stdout copied, every launch's, as it reaches the bridge: the launch runs Claude
-  // Code under a tee of it, into the session's own directory, which the run keeps only through its
-  // privacy check (RowContext.finish), so that a row that holds lines behind the bridge's records
-  // names what Claude Code wrote.
   claudeStdout?: boolean;
 }
 
@@ -92,9 +48,6 @@ export interface StderrLine {
   line: string;
 }
 
-/** What claude-served-rows.sh's TestServedRowsLaunch wrote: the start command's environment of a
- *  Claude Code implementer's pod launch, and its agent command and MCP document with a placeholder
- *  in braces for each path a session gives. */
 interface LaunchSpec {
   role: string;
   env: string[];
@@ -133,7 +86,6 @@ function exe(pid: number): string {
   }
 }
 
-/** Every live process below `pid`, by parent, nearest first. */
 function descendants(pid: number): number[] {
   const children = new Map<number, number[]>();
   for (const name of readdirSync("/proc")) {
@@ -161,11 +113,6 @@ function owned(pid: number): OwnedProcess | undefined {
   return start === undefined ? undefined : { pid, start };
 }
 
-/** The prompt hook's script (python3, as the crash rig's hooks): it records its start on each
- *  prompt; refuses (exit 2) a prompt that holds the words of a file `refuse-<words>` of its
- *  directory, as many times as the file says, and removes the file at the last; sleeps the
- *  seconds a file `slow-<words>` says; and holds a prompt while a file `hold-<words>` exists, two
- *  minutes at most. */
 function promptHookScript(directory: string, runs: string): string {
   return `import json, os, sys, time
 directory = ${JSON.stringify(directory)}
@@ -208,14 +155,10 @@ record('end')
 `;
 }
 
-/** `value` as one bash word that expands nothing. */
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-/** Writes at `path` a script that execs `binary` with its arguments, so that the process started
- *  stays the one its parent finds, with `stream` also appended to `copy` through a tee: stderr
- *  still reaches the script's own stderr. */
 function writeTeeScript(
   path: string,
   binary: string,
@@ -231,12 +174,8 @@ function writeTeeScript(
   );
 }
 
-/** The variable whose value, naming the bridge's own inbox socket, tells claude-envoy its bridge
- *  takes receipts (claude-envoy's INBOX_RECEIPTS_VARIABLE). */
 const RECEIPTS_VARIABLE = "LEGION_CLAUDE_INBOX_RECEIPTS";
 
-/** A preload for the claude-envoy server that appends each error event of any socket to `log`,
- *  one JSON line each, and then emits it as before. */
 function socketErrorsPreload(log: string): string {
   return `const { appendFileSync } = require("node:fs");
 const { Socket } = require("node:net");
@@ -264,18 +203,13 @@ export class Session {
   readonly stderr: StderrLine[] = [];
   bridge: OwnedProcess | undefined;
   generation = 0;
-  // The session's door to Dispatch, which the row starts before the session's first launch; none
-  // in a run with --no-dispatch-proxy, where the session reaches Dispatch directly.
   readonly dispatchProxy: DispatchProxy | undefined;
   private stdin: FileSink | undefined;
   private exited: Promise<number> | undefined;
   private providerUrl = "";
-  // What the launch runs as Claude Code (prepare): its binary, or the script that tees its stdout.
   private claudeCommand = "";
-  // The seams as the row last set them, which every later launch of the seam bridge starts with.
   private seamModes: Partial<Record<SeamName, SeamMode>> = {};
   private built: LaunchSpec | undefined;
-  // A pausable shim's read paused (pauseShim), and the call that lets it read again.
   private shimPaused = false;
   private shimResumed: (() => void) | undefined;
 
@@ -293,7 +227,6 @@ export class Session {
     this.config = join(this.dir, "c");
     this.cwd = join(this.dir, "w");
     this.tmp = join(this.dir, "t");
-    // Where the launch builder's MCP document has the claude-envoy server keep its data.
     this.pluginData = join(this.config, "envoy-plugin-data");
     for (const directory of [this.home, this.config, this.cwd, this.tmp])
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -306,18 +239,14 @@ export class Session {
       : undefined;
   }
 
-  /** Where the session reaches Dispatch: its Dispatch proxy, or Dispatch itself without one. */
   get dispatchUrl(): string {
     return this.dispatchProxy?.url ?? this.options.dispatch ?? this.stack.dispatch;
   }
 
-  /** Where the claude-envoy server's stderr is copied (`SessionOptions.pluginStderr`). */
   get pluginStderrPath(): string {
     return join(this.evidence, `plugin-stderr-${this.id.slice(0, 8)}.log`);
   }
 
-  /** The lines the claude-envoy server wrote on stderr that match `pattern`, every launch's;
-   *  none where the session copies none (`SessionOptions.pluginStderr`). */
   pluginLines(pattern: RegExp): string[] {
     if (!existsSync(this.pluginStderrPath)) return [];
     return readFileSync(this.pluginStderrPath, "utf8")
@@ -325,14 +254,10 @@ export class Session {
       .filter((line) => pattern.test(line));
   }
 
-  /** Where each error a socket of the claude-envoy server met is kept
-   *  (`SessionOptions.pluginSocketErrors`). */
   get socketErrorsPath(): string {
     return join(this.evidence, `plugin-sockets-${this.id.slice(0, 8)}.jsonl`);
   }
 
-  /** Each error a socket of the claude-envoy server met, every launch's, with when, its code and
-   *  its message; none where the session keeps none (`SessionOptions.pluginSocketErrors`). */
   socketErrors(): { at: number; code: string | null; message: string }[] {
     return jsonLines(this.socketErrorsPath).map((entry) => ({
       at: Number(entry.at),
@@ -341,8 +266,6 @@ export class Session {
     }));
   }
 
-  /** The claude-envoy server's saved turn state, `turns/<session>.json` below its data directory,
-   *  or undefined where it has saved none. */
   savedTurns(): Record<string, unknown> | undefined {
     const name = `${encodeURIComponent(this.id)}.json`;
     const find = (directory: string, depth: number): string | undefined => {
@@ -371,8 +294,6 @@ export class Session {
     }
   }
 
-  /** Where Claude Code's stdout is copied (`SessionOptions.claudeStdout`), outside the evidence
-   *  until the run keeps it. */
   get claudeStdoutPath(): string {
     return join(this.dir, "claude-stdout.jsonl");
   }
@@ -387,29 +308,22 @@ export class Session {
     return join(this.config, "legion-bridge", `${this.id}.jsonl`);
   }
 
-  /** Where the seam bridge keeps its control socket and seams.jsonl. */
   get seamDir(): string {
     return join(this.dir, "seams");
   }
 
-  /** Where the prompt hook (`promptHook`) reads the words it refuses, holds or slows. */
   get promptHookDir(): string {
     return join(this.dir, "prompt-hook");
   }
 
-  /** The prompt hook's record: a line as it starts on a prompt, as it refuses one, and as it ends. */
   get promptHookRuns(): string {
     return join(this.evidence, `prompt-hook-${this.id.slice(0, 8)}.jsonl`);
   }
 
-  /** Where a managed capture's seam bridge reads managed settings. */
   get managedDir(): string {
     return join(this.dir, "managed");
   }
 
-  /** Sets the seam bridge's seam `seam` (journal, rewrite, transcript or a stop's answer) to
-   *  `mode`; while no bridge of the session runs, the mode its next launch starts with, as after a
-   *  crash ended a fault. */
   async seamMode(seam: SeamName, mode: SeamMode): Promise<void> {
     if (!this.options.seam)
       throw new Error("the session runs the release bridge, which has no seams");
@@ -442,12 +356,10 @@ export class Session {
     this.record.emit({ kind: "seam", session: this.id, seam, mode, answered: answered.trim() });
   }
 
-  /** The frames the bridge of the current generation wrote on its stdout (Oh My Pi's RPC). */
   rpcFrames(): Record<string, unknown>[] {
     return jsonLines(join(this.evidence, `rpc-${this.id.slice(0, 8)}-${this.generation}.jsonl`));
   }
 
-  /** Copies a pausable shim's reads of the bridge's stdout to `path`, reading nothing while paused. */
   private async pumpShim(out: ReadableStream<Uint8Array>, path: string): Promise<void> {
     const reader = out.getReader();
     for (;;) {
@@ -462,14 +374,12 @@ export class Session {
     }
   }
 
-  /** Stops a pausable shim's read of the bridge's stdout, so its frames back up unread. */
   pauseShim(): void {
     if (!this.options.pausableShim) throw new Error("the session was started without pausableShim");
     this.shimPaused = true;
     this.record.emit({ kind: "shim-paused", session: this.id });
   }
 
-  /** Lets a paused shim read the bridge's stdout again. */
   resumeShim(): void {
     this.shimPaused = false;
     this.shimResumed?.();
@@ -477,13 +387,10 @@ export class Session {
     this.record.emit({ kind: "shim-resumed", session: this.id });
   }
 
-  /** How many turns the bridge of the current generation has reported ended (`agent_end`). */
   turnsEnded(): number {
     return this.rpcFrames().filter((frame) => frame.type === "agent_end").length;
   }
 
-  /** The transcript Claude Code writes, `<config>/projects/<cwd>/<session>.jsonl`, once it exists:
-   *  a regular file, never a directory a row puts in another project to fail the bridge's reads. */
   get transcriptPath(): string | undefined {
     const projects = join(this.config, "projects");
     if (!existsSync(projects)) return undefined;
@@ -494,10 +401,6 @@ export class Session {
     return undefined;
   }
 
-  /** Writes the session's files: envoy.json, the MCP document the launch builder gave, the system
-   *  prompt, the project settings the options name (the capture off, a Stop hook, the prompt
-   *  hook), and the managed settings of a managed capture. A session's Dispatch proxy must be
-   *  serving. */
   prepare(providerUrl: string): void {
     const read = (file: string) => readFileSync(file, "utf8").trim();
     writeFileSync(
@@ -554,16 +457,9 @@ export class Session {
       join(this.dir, "prompt.md"),
       "You are the implementer of a Legion served-stack proof. Answer each message in one line.\n"
     );
-    // The working directory's project settings.
     const settings: Record<string, unknown> = {};
     const hooks: Record<string, unknown> = {};
     if (this.options.capture === false) {
-      // The capture chains behind the last settings tier that names an ANTHROPIC_BASE_URL, so a
-      // file in each of two tiers turns nothing off. Within one tier, the working directory's
-      // project settings and those of its repository's root may both apply; where they name
-      // different URLs the capture cannot tell which one Claude Code calls, and it does not start
-      // (captureRoute). The session's directory is made that repository's root; both URLs reach
-      // the stand-in.
       const git = Bun.spawnSync(["git", "init", "-q", this.dir], {
         env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: this.home },
       });
@@ -604,16 +500,11 @@ export class Session {
     this.providerUrl = providerUrl;
   }
 
-  /** What the stack's daemon builds for a Claude Code implementer's pod launch (the shell's
-   *  TestServedRowsLaunch, over internal/runtime/sandbox and internal/claudelaunch). */
   private get launchSpec(): LaunchSpec {
     this.built ??= JSON.parse(readFileSync(this.stack.launch, "utf8")) as LaunchSpec;
     return this.built;
   }
 
-  /** The command line and environment of this launch: the launch builder's, each path it names
-   *  in the pod made this session's own, each address the stack's, and the launcher's and
-   *  daemon's own variables left out, since the stack runs neither; the record says which. */
   private launchPlan(resume: boolean): {
     argv: string[];
     env: Record<string, string>;
@@ -653,8 +544,6 @@ export class Session {
       BUN_INSTALL_CACHE_DIR: under("bun"),
       UV_PYTHON_INSTALL_DIR: under("uv/python"),
       UV_CACHE_DIR: under("uv/cache"),
-      // The daemon's turn reports, the launcher's session save and the installed leak check:
-      // the stack runs no daemon, launcher or check.
       LEGION_DAEMON_URL: undefined,
       LEGION_BOOT_TOKEN_FILE: undefined,
       LEGION_CLAUDE_SESSION_ID: undefined,
@@ -681,8 +570,6 @@ export class Session {
       XDG_RUNTIME_DIR: this.tmp,
       LEGION_E2E_RUN: this.stack.work,
       ENVOY_HEARTBEAT_MS: String(this.stack.heartbeatMs),
-      // The pod reads these from the providers directory; here they name the stand-in, which
-      // reads no key, though Claude Code needs one to call it.
       ANTHROPIC_BASE_URL: this.providerUrl,
       ANTHROPIC_API_KEY: this.id,
     };
@@ -699,7 +586,6 @@ export class Session {
     return { argv, env, record };
   }
 
-  /** Starts the bridge, fresh at the first launch and resumed at every later one. */
   launch(): void {
     if (this.bridge && alive(this.bridge)) throw new Error("the session's bridge still runs");
     const resume = this.generation > 0;
@@ -707,15 +593,11 @@ export class Session {
     const generation = this.generation;
     const plan = this.launchPlan(resume);
     const managed = this.options.capture === "managed";
-    // A managed capture needs the seam bridge, the one bridge whose managed settings' directory a
-    // run can name.
     const seam: SessionOptions["seam"] =
       this.options.seam ??
       (managed
         ? { name: "managed settings: SERVED_ROWS_MANAGED_DIR names the session's own" }
         : undefined);
-    // The seam bridge takes the claude command line after `legion claude-bridge --` as its own
-    // SERVED_ROWS_ARGV, and everything else as the release bridge would.
     const command = seam
       ? [this.stack.seamBridge, "-test.run", "^TestServedRowsSeamBridge$", "-test.timeout", "0"]
       : plan.argv;
@@ -738,9 +620,6 @@ export class Session {
     );
     const rpc = join(this.evidence, `rpc-${this.id.slice(0, 8)}-${generation}.jsonl`);
     const pausable = this.options.pausableShim === true;
-    // A process group of the driver's session, not a session of its own: under gVisor a group
-    // with no parent in its session is orphaned, and any exit then hangs up a group with a member
-    // stopped (a frozen Claude Code, a stopped claude-envoy).
     const child = Bun.spawn(
       [
         "python3",
@@ -792,7 +671,6 @@ export class Session {
     })();
   }
 
-  /** The Claude Code process the current bridge started, once it runs. */
   claude(): OwnedProcess | undefined {
     if (!this.bridge || !alive(this.bridge)) return undefined;
     const binary = this.claudeBinary;
@@ -803,7 +681,6 @@ export class Session {
     return undefined;
   }
 
-  /** The claude-envoy server Claude Code started, once it runs. */
   plugin(): OwnedProcess | undefined {
     const claude = this.claude();
     if (!claude) return undefined;
@@ -812,8 +689,6 @@ export class Session {
     return undefined;
   }
 
-  /** The session's processes now: its bridge, Claude Code and claude-envoy server, and every live
-   *  process below the bridge, the bridge first. */
   processes(): SessionProcesses {
     const bridge = this.bridge && alive(this.bridge) ? this.bridge : undefined;
     const claude = this.claude();
@@ -826,19 +701,16 @@ export class Session {
     };
   }
 
-  /** The stderr lines of the bridge read at or after `since` that match `pattern`. */
   lines(pattern: RegExp, since = 0): StderrLine[] {
     return this.stderr.filter((line) => line.at >= since && pattern.test(line.line));
   }
 
-  /** Signals the process `who` by its pid, only while it is still that process. */
   signal(who: OwnedProcess | undefined, signal: NodeJS.Signals, what: string): void {
     if (!who || !alive(who)) throw new Error(`${what} is not running`);
     process.kill(who.pid, signal);
     this.record.emit({ kind: "signal", session: this.id, what, signal, ...who });
   }
 
-  /** Stops Claude Code (SIGSTOP of its own pid, checked by its start) and gives the process. */
   freeze(): OwnedProcess {
     const claude = this.claude();
     if (!claude) throw new Error("no Claude Code of the session runs to freeze");
@@ -846,13 +718,10 @@ export class Session {
     return claude;
   }
 
-  /** Continues the Claude Code `freeze` stopped. */
   thaw(claude: OwnedProcess): void {
     this.signal(claude, "SIGCONT", "Claude Code");
   }
 
-  /** Makes the transcript unreadable, so each read of it by the bridge fails, and gives the
-   *  call that gives it its mode back. */
   unreadableTranscript(): () => void {
     const path = this.transcriptPath;
     if (!path) throw new Error("the session has no transcript yet");
@@ -865,11 +734,6 @@ export class Session {
     };
   }
 
-  /** Fails every append Claude Code makes to its transcript, while it lives, until the call it
-   *  gives back: Claude Code 2.1.310 and 2.1.311 open the transcript for each batch of rows they
-   *  write, so a file this user may only read refuses each open (EACCES), and each batch between
-   *  is lost, as a failed write loses it. Readers of the file, the bridge's among them, read it as
-   *  before. */
   failTranscriptWrites(): () => void {
     const path = this.transcriptPath;
     if (!path) throw new Error("the session has no transcript yet");
@@ -882,7 +746,6 @@ export class Session {
     };
   }
 
-  /** Writes one of Oh My Pi's RPC frames on the bridge's stdin, as `legion worker-shim` does. */
   rpc(frame: object): void {
     if (!this.stdin) throw new Error("the bridge has no stdin");
     this.stdin.write(`${JSON.stringify(frame)}\n`);
@@ -890,9 +753,6 @@ export class Session {
     this.record.emit({ kind: "rpc", session: this.id, frame });
   }
 
-  /** Opens a turns watch on the bridge's inbox (LEGION_CLAUDE_INBOX, read from Claude Code's
-   *  environment), as the claude-envoy server does, and gives the reports it receives, each the
-   *  time it came, whether a turn runs and which. */
   async watchTurns(): Promise<{ at: number; running: boolean; turn?: string }[]> {
     const claude = this.claude();
     if (!claude) throw new Error("no Claude Code of the session runs to watch");
@@ -932,8 +792,6 @@ export class Session {
     return reports;
   }
 
-  /** Starts claude-served-rows/stdin-sampler.ts on the running Claude Code's stdin, and gives
-   *  the file of its readings: a rise in the bytes waiting there is a write of the bridge's. */
   sampleStdin(): string {
     const claude = this.claude();
     if (!claude) throw new Error("no Claude Code of the session runs to sample");
@@ -953,8 +811,6 @@ export class Session {
     return path;
   }
 
-  /** Kills the bridge with SIGKILL; Claude Code ends with it (its parent-death signal), and the
-   *  claude-envoy server once Claude Code's end closes its stdin. */
   async killBridge(): Promise<void> {
     const bridge = this.bridge;
     this.signal(bridge, "SIGKILL", "the bridge");
@@ -962,16 +818,12 @@ export class Session {
     await this.exited;
   }
 
-  /** Kills the bridge, Claude Code and the claude-envoy server at once with SIGKILL, as a pod's
-   *  end kills them: nothing of the session deregisters, so it reads gone at the listener once its
-   *  heartbeats stop. */
   async crash(): Promise<void> {
     const bridge = this.bridge;
     if (!bridge || !alive(bridge)) throw new Error("the session's bridge is not running");
     const members = [bridge, this.claude(), this.plugin()].filter(
       (p): p is OwnedProcess => p !== undefined
     );
-    // Each member by its own pid as well: a child may run in a process group of its own.
     process.kill(-bridge.pid, "SIGKILL");
     for (const member of members) if (alive(member)) process.kill(member.pid, "SIGKILL");
     this.record.emit({ kind: "crash", session: this.id, members });
@@ -983,7 +835,6 @@ export class Session {
     await this.exited;
   }
 
-  /** Stops the session for good, as a clean stop does: the bridge's stdin closes. */
   async close(): Promise<void> {
     if (!this.stdin || !this.exited || !this.bridge || !alive(this.bridge)) return;
     try {
@@ -996,12 +847,10 @@ export class Session {
     if (!ended && alive(this.bridge)) process.kill(-this.bridge.pid, "SIGKILL");
   }
 
-  /** The bridge's journal as its local file holds it. */
   journalFile(): Record<string, unknown>[] {
     return jsonLines(this.journalPath);
   }
 
-  /** The bridge's journal as the session store's row holds it. */
   async journalStore(): Promise<Record<string, unknown>[]> {
     const sql = new SQL(pgUrl(this.stack.storeDsn).toString());
     try {
@@ -1023,13 +872,11 @@ export class Session {
     }
   }
 
-  /** Claude Code's transcript rows. */
   transcript(): Record<string, unknown>[] {
     const path = this.transcriptPath;
     return path === undefined ? [] : jsonLines(path);
   }
 
-  /** The user rows (and queued-command attachments) of the transcript whose text holds `token`. */
   userRows(token: string): Record<string, unknown>[] {
     return this.transcript().filter((row) => {
       const text = JSON.stringify(row);
@@ -1040,12 +887,6 @@ export class Session {
     });
   }
 
-  /**
-   * Kills the session as `kill` says, every process of it at once (`crash`) or the bridge alone
-   * (`bridge`, Claude Code and claude-envoy then ending on its parent-death SIGTERM, on their own
-   * time), starts the next bridge at once, and waits for claude-envoy's registration of the new
-   * bridge: one made after the old claude-envoy has ended. Gives when the next bridge started.
-   */
   async relaunch(kill: "crash" | "bridge"): Promise<number> {
     const oldPlugin = this.plugin();
     if (kill === "crash") await this.crash();
@@ -1062,9 +903,6 @@ export class Session {
     return relaunchedAt;
   }
 
-  /** Waits until the session reads live at the listener, by a registration at `since` or later
-   *  where `since` is given: an earlier process's registration reads live for the live window
-   *  after that process has ended. */
   async registered(capMs = 120_000, since = 0): Promise<void> {
     const header = `Bearer ${readFileSync(this.stack.envoyTokenFile, "utf8").trim()}`;
     await waitFor(
@@ -1089,12 +927,6 @@ export class Session {
   }
 }
 
-/** What decides whether the claude-envoy server of `session` takes its bridge for one that takes
- *  receipts, and what shows it did: the receipts variable in the server's environment and in
- *  Claude Code's (`receiptBridge` is whether the server's names the bridge's own inbox socket),
- *  whether the server's saved turn state keeps attempt records (`attempts`, kept only beside a
- *  bridge that takes no receipts), and how many of the journal's handover records of a person's
- *  Send carry the line's take_receipts mark (`receipt_required`). */
 export interface PluginKind {
   pluginVariable: string | null;
   claudeVariable: string | null;
@@ -1130,10 +962,6 @@ export function pluginKind(session: Session): PluginKind {
   };
 }
 
-/** Whether `kind` is that of a session whose plugin keeps records (`pluginRecords`) where
- *  `records`, and else of one beside a bridge that takes receipts: in both, Claude Code's
- *  environment names the bridge's receipts socket; the server's names it too only beside receipts,
- *  and keeps attempt records and unmarked lines only where it keeps records. */
 export function pluginKindHolds(kind: PluginKind, records: boolean): boolean {
   if (kind.claudeVariable === null || kind.handovers === 0) return false;
   return records

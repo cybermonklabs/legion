@@ -23,28 +23,14 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// unconfirmedWriteError is the text a person reads on an attempt Dispatch expired. No reader
-// decides anything by it: write_receipt_expired_at is the fact of that expiry.
 const unconfirmedWriteError = "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes."
 const writeReceiptMinGap = 100 * time.Millisecond
 const writeReceiptLookupBound = 10 * time.Second
 const writeReceiptLookupWorkers = 4
 
-// Receipt evidence is independent of the outcome. completeMessageDelivery keeps a listener
-// failure recoverable once the host accepted the Send; acceptance proves receipt, not a write.
-// Only Dispatch's own missing-write failure may be corrected by a late receipt: a failed attempt
-// is settled unless write_receipt_expired_at records that expiry, which reconcileWriteReceipt
-// alone sets. A later host failure, stored reply or receipt that corrects the expiry clears it.
-// A stored reply, host failure or withdrawal stays settled. The partial index message_write_receipts_due
-// (migration 20261205040649) states the same predicate, so it keeps matching the worker's reads.
 const messageDeliverySettledSQL = `(withdrawn_at is not null or reply_id is not null or
 	(state = 'failed' and write_receipt_expired_at is null))`
 
-// pendingWriteReceiptSQL is every read of the deadline worker: due selection, the next deadline,
-// the recheck of a session not gone and the locked reconciliation. A stored reply, host failure,
-// withdrawal or nonpending receipt takes the attempt out of all of them, even where an older build
-// stored it and left write_receipt_due_at behind: that deadline causes no lookup and takes none of
-// a pass's 100 rows from due work.
 const pendingWriteReceiptSQL = `write_receipt = 'pending' and not ` + messageDeliverySettledSQL
 
 func messageDeliverySettled(attempt model.MessageDelivery) bool {
@@ -52,8 +38,6 @@ func messageDeliverySettled(attempt model.MessageDelivery) bool {
 		attempt.State == model.DeliveryStateFailed && attempt.WriteReceiptExpiredAt == nil
 }
 
-// writeReceiptHorizon is the listener's gone horizon that Dispatch's boot read
-// (ENVOY_SESSION_GONE_HORIZON), else its default, which the listener's session.GoneHorizon is.
 func (s *server) writeReceiptHorizon() time.Duration {
 	if s.deps.DeliveryGoneHorizon > 0 {
 		return s.deps.DeliveryGoneHorizon
@@ -65,16 +49,11 @@ func (s *server) writeReceiptRetry() time.Duration {
 	return max(writeReceiptMinGap, min(time.Minute, s.writeReceiptHorizon()/10))
 }
 
-// writtenInput is the write-receipts route's body: the actor, and Taken where the session reports
-// a take whose transcript record is missing instead of a written one.
 type writtenInput struct {
 	Actor *model.Actor        `json:"actor"`
 	Taken *model.DeliveryTake `json:"taken,omitempty"`
 }
 
-// takenProblem is why taken is no report of a take, or "" where it is one: row_unsaved carries
-// nothing else; turn_incomplete names how its tool use was recorded, and tool names only where
-// they are named.
 func takenProblem(taken model.DeliveryTake) string {
 	switch taken.Reason {
 	case model.TakenRowUnsaved:
@@ -106,15 +85,6 @@ func takenProblem(taken model.DeliveryTake) string {
 	return ""
 }
 
-// writtenDelivery is POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts. It refuses a
-// request without an Authorization header (403 ACCEPT_FORBIDDEN) before it reads the message or
-// the attempt, as accept and recover do. Only the accepting session may confirm its native
-// transcript write (403 ACCEPT_FORBIDDEN); a missing message or attempt is 404 MESSAGE_NOT_FOUND.
-// It answers 200 the attempt and stored body, idempotently. Receipt evidence never replaces a
-// reply, host failure or withdrawal, and a pending attempt's state remains the delivery sender's
-// to settle. A receipt that corrects Dispatch's own expiry moves the attempt to sent and clears
-// that expiry. A taken report stores write_receipt taken with what it knows of the take; a written
-// receipt replaces it, and it never replaces a written one.
 func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.AcceptForbidden, "native write confirmation requires an agent bearer token") {
@@ -173,8 +143,6 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// Acceptance and native confirmation can both arrive before the listener's send answers.
-	// Preserve that sender's pending claim, envelope and duplicate result.
 	reached := attempt.State != model.DeliveryStatePending && attempt.State != model.DeliveryStateSent && !messageDeliverySettled(attempt) &&
 		(deref(attempt.WriteReceipt) == model.WriteReceiptPending || deref(attempt.WriteReceipt) == model.WriteReceiptUnconfirmed)
 	updated := attempt
@@ -210,11 +178,8 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 		if updated.State == model.DeliveryStatePending {
-			// The sender appends the one settled receipt, including this evidence, and records
-			// the session node the attempt reached (completeMessageDelivery).
 			return nil
 		}
-		// A state transition and its session node share this batch and the receipt's cause.
 		if err := s.deps.Events.QueueAppend(b, event, func(written model.Event) { event = written }); err != nil {
 			return err
 		}
@@ -239,10 +204,6 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// No lease connection: the attempt row serializes every receipt, reply and expiry. Each process
-// has its own pglisten wake, and startup rereads deadlines, including work a dead process left.
-// It runs on a goroutine of its own, apart from the maintenance loop (RunMaintenanceSweep), so
-// neither that loop nor its send calls hold it up.
 func (s *server) runWriteReceipts(ctx context.Context, wake <-chan struct{}) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
@@ -263,7 +224,7 @@ type dueWriteReceipt struct {
 	attempt int
 	session string
 	due     time.Time
-	gone    bool // Listener result, collected before due-order reconciliation.
+	gone    bool
 }
 
 func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
@@ -282,8 +243,6 @@ func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	// Resolve each session once, without a transaction or pooled connection held. Only the
-	// lookups run concurrently; reconciliation keeps the database's original due order.
 	if s.deps.Envoy != nil && len(due) != 0 {
 		type sessionLookup struct {
 			id   string
@@ -307,8 +266,6 @@ func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
 				lookup, cancel := s.clock().WithTimeout(lookups, writeReceiptLookupBound)
 				found, err := s.deps.Envoy.Session(lookup, sessions[index].id)
 				cancel()
-				// Failure means unknown, never gone. A live or unresponsive session
-				// may be in an arbitrarily long model step.
 				sessions[index].gone = errors.Is(err, envoy.ErrNotFound) || err == nil && found.State == envoy.StateGone
 				return lookups.Err()
 			})
@@ -341,8 +298,6 @@ func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
 
 func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt) error {
 	if !row.gone {
-		// UPDATE takes the row lock and rechecks the exact deadline and pending predicate
-		// against a concurrent writer's committed row. This branch appends no event.
 		_, err := s.deps.Store.Pool.Exec(ctx, `update message_deliveries set write_receipt_due_at =
 			case when coalesce(`+pendingWriteReceiptSQL+`, false)
 				then now() + $4::bigint * interval '1 microsecond' end
@@ -356,7 +311,6 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 	}
 	defer tx.Rollback(ctx)
 	var pending bool
-	// The locked read gives the row lock, whether the receipt is still pending, and its handoff.
 	locked, err := scanMessageDelivery(tx.QueryRow(ctx, `select `+messageDeliveryColumns+`,
 		coalesce(`+pendingWriteReceiptSQL+`, false)
 		from message_deliveries where message_id = $1 and attempt = $2
@@ -369,10 +323,6 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 		return err
 	}
 	if !pending || deref(locked.Handoff) == model.HandoffRecorded {
-		// An older release may have stored a reply or failure after selection without
-		// knowing about deadlines. A session that recorded its handoff may still hold the Send,
-		// so a gone one proves nothing about it: the attempt keeps its state and its pending
-		// receipt. Cancel only the deadline we locked, never a newer one.
 		if _, err := tx.Exec(ctx, `update message_deliveries set write_receipt_due_at = null
 			where message_id = $1 and attempt = $2`, row.message, row.attempt); err != nil {
 			return err
@@ -402,11 +352,6 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 	return nil
 }
 
-// recordDeliveryHandoff is POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs: the
-// accepting session records that it is handing the Send to its host now, before it does. A gone
-// session's recorded handoff is never failed for want of a receipt (reconcileWriteReceipt), and
-// the view reads it as handed over. It answers idempotently: a repeat keeps the first
-// handed_over_at. A settled attempt is answered as it stands.
 func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 	s.writeDeliveryHandoff(w, r, handoffWrite{
 		bearer:    "a handoff record requires an agent bearer token",
@@ -418,15 +363,6 @@ func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// clearDeliveryHandoff is POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears: the
-// accepting session clears its handoff record of an attempt whose host refused the Send having
-// written nothing, so that once the session is gone the deadline fails the attempt as it fails one
-// never handed over. The deadline drops a recorded attempt's due time (reconcileWriteReceipt), so a
-// clear that finds a pending receipt with none sets it now, and the next pass reads the session;
-// one that finds a due time keeps it. Only the session knows whether an earlier offer may have
-// written, so Dispatch refuses a clear only where it knows the attempt is past its handoff: a
-// written or taken receipt, or a settled attempt. It answers that attempt as it stands, as it
-// answers a repeat and an attempt with no record.
 func (s *server) clearDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 	s.writeDeliveryHandoff(w, r, handoffWrite{
 		bearer:    "a handoff clear requires an agent bearer token",
@@ -441,17 +377,12 @@ func (s *server) clearDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handoffWrite is what a handoff route does to the attempt: the messages of its refusals, whether
-// it answers the attempt as it stands, and else the columns its update sets.
 type handoffWrite struct {
 	bearer, forbidden string
 	stands            func(model.MessageDelivery) bool
 	set               string
 }
 
-// writeDeliveryHandoff serves a handoff route. It refuses as writtenDelivery does, and answers 200
-// the attempt and stored body. The answer appends the attempt's receipt event once its sender has
-// settled it, so an open view reads the handoff.
 func (s *server) writeDeliveryHandoff(w http.ResponseWriter, r *http.Request, write handoffWrite) {
 	if !s.requireAuthenticated(w, r) || !requireBearerCaller(w, r, apicode.AcceptForbidden, write.bearer) {
 		return
@@ -515,8 +446,6 @@ func (s *server) writeDeliveryHandoff(w http.ResponseWriter, r *http.Request, wr
 		return nil
 	})
 	if err == nil && attempt.State != model.DeliveryStatePending {
-		// The sender appends the one settled receipt of a pending attempt, which then carries
-		// the handoff (completeMessageDelivery).
 		event, err = s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, attempt, ""))
 	}
 	if err != nil {

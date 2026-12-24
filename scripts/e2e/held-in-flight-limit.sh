@@ -1,53 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154,SC2317,SC2329 # lib/rig.sh's starts and keepers and lib/loopback-dsn.sh assign the <name>_pid, port and DSN variables; until_true, soft_wait, drain_wait and the EXIT trap call the functions
-# A person's Send behind a session's full in-flight limit of held agent frames, on a real Claude
-# Code tmux pane under the real `legion start` daemon: the frames are held because the bridge's
-# journal cannot be opened, and the Send waits at the listener behind them.
-# What the run asserts (held-in-flight-limit.ts read):
-#   1. at its first sight, within 30 s of the Send's wait, Dispatch's live view shows its session
-#      line (sessionHeldLine) exactly for the reason shown, with N the bridge's count as Dispatch stores it
-#      from the bridge's report (the agent's held_count; data-testid session-held);
-#   2. the same after the page is reloaded, and again after the bridge restart, once the new
-#      bridge's count has stopped changing, before storage returns;
-#   3. the Send's own card shows no Retry control and no "Delivered" at each of those three;
-#   4. the line clears within 30 s once storage returns, and does not show again;
-#   5. the Send arrives once (one transcript user row, one model request whose newest user text
-#      carries it) and after every frame;
-#   6. the session consumer's MaxAckPending, read back from JetStream at start and after each
-#      listener and plugin restart, is the listener's own (bus.SessionConsumerMaxAckPending);
-#   7. as many frames as that window holds are outstanding when the Send is published, and the
-#      Send waits behind them.
-# The Send's card after the clear is recorded, not judged.
-#
-# The rig: natsd, one plain Envoy listener on a kept port (so it restarts on the same port),
-# Dispatch serving its web app, a Messages stand-in as every pane's model, the daemon under
-# `runtime: tmux` with `worker_backends: {implementer: claude}`, real Claude Code (the pinned
-# native build) under `legion worker-shim` → `legion claude-bridge`, and Chromium on the live view.
-# The pane reaches Dispatch through DISPATCH_URL and DISPATCH_TOKEN_FILE given as provider keys, so
-# the bridge reports the session's held count; a daemon with a dispatch_url would open the
-# workflow, which logs in as GitHub Apps. The root architect is lib/pane-stub.py.
-#
-# The steps: a person's Send as an anchor; the session's journal file made unreadable and the
-# pane's Claude Code killed, so the daemon's resume starts a bridge whose journal open fails;
-# the frames sent to the session through the listener; the Send through Dispatch; the session
-# line read, screenshotted, reloaded and screenshotted; the listener restarted; the pane's plugin
-# killed; the pane's Claude Code killed again; storage restored; the line read until it clears;
-# the Send and every frame waited for.
-#
-# Inputs:
-#   HELD_LIMIT_PIN         Claude Code 2.1.310 or 2.1.311
-#   HELD_LIMIT_PLUGIN      current (claude-envoy built from this checkout) or release (the pinned
-#                          claude-envoy release, from HELD_LIMIT_RELEASE_TGZ, held to its sha256)
-#   HELD_LIMIT_FRAMES      the frames to send; the listener's own window by default
-#   HELD_LIMIT_DRAIN_SECONDS  how long after the restore the run waits for the line to clear and the
-#                          Send to be answered: 600 + 8 per frame by default (a pane took about 5 s
-#                          a frame); a wait also ends after 300 s with no model request
-#   HELD_LIMIT_EVIDENCE    the evidence directory, kept (a fresh one under TMPDIR by default)
-#   HELD_LIMIT_TMUX_SRC    tmux sources for lib/build-tmux.sh, read only where no tmux is on PATH
-#   HELD_LIMIT_CHROMIUM    a Chromium to launch; Playwright's own browser by default
-#   LEGION_TEST_PG_DSN     a loopback PostgreSQL with pgvector the run creates and drops databases on
-# The last line is `held in-flight limit: <verdict> …`; report.md and report.json in the evidence
-# hold each assertion with the values it was judged on.
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
@@ -67,8 +19,6 @@ for variable in $(compgen -e); do
   esac
 done
 
-# The release the older plugin is: the newest claude-envoy release with no take_receipts mark that
-# this head accepts at its contract, pinned to its published asset.
 release_version=10.0.6
 release_sha256=6519a276a14b606fcc7e7a6d0b4f78472957a5612056516112f49d679e4e0121
 
@@ -136,7 +86,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# ---- prerequisites ------------------------------------------------------------------------------
 begin prerequisites
 for tool in bun go jq curl psql python3 tar sha256sum od; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -148,7 +97,6 @@ case $plugin in
   *) fail "HELD_LIMIT_PLUGIN is '$plugin'; it is current or release" ;;
 esac
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || fail "LEGION_TEST_PG_DSN is required"
-# The window a plain listener gives every session consumer, read from the checkout it builds.
 listener_window=$(sed -n 's/^[[:space:]]*SessionConsumerMaxAckPending = \([0-9][0-9]*\)$/\1/p' "$root/packages/envoy/internal/bus/session_consumers.go")
 [ -n "$listener_window" ] || fail "packages/envoy/internal/bus/session_consumers.go declares no SessionConsumerMaxAckPending"
 frames=${frames:-$listener_window}
@@ -168,7 +116,6 @@ head_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
 note "tmux $("$tmux_bin" -V) at $tmux_bin; work $work; evidence $evidence"
 note "head $head_commit, pin $pin, plugin $plugin, frames $frames, the listener's own window $listener_window, drain bound ${drain_seconds}s"
 
-# ---- builds -------------------------------------------------------------------------------------
 begin build
 mkdir -p "$work/bin" "$work/plugin-build" "$work/claude"
 {
@@ -219,7 +166,6 @@ jq -n --arg head "$head_commit" --arg pin "$pin" --arg plugin "$plugin" --argjso
     drainSeconds: $drainSeconds}' >"$evidence/run.json"
 bun_bin=$(command -v bun)
 
-# ---- services -----------------------------------------------------------------------------------
 begin services
 start_process natsd "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
@@ -237,7 +183,6 @@ keep_port listener_keeper listener_port
 envoy_url=http://127.0.0.1:$listener_port
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_API_TOKEN="$(cat "$work/envoy-token")"
   ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="held-limit-$$" NATS_URLS="$nats_url" "${dispatch_identity_listener_env[@]}")
-# start_listener starts the listener on the port its keeper holds, so a restart serves the same port.
 start_listener() {
   setting_flags "${listener_settings[@]}"
   start_kept listener listener_keeper ENVOY_LISTEN_FD "${setting_flags[@]}" -- "$work/bin/envoy-listener"
@@ -266,7 +211,6 @@ start_process monitor bun "$root/scripts/e2e/held-in-flight-limit.ts" monitor --
   --legion "$work/bin/legion" --claude "$claude_bin"
 note "NATS $nats_url, listener $envoy_url, Dispatch $dispatch_url, Messages stand-in $provider_url"
 
-# ---- the pane -----------------------------------------------------------------------------------
 begin pane
 cdir=$work/case
 mkdir -p "$cdir"/{home,tmp,xdg,stub,provider}
@@ -332,8 +276,6 @@ EOF
 )
 cp "$cdir/legion.yaml" "$evidence/legion.yaml.txt"
 cp -a "$plugin_dir" "$cdir/plugin"
-# The stub Oh My Pi from lib/pane-stub.py and the two plugin manifests its boot gate reads,
-# pi-legion's declaring the head's contract (lib/pane-rig.sh's).
 gate_plugins=$cdir/home/.omp/plugins/node_modules/@sjawhar
 bun -e '
   const path = process.argv[1];
@@ -407,16 +349,13 @@ spawn() {
 }
 registry() { curl -fsS --max-time 3 -H "@$work/envoy-auth-header" "$envoy_url/v1/registry/$session?include=unresponsive"; }
 envoy_live() { registry | jq -e '.state == "live"' >/dev/null; }
-# registered_since MS: the session's last registration at the listener is later than MS.
 registered_since() { registry | jq -e --argjson since "$1" '.last_seen > $since' >/dev/null; }
 dispatch_knows() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/agents" |
     jq -e --arg s "$session" '(if type == "array" then . else (.agents // []) end) | any(.session_id == $s)' >/dev/null
 }
-# provider_events and process_events read a record a service appends to, skipping a partial last line.
 provider_events() { jq -R -s -c '[split("\n")[] | fromjson?]' "$evidence/provider.jsonl"; }
 process_events() { jq -R -s -c '[split("\n")[] | fromjson?]' "$evidence/processes.jsonl"; }
-# answered TOKEN: the stand-in answered a conversation request whose newest user text names TOKEN.
 answered() {
   provider_events | jq -e --arg t "$1" '([.[] | select(.kind == "request" and .main and (.lastUserTokens | index($t))) | .seq]) as $s
     | any(.[]; .kind == "answered" and ((.seq as $q | $s | index($q)) != null))' >/dev/null
@@ -424,8 +363,6 @@ answered() {
 at_rest() { claim_is '(.state == "idle" or .state == "ready") and .pending == null'; }
 last_request_ms() { provider_events | jq '[.[] | select(.kind == "request") | .at] | max // 0'; }
 quiet_since() { [ $(($(date +%s%3N) - $(last_request_ms))) -ge $(($1 * 1000)) ] && at_rest; }
-# stalled SINCE_MS SECONDS: no model request for SECONDS, counted from SINCE_MS or from the last
-# request after it: the bound of a wait that lasts while the pane still works through the frames.
 stalled() {
   local last
   last=$(last_request_ms)
@@ -438,8 +375,6 @@ send_now() {
     --spec "$(jq -cn --arg label "$1" --arg token "$2" --arg text "$3" --arg session "$session" '{label: $label, token: $token, text: $text, session: $session}')" ||
     fail "the Send $1 was not stored; see sends/$1.json"
 }
-# soft_wait SECONDS DESCRIPTION COMMAND… is until_true for a wait whose running out is a finding the
-# report judges, not the end of the run: it notes the timeout and returns 1.
 soft_wait() {
   local limit=$1 what=$2 began=$SECONDS
   shift 2
@@ -452,8 +387,6 @@ soft_wait() {
   return 1
 }
 pane_of() { claim_json | jq -r '.locator.tmux.pane // empty'; }
-# pane_log LABEL pipes the pane's screen from now on to pane-LABEL.log, in place of any pipe an
-# earlier generation left on the same pane (pipe-pane with no -o replaces it).
 pane_log() {
   local pane
   pane=$(pane_of) || return 0
@@ -466,10 +399,6 @@ pane_history() {
   TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" capture-pane -p -J -S - -t "$pane" >"$evidence/pane-$1-history.txt" 2>>"$evidence/legion-cli.log"
 }
 journal_refused() { pane_history "$1" && grep -q 'the journal cannot be opened' "$evidence/pane-$1-history.txt" "$evidence/pane-$1.log"; }
-# newest_start PROGRAM: the monitor's newest record of the pane's PROGRAM that it has not seen exit.
-# A Claude Code is the one a `legion claude-bridge` started: Claude Code starts short-lived
-# children of its own binary with the same arguments, the session among them, and the bridge's
-# `claude --version` probe is its child too but names no session.
 newest_start() {
   process_events | jq -c --arg i "$issue" --arg p "$1" '
     (map(select(.kind == "exit") | "\(.pid):\(.start)")) as $gone
@@ -478,7 +407,6 @@ newest_start() {
         and ("\(.pid):\(.start)" as $key | $gone | index($key) | not)
         and (.program != "claude" or (.session != null and (.ppid as $parent | $bridges | index($parent)))))] | last'
 }
-# recorded_live PROGRAM: the monitor's newest record of the pane's PROGRAM is a process that runs now.
 recorded_live() {
   local process
   process=$(newest_start "$1")
@@ -497,9 +425,6 @@ collect() {
   pane_history final || true
 }
 
-# bridge_restart LABEL kills the pane's Claude Code, so its bridge ends with it and the daemon's own
-# resume starts a new bridge, Claude Code and plugin on the same session, and waits for that
-# generation's registration.
 bridge_restart() {
   local before claude pid at
   before=$(generation)
@@ -529,7 +454,6 @@ record gen1
 pane_log gen1
 note "pane generation $(generation), session $session, plugin contract $(claim_json | jq -r .pluginContract)"
 
-# ---- the live view ------------------------------------------------------------------------------
 begin live-view
 live_log=$evidence/browser/live.jsonl
 : >"$work/live.control"
@@ -537,13 +461,8 @@ live_args=(live --dispatch "$dispatch_url" --user "$person" --session "$session"
 [ -z "$chromium" ] || live_args+=(--chromium "$chromium")
 start_process live bun "$root/scripts/e2e/held-in-flight-limit.ts" "${live_args[@]}"
 await_start live "$live_pid" 120 "the live view to open" grep -q '"kind":"ready"' "$live_log"
-# Each change of the session line and of the bridge's count Dispatch stores goes to this log too,
-# so the log alone shows the count over the run. The pipeline carries the run's mark, so the
-# cleanup's sweep of the run's processes ends it.
 tail -n +1 -F "$live_log" 2>/dev/null | jq --unbuffered -r 'select(.kind == "line" or .kind == "held")
   | "   live \((.at / 1000 | floor | todate) | sub("Z$"; "")).\(.at % 1000 | tostring | ("00" + .)[-3:])Z \(if .kind == "line" then "line: \(.text // "none")" else "bridge count: \(.count) \(.reason)" end)"' &
-# line_is shown|cleared [SINCE_MS]: the last session line the live view logged is a held line or
-# none, and was logged at or after SINCE_MS.
 line_is() {
   jq -R -s -e --arg want "$1" --argjson since "${2:-0}" '[split("\n")[] | fromjson? | select(.kind == "line")] | last
     | . != null and .at >= $since and (if $want == "shown" then .text != null else .text == null end)' "$live_log" >/dev/null
@@ -563,31 +482,25 @@ reload_page() {
   reloaded_at=$(jq -R -s --argjson since "$since" '[split("\n")[] | fromjson? | select(.kind == "reloaded" and .at >= $since)] | first | .at' "$live_log")
 }
 
-# ---- an anchor ----------------------------------------------------------------------------------
 begin anchor
 anchor=$(token_of A0)
 send_now A0 "$anchor" "Held-limit anchor A0, before the journal fails: reply with $anchor."
 until_true 180 "the stand-in to answer A0" answered "$anchor"
 until_true 120 "the claim to be at rest after A0" at_rest
 
-# ---- the journal cannot be opened ---------------------------------------------------------------
 begin unwritable-journal
 journal_file=$state/claude/$token/legion-bridge/$session.jsonl
 [ -s "$journal_file" ] || fail "the bridge kept no journal at $journal_file"
 journal_mode=$(stat -c %a "$journal_file")
-# OpenJournal sets the journal's directory to 0700 itself before it reads the file, so a read-only
-# directory does not keep it from opening; a file this user cannot read does.
 chmod 000 "$journal_file"
 ls -la "$(dirname "$journal_file")" >"$evidence/journal-unreadable.txt"
 mark journal-unreadable "$journal_file, mode $journal_mode"
 bridge_restart gen2
 until_true 120 "the bridge to log that the journal cannot be opened" journal_refused gen2
 
-# ---- start: the listener's own window -----------------------------------------------------------
 begin start
 consumer_read start
 
-# ---- the frames ---------------------------------------------------------------------------------
 begin fill
 mark fill-start "$frames frames"
 helper frames --envoy "$envoy_url" --auth-header "$work/envoy-auth-header" --session "$session" --count "$frames" \
@@ -597,7 +510,6 @@ helper consumer wait-held --nats "$nats_url" --session "$session" --frames "$fra
   --deadline-ms $(((120 + frames / 4) * 1000)) --out "$evidence/consumer.jsonl" ||
   note "NOTE: the consumer did not hold the $frames frames outstanding in time; see consumer.jsonl"
 
-# ---- the Send -----------------------------------------------------------------------------------
 begin send
 send_token=$(token_of S1)
 send_now S1 "$send_token" "Held-limit Send S1, sent behind the held frames: reply with $send_token."
@@ -606,7 +518,6 @@ printf 'token %s\n' "$send_token" >>"$work/live.control"
 consumer_read send-published
 helper consumer outstanding --nats "$nats_url" --session "$session" --label send-published --out "$evidence/outstanding.jsonl"
 
-# ---- the session line, its reload ---------------------------------------------------------------
 begin held-line
 soft_wait 45 "the live view to show the session line" line_is shown || true
 shoot held
@@ -615,12 +526,10 @@ soft_wait 45 "the session line after the reload" line_is shown "$reloaded_at" ||
 shoot reloaded
 consumer_read reloaded
 
-# ---- the listener, the plugin and the bridge restart --------------------------------------------
 begin listener-restart
 mark listener-restart
 stop_pid "$listener_pid"
 start_listener
-# The relay takes the session's consumer back once it holds the durable binding again.
 sleep 15
 consumer_read after-listener-restart
 
@@ -645,23 +554,17 @@ restart_at=$(date +%s%3N)
 bridge_restart gen3
 soft_wait 120 "the bridge to log that the journal cannot be opened" journal_refused gen3 || true
 consumer_read after-bridge-restart
-# The new bridge reports its count once for each frame it takes back, faster than the live view's
-# reads, so the screenshot waits for the count to stop changing and then for the line to show it.
 soft_wait $((120 + frames / 4)) "the bridge's count to hold still for 3 s after the restart" \
   helper settled --live "$live_log" --since "$restart_at" --steady-ms 3000 || true
 soft_wait 30 "the session line to show the bridge's count" \
   helper settled --live "$live_log" --since "$restart_at" --steady-ms 3000 --line || true
 shoot before-restore
 
-# ---- storage returns ----------------------------------------------------------------------------
 begin restore
 chmod "$journal_mode" "$journal_file"
 mark restore
 restored_at=$(date +%s%3N)
 drain_until=$((SECONDS + drain_seconds))
-# drain_wait DESCRIPTION COMMAND… waits for COMMAND until the drain's bound, ending early once the
-# pane has made no model request for 300 s since the restore or its last request, and notes which
-# of the three ended it.
 drain_wait() {
   local what=$1
   shift
@@ -693,7 +596,6 @@ send_settled() { answered "$send_token" && quiet_since 30; }
 drain_wait "the Send to be answered and 30 s with no model request" send_settled || true
 consumer_read end
 
-# ---- the report ---------------------------------------------------------------------------------
 begin report
 record final
 collect

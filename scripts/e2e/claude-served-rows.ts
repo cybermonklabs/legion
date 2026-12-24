@@ -1,16 +1,4 @@
 #!/usr/bin/env bun
-// The driver of scripts/e2e/claude-served-rows.sh, which builds and starts the stack and runs
-// this with its stack.json. It serves the Messages stand-in and the store proxy, opens Chromium,
-// and runs each selected row under each pin, each row on sessions of its own. It writes the run's
-// record (proof.jsonl), each row's evidence under rows/<row>-<pin>/, and report.json and
-// report.md, each row's verdict with the values it was judged on.
-//
-//   bun scripts/e2e/claude-served-rows.ts --list-rows
-//   bun scripts/e2e/claude-served-rows.ts --check-rows [--rows <row>[,<row>…]]
-//   bun scripts/e2e/claude-served-rows.ts --control-rows <control>
-//   bun scripts/e2e/claude-served-rows.ts --main-stack-rows
-//   bun scripts/e2e/claude-served-rows.ts --stack <stack.json> --pins <pin>[,<pin>] [--rows <row>[,<row>…]]
-//       [--no-dispatch-proxy]
 import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -139,15 +127,8 @@ import { Dispatch } from "./lib/served-rows-view";
 interface Row {
   name: string;
   check: string;
-  // The row of the check's procedure that the row runs.
   procedure: string;
-  // Whether the timing of Claude Code's hooks matters to the row's claim. The stack runs no
-  // daemon, so claude-envoy offers no legion_phase_hook tool and the role plugin's
-  // UserPromptSubmit and Stop hooks fail at once (non-blocking), where a pod's hooks take as long
-  // as the daemon's answer.
   hooks: string;
-  // The states a person sees that the row keeps a screenshot of, beside its facts, for a person to
-  // see before the change that draws them ships.
   shows?: readonly ShownState[];
   run: (ctx: RowContext) => Promise<void>;
 }
@@ -872,8 +853,6 @@ const ROWS: Row[] = [
   },
 ];
 
-// Each control is a patch under claude-served-rows/controls/ that the shell applies to the
-// checkout before it builds the stack, and the rows it must fail.
 const CONTROLS: Record<string, string[]> = {
   "handoff-delay": ["send-to-handoff"],
   "undecided-unreasoned": ["held-undecided-behind"],
@@ -989,8 +968,6 @@ const CONTROLS: Record<string, string[]> = {
   "refused-line-never-took": ["unread-written"],
   "decide-late-refuses-absent": ["unread-absent"],
   "cancel-drop-no-withdrawal": ["unread-absent"],
-  // The reason line it removes also names a Stop's unknown mark (leftUnknownByStop), so it applies
-  // only to a tree whose receipt reply names that mark.
   "coded-reply-no-reason": ["legacy-unknown"],
   "drain-clears-holds": ["held-drain-keeps"],
   "thread-taken-no-status": ["taken-incomplete"],
@@ -1006,8 +983,6 @@ const CONTROLS: Record<string, string[]> = {
   "records-handoff-unrecorded": ["send-to-handoff-records"],
 };
 
-// The rows a run on main's whole stack runs (claude-served-rows.sh --main-stack): past its anchor,
-// each drives and reads only what main's stack serves too.
 const MAIN_STACK_ROWS = ["bound-8mib-plain"];
 
 function flag(args: string[], name: string): string | undefined {
@@ -1169,7 +1144,6 @@ try {
         facts: ctx.facts,
       };
       verdicts.push(result);
-      // A failed row's values, cut short, so the run's log alone says what it was judged on.
       const detail = verdict === "fail" ? JSON.stringify(ctx.facts).slice(0, 4000) : undefined;
       record.emit({ kind: "row-end", row: row.name, pin, verdict, assertion, error, detail });
     }

@@ -44,7 +44,7 @@ type InboxDelivery struct {
 	UUID          string            `json:"uuid,omitempty"`
 	LegacyUUID    string            `json:"legacy_uuid,omitempty"`
 	Content       string            `json:"content"`
-	Message       string            `json:"message,omitempty"` // Dispatch id of a person's message
+	Message       string            `json:"message,omitempty"`
 	PublishedAt   string            `json:"published_at,omitempty"`
 	WaitStart     string            `json:"wait_start,omitempty"`
 	StoredAt      string            `json:"stored_at,omitempty"`
@@ -62,7 +62,7 @@ type InboxAnswer struct {
 	Error     string    `json:"error,omitempty"`
 	Code      string    `json:"code,omitempty"`
 	Outcome   string    `json:"outcome,omitempty"`
-	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
+	Withdrawn *[]string `json:"withdrawn,omitempty"`
 	RowUUID   string    `json:"row_uuid,omitempty"`
 	Drop      string    `json:"drop,omitempty"`
 

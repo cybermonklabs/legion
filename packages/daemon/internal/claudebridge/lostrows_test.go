@@ -15,16 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The journal kinds of the observed rows and their repair, as their lines name them.
 const (
 	observedRowKind JournalKind = "observed_row"
 	repairOwedKind  JournalKind = "repair_owed"
 	repairDoneKind  JournalKind = "repair_done"
 )
 
-// The rows of observed-rows-turn.jsonl, a turn written by hand in the shape of Claude Code
-// 2.1.310's lines: the Send's echo, an answer that calls a tool, the tool's result, and an answer
-// that names no message id.
 const (
 	observedCall   = "a1000000-0000-4000-8000-000000000001"
 	observedResult = "b1000000-0000-4000-8000-000000000001"
@@ -32,11 +28,8 @@ const (
 	observedLater  = "c1000000-0000-4000-8000-000000000001"
 )
 
-// observedDisplay is the display identity a repair gives observedAnswer, which names no message id.
 var observedDisplay = uuid.NewSHA1(uuid.MustParse("c41b7f59-02de-4e83-9a6c-5d2e8f3b1a47"), []byte(observedAnswer)).String()
 
-// observedLines is the stdout lines of the turn of the Send of dispatchUUID, as Claude Code wrote
-// them and the bridge recorded them: the echo, the call, its result and the answer.
 func observedLines(t *testing.T) (echo, call, result, answer []byte) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(packageTestdata, "observed-rows-turn.jsonl"))
@@ -56,14 +49,8 @@ func observedLines(t *testing.T) (echo, call, result, answer []byte) {
 	return echo, []byte(lines[2]), []byte(lines[3]), []byte(lines[4])
 }
 
-// rawRecord is a record of the journal as its line holds it, for a record whose kind or field
-// an older build of the journal does not know.
 type rawRecord map[string]any
 
-// observedSeed is the journal an earlier bridge left after Claude Code showed the Send's turn on
-// its stdout and a result ended it: the Send's handover and take, an observed_row record of each
-// row, each after the row Claude Code showed before it, the echo after repairParent, and the
-// record of the turn's result.
 func observedSeed(t *testing.T) []rawRecord {
 	t.Helper()
 	echo, call, result, answer := observedLines(t)
@@ -87,7 +74,6 @@ func observedSeed(t *testing.T) []rawRecord {
 	}
 }
 
-// seedJournalLines writes lines as the journal file of cfg's session, each with its seq and time.
 func seedJournalLines(t *testing.T, cfg Config, lines []rawRecord) {
 	t.Helper()
 	path, err := cfg.JournalPath()
@@ -115,8 +101,6 @@ func seedJournalLines(t *testing.T, cfg Config, lines []rawRecord) {
 	}
 }
 
-// lostRig runs a resumed bridge from a journal file holding lines, prepare readying the
-// configuration directory before Run starts.
 func lostRig(t *testing.T, clock Clock, lines []rawRecord, prepare func(config string)) *rig {
 	t.Helper()
 	files := &journalFiles{}
@@ -131,7 +115,6 @@ func lostRig(t *testing.T, clock Clock, lines []rawRecord, prepare func(config s
 	return r
 }
 
-// lostRow is what a test reads of a row a repair wrote.
 type lostRow struct {
 	UUID                    string          `json:"uuid"`
 	ParentUUID              string          `json:"parentUuid"`
@@ -166,10 +149,6 @@ func lostRowsAt(t *testing.T, path string) []lostRow {
 	return rows
 }
 
-// repairedTurn fails t unless rows, after the restored ones, are the Send's turn written back:
-// each row of the uuid its line carried and its exact message, labelled as Legion's, the echo after
-// repairParent, the call after the echo, its result after the call by the call it answers, and the
-// answer after the result with a display identity in place of a message id.
 func repairedTurn(t *testing.T, rows []lostRow, restored int, log string) {
 	t.Helper()
 	echo, call, result, answer := observedLines(t)
@@ -210,8 +189,6 @@ func repairedTurn(t *testing.T, rows []lostRow, restored int, log string) {
 	}
 }
 
-// resumedLeaf is the row a resume of Claude Code starts from: of the rows of the main chain that
-// no row names as its parent, the one of the latest time.
 func resumedLeaf(t *testing.T, path string) string {
 	t.Helper()
 	rows := lostRowsAt(t, path)
@@ -286,8 +263,6 @@ func TestAStartWritesBackTheRowsALostWriteTookFromTheTranscript(t *testing.T) {
 	}
 }
 
-// neverShownRow is a row of the shape Claude Code writes and never shows on its stdout, of type
-// kind ("attachment" or "system"), after parent.
 func neverShownRow(kind, uuid, parent, at string) string {
 	body := `"attachment":{"type":"prompt_snapshot"}`
 	if kind == "system" {
@@ -477,8 +452,6 @@ func TestTheStartReportsTheInterruptedToolRowsNoSourceKeeps(t *testing.T) {
 	}
 }
 
-// killedCall is an answer of Claude Code's whose call, toolu_killed, a kill cut: killedCallLine is
-// its stdout line and killedCallRow its row of the transcript, after repairParent.
 const (
 	killedCall     = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a72"
 	killedCallLine = `{"type":"assistant","message":{"id":"msg_killed","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"tool_use","id":"toolu_killed","name":"Bash","input":{"command":"sleep 20"}}]},"parent_tool_use_id":null,"session_id":"s","uuid":"` +
@@ -488,11 +461,8 @@ const (
 		killedCall + `","timestamp":"2026-12-16T09:30:00.000Z"}` + "\n"
 )
 
-// claudeCutCallText is the result Claude Code 2.1.310 and 2.1.311 write for a call when they resume
-// a turn a kill cut during it, copied from their transcripts.
 const claudeCutCallText = "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]"
 
-// afterKilledCall is lines with the Send's echo shown after killedCall.
 func afterKilledCall(lines []rawRecord) []rawRecord {
 	for _, line := range lines {
 		if line["kind"] == observedRowKind && line["row_uuid"] == dispatchUUID {
@@ -502,16 +472,10 @@ func afterKilledCall(lines []rawRecord) []rawRecord {
 	return lines
 }
 
-// cutCallRowOf is the id of the result row a repair writes for call, which a kill cut: the
-// name-based UUID of the call's id.
 func cutCallRowOf(call string) string {
 	return uuid.NewSHA1(uuid.MustParse("0c1f66ff-66a6-4a8d-bd3d-394ae319280b"), []byte(call)).String()
 }
 
-// requireCutCallRow fails t unless rows hold the result row of call, which a kill cut in the answer
-// of row answer, once, after parent: a user row in the form Claude Code writes, the tool result
-// claudeCutCallText as an error, the same text as toolUseResult, toolDenialKind "interrupted" and
-// the answer as sourceToolAssistantUUID, labelled as Legion's with its parent's source.
 func requireCutCallRow(t *testing.T, rows []lostRow, call, answer, parent, source, log string) {
 	t.Helper()
 	message, err := json.Marshal(map[string]any{"role": "user", "content": []map[string]any{{"type": "tool_result", "content": claudeCutCallText, "is_error": true, "tool_use_id": call}}})
@@ -627,16 +591,11 @@ func TestAStartEndsATurnAKillCutDuringACallWithTheCallsResultRowThenTheInterrupt
 	}
 }
 
-// pluginAnswer is the last row of a turn with no hand-over, a plugin's prompt or the agent's own,
-// which the bridge does not record, and pluginPrompt its first. Their first 24 characters differ,
-// so neither stands for the other as a block line would (blockRow).
 const (
 	pluginAnswer = "e1000000-0000-4000-8000-000000000001"
 	pluginPrompt = "e2000000-0000-4000-8000-000000000002"
 )
 
-// afterUnrecordedTurn is lines with the Send's echo shown after pluginAnswer, which no source
-// holds: a failed write lost the turn's rows, and the journal holds none.
 func afterUnrecordedTurn(lines []rawRecord) []rawRecord {
 	for _, line := range lines {
 		if line["kind"] == observedRowKind && line["row_uuid"] == dispatchUUID {
@@ -689,8 +648,6 @@ func TestATurnAfterAnUnrecordedOneStaysOwedWhereTheTranscriptsChainForksOrCannot
 	earlierLine := `{"type":"assistant","message":{"id":"msg_earlier","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"an earlier answer"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"` +
 		repairParent + `","timestamp":"2026-12-16T09:00:00.000Z"}`
 	earlier := []JournalAttempt{{ID: "earlier", UUID: "attempt-earlier"}}
-	// The rows of these uuids share no 24-character prefix with an observed row's, which would mark
-	// them as blocks of an answer Claude Code showed.
 	const forkAttachment, forkSystem = "f1000000-0000-4000-8000-000000000001", "f1000000-0000-4000-8000-000000000002"
 	attachment := neverShownRow("attachment", forkAttachment, repairParent, "2026-12-16T09:00:01.000Z")
 	for _, row := range []struct {
@@ -737,10 +694,6 @@ func TestATurnAfterAnUnrecordedOneStaysOwedWhereTheTranscriptsChainForksOrCannot
 	}
 }
 
-// fallbackAnswer is a row Claude Code writes on the non-streaming fallback, which answers with the
-// whole response at once: one row holding a text block and a tool call. Claude Code shows each of
-// its blocks on a line of its own, under the row's uuid cut to its first 24 characters and the
-// block's index (fallbackText, fallbackCall). fallbackOther is another row of that prefix.
 const (
 	fallbackAnswer = "d4000000-0000-4000-8000-5c3a9e1f0b27"
 	fallbackText   = "d4000000-0000-4000-8000-000000000000"
@@ -818,9 +771,6 @@ func TestAStartPlacesTheRowsAfterAFallbackAnswerShownAsBlockLinesOnItsRow(t *tes
 	}
 }
 
-// A user row of several blocks, a tool result with a text block beside it, is one row of the
-// transcript, which Claude Code shows as one line per block under the row's uuid cut to its first
-// 24 characters and the block's index (userResult, userText).
 const (
 	userRow    = "c5000000-0000-4000-8000-3e9b1d7a2c64"
 	userResult = "c5000000-0000-4000-8000-000000000000"
@@ -914,9 +864,6 @@ func TestAStartWritesNoLostRowWhileTheClaudeCodeThatShowedItLives(t *testing.T) 
 	}
 }
 
-// answersShown waits, for 20 s at most, for the bridge to act on n answer lines: it tells the shim
-// of each answer's model (message_end), which it does only once the line's records are durable. It
-// fails with the frames it saw, what the fake recorded and the journal otherwise.
 func answersShown(r *rig, n int) {
 	r.t.Helper()
 	var seen []string
@@ -1002,8 +949,6 @@ func TestAStartWritesBackTheStepAFailedWriteOrAKillCutFromTheTranscript(t *testi
 	}
 }
 
-// interruptRowOf is the id of the interrupt row a repair writes after row: the name-based UUID of
-// that row's id.
 func interruptRowOf(row string) string {
 	return uuid.NewSHA1(uuid.MustParse("5f0c2b8e-3d61-4a9e-b7c4-1e8d9a2f6c30"), []byte(row)).String()
 }
@@ -1166,8 +1111,6 @@ func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T)
 	}
 }
 
-// startedOnTurn is the rows of the Send's turn written back, as the fake records them at its
-// start: each row's uuid, its parent and the part its Legion label names.
 var startedOnTurn = []string{dispatchUUID + " " + repairParent + " echo", observedCall + " " + dispatchUUID + " assistant",
 	observedResult + " " + observedCall + " tool_result", observedAnswer + " " + observedResult + " assistant"}
 

@@ -8,11 +8,6 @@ import (
 	"io"
 )
 
-// nativeJSON extracts output-record metadata, and a line's type and isReplay, without
-// materializing ignored strings or tool input. An output record's runs only after every raw chunk
-// of the line is durable; a stop's held read runs it on a spooled line before then, to tell
-// whether the step rules read that line (readHead). Normal handling still uses the original whole
-// line, so this projection never changes tool arguments, errors or echo text.
 type nativeJSON struct {
 	r   *bufio.Reader
 	out bytes.Buffer
@@ -37,8 +32,6 @@ func (p *nativeJSON) byte() (byte, error) {
 
 func (p *nativeJSON) emit(b byte) error { return p.out.WriteByte(b) }
 
-// value copies or skips one complete JSON value. String contents are consumed byte by byte, so a
-// string being skipped costs no memory proportional to its length.
 func (p *nativeJSON) value(copy bool) error {
 	first, err := p.byte()
 	if err != nil {
@@ -89,7 +82,6 @@ func (p *nativeJSON) value(copy bool) error {
 	}
 }
 
-// object reads the native envelope (0), message (1), or a content block (2).
 func (p *nativeJSON) object(level int) error {
 	b, err := p.byte()
 	if err != nil {

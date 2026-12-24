@@ -17,22 +17,10 @@ import (
 	"strings"
 )
 
-// anthropicDefault is where Claude Code sends its model calls when its environment names no
-// ANTHROPIC_BASE_URL.
 const anthropicDefault = "https://api.anthropic.com"
 
-// recordingBacklogLimit bounds what the loop holds of Claude Code's stdout not acted on
-// (bridge.backlog): while a hand-over's record is made durable, and while output waits for its
-// record (outputwire.go), past which Claude Code's writes wait on the pipe. The capture holds as
-// much of one model answer (captureHoldDefault), so a hand-over waiting for Claude Code to read
-// that answer finds its stdout read at least as far.
 const recordingBacklogLimit = captureHoldDefault
 
-// startCapture starts the capture (capture.go) on journal, open already, and answers Claude
-// Code's command line, what its environment gains for the capture, and how to stop it. Where it
-// cannot start, Claude Code runs with the bridge's own command line and calls its model directly,
-// and the hand-overs name no capture, so no restart replays one (recoverAttempt): the bridge runs,
-// and recovery stays closed.
 func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env, argv []string, stop func()) {
 	argv = b.cfg.Argv
 	if journal == nil {
@@ -70,29 +58,14 @@ func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env, argv 
 	return nil, argv, func() {}
 }
 
-// captureRoute is how Claude Code's model calls reach their provider through the capture.
 type captureRoute struct {
-	// upstream is the provider Claude Code would call without the capture, and from is the
-	// source of its ANTHROPIC_BASE_URL.
 	upstream, from string
-	// settings are the flag settings of the bridge's own command line, {} where it passes none,
-	// and rest is that command line without its --settings arguments.
-	settings map[string]any
-	rest     []string
+	settings       map[string]any
+	rest           []string
 }
 
-// chainedTiers are the settings sources the capture chains behind, in Claude Code's order, each
-// later one winning: Claude Code 2.1.310 and 2.1.311 apply the global config's env over their own
-// environment, then the env of each settings file in this order, and managed settings' last
-// (Oe.applyConfigEnvironmentVariables), and the settings files' again when one changes while they
-// run; the global config's env stays as they read it at their start.
 var chainedTiers = []settingsTier{globalConfig, userSettings, projectSettings, localSettings, flagSettings}
 
-// captureRoute is where the capture forwards Claude Code's model calls: the ANTHROPIC_BASE_URL of
-// the last of chainedTiers whose env sets one, else the bridge's environment's, else Claude Code's
-// default. A tier read from both the working directory and its repository's root chains only
-// where every one of its files sets the same URL, since the capture forwards only to the one URL
-// Claude Code would call.
 func (cfg Config) captureRoute() (captureRoute, error) {
 	route := captureRoute{upstream: envValue(cfg.Env, "ANTHROPIC_BASE_URL"), from: "the bridge's environment", settings: map[string]any{}}
 	sources, why := cfg.settingsSources()
@@ -158,7 +131,6 @@ func (cfg Config) captureRoute() (captureRoute, error) {
 		}
 		name = flag
 	}
-	// Numbers stay as written: a float64 would round a large one.
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	decoder.UseNumber()
 	if err := decoder.Decode(&route.settings); err != nil || route.settings == nil {
@@ -172,11 +144,6 @@ func (cfg Config) captureRoute() (captureRoute, error) {
 	return route, nil
 }
 
-// settingsFor is the flag settings Claude Code is to read: their env points its model calls at
-// base, the capture's, and turns every provider switch off, and flag settings win over user,
-// project and local settings, also when one of them changes while Claude Code runs, so none of
-// them can send a model call past the capture. They hold the bridge's own flag settings too, since
-// Claude Code reads one --settings.
 func (r captureRoute) settingsFor(base string) []byte {
 	env := map[string]any{}
 	if own, ok := r.settings["env"].(map[string]any); ok {
@@ -188,13 +155,10 @@ func (r captureRoute) settingsFor(base string) []byte {
 	}
 	settings := maps.Clone(r.settings)
 	settings["env"] = env
-	flag, _ := json.Marshal(settings) // decoded JSON and strings always encode
+	flag, _ := json.Marshal(settings)
 	return flag
 }
 
-// argv is Claude Code's command line with one --settings argument, path, the file of settingsFor.
-// It follows the command line's own arguments, which keep their order, and comes before a "--"
-// that ends its options.
 func (r captureRoute) argv(path string) []string {
 	end := slices.Index(r.rest, "--")
 	if end < 0 {
@@ -203,10 +167,6 @@ func (r captureRoute) argv(path string) []string {
 	return slices.Concat(r.rest[:end], []string{"--settings", path}, r.rest[end:])
 }
 
-// writeCaptureSettings writes settings, Claude Code's flag settings, to a file beside the journal
-// that only the bridge's user can read, and answers its path: on the command line they would show
-// in the process list, and the launch's own may hold credentials. A file an earlier bridge left
-// there, or a link to another, is removed first, never written through.
 func (cfg Config) writeCaptureSettings(settings []byte) (string, error) {
 	journal, err := cfg.JournalPath()
 	if err != nil {
@@ -234,9 +194,6 @@ func (cfg Config) writeCaptureSettings(settings []byte) (string, error) {
 	return path, nil
 }
 
-// settingsBaseURL is the ANTHROPIC_BASE_URL that the env of settings, the text of source, sets,
-// and whether it sets one. Claude Code on Linux keeps the case of each name, so only that name
-// sets it.
 func settingsBaseURL(source string, settings []byte) (string, bool, error) {
 	var parsed struct {
 		Env map[string]any `json:"env"`
@@ -255,16 +212,9 @@ func settingsBaseURL(source string, settings []byte) (string, bool, error) {
 	return base, true, nil
 }
 
-// providerSwitches are the variables with which Claude Code sends its model calls somewhere
-// ANTHROPIC_BASE_URL does not name. Claude Code 2.1.310 and 2.1.311 choose the provider in one
-// function (Ae and Te): a gateway credential first, then the first of the six CLAUDE_CODE_USE_*
-// read as on, else ANTHROPIC_BASE_URL's provider. CLAUDE_CODE_USE_GATEWAY sets that gateway
-// credential.
 var providerSwitches = []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
 	"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_GATEWAY"}
 
-// switchOn is Claude Code's reading of a boolean variable (Le in both versions): 1, true, yes or
-// on, in any case, spaces trimmed.
 func switchOn(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1", "true", "yes", "on":
@@ -273,20 +223,8 @@ func switchOn(value string) bool {
 	return false
 }
 
-// managedSettingsDir is where Claude Code on Linux reads managed settings; a test points it at a
-// directory of its own.
 var managedSettingsDir = "/etc/claude-code"
 
-// captureBypass is why some model call of Claude Code's may not go through the capture, or "":
-// a provider switch or ANTHROPIC_UNIX_SOCKET in the environment, a --setting-sources argument,
-// a settings source Claude Code applies to its own environment (settingsSources) whose env turns
-// a switch on or, outside chainedTiers, sets ANTHROPIC_BASE_URL (envBypass), or a gateway login the
-// configuration directory stores. A source that exists and cannot be read or parsed counts as one
-// that sets them: the capture is a witness only where it sees every call.
-//
-// Claude Code 2.1.310 and 2.1.311 send each model call to ANTHROPIC_UNIX_SOCKET where it names one,
-// whatever ANTHROPIC_BASE_URL says, and no settings file can set it. --setting-sources leaves out
-// settings sources the capture would otherwise read to choose its upstream.
 func (cfg Config) captureBypass() string {
 	for _, name := range providerSwitches {
 		if switchOn(envValue(cfg.Env, name)) {
@@ -311,22 +249,14 @@ func (cfg Config) captureBypass() string {
 	return gatewayLogin(filepath.Join(config, ".credentials.json"))
 }
 
-// foreignPromptHook is why a UserPromptSubmit hook Legion does not own may run when Claude Code
-// takes a frame, or "": a settings source Claude Code reads (settingsSources) names one. Legion's
-// own hooks come from its plugins' hooks.json and the launcher writes none into a settings
-// source, so each hook a settings source names is another's. A source that exists and cannot be
-// read or parsed counts as one that names one.
 func (cfg Config) foreignPromptHook() string {
 	return cfg.eachSettingsSource(promptHook)
 }
 
-// eachSettingsSource is the first reason check gives for a settings source Claude Code reads
-// (settingsSources), or why a source that exists cannot be read, or "".
 func (cfg Config) eachSettingsSource(check func(source string, settings []byte) string) string {
 	return cfg.eachSettingsFile(func(source settingsSource, settings []byte) string { return check(source.name(), settings) })
 }
 
-// eachSettingsFile is eachSettingsSource with each source's tier.
 func (cfg Config) eachSettingsFile(check func(source settingsSource, settings []byte) string) string {
 	sources, why := cfg.settingsSources()
 	if why != "" {
@@ -347,8 +277,6 @@ func (cfg Config) eachSettingsFile(check func(source settingsSource, settings []
 	return ""
 }
 
-// settingsTier is the kind of a settings source: Claude Code's userSettings, projectSettings,
-// localSettings, flagSettings and policySettings, managed settings, and the global config.
 type settingsTier int
 
 const (
@@ -360,8 +288,6 @@ const (
 	managedSettings
 )
 
-// settingsSource is a file Claude Code reads settings from, or the --settings argument's JSON,
-// inline, where path is "".
 type settingsSource struct {
 	tier         settingsTier
 	path, inline string
@@ -374,7 +300,6 @@ func (s settingsSource) name() string {
 	return s.path
 }
 
-// read is the source's text, whether it exists, and why it cannot be read, or "".
 func (s settingsSource) read() (settings []byte, exists bool, why string) {
 	if s.path == "" {
 		return []byte(s.inline), true, ""
@@ -389,10 +314,6 @@ func (s settingsSource) read() (settings []byte, exists bool, why string) {
 	return data, true, ""
 }
 
-// settingsSources is where Claude Code reads its settings: userSettings, the global config,
-// policySettings and its drop-ins, projectSettings and localSettings of each project directory,
-// and flagSettings, a file or, where the --settings argument is JSON, inline. why is why they
-// cannot all be named, or "".
 func (cfg Config) settingsSources() (sources []settingsSource, why string) {
 	config, err := claudeConfigDir(cfg.Env)
 	if err != nil {
@@ -429,9 +350,6 @@ func (cfg Config) settingsSources() (sources []settingsSource, why string) {
 	return sources, ""
 }
 
-// envBypass is why settings, the text of source, set Claude Code's model calls elsewhere, or "":
-// a provider switch it turns on, or an ANTHROPIC_BASE_URL outside chainedTiers, which is one of
-// managed settings: they win over the --settings the capture passes (captureRoute.argv).
 func envBypass(source settingsSource, settings []byte) string {
 	var parsed struct {
 		Env map[string]any `json:"env"`
@@ -451,7 +369,6 @@ func envBypass(source settingsSource, settings []byte) string {
 	return ""
 }
 
-// promptHook is why settings, the text of source, name a UserPromptSubmit hook, or "".
 func promptHook(source string, settings []byte) string {
 	var parsed struct {
 		Hooks map[string]json.RawMessage `json:"hooks"`
@@ -477,9 +394,6 @@ func promptHook(source string, settings []byte) string {
 	return ""
 }
 
-// gatewayLogin is why a stored gateway login could make Claude Code call a gateway, or "": the
-// credential store Claude Code keeps on Linux in its configuration directory holds one
-// (enterpriseGateway), or cannot be read.
 func gatewayLogin(path string) string {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -498,8 +412,6 @@ func gatewayLogin(path string) string {
 	return ""
 }
 
-// projectDirs is where Claude Code reads project and local settings: the working directory, and
-// the root of the git repository it is in where that is another directory.
 func projectDirs(cwd string) []string {
 	dirs := []string{cwd}
 	for dir := cwd; ; {
@@ -517,7 +429,6 @@ func projectDirs(cwd string) []string {
 	}
 }
 
-// settingsFlag is the value of the --settings argument of argv, Claude Code's command line.
 func settingsFlag(argv []string) (string, bool) {
 	for i, arg := range argv {
 		if value, ok := strings.CutPrefix(arg, "--settings="); ok {
@@ -530,8 +441,6 @@ func settingsFlag(argv []string) (string, bool) {
 	return "", false
 }
 
-// captureEnv points Claude Code's model calls at the capture's base URL, and keeps any proxy its
-// environment names from carrying them: the loopback address joins NO_PROXY and no_proxy.
 func captureEnv(env []string, base string) []string {
 	return []string{"ANTHROPIC_BASE_URL=" + base,
 		"NO_PROXY=" + withLoopback(envValue(env, "NO_PROXY")),
@@ -552,6 +461,6 @@ func withLoopback(hosts string) string {
 
 func newCaptureID() string {
 	var id [16]byte
-	_, _ = rand.Read(id[:]) // crypto/rand.Read always fills its buffer
+	_, _ = rand.Read(id[:])
 	return hex.EncodeToString(id[:])
 }

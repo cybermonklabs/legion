@@ -19,26 +19,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The journal kinds of the recovery record, as its lines name them.
 const (
 	recoveryRowKind      JournalKind = "recovery_row"
 	recoveryRepairedKind JournalKind = "recovery_repaired"
 )
 
 const (
-	// repairParent is the row the frame's row followed, the transcript's last row as Claude Code
-	// took the frame; repairLater is a row written after it.
 	repairParent = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a70"
 	repairLater  = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a71"
 	repairWords  = "withdrawn by a stop of turn turn-1"
 	interrupted  = `{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}`
 )
 
-// repairInterrupt is the id of the interrupt row a repair writes after the frame's row of
-// dispatchUUID: the name-based UUID of that row id.
 var repairInterrupt = uuid.NewSHA1(uuid.MustParse("5f0c2b8e-3d61-4a9e-b7c4-1e8d9a2f6c30"), []byte(dispatchUUID)).String()
 
-// claudeRow is a row of Claude Code's own: an answer of uuid after parent, "" for the first row.
 func claudeRow(uuid, parent string) string {
 	p := "null"
 	if parent != "" {
@@ -49,21 +43,17 @@ func claudeRow(uuid, parent string) string {
 		uuid + `","timestamp":"2026-12-16T09:00:00.000Z"}` + "\n"
 }
 
-// claudeUserRow is the user row of uuid Claude Code writes as it takes a frame of message.
 func claudeUserRow(uuid, parent string, message json.RawMessage) string {
 	return `{"parentUuid":"` + parent + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"user","message":` + string(message) + `,"uuid":"` + uuid + `","timestamp":"2026-12-16T09:00:01.000Z"}` + "\n"
 }
 
-// legionRow is a row of the stopped turn a repair writes, labelled as Legion's: row is "frame" or
-// "interrupt".
 func legionRow(uuid, parent, row string, message json.RawMessage) string {
 	return `{"parentUuid":"` + parent + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"user","message":` + string(message) + `,"uuid":"` + uuid +
 		`","timestamp":"2026-12-16T09:00:01.000Z","legion":{"repair":"stopped_turn","row":"` + row + `"}}` + "\n"
 }
 
-// frameMessage is the message of the exact frame line holds.
 func frameMessage(t *testing.T, line []byte) json.RawMessage {
 	t.Helper()
 	var frame struct {
@@ -75,16 +65,10 @@ func frameMessage(t *testing.T, line []byte) json.RawMessage {
 	return frame.Message
 }
 
-// restoredTranscript is the session's main transcript file under config, where a restore leaves
-// it and the fake writes its rows (fakeTranscript).
 func restoredTranscript(config string) string {
 	return filepath.Join(config, "projects", "project", sessionID+".jsonl")
 }
 
-// repairSeed is the journal an earlier bridge left after Claude Code took the frame of
-// dispatchUUID, a person's Send or an agent's message, and a stop targeted it, and a crash killed
-// both: its handover, its take, the stop's record of its turn, and the recovery record of its row,
-// which followed repairParent, then after.
 func repairSeed(t *testing.T, person bool, after ...JournalRecord) ([]JournalRecord, []byte) {
 	t.Helper()
 	target := JournalRecord{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Stop: "stop-1", Reason: repairWords}
@@ -104,8 +88,6 @@ func repairSeed(t *testing.T, person bool, after ...JournalRecord) ([]JournalRec
 		})
 }
 
-// seedJournalFile writes records as the journal file of cfg's session, each line as a journal
-// writes it, so a bridge that knows no record kind of them still opens it.
 func seedJournalFile(t *testing.T, cfg Config, records []JournalRecord) {
 	t.Helper()
 	path, err := cfg.JournalPath()
@@ -130,8 +112,6 @@ func seedJournalFile(t *testing.T, cfg Config, records []JournalRecord) {
 	}
 }
 
-// repairRig runs a resumed bridge from a journal file holding seed, prepare readying the
-// configuration directory, the restored transcript among it, before Run starts.
 func repairRig(t *testing.T, clock Clock, seed []JournalRecord, prepare func(config string)) *rig {
 	t.Helper()
 	files := &journalFiles{}
@@ -146,8 +126,6 @@ func repairRig(t *testing.T, clock Clock, seed []JournalRecord, prepare func(con
 	return r
 }
 
-// startedOn waits for Claude Code to start and answers the rows it started on, as the fake
-// recorded them: "<uuid> <parentUuid> <label>" each.
 func startedOn(r *rig) []string {
 	r.t.Helper()
 	r.waitFor("Claude Code to start", func() bool { return strings.Contains(r.recorded(), "\ninbox /") })
@@ -160,7 +138,6 @@ func startedOn(r *rig) []string {
 	return rows
 }
 
-// writtenRow is what a test reads of a transcript row.
 type writtenRow struct {
 	UUID       string          `json:"uuid"`
 	ParentUUID string          `json:"parentUuid"`
@@ -176,7 +153,6 @@ type repairLabelRow struct {
 	Row    string `json:"row"`
 }
 
-// rowsAt is each whole row of the transcript file path, in order.
 func rowsAt(t *testing.T, path string) []writtenRow {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -193,9 +169,6 @@ func rowsAt(t *testing.T, path string) []writtenRow {
 	return rows
 }
 
-// stoppedTurnRows fails t unless rows are the restored rows before them, then the frame's row of
-// message after repairParent and the interrupt row after it, each labelled as Legion's, of the
-// session, with a time.
 func stoppedTurnRows(t *testing.T, rows []writtenRow, restored int, message json.RawMessage, log string) {
 	t.Helper()
 	if len(rows) != restored+2 {
@@ -227,7 +200,6 @@ func jsonEqual(t *testing.T, a, b json.RawMessage) bool {
 	return bytes.Equal(ax, by)
 }
 
-// The rows the fake records of the stopped turn, as startedOn gives them.
 var (
 	startedOnParent    = repairParent + " - -"
 	startedOnFrame     = dispatchUUID + " " + repairParent + " frame"
@@ -471,7 +443,6 @@ func TestAFrameTakenDuringAStopIsRepairedFromTheRecordOfItsTake(t *testing.T) {
 	inbox.writeLine(marked("send", dispatchUUID, "stoppable interrupt-at-init.jsonl"))
 	turn := w.turnState("watch", true)
 	r.expect("agent_start", nil)
-	// The model frame proves that the bridge has processed the step's init.
 	for r.nextRaw()["type"] != "legion_set_model" {
 	}
 	var line []byte
@@ -480,7 +451,6 @@ func TestAFrameTakenDuringAStopIsRepairedFromTheRecordOfItsTake(t *testing.T) {
 			line = []byte(body)
 		}
 	}
-	// Claude Code writes the turn's user row as the turn starts, after the conversation's last row.
 	file, err := os.OpenFile(rigTranscript(r), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -505,7 +475,6 @@ func TestAFrameTakenDuringAStopIsRepairedFromTheRecordOfItsTake(t *testing.T) {
 		t.Fatalf("the recovery record is %+v, want the row %s after %s", record, dispatchUUID, repairParent)
 	}
 
-	// The crash loses the Send's rows: the restore holds the row its row followed, and no later one.
 	second := r.restartedWith(func(config string) {
 		writeRestored(t, restoredTranscript(config), restored)
 	})
@@ -601,14 +570,8 @@ func TestTheJournalRefusesARecoveryRecordWithoutItsRows(t *testing.T) {
 	}
 }
 
-// errStoreDown is what a journal store that went down answers.
 var errStoreDown = errors.New("the store went down")
 
-// repairRecordStore is a journal store that goes down at the first batch holding a repair's own
-// record (repair_done or recovery_repaired) and answers that batch and every later one as answer
-// says: "stored" keeps each and answers an error, as a commit whose answer is lost; "unstored"
-// keeps none and answers an error; "none" never answers, as a store the bridge is killed while it
-// waits on, until release.
 type repairRecordStore struct {
 	journalStore
 	answer  string
@@ -640,7 +603,6 @@ func (s *repairRecordStore) Append(ctx context.Context, batch []byte) error {
 	return errStoreDown
 }
 
-// storeHolding is a journal store that holds data, the lines of a store's Load.
 func storeHolding(t *testing.T, data []byte) *journalStore {
 	t.Helper()
 	lines, _, err := journalStoreLines(data)
@@ -650,8 +612,6 @@ func storeHolding(t *testing.T, data []byte) *journalStore {
 	return &journalStore{held: lines}
 }
 
-// unansweredRig runs a resumed bridge, prepare readying its configuration directory before Run
-// starts and answering the journal's store.
 func unansweredRig(t *testing.T, prepare func(cfg Config, config string) JournalSink) *rig {
 	t.Helper()
 	files := &journalFiles{}
@@ -663,18 +623,14 @@ func unansweredRig(t *testing.T, prepare func(cfg Config, config string) Journal
 	return r
 }
 
-// unansweredBound bounds each wait of a case of the unanswered repair, as within does, far past the
-// milliseconds the bridge takes, so a case fails on its own claim and the next is judged on its own.
 const unansweredBound = 5 * time.Second
 
-// startedWithin is startedOn, waiting up to unansweredBound for Claude Code to start.
 func startedWithin(t *testing.T, r *rig) []string {
 	t.Helper()
 	within(t, r, "Claude Code to start", func() bool { return strings.Contains(r.recorded(), "\ninbox /") })
 	return startedOn(r)
 }
 
-// endWithin ends r's bridge, waiting up to unansweredBound for it.
 func endWithin(t *testing.T, r *rig) {
 	t.Helper()
 	r.stopped()
@@ -816,9 +772,6 @@ func TestARepairWhoseRecordTheStoreLeavesUnansweredIsRepeatedAtTheNextStartWriti
 					if next.before {
 						seedTranscript = restored
 					}
-					// Each rig has a configuration directory of its own, and a start in production
-					// resumes at the path its workspace had, which the repair's records name: the
-					// next start's records are moved to its directory as its workspace is.
 					var store *journalStore
 					second := unansweredRig(t, func(cfg Config, config string) JournalSink {
 						moved := func(data []byte) []byte {

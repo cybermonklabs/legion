@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// heldDirectSend writes a person's fresh direct Send to session, its one attempt sent as alice
-// asked for it, which the accept route takes as the session's turn within its minute, and
-// answers the message's id.
 func heldDirectSend(t *testing.T, rig *brokerTokenRig, session string) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -26,8 +23,6 @@ func heldDirectSend(t *testing.T, rig *brokerTokenRig, session string) string {
 	return id
 }
 
-// heldStateOf is what a held report may change and a refused one must not: message's attempts
-// whole, session's session_holds row and the number of events.
 func heldStateOf(t *testing.T, rig *brokerTokenRig, message, session string) string {
 	t.Helper()
 	var state string
@@ -40,15 +35,11 @@ func heldStateOf(t *testing.T, rig *brokerTokenRig, message, session string) str
 	return state
 }
 
-// heldCredential presents one credential on a request: what a held report or an accept carries.
 type heldCredential struct {
 	name    string
 	present func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 }
 
-// heldCredentials is each credential a held report can come under, beside the session it names in
-// its body: the deployment's shared agent token (a tmux pane's DISPATCH_TOKEN_FILE), a person's
-// own token, a Kubernetes service-account token, and a broker token that proves session itself.
 func heldCredentials(t *testing.T, rig *brokerTokenRig, issuer *serviceTokenIssuer, session string) []heldCredential {
 	t.Helper()
 	personal := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)

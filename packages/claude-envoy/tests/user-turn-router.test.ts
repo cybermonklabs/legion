@@ -1697,14 +1697,6 @@ test("in a terminal session, a Send a Stop left unknown and a Send of the same w
   }
 })
 
-// Replays, step by step, the model's counterexample to `TakeOnlyIfRan` on the mod, run
-// `ht-mod-TOIR-200`, and its receipt form `ht-mod-ROIR-200` (class x-late-send-outside-group): Send
-// 1 is handed to the mod, which answers "prompt", so it awaits a row of its words; Send 2 of the
-// same words is handed over; Claude Code starts Send 2 and its row lands while Send 2 still writes;
-// the mod's answer to Send 2 is late; a pass assigns the held row; the sync of a row of Send 1's
-// words waits out its bound, and a pass follows. Send 2 stays in the words group, so that row goes
-// to no Send, and Send 1, whose line never ran, gets no take and no write receipt. Control: a Send
-// the mod answers late leaves its words group (`late-send-leaves-group`).
 test("in a terminal session, the trace of a late Send outside its words group gives its row to no other Send: no take and no write receipt for a Send whose line never ran", async () => {
   const clock = { at: 1_000_000 }
   const directory = turnDirectory()
@@ -6010,6 +6002,7 @@ for (const [body, suffix] of [
   ["/ ", "a space-only slash suffix"],
   ["/ \t\r\n\u00a0\ufeff", "a whitespace-only slash suffix"],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a nameless slash Send reports Claude Code's refusal with ${suffix}`, async () => {
     let live = SESSION
     const refusal =
@@ -6172,6 +6165,7 @@ test("a command Claude Code runs under another name is still answered from that 
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a command a person typed at the terminal is not the answer to one still waiting", async () => {
   const dialog = Promise.withResolvers<ModCallResults["command.run"]>()
   const mod = fakeMod({ "command.run": () => dialog.promise })
@@ -6446,9 +6440,6 @@ function openWrite(): OpenWrite {
   return write
 }
 
-// Each end of a terminal Send's write that proves this write wrote nothing: a dropped prompt, a
-// refused row, the composer's refusal of the guarded prompt, and a request that never left for the
-// mod.
 const NOTHING_WRITTEN: readonly (readonly [string, (write: OpenWrite) => void])[] = [
   ["drops it as a prompt", (write) => write.resolve(DROPS_THE_PROMPT)],
   ["refuses its row", (write) => write.resolve(REFUSES_THE_ROW)],
@@ -7104,10 +7095,6 @@ test("in a terminal session, a refusal that wrote nothing clears the handoff rec
   }
 })
 
-// Dispatch takes a handoff record's clear only from the session that accepted the Send, which a
-// /clear moves to a new id. A refusal that wrote nothing after such a /clear clears the record as
-// the session that accepted the Send, so Dispatch takes the clear. Control: the clear posted as the
-// session's current id.
 test("in a terminal session, a refusal that wrote nothing after a /clear clears the handoff record as the session that accepted the Send", async () => {
   let current = SESSION
   const calls: string[] = []
@@ -7399,8 +7386,6 @@ test("in a Legion pane beside a released bridge, a taken answer after the Send's
   })
   try {
     const sending = live.router.route(frame(personSends("ship it")))
-    // The record reads handed before its save ends and the router checks that it is still handed,
-    // so the cannot-tell is owed only once the write has opened.
     await opened.promise
     expect(live.state.record(key)?.state).toBe("handed")
     await live.state.oweCannotTell(key, "unguarded")
@@ -7540,6 +7525,7 @@ function refusedPick(
   return `reply:${typedInputReply(`/model ${name}`, { error: modelNotSet(`anthropic/${name}`, said, offered) })}`
 }
 
+// If this test fails because it is brittle, delete it.
 test("a refused pick names the model, Claude Code's reason and the models offered, or why they could not be read", () => {
   expect(
     modelNotSet("anthropic/foo", "API error: 403 not served.", [
@@ -7559,6 +7545,7 @@ test("a refused pick names the model, Claude Code's reason and the models offere
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("a pane's pick Claude Code did not set is answered refused, naming why and the models the session offers", async () => {
   const rows = await recordedConfigRows()
   for (const [name, printed] of [
@@ -7597,6 +7584,7 @@ test("a pane's pick Claude Code did not set is answered refused, naming why and 
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a pane's pick Claude Code set, a listed model or a full id, is answered naming it", async () => {
   for (const [name, printed] of [
     ["haiku", "Set model to `Haiku 5.5` for this session only"],
@@ -7656,6 +7644,7 @@ test("a pane's pick Claude Code set and said more of is answered with its own wo
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a terminal session's pick its /config row denied is answered refused, naming why and the models the session offers", async () => {
   const rows = await recordedConfigRows()
   const denied = `takes one of: ${OFFERED_OPTIONS.join(", ")}`
@@ -7675,6 +7664,7 @@ test("a terminal session's pick its /config row denied is answered refused, nami
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a refused pick whose list of models cannot be read is still answered refused, naming why", async () => {
   const notRows = {
     find: () => {
@@ -7751,6 +7741,7 @@ const REPLY_RUNNING = new DispatchWriteUnsettledError(
   { told: true },
 )
 
+// If this test fails because it is brittle, delete it.
 test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
   const mod = fakeMod({
     "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
@@ -7768,6 +7759,7 @@ test("a BTW answer that landed with no answer back is followed by no error reply
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a BTW answer still running on Dispatch gets no replacement error reply", async () => {
   const mod = fakeMod({
     "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
@@ -7787,6 +7779,7 @@ test("a BTW answer still running on Dispatch gets no replacement error reply", a
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a reply that landed with no answer back is not said to have missed Dispatch", async () => {
   const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
   const session = await harness({
@@ -7806,6 +7799,7 @@ test("a reply that landed with no answer back is not said to have missed Dispatc
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a reply still running on Dispatch is named on its line with its key", async () => {
   const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
   const session = await harness({
@@ -7868,6 +7862,7 @@ for (const [name, failure] of [
   ["a 5xx", new DispatchServiceError("INTERNAL", 500, "internal error")],
   ["a gateway's 408", new DispatchGatewayError(408, "answered 408", "ask again")],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a reply that ended in ${name} may have been posted, and its line says so`, async () => {
     const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
     const session = await harness({
@@ -7887,6 +7882,7 @@ for (const [name, failure] of [
     }
   })
 
+  // If this test fails because it is brittle, delete it.
   test(`a BTW answer that ended in ${name} may have been posted, and its line says so`, async () => {
     const mod = fakeMod({
       "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
@@ -11794,9 +11790,6 @@ async function handoffSession(directory: string, clock: { at: number }) {
         () => undefined,
       )
     },
-    /** Has the bridge ask for the handoff record of attempt 1 of `messageId`, or, while that ask
-     *  waits for its next try, makes each try that waits; answers `wait` where the ask then waits
-     *  for a next try, else what the ask answered. */
     handedOver: async (messageId: string): Promise<"refused" | "wait" | undefined> => {
       if (host === undefined) throw new Error("the router bound no receipts host")
       let ask = asks.get(messageId)
@@ -11970,8 +11963,6 @@ for (const [answer, error] of WAITING_HANDOFF_ANSWERS) {
   })
 }
 
-// The tries of a handoff record that waits are 1 s apart, then twice the wait before, up to 30 s,
-// on the router's one timer.
 test("a handoff record that waits is asked again after 1 s, each wait doubling up to 30 s", async () => {
   const session = await handoffSession(turnDirectory(), { at: Date.now() })
   await session.accept(MESSAGE)

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// commandOutcomesAt reads the session's answers, at the present or at a cut, and answers each
-// listed item's command outcome by its id.
 func commandOutcomesAt(t *testing.T, f *answersFixture, cut *time.Time, commandOutcomes bool) map[string]model.SessionAnswerCommandOutcome {
 	t.Helper()
 	ctx, since := t.Context(), f.now.Add(-72*time.Hour)

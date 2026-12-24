@@ -1,10 +1,3 @@
-/**
- * The rows of scripts/e2e/claude-crash-recovery.sh, the controls each starts, and the driver that
- * runs them under one native: `bun fixture.ts --list-rows`, `--controls-for <rows>`,
- * `--traced <rows>`, `--self-check`, `--gap-head-results <evidence> --head <head>`, or the rows
- * themselves. harness.ts holds the observer; scripts/e2e/docs/claude-crash-recovery.md says what
- * each row and control claims.
- */
 import { AssertionError } from "node:assert";
 import { randomUUID } from "node:crypto";
 import {
@@ -190,9 +183,6 @@ for (const fixture of Object.keys(UNRECORDED_FIXTURES)) {
   ROWS.set(`owned-${fixture}`, (c) => ownedUnrecorded(c, fixture));
 }
 
-// R's controls: (fixture, variant, control bridge, keeper act, the claims the control must each
-// break, the rule it removes). A control's row passes once its control breaks every one of those
-// claims.
 const OWNED_CONTROLS: Record<
   string,
   readonly [string, string | null, string | null, string | null, readonly string[], string]
@@ -320,8 +310,6 @@ for (const [name, [fixture, variant, control, act, claims, rule]] of Object.entr
   );
 }
 
-// The rows that run a generation under strace, the witness of each write of Claude Code's that
-// lose_writes fails, or of when Claude Code read and wrote a Send (send_timing).
 const TRACED_ROWS = new Set([
   "lost-write-probe",
   "taken-unsaved",
@@ -330,8 +318,6 @@ const TRACED_ROWS = new Set([
   ...[...ROWS.keys()].filter((name) => name.startsWith("owned-")),
 ]);
 
-// The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge
-// or, as <name>@seam, on the test binary where the control needs a seam of the helper.
 const CONTROLS = new Map<string, readonly string[]>([
   ["unread-own", ["transcript-never-takes"]],
   ["native-read-failure", ["failed-read-as-empty"]],
@@ -388,8 +374,6 @@ for (const name of ROWS.keys()) {
 CONTROLS.set("taken-unsaved", ["held-take-incomplete"]);
 CONTROLS.set("taken-unsaved-owed", ["turn-ended-never"]);
 
-/** [control, mode] of each control the rows start, mode the bridge it is a change of, by control
- * and then mode: claude-crash-recovery.sh builds the controls in the order --controls-for prints. */
 function controlsFor(names: Iterable<string>): [string, string][] {
   const found = new Map<string, [string, string]>();
   for (const name of names) {
@@ -406,7 +390,6 @@ function controlsFor(names: Iterable<string>): [string, string][] {
   );
 }
 
-/** Checks the observer's own parts without a bridge or Claude Code. */
 async function selfCheck(): Promise<void> {
   const [read, write] = pipe();
   try {
@@ -611,7 +594,6 @@ async function selfCheck(): Promise<void> {
   ), "strace log misread");
   const scratch = mkdtempSync(join(environ("TMPDIR"), "cf-check-"));
   try {
-    // The provider's case needs only these of a run's inputs.
     const c = new Case({ out: scratch, version: "check", head: "check" } as Args, "provider");
     try {
       c.tool = true;
@@ -694,7 +676,6 @@ async function selfCheck(): Promise<void> {
   );
 }
 
-// The command line's flags, with their help; `type` is node:util parseArgs's.
 const OPTIONS: Record<
   string,
   { type: "boolean" | "string"; multiple?: boolean; short?: string; help?: string }
@@ -754,8 +735,6 @@ function help(): string {
   return `${usage()}\n\noptions:\n${lines.join("\n")}`;
 }
 
-/** The traceback of error, its `Name: message` line last: summarize and the line each row prints
- * read that last line. */
 function formatExc(error: unknown): string {
   if (!(error instanceof Error)) return `${String(error)}\n`;
   const frames = splitlines(error.stack ?? "").filter((line) => line.startsWith("    at "));
@@ -914,7 +893,6 @@ async function main(): Promise<number> {
     const row = ROWS.get(name);
     const c = new Case(args, name);
     try {
-      // A row that waits past its bound fails with the place it waited at, and the next row runs.
       await alarm(ROW_SECONDS, `the row ran past ${ROW_SECONDS} s`, async () => row?.(c));
       c.result.outcome = "pass";
     } catch (error) {

@@ -96,7 +96,6 @@ func TestHeldUndecidedInputMigrationWidensBothReasonChecksWithoutRewritingAHold(
 	refused(`update session_holds set held_reason = 'unknown' where session_id = 'input'`, "session_holds_held_reason_check")
 }
 
-// migrationRecorded is whether schema_migrations records version, as a runner reads it.
 func migrationRecorded(t *testing.T, store *Store, version int) bool {
 	t.Helper()
 	var recorded bool
@@ -106,7 +105,6 @@ func migrationRecorded(t *testing.T, store *Store, version int) bool {
 	return recorded
 }
 
-// rollback reads the rollback script of migration stem, which an operator runs by hand.
 func rollback(t *testing.T, stem string) string {
 	t.Helper()
 	down, err := migrationFiles.ReadFile("migrations/" + stem + ".down.sql")
@@ -116,9 +114,6 @@ func rollback(t *testing.T, stem string) string {
 	return string(down)
 }
 
-// requireRollbackWaits runs down while the later migration that replaces its check again is
-// recorded, and requires its refusal naming that migration, with read's state and both records
-// left as they were.
 func requireRollbackWaits(t *testing.T, store *Store, down string, own, later int, read func() string) {
 	t.Helper()
 	before := read()

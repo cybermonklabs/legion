@@ -9,7 +9,6 @@ import { targetPart } from "../conversation/delivery";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 
-/** Links the live view for a message the session accepted or a stop withdrew. */
 function LiveTurnNote({
   sessionId,
   withdrawn,
@@ -34,17 +33,11 @@ function LiveTurnNote({
   );
 }
 
-/** One message of an agent thread, with what is drawn under its body. */
 export interface AgentThreadTurn {
   readonly message: MessageWithTrees;
   readonly note: ReactNode;
 }
 
-/**
- * The messages of the Inbox's agent thread with `sessionId`, `read`: the root, then each reply a
- * surface draws (`shownReplies`), each with the note its latest attempt to the session earns.
- * `liveAgents` are the sessions the registry lists, undefined while it is not known.
- */
 export function agentThreadTurns(
   read: MessageRead,
   sessionId: string,
@@ -74,9 +67,6 @@ export function agentThreadTurns(
         outcome === "unconfirmed" ||
         outcome === "refused")
     ) {
-      // The status ends at this session's latest attempt: no later attempt is this session's.
-      // An attempt that recorded no session names the message's own address (`targetPart`): for
-      // one kept for a role, the role, not this session.
       const deliveries = message.deliveries ?? [];
       note = (
         <DeliveryStatus

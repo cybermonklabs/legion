@@ -10,41 +10,20 @@ import (
 
 const nativeReadBuffer = 64 << 10
 
-// stopSpoolLimit is how far past recordingBacklogLimit the reader reads Claude Code's stdout while
-// a stop waits for its answer. Claude Code writes its answer to the interrupt, and the result that
-// ends the turn, behind the output a full pipe holds back, so the stop sees neither until that
-// output is read.
 const stopSpoolLimit = recordingBacklogLimit
 
-// nativeLines bounds unconfirmed stdout bytes, including partial lines and read-ahead. The
-// fixed read buffer is reserved separately. Spooling preserves whole lines but releases no
-// budget: only a durable journal append or normal handling can do that.
-//
-// While a stop waits for its answer (readPastCap), the bound grows by stopSpoolLimit, and each
-// line read past recordingBacklogLimit is spooled (keep), so memory holds no more of Claude Code's
-// output than it does without the stop, but for one line at a time: a stop's held read reads a
-// spooled line whole, before it is durable, where its type is one the step rules read (readHead),
-// a transient allocation of at most the bound, 16 MiB. A part's record reads the part from the
-// spool only as the record is appended (load), so a record waiting for a journal that cannot
-// record holds none of its bytes; the spool file stays open for it until it is durable (retain),
-// even once its line is closed.
 type nativeLines struct {
-	mu            sync.Mutex
-	pending, peak int
-	changed       chan struct{}
-	dir           string
-	files         map[*nativeLine]struct{}
-	closed        bool
-	onHold        func()
-	// pastCap is a stop waiting for its answer. spilled is whether a read went past
-	// recordingBacklogLimit since it began, and full whether one waited at stopSpoolLimit past it;
-	// onPastCap is told of each once.
+	mu                     sync.Mutex
+	pending, peak          int
+	changed                chan struct{}
+	dir                    string
+	files                  map[*nativeLine]struct{}
+	closed                 bool
+	onHold                 func()
 	pastCap, spilled, full bool
 	onPastCap              func(full bool)
-	// readers counts the retained parts of each spool file, and unlinked holds the files of closed
-	// lines that stay open for them.
-	readers  map[*os.File]int
-	unlinked map[*os.File]struct{}
+	readers                map[*os.File]int
+	unlinked               map[*os.File]struct{}
 }
 
 type nativeLine struct {
@@ -107,8 +86,6 @@ func (s *nativeLines) reserve(n int) error {
 	return nil
 }
 
-// readPastCap begins or ends a stop's wait for its answer, and answers, as it ends, how many
-// unconfirmed bytes past recordingBacklogLimit were read.
 func (s *nativeLines) readPastCap(on bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -130,10 +107,6 @@ func (s *nativeLines) confirm(n int) {
 	}
 }
 
-// keep holds raw, a whole line the reader read, in memory, or in the spool where the read that
-// brought it went past recordingBacklogLimit: the reader then writes it into the spool as it does
-// a line longer than its buffer, and that part carries its charge. Where no spool file can be
-// made, the line is kept in memory, within the grown bound.
 func (s *nativeLines) keep(raw []byte, charged int) *nativeLine {
 	s.mu.Lock()
 	over := s.pending+nativeReadBuffer > recordingBacklogLimit
@@ -176,8 +149,6 @@ func (l *nativeLine) reader() io.Reader {
 	return bytes.NewReader(l.data)
 }
 
-// retain keeps the spool file of l, a part, open until l is closed, for l's record to read it
-// then (load).
 func (l *nativeLine) retain() {
 	s := l.owner
 	s.mu.Lock()
@@ -189,7 +160,6 @@ func (l *nativeLine) retain() {
 	l.retained = true
 }
 
-// load reads l, a part, from the spool.
 func (l *nativeLine) load() ([]byte, error) {
 	data := make([]byte, l.size)
 	n, err := l.file.ReadAt(data, l.offset)

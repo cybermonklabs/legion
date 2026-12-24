@@ -5,41 +5,16 @@ import (
 	"time"
 )
 
-// receiptHandoff is the kind of the receipts line that asks a client to record a Send's handoff
-// in Dispatch, the word a receipts opening line lists to read it, and the line an ack of it names.
-// A line marked handoff_record (InboxDelivery.HandoffRecord) is a person's Send its client
-// accepted as its user's turn. Before the bridge hands such a line to Claude Code the first time
-// in this process, it writes {"kind":"handoff","id":"<delivery id>","uuid":"<attempt uuid>"} on
-// each receipts connection that reads handoff and waits for
-// {"kind":"ack","id":...,"uuid":...,"of":"handoff"}, which the client sends only once Dispatch
-// holds the record. Dispatch's gone deadline and the live view read that record: a gone session's
-// Send whose handoff is recorded may already have arrived, and one whose handoff is not never
-// left its client. So the bridge asks only at the moment it would write the line, never while the
-// line waits behind a running turn or a read, and the line, with the queue behind it, waits for
-// the ack with no bound: no Send goes to Claude Code while Dispatch cannot take the record, and a
-// Stop withdraws a line that waits as it withdraws any queued line. Where Dispatch refuses the
-// record for good, the client sends the ack of handoff_refused in place of this one, and the line
-// never goes to Claude Code (handoffRefused). The ack is not journaled, and is forgotten once the
-// line goes: Dispatch keeps the first record, so a later bridge, or a frame given back and handed
-// over again, asks again at no cost but the round trip.
 const receiptHandoff = "handoff"
 
-// receiptHandoffRefused is the word of the ack a client sends in place of a handoff line's ack
-// where Dispatch refused that Send's handoff record for good, as only Dispatch's own 404
-// MESSAGE_NOT_FOUND or 403 ACCEPT_FORBIDDEN does:
-// {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"handoff_refused"}, with no count.
 const receiptHandoffRefused = "handoff_refused"
 
-// handoffWait is the request for the handoff record of the line at the queue's head: the attempt
-// it names, each receipts connection it went out on, and when the bridge asked.
 type handoffWait struct {
 	attempt JournalAttempt
 	sent    map[*receiptsWatch]bool
 	asked   time.Time
 }
 
-// awaitsHandoff is whether the line at the queue's head is marked handoff_record and no client has
-// recorded its attempt's handoff in this process yet (handoffAcked).
 func (b *bridge) awaitsHandoff() bool {
 	if len(b.queue) == 0 || !b.queue[0].handoffRecord {
 		return false
@@ -48,9 +23,6 @@ func (b *bridge) awaitsHandoff() bool {
 	return !recorded
 }
 
-// askHandoff asks for the handoff record of the line at the queue's head where nothing but that
-// record holds it back (sendableBeforeHandoff), and writes the request on each receipts connection
-// that reads handoff and has not had it (announceHandoff).
 func (b *bridge) askHandoff() {
 	if !b.awaitsHandoff() || !b.sendableBeforeHandoff() {
 		return
@@ -63,9 +35,6 @@ func (b *bridge) askHandoff() {
 	b.announceHandoff()
 }
 
-// announceHandoff writes the request for the handoff record the bridge waits for on each receipts
-// connection that reads handoff and has not had it, a connection opened after the request among
-// them (addReceipts). A request whose line left the queue's head, as a Stop withdraws it, ends.
 func (b *bridge) announceHandoff() {
 	w := b.handingOff
 	if w == nil {
@@ -83,9 +52,6 @@ func (b *bridge) announceHandoff() {
 	}
 }
 
-// handoffAcked takes a client's ack of a handoff line: Dispatch holds the record, so the line goes
-// to Claude Code in its order. The time from the request to the ack is the time the record adds
-// to the handoff.
 func (b *bridge) handoffAcked(a receiptAck) {
 	attempt := JournalAttempt{ID: a.ID, UUID: a.UUID}
 	if b.recordedHandoffs == nil {
@@ -99,16 +65,8 @@ func (b *bridge) handoffAcked(a receiptAck) {
 	b.startQueued()
 }
 
-// errHandoffRefused answers a line whose client reported that Dispatch refused its Send's handoff
-// record for good (handoffRefused).
 var errHandoffRefused = errors.New("Dispatch refused this Send's handoff record for good, as its client reported; the Legion bridge never hands this line to Claude Code, and this refusal claims no take and no write")
 
-// handoffRefused takes a client's ack of handoff_refused (receiptHandoffRefused): Dispatch will
-// never hold the handoff record of the Send at the queue's head, so its client gives that Send up,
-// and the line never goes to Claude Code. Only the exact form counts, of the attempt whose handoff
-// record the bridge asked for and still waits for there: any other ack of handoff_refused retires
-// nothing, and the line waits for its record. The line leaves the queue refused (refuseHandoff),
-// and the queue behind it goes on.
 func (b *bridge) handoffRefused(a receiptAck) {
 	attempt := JournalAttempt{ID: a.ID, UUID: a.UUID}
 	if w := b.handingOff; a.Count != 0 || w == nil || w.attempt != attempt || !b.awaitsHandoff() || (JournalAttempt{ID: b.queue[0].id, UUID: b.queue[0].uuid}) != attempt {
@@ -124,13 +82,6 @@ func (b *bridge) handoffRefused(a receiptAck) {
 	b.startQueued()
 }
 
-// refuseHandoff answers d, a line whose client reported that Dispatch refused its Send's handoff
-// record for good, refused, and so each line that waits on it (settleWaiting); the session holds it
-// no more (retireHeld). A line whose answer is owed gets the plain refusal errHandoffRefused at once.
-// A marked line answered undecided already, or as its saved frame is made durable (saveBehind,
-// restoreHeld), gets its attempt's next refusal recorded, with errHandoffRefused's words as Reason
-// and handoff_refused as Outcome: once durable, it sends the refused line its client holds the Send
-// until (Journal.Receipts), and no later bridge hands that saved frame over (restoreHeld).
 func (b *bridge) refuseHandoff(d delivery) {
 	b.retireHeld(d)
 	refuse := func(w delivery) {

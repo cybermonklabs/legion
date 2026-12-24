@@ -203,9 +203,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261213220536_delivery_holds": {
 			"message_deliveries": {"AccessExclusiveLock"},
 		},
-		// session_holds is created earlier in this pending set, not an existing relation here.
 		"20261214042049_session_output_holds": {},
-		// session_holds is created earlier in this pending set too.
 		"20261214193336_held_undecided_input": {
 			"message_deliveries": {"AccessExclusiveLock"},
 		},

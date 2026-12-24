@@ -1,8 +1,3 @@
-// c-not-lost-local's served rows of what the person sees on the browser surface: row Stop-wait's
-// browser part, where a Stop with no result by its bound gives a person's Send back and the live
-// view draws it once, linked to its card, never withdrawn; and the given-up group's live-view part,
-// where a Send or a card whose every offer Claude Code dropped for good shows the given-up text of
-// the last drop, and a card the bridge holds back shows the cannot-tell text as its headline.
 import { type Dirent, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createInboxNotifier } from "../../../packages/claude-envoy/src/legion-inbox";
@@ -31,8 +26,6 @@ import { alive, type OwnedProcess } from "./session-recovery-host";
 
 type Rec = Record<string, unknown>;
 
-/** The given-up texts of the spec's text table, by the lasting drop the last answer named
- *  (claude-envoy's GIVEN_UP_REPLIES). */
 const GIVEN_UP_TEXT = {
   hook: "Claude Code did not run this message: a hook in the session blocked it. Send it again to run it.",
   prompt_check:
@@ -40,33 +33,23 @@ const GIVEN_UP_TEXT = {
 } as const;
 type Drop = keyof typeof GIVEN_UP_TEXT;
 
-/** The bridge's words for each lasting drop of a line it answers not taken (decideNotTaken). */
 const DROP_REASON: Record<Drop, string> = {
   hook: "a UserPromptSubmit hook blocked it at its turn's start",
   prompt_check: "a prompt_check result names it",
 };
 
-/** The words of a Send a Stop withdrew: Dispatch's "Not run" and the card's line, and every
- *  withdrawal reply, the bridge's late one and the plugin's alike. */
 const WITHDRAWN = /Not run|withdrew/;
 
-/** The card's headline of a Send whose write Dispatch holds. */
 const DELIVERED = "Delivered to";
 
-/** The bridge's unit rows of the Stop-wait claims no served arrangement reaches on 2.1.310 and
- *  2.1.311: Claude Code is frozen through the Stop's 4 s wait, so its claude-envoy server cannot be
- *  restarted to offer a second line of the Send then, and a line is saved behind an undecided input
- *  only for the instant between that input's undecided mark and its pass bound. */
 const STOP_WAIT_UNIT_ROWS = [
   "TestALineOfASendAStopHoldsWaitsForTheStopsOutcome",
   "TestAStopsCardIntentDecidesNothingDuringItsWait",
   "TestARewriteDuringAStopsWaitKeepsTheSendItGivesBack",
 ];
 
-// The prompt hook refuses a Send's prompt this many times, more than the offers up to its give-up.
 const REFUSALS = 20;
 
-// Three offers, the relay's waits between them, and the reply route's retries of about 30 s.
 const GIVE_UP_MS = 150_000;
 
 function literal(text: string): string {
@@ -77,11 +60,6 @@ function occurrences(text: string, part: string): number {
   return part === "" ? 0 : text.split(part).length - 1;
 }
 
-/**
- * Runs each part of a row on sessions of its own and keeps its facts under its name. A part that
- * fails ends only itself, so every part leaves its evidence; the row then fails on the first
- * part's failure.
- */
 async function parts(
   ctx: RowContext,
   list: [string, (facts: Rec) => Promise<void>][]
@@ -113,7 +91,6 @@ async function parts(
   if (first !== undefined) throw first;
 }
 
-/** A person's Send of a row: its name in the row, its run token and the stored message. */
 interface Sent {
   name: string;
   token: string;
@@ -133,25 +110,21 @@ async function sendNamed(
   return { name, token: t, id: sent.id, sent };
 }
 
-/** The journal's handover records of the person's Send `id`, in their order. */
 function handoversOf(session: Session, id: string): Rec[] {
   return session.journalFile().filter((r) => r.kind === "handover" && r.message === id);
 }
 
-/** The user rows of the transcript, tool results and queue attachments aside, that hold `t`. */
 function ownRows(session: Session, t: string): Rec[] {
   return session.userRows(t).filter((row) => row.type === "user");
 }
 
 interface BridgeLine {
-  // Where the line stands in the bridge's own order of lines.
   index: number;
   at: number;
   line: string;
   match: RegExpMatchArray;
 }
 
-/** The first stderr line of the bridge at or after `since` that `pattern` matches. */
 function lineOf(session: Session, pattern: RegExp, since = 0): BridgeLine | undefined {
   for (const [index, read] of session.stderr.entries()) {
     if (read.at < since) continue;
@@ -161,8 +134,6 @@ function lineOf(session: Session, pattern: RegExp, since = 0): BridgeLine | unde
   return undefined;
 }
 
-/** Reads `surface` every half second until `holds` is true of what it shows or `capMs` passed,
- *  and gives what it showed last. */
 async function readUntil(
   surface: SendSurface,
   holds: (shown: ShownSend) => boolean,
@@ -177,8 +148,6 @@ async function readUntil(
   return shown;
 }
 
-/** The card of the message `id`, read once `holds` is true of it or 30 s passed, with a
- *  screenshot of it. */
 async function readCard(
   ctx: RowContext,
   session: Session,
@@ -192,12 +161,6 @@ async function readCard(
   return shown;
 }
 
-// ---- What the live view drew of each Send -------------------------------------------------------
-
-/** A script the page runs before its own: at the animation frame after each change of the page, it
- *  keeps, for each run token in a row of a person's Send, each way such a row was drawn (its test
- *  id, `data-message-id` and `data-dispatch-turn`, first seen when), how many rows held the token at
- *  once at most, and each text such a row showed. */
 const LINK_DRAWS = `(() => {
   if ("__notLostDraws" in window) return;
   const TOKEN = /SR[A-Z0-9]+-[0-9a-f]{10}/g;
@@ -243,7 +206,6 @@ interface TokenDraws {
   texts: { at: number; text: string }[];
 }
 
-/** What the page drew of each token, kept across its reloads. */
 class LinkDraws {
   private readonly kept = new Map<string, TokenDraws>();
 
@@ -255,8 +217,6 @@ class LinkDraws {
     return new LinkDraws(view);
   }
 
-  /** Keeps what the page drew so far; a reload starts the page's own record again, so this runs
-   *  before each reload, and at the end. */
   async collect(): Promise<void> {
     const seen = (await this.view.page
       .evaluate(() => Reflect.get(window, "__notLostDraws") ?? {})
@@ -287,8 +247,6 @@ class LinkDraws {
   }
 }
 
-/** Every object in `value`, at any depth, whose `id` is `id`: the stream messages of that id in a
- *  live socket frame or a history page. */
 function messagesWithId(value: unknown, id: string, found: Rec[] = []): Rec[] {
   if (Array.isArray(value)) {
     for (const item of value) messagesWithId(item, id, found);
@@ -300,9 +258,6 @@ function messagesWithId(value: unknown, id: string, found: Rec[] = []): Rec[] {
   return found;
 }
 
-// ---- Stop-wait --------------------------------------------------------------------------------
-
-/** The bridge's answer to a Stop pressed at `since`, from its own line. */
 function bridgeAnswer(session: Session, since: number) {
   const found = lineOf(session, /stop \S+ of turn \S+: (\S+) in (\d+) ms, withdrew (.*)$/, since);
   return found
@@ -315,8 +270,6 @@ function bridgeAnswer(session: Session, since: number) {
     : undefined;
 }
 
-/** Claude Code's answer to the first cancel of the frame `uuid` since `since`, from the bridge's
- *  line. */
 function cancelAnswer(session: Session, uuid: string, since: number) {
   const found = lineOf(
     session,
@@ -326,8 +279,6 @@ function cancelAnswer(session: Session, uuid: string, since: number) {
   return found ? { at: found.at, cancelled: /cancelled true$/.test(found.line) } : undefined;
 }
 
-/** The bridge's announcement that the delivery `id`, given back, goes to Claude Code again under a
- *  row of its own once its client acknowledges that row (announceRehand). */
 function announced(session: Session, id: string, since: number) {
   const found = lineOf(
     session,
@@ -339,8 +290,6 @@ function announced(session: Session, id: string, since: number) {
   return found ? { index: found.index, at: found.at, row: found.match[1] as string } : undefined;
 }
 
-/** The bridge's lines about the row `row` it announced: its client's acknowledgement, the bound of
- *  the wait for it passing, and the hand-over under it. */
 function rehandLines(session: Session, row: string, since: number) {
   return {
     acknowledged: lineOf(
@@ -365,16 +314,11 @@ function rehandLines(session: Session, row: string, since: number) {
 
 interface StopWaitReads {
   reads: number;
-  // Each read of Dispatch's record of the Send that held a withdrawal or a withdrawal's words.
   withdrawnAtDispatch: Rec[];
-  // The journal's withdrawn records of the Send, provisional or not.
   withdrawnRecords: Rec[];
-  // The journal's handover records of a relay's notice that names the Send.
   notices: Rec[];
 }
 
-/** Reads Dispatch's record of the Send `send` every 250 ms until `end`, then the journal, and
- *  keeps every sign that any path answered it withdrawn. */
 function watchStopWait(ctx: RowContext, session: Session, send: Sent) {
   const reads: StopWaitReads = {
     reads: 0,
@@ -410,9 +354,6 @@ function watchStopWait(ctx: RowContext, session: Session, send: Sent) {
   };
 }
 
-/** Fails every save claude-envoy makes of its turn state from now on: it saves through a temporary
- *  file beside its state file under `turns`, and a file at that path fails each save, also as root
- *  (held-restart's writtenByRead). Gives the call that puts the directory back, once. */
 function failTurnSaves(ctx: RowContext, session: Session): () => void {
   const turns = join(session.pluginData, "turns");
   const aside = `${turns}.aside`;
@@ -429,21 +370,6 @@ function failTurnSaves(ctx: RowContext, session: Session): () => void {
   };
 }
 
-/**
- * Row Stop-wait's served part, on F queued in Claude Code behind its own background-task turn (the
- * kit's behind_own_turn arrangement), with G behind F in the bridge's queue where `plain`. Claude
- * Code is frozen at the press, so the Stop's cancel of F and its interrupt get no result by its
- * bound: the bridge answers not_taken naming nothing and Dispatch answers that it could not stop.
- * Continued, Claude Code drops F at that cancel, after the Stop's outcome, so the bridge gives F
- * back: it announces F's new row of its own on a rehand line and writes F under it only once
- * claude-envoy has acknowledged that row, so the live view's first draw of F's row is linked to
- * its card. Throughout, no path answers F withdrawn, and F runs once, in its order, before G. With
- * `unacknowledged` every save claude-envoy makes of its turn state fails from before the continue,
- * so it acknowledges no rehand line, while a handoff record needs no such save: F is held
- * undecided, unwritten, past the bound, the bridge asks no handoff record meanwhile, and only the
- * acknowledgement of claude-envoy restarted with its saves working lets F go; the page is reloaded
- * meanwhile. The plain part then restarts the session: F is not handed over again.
- */
 async function givenBack(
   ctx: RowContext,
   facts: Rec,
@@ -453,8 +379,6 @@ async function givenBack(
   const part = unacknowledged ? "unacknowledged" : "given back";
   const { session, view } = await ctx.anchored({ pluginStderr: true }, { socketFrames: true });
   const draws = await LinkDraws.install(view);
-  // A page reads earlier turns over HTTP and the rest on its live socket; either may carry the
-  // stream frame of F's new row.
   const historyPages: { at: number; page: unknown }[] = [];
   view.page.on("response", (response) => {
     if (!new URL(response.url()).pathname.endsWith("/stream/history")) return;
@@ -529,9 +453,6 @@ async function givenBack(
     facts.stop = { stop, answer, cancel, intent, gaveBack, outcome, cardAtAnswer };
     let kill: PluginRestart | undefined;
     if (unacknowledged) {
-      // claude-envoy acknowledges a rehand line only once its turn state holds the row, and a
-      // handoff line once Dispatch holds the record, which saves nothing: with every save failing,
-      // only the bridge's own wait for the rehand acknowledgement keeps F from Claude Code.
       const keepSaves = failTurnSaves(ctx, session);
       try {
         session.thaw(frozen);
@@ -722,11 +643,6 @@ async function givenBack(
         { rehand, lines, again }
       );
     }
-    // Two draws of F name no message by design: the page's own row of the Send before Dispatch's
-    // answer gave it an id, and the stream row of F's new row that the page draws, as after a
-    // reload, until Dispatch's read names the message its frame is tagged with, when the stored row
-    // takes its place (AgentRuntimeThread's merge of a tagged turn). An untagged frame would stay
-    // beside that row.
     const ownRow = rehand === undefined ? undefined : `u:${rehand.row}`;
     const pending = (draw: Draw) =>
       draw.testid === "agent-send-held" &&
@@ -810,12 +726,6 @@ async function givenBack(
   }
 }
 
-/**
- * Row Stop-wait, the browser part (c-not-lost-local): a person's Send that a Stop with no result by
- * its bound gives back is never shown withdrawn, runs once in its order, and is drawn once, its row
- * linked to its card from the first draw, also when claude-envoy acknowledges its new row only
- * after the bound, once restarted, and after a restart of the session.
- */
 export async function stopWaitView(ctx: RowContext): Promise<void> {
   ctx.facts.unitRows = STOP_WAIT_UNIT_ROWS;
   ctx.record.emit({
@@ -833,10 +743,6 @@ export async function stopWaitView(ctx: RowContext): Promise<void> {
   ]);
 }
 
-// ---- The given-up group ---------------------------------------------------------------------------
-
-/** claude-envoy's saved turn state of the session (`turns/<session>.json` below its data
- *  directory), or undefined while it saved none. */
 function turnState(session: Session): Rec | undefined {
   const name = `${encodeURIComponent(session.id)}.json`;
   const find = (directory: string, depth: number): string | undefined => {
@@ -865,8 +771,6 @@ function turnState(session: Session): Rec | undefined {
   }
 }
 
-/** The reply the turn state owes for an attempt of the message `id` in its list `list`: `given_up`
- *  (a Send's give-up reply, by its drop) or `card_replies` (a card's reply). */
 function owedReply(
   session: Session,
   list: "given_up" | "card_replies",
@@ -878,8 +782,6 @@ function owedReply(
   return Array.isArray(entry) ? String(entry[1]) : undefined;
 }
 
-/** The posts of a reply to the message `id` that reached the session's Dispatch proxy, and those
- *  of them Dispatch took. */
 function replyPosts(session: Session, id: string) {
   const posts = proxyOf(session).exchanges.filter(
     (exchange) => exchange.method === "POST" && exchange.path === `/api/v1/messages/${id}/reply`
@@ -890,8 +792,6 @@ function replyPosts(session: Session, id: string) {
   return { posts, landed };
 }
 
-/** Refuses every reply post to the message `id` at the session's Dispatch proxy (503, Dispatch's
- *  error body), as a Dispatch whose database is down refuses, until the rule ends. */
 function refuseReplies(session: Session, id: string): DispatchRule {
   return proxyOf(session).rule(
     { method: "POST", path: new RegExp(`^/api/v1/messages/${literal(id)}/reply$`) },
@@ -899,7 +799,6 @@ function refuseReplies(session: Session, id: string): DispatchRule {
   );
 }
 
-/** Waits until Dispatch settles the latest attempt of the message `id` failed, and gives it. */
 function failedAttempt(ctx: RowContext, id: string, capMs: number): Promise<Delivery | undefined> {
   return waitFor(
     `Dispatch to fail the attempt of ${id}`,
@@ -912,9 +811,6 @@ function failedAttempt(ctx: RowContext, id: string, capMs: number): Promise<Deli
   ).catch(() => undefined);
 }
 
-/** Each offer of the frame whose line holds `t`, or names the message `id`: the journal's
- *  handover records, the reason of each not-taken answer the bridge gave them in its order, and the
- *  lasting drops those reasons name. */
 function offersOf(session: Session, t: string, id?: string) {
   const handovers = session
     .journalFile()
@@ -937,13 +833,6 @@ function offersOf(session: Session, t: string, id?: string) {
   };
 }
 
-/** Drops each offer of the Send `t` names as `plan` says, its last kind again for any offer past
- *  it, until Dispatch settles the attempt or `capMs` passes; `plan` is prompt_check drops, then
- *  hook drops. `hook`: the prompt hook refuses the offer's prompt, a block at its turn's start.
- *  `prompt_check`: the hook holds the prompt, and an interrupt written to Claude Code ends that
- *  turn before its prompt is checked, which Claude Code reports as a prompt_check result naming the
- *  line (stop-check's way). Each offer's arrangement is in place before that offer comes; `send`
- *  sends the Send once the first is, and gives its stored message's id. */
 async function dropEachOffer(
   ctx: RowContext,
   session: Session,
@@ -988,11 +877,9 @@ async function dropEachOffer(
         release?.();
         release = undefined;
         acts.push({ offer: n + 1, drop, hookStartedAt, interruptAt });
-        // The held run sees its file gone within its 50 ms poll before the next offer's is made.
         await sleep(150);
         arm(kind(n + 1));
       } else {
-        // The refusals armed for a hook drop cover every later offer.
         acts.push({ offer: n + 1, drop, hookStartedAt });
       }
     }
@@ -1002,7 +889,6 @@ async function dropEachOffer(
   return { id, acts };
 }
 
-/** What Dispatch, the live row (before and after a reload) and the card hold of a Send given up. */
 interface GivenUpShown {
   attempt: Delivery | undefined;
   row: RowState | undefined;
@@ -1037,7 +923,6 @@ async function givenUpSurfaces(
   return { attempt: await ctx.dispatch.latest(id), row, reloaded, card };
 }
 
-/** Whether the session still runs and Dispatch lists it. */
 async function sessionLives(ctx: RowContext, session: Session): Promise<boolean> {
   return (
     session.bridge !== undefined &&
@@ -1047,9 +932,6 @@ async function sessionLives(ctx: RowContext, session: Session): Promise<boolean>
   );
 }
 
-/** The checks of a person's Send, accepted as the session's own turn, given up after its last
- *  offer met `drop`: Dispatch fails it with that drop's text and clears its hold, and its live row
- *  and its card show that text as a failed reply, with no Retry and no resend in another mode. */
 function checkGivenUpSend(
   part: string,
   drop: Drop,
@@ -1086,11 +968,6 @@ function checkGivenUpSend(
   );
 }
 
-/**
- * A person's Send whose every offer Claude Code drops for good, by the drops `plan` names in their
- * order: given up at the relay's third failed delivery while the session lives, it shows the
- * given-up text of the last drop as a failed reply, and never runs.
- */
 async function givenUpSend(ctx: RowContext, facts: Rec, part: string, plan: Drop[]) {
   const last = plan[plan.length - 1] as Drop;
   const { session, view } = await ctx.anchored({ promptHook: true, pluginStderr: true });
@@ -1115,7 +992,6 @@ async function givenUpSend(ctx: RowContext, facts: Rec, part: string, plan: Drop
   const shown = await givenUpSurfaces(ctx, session, view, driven.id, part, GIVEN_UP_TEXT[last]);
   const ran = { rows: ownRows(session, t).length, requests: ctx.provider.reaching(t).length };
   Object.assign(facts, { sent, acts: driven.acts, settled, liveAtGiveUp, offers, shown, ran });
-  // One offer may be answered on more than one line, so the drops are judged by their runs.
   const runs = (drops: Drop[]) => drops.filter((drop, n) => n === 0 || drop !== drops[n - 1]);
   check(
     offers.handovers.length >= 3 &&
@@ -1132,12 +1008,6 @@ async function givenUpSend(ctx: RowContext, facts: Rec, part: string, plan: Drop
   );
 }
 
-/**
- * A person's Send a hook blocks at every offer, whose give-up reply Dispatch's reply route refuses
- * (503) past the route's retries: claude-envoy saves it owed in its turn file (`given_up`), and once
- * the route takes replies again a recovery pass posts it once, while the session lives, or, with
- * `restart`, the first passes of the claude-envoy server restarted while it was owed.
- */
 async function owedGivenUp(ctx: RowContext, facts: Rec, restart: boolean): Promise<void> {
   const part = restart ? "owed-at-start" : "owed-live";
   const { session, view } = await ctx.anchored({ promptHook: true, pluginStderr: true });
@@ -1203,15 +1073,11 @@ async function owedGivenUp(ctx: RowContext, facts: Rec, restart: boolean): Promi
   checkGivenUpSend(part, "hook", shown, settled, liveAtGiveUp);
 }
 
-/** A message the person's own agent token posts to the session, and what Dispatch stored. */
 interface CardMessage {
   id: string;
   stored: unknown;
 }
 
-/** Posts `body` to the session under the person's own agent token, the "aside" way: Dispatch
- *  stores it as the person's message with that token's act and refuses its accept as the session's
- *  turn (ACCEPT_WRITTEN_BY_AGENT), so the session keeps it as its card (coded-gone's M0). */
 async function cardMessage(ctx: RowContext, session: Session, body: string): Promise<CardMessage> {
   const minted = await fetch(`${ctx.stack.dispatch}/api/v1/me/agent-tokens`, {
     method: "POST",
@@ -1236,7 +1102,6 @@ async function cardMessage(ctx: RowContext, session: Session, body: string): Pro
   return { id, stored };
 }
 
-/** The session's accept of the message `id` that reached Dispatch, once Dispatch answered it. */
 function acceptOf(session: Session, id: string): DispatchExchange | undefined {
   const route = new RegExp(`^/api/v1/messages/${literal(id)}/deliveries/\\d+/accept$`);
   return proxyOf(session).exchanges.find(
@@ -1245,8 +1110,6 @@ function acceptOf(session: Session, id: string): DispatchExchange | undefined {
   );
 }
 
-/** Whether the message stays the session's card: stored as the person's, with an act, its accept
- *  refused ACCEPT_WRITTEN_BY_AGENT, and no acceptance of it at Dispatch. */
 function keptAsCard(
   message: CardMessage,
   accept: DispatchExchange | undefined,
@@ -1262,13 +1125,6 @@ function keptAsCard(
   );
 }
 
-/**
- * A card of a person's message, kept as the session's card, that a hook blocks at every offer, its
- * first give-up post refused past the reply route's retries: claude-envoy saves it owed
- * (`card_replies`) and posts it once the route takes replies again; Dispatch fails the attempt it
- * never accepted, and the card reads "Failed: " with the hook's given-up text, with no same-mode
- * Retry.
- */
 async function cardGivenUp(ctx: RowContext, facts: Rec): Promise<void> {
   const part = "card-hook";
   const { session } = await ctx.anchored({ promptHook: true, pluginStderr: true });
@@ -1343,15 +1199,6 @@ async function cardGivenUp(ctx: RowContext, facts: Rec): Promise<void> {
   check(ran.rows === 0 && ran.requests === 0, `${part}: the card never runs`, ran);
 }
 
-/**
- * A card of a person's message, kept as the session's card, that a guarded bridge holds back
- * legacy_unknown: an earlier release's line of the same message, under its tag, was written to a
- * stopped Claude Code first (legacy-unknown's stand-in, claude-envoy's own inbox notifier writing
- * rows "message"). claude-envoy's cannot-tell reply, coded transcript_unread, is refused past the
- * reply route's retries, saved owed (`card_replies`) and posted once the route takes replies again;
- * Dispatch keeps the attempt's state with the code, and the card shows the cannot-tell text as its
- * headline, with no waiting line and no same-mode Retry.
- */
 async function cardCannotTell(ctx: RowContext, facts: Rec): Promise<void> {
   const part = "card-cannot-tell";
   const { session } = await ctx.anchored({ pluginStderr: true });
@@ -1499,11 +1346,6 @@ async function cardCannotTell(ctx: RowContext, facts: Rec): Promise<void> {
   }
 }
 
-/**
- * The given-up group, the live-view part (c-not-lost-local): what the live row and the card show of
- * a person's Send or a card whose every offer Claude Code drops for good, and of a card the bridge
- * holds back legacy_unknown, with a failed first post owed and posted again.
- */
 export async function givenUpView(ctx: RowContext): Promise<void> {
   await parts(ctx, [
     ["hook-block", (facts) => givenUpSend(ctx, facts, "hook-block", ["hook"])],

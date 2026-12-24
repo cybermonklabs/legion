@@ -1,13 +1,4 @@
 #!/usr/bin/env bun
-// Fetches the native Claude Code builds the crash-recovery rows run, from the npm registry's
-// @anthropic-ai/claude-code-linux-x64 package, checks each tarball against the registry's integrity
-// value and each binary against its pinned SHA-256, and writes <dir>/claude-<version>.
-//
-// The pins are the coverage runs' releases (packages/daemon/internal/claudebridge/
-// coverage-versions.json), the only ones a restart replays a hand-over to. Versions given after
-// the directory fetch only those pins; none given fetches every pin.
-//
-//   bun scripts/e2e/claude-crash-recovery/fetch-claude.ts <dir> [<version>...]
 import { createHash } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,8 +14,6 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-/** The body at url. seconds bounds each wait for the server, not the whole download, so a slow
- *  transfer that keeps arriving completes. */
 async function download(url: string, seconds: number): Promise<Uint8Array<ArrayBuffer>> {
   const abort = new AbortController();
   let timer: Timer | undefined;

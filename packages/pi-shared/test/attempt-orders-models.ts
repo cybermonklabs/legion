@@ -1,8 +1,3 @@
-/**
- * Bazel's models targets (BUILD.bazel's bun_test_models_<host>) run this file once per host
- * through package.json's test:models, with ATTEMPT_ORDERS_MODEL_HOST naming the host. Its name
- * keeps it out of normal Bun discovery, so pi-shared's own test lanes do not run these rows.
- */
 import { expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -53,11 +48,6 @@ const host = ATTEMPT_HOSTS.find((name) => name === process.env.ATTEMPT_ORDERS_MO
 if (host === undefined)
   throw new Error("Set ATTEMPT_ORDERS_MODEL_HOST to claude, codex or pi to run the model rows");
 
-/**
- * An independent walk of the reference machine, not of ordersFor's graph: its own
- * state identities from orderStateKey, each state's allowed steps by label, and the
- * `/order` cells those steps take.
- */
 interface ModelWalk {
   readonly next: readonly ReadonlyMap<
     string,
@@ -105,7 +95,6 @@ interface Taken {
   readonly cells: Set<string>;
 }
 const initialFrame: OrderStep = { event: "frame", generation: 0, occurrence: 1 };
-/** Take one order through the independent walk, refusing any step the walk does not allow. */
 function replay(walk: ModelWalk, order: AttemptOrder, taken: Taken): void {
   if (!isDeepStrictEqual(order[0], initialFrame))
     throw new Error(`An order must start with the initial frame: [${formatOrder(order)}]`);
@@ -126,10 +115,7 @@ function replay(walk: ModelWalk, order: AttemptOrder, taken: Taken): void {
 }
 const orderCells = new Set(ORDER_ATTEMPT_CELLS.map((cell) => cell.key));
 const orderCellHosts = new Map(ORDER_ATTEMPT_CELLS.map((cell) => [cell.key, cell.hosts]));
-/** Each kind/mode's cell cover, built at its first use and read by every row below that takes
- *  one: a cover depends on its variant alone, as the covers row checks of a rebuilt graph. */
 const cellCovers = new Map<string, CoverSelection>();
-/** The cell cover of `kind`/`mode`, built from `generated` where the row holds the graph. */
 const sharedCellCover = (
   kind: AttemptKind,
   mode: AttemptHandoffMode,
@@ -153,9 +139,6 @@ for (const kind of ATTEMPT_KINDS) {
       );
       const reachedOutcomes = new Set<string>();
       const reachedCells = new Set<string>();
-      // Induction over the DAG checks the complete path tree, not a sample of it:
-      // unique outgoing identities give unique orders; every allowed edge is present;
-      // each node's exact path count includes itself and every outgoing suffix.
       for (const node of generated.graph) {
         const choices = nextOrderSteps(node.state, variant);
         const labels = node.edges.map((edge) => formatOrderStep(edge.step));
@@ -183,7 +166,6 @@ for (const kind of ATTEMPT_KINDS) {
           reachedOutcomes.add(match.key);
         }
       }
-      // Behavioral coverage obligations prevent loss of the live frame/pass races.
       expect(reachedCells.has("accept-open/redeliver/order")).toBe(true);
       expect(reachedCells.has("accept-open/pass/order")).toBe(true);
       expect(reachedCells.has("restored-unwritten-no-live-hold/pass/order")).toBe(true);
@@ -193,12 +175,9 @@ for (const kind of ATTEMPT_KINDS) {
         expect(reachedCells.has("command-started/restart/order")).toBe(true);
         expect(reachedCells.has("command-interrupted/pass/order")).toBe(true);
       }
-      // Each reached cell names this host among those it applies to.
       expect([...reachedCells].filter((cell) => !orderCellHosts.get(cell)?.includes(host))).toEqual(
         []
       );
-      // Also exercise the iterator itself. The DAG proof above covers ALL paths;
-      // this finite window detects an iterator that repeats or mutates yielded arrays.
       const seen = new Set<string>();
       for (const order of generated.orders) {
         const key = order.map(formatOrderStep).join(" → ");
@@ -236,7 +215,6 @@ for (const kind of ATTEMPT_KINDS) {
           if (targets.size === before)
             throw new Error(`${formatSelectedOrder(cover, index)}\ntakes nothing new`);
         }
-        // Complete against the independent walk; the counts themselves are measurements.
         if (cover.selection === "transition-cover") {
           expect(taken.transitions.size).toBe(walk.transitions);
           expect(taken.states.size).toBe(walk.names.length);
@@ -253,14 +231,10 @@ for (const kind of ATTEMPT_KINDS) {
         });
         console.log(selectionSummary(generated, cover));
       }
-      // runOrder's expectation lookup finds exactly one outcome row for each cell-cover order,
-      // and a stand-in host that does what the reference does passes each of them, its every
-      // request arriving at the step after which the reference makes it.
       for (const order of cells.orders) {
         expectedOutcome(order, host, kind, mode);
         await runOrder(order, new ReferenceDriver(variant));
       }
-      // A graph built afresh selects the same orders in the same sequence.
       const rebuilt = ordersFor(host, kind, mode);
       expect(isDeepStrictEqual(transitionCover(rebuilt).orders, transitions.orders)).toBe(true);
       expect(isDeepStrictEqual(cellCover(rebuilt).orders, cells.orders)).toBe(true);
@@ -305,20 +279,11 @@ for (const kind of ATTEMPT_KINDS) {
   }
 }
 
-/** How many replies to attempt 1 have arrived at Dispatch: `orderArrivals` marks the retry's
- *  requests `#2`, so a reply of attempt 1 reads `<generation>/reply/<ordinal>`. */
 function primaryReplyPosts(state: OrderModelState): number {
   return orderArrivals(state).filter((arrival) => /^\d+\/reply\/\d+$/.test(arrival)).length;
 }
-/** The most settlement steps one window witness may take. Its few held requests settle in far
- *  fewer, and a settlement that never posts the owed Stop error recovers the attempt forever. */
 const WINDOW_SETTLEMENT_STEPS = 256;
 
-// Claude Code's saved window keeps the Stop's error reply of a withdrawal that a process before
-// the restart made out of every step of an order: only settlement posts it, once
-// `beginOrderSettlement` has expired the window. The cell cover takes no settlement step as a
-// cell, so this check of it stands in for `withdrawn-stop-answer-lost/reply/order` and
-// `withdrawn-stop-answer-lost/reply-answer/order`, which only Oh My Pi's orders reach.
 if (host === "claude") {
   for (const kind of ATTEMPT_KINDS) {
     for (const mode of handoffModesFor(host)) {
@@ -334,9 +299,6 @@ if (host === "claude") {
             if (firstPostAfter === null && primaryReplyPosts(state) > 0)
               firstPostAfter = formatOrderStep(step);
           }
-          // Attempt 1, which a Stop of the process before the restart withdrew and named, still
-          // waits out the saved window of that Stop's answer: Dispatch recorded no answer of that
-          // Stop, the Stop's error reply is not owed yet, and the message has no retry.
           if (
             state.retry !== null ||
             !state.withdrawn ||
@@ -347,11 +309,7 @@ if (host === "claude") {
             continue;
           witnesses++;
           const label = formatSelectedOrder(cover, index);
-          // No reply of attempt 1, the Stop's error among them, posts along the order.
           expect({ label, firstPostAfter }).toEqual({ label, firstPostAfter: null });
-          // Settlement as `settleOrderState` runs it, one step at a time: the window expires
-          // first (`beginOrderSettlement`), and then exactly one reply of attempt 1 posts, the
-          // Stop's error.
           let settling = beginOrderSettlement(state, variant);
           for (let steps = 1; ; steps++) {
             if (steps > WINDOW_SETTLEMENT_STEPS)

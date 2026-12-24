@@ -49,7 +49,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
 	ctx := context.Background()
-	// written is the direct Send whose expired attempt the late receipt's drive confirms.
 	var written string
 	comment := func(name string, sites ...string) []string {
 		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
@@ -227,9 +226,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
 		},
 	}, {
-		// A direct Send to the message's session, whose attempt is left as Dispatch's own expiry
-		// leaves it (reconcileWriteReceipt), pinned to a session no write recorded: the late native
-		// write receipt moves it to sent and records that session's node under its receipt.
 		Name: "api/message_write_receipts.go#writtenDelivery", Database: r.database,
 		Sites: []string{"api/message_write_receipts.go#writtenDelivery", "graphstore/people.go#QueueSessionRecorded"},
 		Ready: func(t *testing.T) {

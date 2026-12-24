@@ -1,10 +1,3 @@
-// Saves of the turn file (`../src/user-turn-state`). The first row makes the first save of the
-// turn file fail and the next one succeed, so it replaces the turn file's writer
-// (`../src/session-state`) for the module under test. The rows after it record the order of each
-// save's fsyncs and rename against the host's write, and fail one fsync, so they replace
-// `node:fs/promises` and `node:fs`, whose calls pass through untouched outside those rows. In a
-// file of its own for both.
-
 import { expect, mock, test } from "bun:test"
 import * as fs from "node:fs"
 import * as promises from "node:fs/promises"
@@ -20,7 +13,6 @@ import type { UserTurnState } from "../src/user-turn-state"
 import { withHandoffRoutes } from "./dispatch-handoffs"
 
 const native = { ...sessionState }
-/** How many saves of a turn file fail before saves succeed again. */
 let failing = 0
 mock.module("../src/session-state", () => ({
   ...native,
@@ -33,27 +25,21 @@ mock.module("../src/session-state", () => ({
   },
 }))
 
-/** What a row records of the saves of one turn file, in order: each fsync of the file or its
- *  directory once it returned, each rename over the file, and the host's write. */
 interface SaveLog {
   readonly file: string
   readonly order: string[]
-  /** The next fsync of this kind fails with EIO instead of syncing. */
   fail?: "file" | "directory" | undefined
 }
 let log: SaveLog | undefined
 const nativePromises = { ...promises }
 const nativeFs = { ...fs }
 
-/** What `path` is of the logged turn file: the directory, a temporary file of a save, or
- *  neither. */
 function kindOf(path: string): "file" | "directory" | undefined {
   if (log === undefined) return undefined
   if (path === dirname(log.file)) return "directory"
   return path.startsWith(`${log.file}.`) ? "file" : undefined
 }
 
-/** Throws EIO where the row fails the next fsync of `path`'s kind, in place of that fsync. */
 function failIfFailing(path: string): void {
   if (log?.fail === undefined || log.fail !== kindOf(path)) return
   log.fail = undefined
@@ -90,7 +76,6 @@ mock.module("node:fs/promises", () => ({
   },
 }))
 
-/** The path each descriptor of the logged turn file's saves was opened on. */
 const descriptors = new Map<number, string>()
 mock.module("node:fs", () => ({
   ...nativeFs,
@@ -117,7 +102,6 @@ mock.module("node:fs", () => ({
   },
 }))
 
-// Loaded once the mocks are in place, so the turn state saves through them.
 const { readUserTurnState, userTurnState, userTurnStateFile } = await import(
   "../src/user-turn-state"
 )
@@ -133,12 +117,6 @@ const OTHER_KEY = "44444444-4444-4444-8444-444444444444#1"
 const OWN = inboxAttemptUUID({ messageId: MESSAGE, attempt: 1 })
 const BODY = "ship it"
 
-// A Send whose record rests on its own row, and two callers of one sync of that row, as a frame's
-// settle and a supersede are. Once the sync finds the row durable, the first moves the record to
-// written and saves it, and that save fails, so the record goes back; the second, which came while
-// that save ran, fails with it, rather than saving the record put back and posting the receipt.
-// The next settle saves written and posts the receipt once. Control: a second caller that saves on
-// its own (`written-save-unshared`).
 test("a receipt posts only once written is saved, when two callers share one row sync and the first save fails", async () => {
   const file = userTurnStateFile(directories(), "written")
   await mkdir(dirname(file), { recursive: true })
@@ -177,9 +155,6 @@ test("a receipt posts only once written is saved, when two callers share one row
   expect(saved.attempts?.find((attempt) => attempt.key === KEY)?.state).toBe("confirmed")
 })
 
-/** A terminal session on `file` whose mod answers each write "prompt", and whose Dispatch accepts
- *  each Send with its write receipt pending, so the session keeps the Send's record: `hostWrites`
- *  holds the state of that record in the turn file as the mod was asked to write the Send. */
 async function terminalSession(file: string) {
   const state = userTurnState(file, await readUserTurnState(file))
   const hostWrites: (string | undefined)[] = []
@@ -214,8 +189,6 @@ async function terminalSession(file: string) {
     effortPicked: () => undefined,
     warn: () => undefined,
   })
-  /** Accepts the person's Send of MESSAGE as the session's own turn, its record saved reserved,
-   *  and returns its hand-over to the mod. */
   const accept = async (): Promise<() => Promise<unknown>> => {
     const rendered = renderInbound(
       JSON.stringify({
@@ -262,9 +235,6 @@ async function terminalSession(file: string) {
   return { state, router, hostWrites, accept }
 }
 
-// The handed save is durable before the host is asked: the file holds the handed record, its
-// contents and the rename both fsynced, before the mod's write starts. Control: the save with no
-// fsync (`P1-no-fsync`).
 test("the handed save fsyncs the turn file and its directory before the mod is asked to write the Send", async () => {
   const file = userTurnStateFile(directories(), SESSION)
   const session = await terminalSession(file)
@@ -280,12 +250,6 @@ test("the handed save fsyncs the turn file and its directory before the mod is a
   }
 })
 
-// A failed fsync fails the handed save, so the frame rejects with the record put back to reserved
-// and nothing handed over: the listener sends the frame again. Where the file's fsync fails, the
-// rename never runs and the file keeps the reserved record. Where the directory's fails, the
-// rename has run: the file holds the handed record of a Send never written, as a death between the
-// handed save and the write leaves it, until the next save, here another Send's accept, writes the
-// reserved record back. Control: a save that swallows the fsync's error (`P1-swallowed-fsync`).
 for (const failed of ["file", "directory"] as const) {
   test(`a failed fsync of the turn ${failed} fails the handed save: the record stays reserved and the mod is never asked to write the Send`, async () => {
     const file = userTurnStateFile(directories(), SESSION)
@@ -314,8 +278,6 @@ for (const failed of ["file", "directory"] as const) {
   })
 }
 
-/** The turn state's saves besides the hand-over: `before` sets up what the save needs, unlogged,
- *  and `save` makes it, with the host's write where the save allows one. */
 const PLAIN_SAVES: readonly {
   readonly name: string
   readonly before?: (state: UserTurnState) => Promise<void>
@@ -345,9 +307,6 @@ const PLAIN_SAVES: readonly {
   },
 ]
 
-// Every save renames over the one turn file, so each one fsyncs too: a later save that did not
-// could leave an empty or older file after a power cut, the handed record lost with it. Control:
-// the save with no fsync (`P1-no-fsync`).
 for (const receiptBridge of [false, true]) {
   for (const plain of PLAIN_SAVES) {
     test(`${plain.name} fsyncs the turn file and its directory, ${receiptBridge ? "beside a bridge that takes receipts" : "where records are kept"}`, async () => {

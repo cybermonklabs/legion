@@ -3,12 +3,6 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { ATTEMPT_MAX, attemptOfInboxRow, inboxAttemptUUID, inboxUserUUID } from "../src/inbox-uuid"
 
-// The daemon's Claude Code bridge copies these row ids into Go (heldTag and heldAttemptOf in
-// packages/daemon/internal/claudebridge/heldreport.go, familyOf in native_writes.go), and its
-// TestInboxRowIDsReadTheContractsFixture reads the same fixture: a change to how a row id is made
-// that the other side does not follow is red on the side that did not move. `UPDATE_FIXTURES=1`
-// writes each row's tag and row again from this plugin's code.
-
 interface RowIDs {
   readonly attempt_max: number
   readonly rows: readonly {

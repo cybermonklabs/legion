@@ -114,7 +114,6 @@ for (const mode of ["rpc-error", "exit", "epipe", "timeout", "failed-turn", "too
   test(`Codex RPC ${mode} refuses and leaves no app-server child`, async () => {
     const rig = server(mode)
     const question = mode === "failed-turn" || mode === "tool-request"
-    // This row exercises the real process deadline; fake time cannot advance the child process.
     const call = question
       ? askSideQuestion(rig.command, "original", "question", 5000)
       : listNativeHooks(rig.command, "/work", [], mode === "timeout" ? 1000 : 5000)

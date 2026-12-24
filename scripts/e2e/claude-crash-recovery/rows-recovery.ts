@@ -1,6 +1,3 @@
-// The rows of claude-crash-recovery that recover a Send after a kill, from unread-own to
-// refused-fold-identical, and the helpers the other row modules share with them.
-// scripts/e2e/docs/claude-crash-recovery.md says what each row and control claims.
 import { AssertionError } from "node:assert";
 import { randomUUID } from "node:crypto";
 import {
@@ -65,7 +62,6 @@ function jsonRows(data: Buffer): Rec[] {
   return splitlines(data).map((line) => loads(line));
 }
 
-/** Whether line holds ASCII whitespace alone. */
 function blank(line: Buffer): boolean {
   return !/[^\t\n\v\f\r ]/.test(line.toString("latin1"));
 }
@@ -74,7 +70,6 @@ function count<T>(list: T[], item: T): number {
   return list.filter((x) => x === item).length;
 }
 
-/** The occurrences of part in data that do not overlap. */
 function occurrences(data: Buffer, part: Buffer): number {
   let found = 0;
   for (let at = data.indexOf(part); at >= 0; at = data.indexOf(part, at + part.length)) found++;
@@ -85,7 +80,6 @@ function touch(path: string): void {
   closeSync(openSync(path, "a"));
 }
 
-/** The hook script template with each {name} replaced by its value as a JavaScript string literal. */
 function fill(template: string, values: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in values ? JSON.stringify(values[name]) : whole
@@ -96,25 +90,20 @@ function journalInode(c: Case): bigint {
   return statSync(c.journal, { bigint: true }).ino;
 }
 
-/** c.native's pid, which throws before a native runs rather than reading undefined. */
 function nativePid(c: Case): number {
   if (c.native === null) throw new TypeError("the case has no native process");
   return c.native.pid;
 }
 
-/** identity(pid)'s state, which throws once the process is gone rather than reading undefined. */
 function processState(pid: number): string {
   const found = identity(pid);
   if (found === null) throw new TypeError(`process ${pid} has no identity`);
   return found.state;
 }
 
-/** unread-own: Claude Code's whole turn waits unread in the bridge's stdout pipe at SIGKILL. */
 export async function unread(c: Case): Promise<void> {
   await c.prepare();
   c.responseGate = new Gate();
-  // The reader is held before the frame is handed over, so the bridge consumes neither the
-  // echo nor the assistant/result lines before SIGKILL.
   await c.control("arm_pipe");
   await c.send();
   await waitFor(
@@ -191,8 +180,6 @@ export async function unread(c: Case): Promise<void> {
   const settled = await takenFromTranscript(c);
   await c.crash();
   await c.start();
-  // The journal holds the client's durable ack of the settled line, so a redelivery is answered
-  // taken from the journal's take and owes no second line, which would settle the Send twice.
   await c.quietReceipts("after-restart");
   const again = await c.answer(await c.send());
   require(again.ok === true, `acked exact ownership did not survive restart: ${repr(again)}`);
@@ -219,10 +206,6 @@ export async function unread(c: Case): Promise<void> {
   );
 }
 
-/**
- * The claim of a restart that takes the attempt from what the restored transcript holds: its
- * restart line says so, then Case.settleOnce.
- */
 export async function takenFromTranscript(c: Case): Promise<Rec> {
   const restart = await firstRestartLine(c, "restart decision of the attempt");
   require(restart.includes("takes attempt") &&
@@ -232,11 +215,6 @@ export async function takenFromTranscript(c: Case): Promise<Rec> {
   return c.settleOnce();
 }
 
-/**
- * unsynced-effect: a tool effect runs once, the journal cannot write the take, output and
- * failed-write records, and the kill comes while their sync is in flight; the restore keeps the
- * capture's response records and loses the rest.
- */
 export async function unsynced(c: Case): Promise<void> {
   await c.prepare();
   c.tool = true;
@@ -367,10 +345,6 @@ export async function unsynced(c: Case): Promise<void> {
   });
 }
 
-/**
- * healthy-replay: Claude Code is stopped after the handover, before any model request; the
- * restart replays the exact line once, into a transcript that lacks it.
- */
 export async function healthy(c: Case): Promise<void> {
   await c.prepare();
   c.tool = true;
@@ -522,21 +496,10 @@ export async function healthy(c: Case): Promise<void> {
   });
 }
 
-/**
- * native-read-failure: the restored transcript cannot be read; the restart keeps the attempt
- * owed and hands nothing over until a read succeeds.
- *
- * The cut needs a hand-over with no evidence of the frame in the journal while Claude Code's row of
- * it exists. The read the capture's first model request starts would take the frame from that row
- * while its step is open (seekRow), so every read of the transcript fails from before that request
- * until the kill, which comes long before the frame's 30 s bound.
- */
 export async function failedRead(c: Case): Promise<void> {
   await c.prepare();
   c.responseGate = new Gate();
   await c.control("arm_pipe");
-  // Found before the fault: its directory, named as a transcript file, would be a second match
-  // when the kill waits for the keeper's save.
   c.transcriptPath();
   await handOverStopped(c);
   const unblock = await blockReads(c, "unread");
@@ -556,7 +519,6 @@ export async function failedRead(c: Case): Promise<void> {
     "the frame was taken while its reads were blocked"
   );
   const durable = await c.crash();
-  // Ended before the snapshot, which would otherwise hold the fault as a second main transcript.
   unblock();
   coveragePreconditions(c, durable, false);
   const authentic = c.snapshots("authentic-before-response");
@@ -565,8 +527,6 @@ export async function failedRead(c: Case): Promise<void> {
 
   const keepsOwed = async () => {
     const first = await firstRestartLine(c, "restart decision of the attempt");
-    // Checked before the redelivery, which waits while a frame the restart queued cannot be
-    // written for want of a native read.
     require(first.includes("keeps attempt") &&
       first.includes(
         "read of the restored transcript failed"
@@ -617,10 +577,6 @@ export async function failedRead(c: Case): Promise<void> {
   );
 }
 
-/**
- * fold-attachment: the frame is folded into Claude Code's own running turn while the bridge's
- * reader is held; the restart takes it from the queued_command attachment that names it.
- */
 export async function fold(c: Case): Promise<void> {
   await c.prepare();
   c.background = true;
@@ -680,11 +636,6 @@ export async function fold(c: Case): Promise<void> {
   );
 }
 
-/**
- * background-response: a model response of Claude Code's own background turn is released after
- * the handover, and the kill comes before Claude Code took the Send; the restart leaves it
- * undecided.
- */
 export async function backgroundResponse(c: Case): Promise<void> {
   await c.prepare();
   c.background = true;
@@ -695,8 +646,6 @@ export async function backgroundResponse(c: Case): Promise<void> {
   const before = c.requests.length;
   c.responseGate = new Gate();
   c.bgHold = true;
-  // As in the fold row, the held reader keeps the bridge from seeing the native's own turn
-  // begin, so it hands the Send over while that turn waits for its model.
   await c.control("arm_pipe");
   const own = await waitFor(
     () => c.requests.slice(before).find((r) => truthy(r.body.tools)),
@@ -858,7 +807,6 @@ export async function backgroundResponse(c: Case): Promise<void> {
   });
 }
 
-/** (record, its exact line) of each record of the journal image data that keep accepts. */
 export function recordLines(data: Buffer, keep: (record: Rec) => boolean): [Rec, Buffer][] {
   const found: [Rec, Buffer][] = [];
   for (const line of splitlines(data, true)) {
@@ -869,7 +817,6 @@ export function recordLines(data: Buffer, keep: (record: Rec) => boolean): [Rec,
   return found;
 }
 
-/** Seconds since the epoch of an RFC 3339 time, as the journal and Claude Code write them. */
 export function instant(text: string): number {
   const found = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$/.exec(text);
   if (found === null) throw new AssertionError({ message: `not an RFC 3339 time: ${repr(text)}` });
@@ -877,11 +824,6 @@ export function instant(text: string): number {
   return Date.parse(found[1] + zone) / 1000 + Number(`0${found[2] ?? ".0"}`);
 }
 
-/**
- * The records after seq after that say Claude Code did not take the attempt: a refusal or a
- * not-taken decision. An owed or undecided mark only makes a later take owe its client a line
- * (Journal.Receipts) and leaves the take standing.
- */
 export function nonTakes(c: Case, rows: Rec[], after = 0): Rec[] {
   return rows.filter(
     (r) =>
@@ -906,12 +848,6 @@ export function sidechainRows(c: Case, root: string | null = null): [string, Rec
     );
 }
 
-/**
- * Makes the next restart's read of the transcript fail, placed after the launcher's restore and
- * before the bridge starts. A directory where a transcript file would be fails every read; a file
- * where a project's subagents directory would be fails only the read of the main and subagent files
- * a restart makes, so the read that lets frames go on succeeds.
- */
 export function poison(c: Case, subagents = false): void {
   const place = () => {
     const project = join(c.config, "projects", "unreadable");
@@ -932,10 +868,6 @@ export function poison(c: Case, subagents = false): void {
   c.afterRestore.push(place);
 }
 
-/**
- * Removes the attempt's own row from each main transcript file of snapshot, keeping every row
- * that descends from it.
- */
 export function dropOwnRows(c: Case, snapshot: string): void {
   for (const path of glob(join(snapshot, "projects"), `*/${c.sid}.jsonl`)) {
     const kept = splitlines(readFileSync(path), true).filter((line) => {
@@ -958,10 +890,6 @@ export function captureUrl(c: Case): string {
   throw new SetupError("the native has no ANTHROPIC_BASE_URL");
 }
 
-/**
- * Sends one request to the capture's listener, as Claude Code sends one of that kind: the
- * capture records its answer by method and path alone.
- */
 export async function throughCapture(
   c: Case,
   method: string,
@@ -978,8 +906,6 @@ export async function throughCapture(
     },
     signal: AbortSignal.timeout(30_000),
   });
-  // An error status throws here, before the setup check below, so it ends the row as an error,
-  // not a setup fault.
   if (reply.status >= 400) throw new Error(`HTTP Error ${reply.status}: ${reply.statusText}`);
   const payload = Buffer.from(await reply.arrayBuffer());
   const status = reply.status;
@@ -988,10 +914,6 @@ export async function throughCapture(
   return status;
 }
 
-/**
- * Stops the native and hands the frame over: answers the delivery's connection and the exact
- * handed line once that line waits unread in the stopped native's stdin.
- */
 export async function handOverStopped(c: Case, frame: Rec | null = null): Promise<[Wire, Buffer]> {
   process.kill(nativePid(c), "SIGSTOP");
   await waitFor(() => processState(nativePid(c)) === "T", "native stopped before handover");
@@ -1011,10 +933,6 @@ export async function handOverStopped(c: Case, frame: Rec | null = null): Promis
   return [wire, line];
 }
 
-/**
- * healthy-replay's cut up to the kill: the frame, of two blocks, waits unread in the stopped
- * native's stdin. Answers its exact line.
- */
 export async function stoppedCut(c: Case): Promise<Buffer> {
   c.frame.blocks = [
     { type: "text", text: c.token },
@@ -1025,7 +943,6 @@ export async function stoppedCut(c: Case): Promise<Buffer> {
 
 export async function replayClaim(c: Case, line: Buffer): Promise<[string, Rec]> {
   const restart = await firstRestartLine(c, "restart decision of the attempt");
-  // The redelivery goes only once the restart has decided, so it cannot be queued as a new frame.
   c.lastAnswer = await c.answer(await c.send());
   try {
     await waitFor(() => c.appendedHandovers(), "replay handover", 20);
@@ -1053,7 +970,6 @@ export function namesThisGeneration(c: Case, replay: Rec): boolean {
   );
 }
 
-/** A replay generation writes no decided record of the attempt. */
 export function noReplayDecision(c: Case): void {
   const decided = c.committed("decided", undefined, { uuid: c.uuid }).map(([, r]) => r);
   require(decided.length === 0, `the replay generation wrote a decided record: ${dumps(decided)}`);
@@ -1062,7 +978,6 @@ export function noReplayDecision(c: Case): void {
 export function oneOwnRow(c: Case, leaf: string | null = null): [Rec, unknown[]] {
   const rows = c.ownRows();
   require(rows.length === 1, `native transcript holds ${rows.length} own rows, not 1`);
-  // The bridge's line carries a frame of plain content as one text block.
   const want = truthy(c.frame.blocks) ? c.frame.blocks : [{ type: "text", text: c.frame.content }];
   const content = get(get(rows[0], "message", {}), "content");
   require(isDeepStrictEqual(
@@ -1083,12 +998,6 @@ export function oneOwnRow(c: Case, leaf: string | null = null): [Rec, unknown[]]
   return [rows[0], chain];
 }
 
-/**
- * The claim of failed-read-replay, failed-read-take, failed-read-subagent and replay-crash: this
- * restart hands the exact frame over once and writes no decided record, its turn ends with one
- * own row of the original blocks, a restart that keeps that transcript hands nothing over, and
- * the original take line, where there is one, stays.
- */
 export async function replayOnceMore(
   c: Case,
   line: Buffer,
@@ -1141,13 +1050,6 @@ export async function replayOnceMore(
   });
 }
 
-/**
- * A restart whose Claude Code dies before any model request of the replayed frame's turn. The
- * restarted native is stopped before it answers the bridge's initialize request, so the bridge
- * writes the replay only at its 30 s initialize bound, into the stopped native's stdin, which
- * Claude Code never reads. Answers the replay's handover, the transcript at the kill and the
- * committed image.
- */
 export async function replayIntoStopped(c: Case, line: Buffer): Promise<[Rec, string, Buffer]> {
   await c.start(undefined, undefined, undefined, undefined, false);
   process.kill(nativePid(c), "SIGSTOP");
@@ -1212,7 +1114,6 @@ export async function replayIntoStopped(c: Case, line: Buffer): Promise<[Rec, st
   return [replays[0], atKill, durable];
 }
 
-/** A cut that kept a take from the own row, as lostTake answers it. */
 interface TakeCut {
   line: Buffer;
   h: Rec;
@@ -1223,10 +1124,6 @@ interface TakeCut {
   durable: Buffer;
 }
 
-/**
- * The end of a cut that kept a take from the own row: checks the committed image, then
- * restores the baseline transcript, which lacks the own row.
- */
 export function lostTake(c: Case, durable: Buffer, line: Buffer, released: number): TakeCut {
   const h = coveragePreconditions(c, durable, false, "row");
   const [take, takeLine] = recordLines(durable, (r) => r.kind === "take" && r.uuid === c.uuid)[0];
@@ -1248,27 +1145,12 @@ export function lostTake(c: Case, durable: Buffer, line: Buffer, released: numbe
   return { line, h, takeLine, takeSeq: take.seq, leaf, released, durable };
 }
 
-/**
- * How takeFromRow keeps the transcript's reads from deciding the frame while its step is open:
- * every read fails (`unread`: a directory where a project's transcript file would be), or the
- * first read stalls in its open and the reads behind it wait (`stalled`: a FIFO there).
- */
 export type ReadFault = "unread" | "stalled";
 
-// The seconds every read keeps failing after the undecided mark: past the read the frame's last
-// read before its bound left armed rereadDelay (1 s) ahead, so the read that takes the frame is
-// one the bridge starts on a clock of its own.
 const UNREAD_PAST_MARK = 5;
 
-// decideOwed's line as it reads the transcript for a Send an owed mark keeps (rereadOwed).
 const OWED_REREAD = "the native transcript is read again for a Send an owed mark keeps";
 
-/**
- * Puts fault in place, as a project's transcript file the bridge's reads open after the real
- * project's, and answers the act that ends it: the directory removed, or the FIFO opened for
- * writing, unlinked and closed, so the stalled read ends at its end of file and no later read
- * meets it.
- */
 async function blockReads(c: Case, fault: ReadFault): Promise<() => void> {
   const project = join(c.config, "projects", fault);
   const path = join(project, `${c.sid}.jsonl`);
@@ -1288,7 +1170,6 @@ async function blockReads(c: Case, fault: ReadFault): Promise<() => void> {
       try {
         writer = openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
       } catch (error) {
-        // ENXIO: no reader holds the FIFO open, so no read of the transcript stalls on it.
         if (!(error instanceof Error && "code" in error && error.code === "ENXIO")) throw error;
         throw new SetupError(`no read of the transcript stalls on ${path}`);
       }
@@ -1300,9 +1181,6 @@ async function blockReads(c: Case, fault: ReadFault): Promise<() => void> {
   };
 }
 
-/** What takeFromRow answers: the live delivery's connection, its exact line, the model answers
- * released before the hand-over, the undecided marks and takes of the frame, and the bridge's log
- * from the end of the reads' fault on. */
 interface RowTake {
   wire: Wire;
   line: Buffer;
@@ -1312,27 +1190,11 @@ interface RowTake {
   afterFault: string;
 }
 
-/**
- * Hands the frame over in the running generation with the bridge's reader held, and waits for
- * the take of it from the own row Claude Code writes with its model request, whose answer the
- * provider holds. The held stdout reader stands for a hand-over record that waits for its sync
- * (bridge.go's recording): while one waits, the loop acts on none of Claude Code's lines, yet
- * frame bounds and transcript reads still run, and the records they queue become durable once
- * that sync ends. The capture's first model request after the hand-over starts a read for the
- * frame's row while its step is open (seekRow), and that read takes it.
- *
- * With fault, no read decides the frame while its step is open, so with no state of it read its
- * bound marks it undecided after 30 s. A `stalled` fault ends once that mark is durable, and the
- * stalled read, or the one queued behind it, takes the frame. An `unread` fault goes on failing
- * every read UNREAD_PAST_MARK s more, with nothing taking the frame, and then ends with no later
- * frame or other act, so only a read the bridge starts on its own clock can take it.
- */
 export async function takeFromRow(c: Case, fault: ReadFault | null): Promise<RowTake> {
   c.responseGate = new Gate();
   const released = c.responses.length;
   await c.control("arm_pipe");
   const [wire, line] = await handOverStopped(c);
-  // In place while Claude Code is stopped, before its model request starts the first read.
   const unblock = fault === null ? null : await blockReads(c, fault);
   process.kill(nativePid(c), "SIGCONT");
   await waitFor(() => c.own(), "native own row of the live delivery");
@@ -1372,7 +1234,6 @@ export async function takeFromRow(c: Case, fault: ReadFault | null): Promise<Row
   }
   const atUnblock = c.stderr().length;
   unblock();
-  // A read after the fault ends decides the frame by itself: a missing take is the bridge's.
   let takes: [number, Rec][];
   try {
     takes = await waitFor(
@@ -1395,12 +1256,6 @@ export async function takeFromRow(c: Case, fault: ReadFault | null): Promise<Row
   return { wire, line, released, marks, takes, afterFault: c.stderr().slice(atUnblock) };
 }
 
-/**
- * durable-take-unread's claim on its cut: once the reads recover, the read that takes the
- * undecided Send is the one decideOwed starts for the owed mark its pass bound wrote
- * (recordUntold), on rereadOwed's clock: decideOwed's line comes after the fault's end and before
- * the take.
- */
 function takenByOwedReread(c: Case, cut: RowTake): void {
   const lines = splitlines(cut.afterFault);
   const reread = lines.findIndex((l) => l.includes(OWED_REREAD));
@@ -1410,13 +1265,6 @@ function takenByOwedReread(c: Case, cut: RowTake): void {
       take, `the undecided Send was not taken by the owed mark's re-read once reads recovered: ${dumps(lines)}`);
 }
 
-/**
- * The cut of a durable take with whole-context loss: the Send, of two blocks, handed over and
- * taken from its row (takeFromRow), then the kill. Claude Code writes a frame's echo only after
- * the model's response, which the capture records first, so no take from an echo can come before
- * every response record. With the `unread` fault the take must be the owed mark's re-read
- * (takenByOwedReread).
- */
 export async function durableTakeRowCut(c: Case, fault: ReadFault | null = null): Promise<TakeCut> {
   await c.prepare();
   c.frame.blocks = [
@@ -1448,12 +1296,6 @@ export async function durableTakeRowCut(c: Case, fault: ReadFault | null = null)
   return lostTake(c, durable, cut.line, cut.released);
 }
 
-/**
- * durable-take-loss: a take, then whole-context loss before any model response; the restart
- * hands the exact frame over once, keeps the take, and a second restart hands nothing over.
- * durable-take-unread and durable-take-stalled reach the same take through fault
- * (durableTakeRowCut) and make the same claim after it.
- */
 export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): Promise<void> {
   const cut = await durableTakeRowCut(c, fault);
   await c.start();
@@ -1549,10 +1391,6 @@ export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): 
   await c.crash(true);
 
   if (fault === "unread") {
-    // The cut's claim again, on a new Send in a generation of the control binary that resumes
-    // the second restart's session, whose owed marks and settled lines have all been decided:
-    // take-bars-replay's generation leaves a take whose row is lost, whose reads would keep
-    // running and could take the new Send for it.
     await c.start(undefined, "untold-owed-no-reread");
     await baselineTurn(c);
     const { uuid, message, token, frame } = c;
@@ -1572,7 +1410,6 @@ export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): 
       })
     );
     await c.crash(true);
-    // take-bars-replay and the restart lines it reads name the cut's attempt.
     Object.assign(c, { uuid, message, token, frame });
   }
 
@@ -1601,12 +1438,6 @@ export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): 
   require(c.appendedHandovers().length === 0 && !c.own(), "the control delivered the frame");
 }
 
-/**
- * A turn of a restarted Claude Code before a cut in that generation, as prepare's baseline is the
- * first generation's: the bridge hands a resumed Claude Code no frame until it answers the
- * bridge's initialize request, so one stopped before then holds the cut's frame behind that
- * request until the bridge's 30 s initialize bound.
- */
 async function baselineTurn(c: Case): Promise<void> {
   c.responseGate = null;
   const prime = { id: `prime-g${c.gen}`, uuid: randomUUID(), content: "CRASH_FIXTURE_BASELINE" };
@@ -1617,13 +1448,6 @@ async function baselineTurn(c: Case): Promise<void> {
   await waitFor(() => c.idle(), "the restarted native's baseline turn end");
 }
 
-/**
- * An agent's message handed over with every read failing until UNREAD_PAST_MARK s after its
- * bound (takeFromRow): no owed mark keeps it, since its pass bound tells no person anything
- * (tellUntold), so only a read the bridge keeps for an undecided frame takes it. Claims: it is
- * undecided at its bound, nothing takes it while reads fail, a read on the bridge's own clock
- * takes it from its row once they recover, the take is answered once, and it is written once.
- */
 async function agentTakenOnItsClock(c: Case): Promise<Rec> {
   const cut = await takeFromRow(c, "unread");
   const answer = await c.answer(cut.wire);
@@ -1649,11 +1473,6 @@ async function agentTakenOnItsClock(c: Case): Promise<Rec> {
   };
 }
 
-/**
- * durable-take-unread-agent: durable-take-unread's cut on an agent's message, the line with no
- * mark the plugin writes for a card (agentTakenOnItsClock), then the same claim on another agent's
- * message in a generation of the build with no re-read for an undecided frame.
- */
 export async function durableTakeUnreadAgent(c: Case): Promise<void> {
   await c.prepare();
   c.newAttempt(false);
@@ -1679,10 +1498,6 @@ export async function durableTakeUnreadAgent(c: Case): Promise<void> {
   );
 }
 
-/**
- * failed-read-replay: a healthy cut, a first restart whose read fails, then a restart that reads
- * a transcript without the Send and every descendant.
- */
 export async function failedReadReplay(c: Case): Promise<void> {
   await c.prepare();
   const line = await stoppedCut(c);
@@ -1693,8 +1508,6 @@ export async function failedReadReplay(c: Case): Promise<void> {
 
   const readFails = async () => {
     const first = await firstRestartLine(c, "first restart decision of the attempt");
-    // Checked before the redelivery, which waits while a frame the restart queued cannot be
-    // written for want of a native read.
     require(first.includes(
       "read of the restored transcript failed"
     ), `the first restart did not keep the attempt owed on its failed read: ${first}`);
@@ -1733,8 +1546,6 @@ export async function failedReadReplay(c: Case): Promise<void> {
       restart_log: c.restartLines(),
     })
   );
-  // The read keeps failing, so the frame the control queued is never written: its restart line is
-  // the outcome.
   const controlRestart = c.restartLines();
   require(controlRestart.length > 0 &&
     controlRestart[0].includes(
@@ -1742,10 +1553,6 @@ export async function failedReadReplay(c: Case): Promise<void> {
     ), `the control did not hand the frame over: ${repr(controlRestart)}`);
 }
 
-/**
- * failed-read-take: a durable take with whole-context loss (durableTakeRowCut), a first
- * restart whose read fails, then a restart that reads the transcript without the Send.
- */
 export async function failedReadTake(c: Case): Promise<void> {
   const cut = await durableTakeRowCut(c);
   poison(c);
@@ -1798,13 +1605,6 @@ export async function failedReadTake(c: Case): Promise<void> {
     ), `the control restart did not bar the replay on the decision: ${repr(restart)}`);
 }
 
-/**
- * failed-read-subagent: a healthy cut, a first restart whose read of the main and subagent files
- * fails, a later frame that restart hands over whose turn starts a subagent, then a restart that
- * reads a transcript without the Send. Only subagent rows written before the first capture start
- * after the Send's handover may be of a turn it began, so the Send is handed over once more. With
- * agent, the frame is an agent's message, which names no Dispatch message.
- */
 export async function failedReadSubagent(c: Case, agent = false): Promise<void> {
   if (agent) {
     const { message: _, ...frame } = c.frame;
@@ -1903,10 +1703,6 @@ export async function failedReadSubagent(c: Case, agent = false): Promise<void> 
     ), `the control left the Send for another reason: ${repr(restart)}`);
 }
 
-/**
- * replay-crash: a healthy cut, a replay whose Claude Code dies before any model request, then a
- * restart.
- */
 export async function replayCrash(c: Case): Promise<void> {
   await c.prepare();
   const line = await stoppedCut(c);
@@ -1943,10 +1739,6 @@ export async function replayCrash(c: Case): Promise<void> {
     ), `the control left the frame for another reason: ${repr(restart)}`);
 }
 
-/**
- * Hands the frame over with the bridge's reader held and lets its turn end, so the bridge acts on
- * none of its lines; answers the turn's result line.
- */
 export async function unreadTurn(c: Case): Promise<Rec> {
   await c.prepare();
   c.responseGate = new Gate();
@@ -1964,21 +1756,10 @@ export async function unreadTurn(c: Case): Promise<Rec> {
   );
 }
 
-/**
- * The committed image less every response record after the handover: the capture's witness
- * then says no model answer reached Claude Code, so only what the transcript holds can bar.
- */
 export function withoutAnswers(durable: Buffer, h: Rec): Buffer {
   return linesDropping(durable, (r) => r.kind === "response" && r.seq > h.seq);
 }
 
-/**
- * The committed image as a kill before the append of the batch that holds the target's take from
- * its transcript row leaves it, or durable itself where no such take was committed. The held
- * reader keeps the bridge from acting on Claude Code's stdout, but not from reading the transcript
- * for a started frame's row while its step is open, which takes the frame, so that take can commit
- * before the kill; a kill between the row's write and that append leaves the store without it.
- */
 export function beforeRowTake(c: Case, durable: Buffer): Buffer {
   const batch = c
     .commits()
@@ -1995,10 +1776,6 @@ export function beforeRowTake(c: Case, durable: Buffer): Buffer {
   return linesDropping(durable, (r) => r.seq >= first);
 }
 
-/**
- * surviving-descendant: the restored main transcript holds a row that descends from the Send
- * and no row of it; the restart takes it from that descendant and hands nothing over.
- */
 export async function survivingDescendant(c: Case): Promise<void> {
   await unreadTurn(c);
   const durable = beforeRowTake(c, await c.crash());
@@ -2027,8 +1804,6 @@ export async function survivingDescendant(c: Case): Promise<void> {
       restart.includes(
         "the restored transcript holds it or a turn it began"
       ), `the restart did not take the attempt from its descendant: ${restart}`);
-    // A take that rests on a descendant has no row a sync could cover, so its line is answered
-    // transcript_unread, naming the take, rather than taken.
     require(taken(c.lastAnswer) ||
       (c.lastAnswer.code === "transcript_unread" &&
         (c.lastAnswer.error ?? "").includes(
@@ -2074,10 +1849,6 @@ export async function survivingDescendant(c: Case): Promise<void> {
   await waitFor(() => c.appendedHandovers(), "the control hands the frame over", 20);
 }
 
-/**
- * surviving-subagent: the Send's turn starts a subagent; the restored main transcript lacks the
- * Send and its turn, while the subagent file it began survives; the restart leaves it undecided.
- */
 export async function survivingSubagent(c: Case): Promise<void> {
   c.spawn = "CF_SPAWN";
   c.frame.content = `CF_SPAWN ${c.token}`;
@@ -2148,10 +1919,6 @@ export async function survivingSubagent(c: Case): Promise<void> {
   await waitFor(() => c.appendedHandovers(), "the control hands the frame over", 20);
 }
 
-/**
- * failed-read-pending: a healthy cut whose restored transcript cannot be read; the Send stays
- * owed, answered transcript_unread each time, across later reads and another restart.
- */
 export async function failedReadPending(c: Case): Promise<void> {
   await c.prepare();
   await stoppedCut(c);
@@ -2224,25 +1991,16 @@ export async function failedReadPending(c: Case): Promise<void> {
     ), `the control did not hand the frame over: ${repr(controlRestart)}`);
 }
 
-/**
- * capture-off-managed and capture-off-provider: a launch where no capture starts, managed
- * settings that set ANTHROPIC_BASE_URL or a provider switch; a healthy cut stays undecided with
- * no replay.
- */
 export async function captureOff(c: Case, how: "managed" | "provider"): Promise<void> {
   c.capture = false;
   let why: string;
   if (how === "managed") {
-    // The account that runs the fixture cannot write /etc/claude-code, where Claude Code reads
-    // managed settings, so the helper points the bridge at the case's own; Claude Code calls the
-    // provider that its environment names, as it would the one managed settings name.
     const managed = join(c.d, "managed");
     mkdirSync(managed);
     dump(join(managed, "managed-settings.json"), { env: { ANTHROPIC_BASE_URL: c.providerUrl } });
     c.env = { CF_MANAGED_DIR: managed };
     why = `${join(managed, "managed-settings.json")} sets ANTHROPIC_BASE_URL`;
   } else {
-    // Vertex's endpoint is the provider's, and Claude Code skips Google's sign-in for it.
     c.env = {
       CLAUDE_CODE_USE_VERTEX: "1",
       CLAUDE_CODE_SKIP_VERTEX_AUTH: "1",
@@ -2308,7 +2066,6 @@ export async function captureOff(c: Case, how: "managed" | "provider"): Promise<
   require(Buffer.from(replays[0].line, "base64").equals(line), "the control replayed another line");
 }
 
-/** The cut both abandoned-response rows share, as abandonedCut answers it. */
 interface AbandonedCut {
   h: Rec;
   durable: Buffer;
@@ -2316,13 +2073,6 @@ interface AbandonedCut {
   answer: string;
 }
 
-/**
- * The cut of both abandoned-response rows: the model's answer to the Send's request is recorded
- * in the journal's file after Claude Code died. The helper holds the sync of that answer's record
- * until the native is gone, the window in which a slow sync meets Claude Code's exit; once the sync
- * commits, the bridge, stopping after that exit, cancels the batch's store append, and the capture
- * holds the answer. So the record is in the file alone, and the session table's row lacks it.
- */
 export async function abandonedCut(c: Case): Promise<AbandonedCut> {
   await c.prepare();
   c.responseGate = new Gate();
@@ -2403,13 +2153,6 @@ export async function abandonedCut(c: Case): Promise<AbandonedCut> {
   return { h, durable, physical, answer };
 }
 
-/**
- * abandoned-response-relaunch: abandonedCut, then a relaunch into the same pod, whose disk keeps
- * the journal's file with the abandoned answer's record, which the bridge's open sends the session
- * table, and a transcript without the Send, as Claude Code's dropped append of its row leaves it;
- * the restart leaves the Send undecided and logs the model response of its capture after the
- * handover as why.
- */
 export async function abandonedResponseRelaunch(c: Case): Promise<void> {
   const cut = await abandonedCut(c);
   const h = cut.h;
@@ -2453,12 +2196,6 @@ export async function abandonedResponseRelaunch(c: Case): Promise<void> {
   require(replays[0].line === h.line, "the control replayed another line");
 }
 
-/**
- * abandoned-response-fresh: abandonedCut, then the fresh workspace a replacement pod starts in,
- * whose restore of the journal from the session table lacks the abandoned answer's record, with a
- * transcript without the Send; the restart hands the Send over once more, its turn writes one row
- * of it, and the abandoned answer reaches no Claude Code.
- */
 export async function abandonedResponseFresh(c: Case): Promise<void> {
   const cut = await abandonedCut(c);
   const h = cut.h;
@@ -2524,8 +2261,6 @@ export async function abandonedResponseFresh(c: Case): Promise<void> {
     ), `the control did not take the Send: ${repr(controlRestart)}`);
 }
 
-// A UserPromptSubmit hook of the person's own settings, run by bun: it logs each run and, while
-// {hold} exists, holds the prompt for up to 90 s. fill() gives each {name} its value.
 export const HOOK = `import { appendFileSync, existsSync } from "node:fs";
 const event = JSON.parse(await Bun.stdin.text());
 appendFileSync({runs}, JSON.stringify({ prompt: event.prompt ?? null, session: event.session_id ?? null, pid: process.pid, at: Date.now() / 1000 }) + "\\n");
@@ -2533,11 +2268,6 @@ const deadline = performance.now() + 90_000;
 while (existsSync({hold}) && performance.now() < deadline) await Bun.sleep(50);
 `;
 
-/**
- * foreign-hook: the person's own settings install a UserPromptSubmit hook; it runs on the Send,
- * and the kill comes while it runs, before any model request; the restart hands the frame over
- * once, its handover record states the hook's second run, and the hook runs again.
- */
 export async function foreignHook(c: Case): Promise<void> {
   const runs = join(c.d, "hook-runs.jsonl");
   const hold = join(c.d, "hook-hold");
@@ -2640,8 +2370,6 @@ export async function foreignHook(c: Case): Promise<void> {
 
 type Call = readonly [method: string, path: string, body: Rec | null];
 
-// The requests Claude Code sends through the capture whose answers carry no model output, which
-// the capture tells apart by method and path, and a model call for comparison.
 export const AUXILIARY: Record<string, Call> = {
   "count-tokens": [
     "POST",
@@ -2662,7 +2390,6 @@ export const MODEL_CALL: Call = [
   },
 ];
 
-/** Sends call through the capture and waits for its answer's records after seq after. */
 export async function answeredThroughCapture(
   c: Case,
   call: Call,
@@ -2681,10 +2408,6 @@ export async function answeredThroughCapture(
   );
 }
 
-/**
- * auxiliary-<kind>: a healthy cut after which one answer goes through the capture before the
- * kill: an auxiliary one is replayed once, a model answer bars the replay.
- */
 export async function auxiliary(c: Case, kind: string): Promise<void> {
   const model = kind === "model-answer";
   await c.prepare();
@@ -2785,11 +2508,6 @@ export async function auxiliary(c: Case, kind: string): Promise<void> {
     ), `the control left the frame for another reason: ${repr(controlRestart)}`);
 }
 
-/**
- * Sends filler frames until the journal's own rewrite, after every 256 appends, replaces its file
- * of inode, and answers the records of the file it renamed in place, which hold what it kept. Each
- * start replaces the file too, keeping every record, so only a rewrite of a later file counts.
- */
 export async function rewritten(c: Case, inode: bigint): Promise<Rec[]> {
   for (let n = 0; n < 120; n++) {
     if (journalInode(c) !== inode) break;
@@ -2807,11 +2525,6 @@ export async function rewritten(c: Case, inode: bigint): Promise<Rec[]> {
   return records(c.journal);
 }
 
-/**
- * auxiliary-rewrite: a healthy cut after which an auxiliary answer and then a model answer go
- * through the capture; the restart leaves the Send undecided, the journal's own rewrite keeps the
- * model answer's record, and a restart after it still hands nothing over.
- */
 export async function auxiliaryRewrite(c: Case): Promise<void> {
   await c.prepare();
   await stoppedCut(c);
@@ -2896,14 +2609,7 @@ export async function auxiliaryRewrite(c: Case): Promise<void> {
 
 export const AUX_FIRST_HANDOFFS = 20;
 
-/**
- * aux-first: many handoffs in one session under a launch's own environment, each classified
- * by the response records that follow it before its turn's first model answer: what a healthy
- * cut in that window finds. A model answer there (a title call, any path the capture does not
- * know) bars the replay; an auxiliary one does not.
- */
 export async function auxFirst(c: Case): Promise<void> {
-  // A Legion launch leaves Claude Code's nonessential traffic on, which is what the row counts.
   c.env = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: null };
   await c.prepare();
   const frames: Rec[] = [];
@@ -2918,8 +2624,6 @@ export async function auxFirst(c: Case): Promise<void> {
     setup(taken(await c.answer(await c.send(frame))), `handoff ${n} not taken`);
 
     const ended = () => {
-      // The journal rewrites itself after 256 appends, dropping a settled handoff's records;
-      // reading its file while the turn runs keeps each of them.
       c.commits();
       return c.idle();
     };
@@ -2994,8 +2698,6 @@ export async function auxFirst(c: Case): Promise<void> {
   });
 }
 
-// A UserPromptSubmit hook of the person's own settings, run by bun: while {once} exists it
-// refuses the first prompt that holds {token}, and while {hold} exists it holds each later one.
 export const REFUSE = `import { appendFileSync, existsSync, unlinkSync, writeSync } from "node:fs";
 const event = JSON.parse(await Bun.stdin.text());
 const prompt = event.prompt || "";
@@ -3009,13 +2711,6 @@ const deadline = performance.now() + 90_000;
 while (prompt.includes({token}) && existsSync({hold}) && performance.now() < deadline) await Bun.sleep(50);
 `;
 
-/**
- * Installs REFUSE as a UserPromptSubmit hook of the person's own settings: while hook-refuse-once
- * exists, it refuses the first input of the target's words, and while hook-hold exists, it holds
- * every later one. Then starts Claude Code's own turn P1, the turn after a background task, whose
- * first folds answers keep it in a tool call, with the bridge's reader held. Answers the hook's
- * files and P1's first model request, which waits at the provider's gate.
- */
 export async function ownTurnWithHook(
   c: Case,
   folds: number,
@@ -3048,7 +2743,6 @@ export async function ownTurnWithHook(
   return [runs, once, hold, before, own];
 }
 
-/** The chain of ancestors of a transcript row, by parentUuid, from the row itself up. */
 export function descent(rows: Rec[]): (at: unknown) => unknown[] {
   const parents = new Map<unknown, unknown>();
   for (const r of rows) if (r.uuid) parents.set(r.uuid, r.parentUuid);
@@ -3063,14 +2757,6 @@ export function descent(rows: Rec[]): (at: unknown) => unknown[] {
   };
 }
 
-/**
- * refused-fold: the Send D2 is handed over into Claude Code's own running turn P1, the turn
- * after a background task, with the bridge's reader held as in fold-attachment; a UserPromptSubmit
- * hook of the person's own settings refuses D2 once, P1's output follows D2's handover, and
- * nothing descends from D2. With the transcript as Claude Code left it, which holds the hook's
- * drop of D2, the restart does not take D2 from P1's output, and D2 gets one safe handoff: it is
- * handed over once and its turn writes one row of it.
- */
 export async function refusedFold(c: Case): Promise<void> {
   const [runs, once, , , own] = await ownTurnWithHook(c, 1);
   touch(once);
@@ -3190,16 +2876,6 @@ export async function refusedFold(c: Case): Promise<void> {
       0, `the control did not leave D2 undecided: ${repr(controlRestart)} ${repr(c.lastAnswer)}`);
 }
 
-/**
- * refused-fold-identical: Claude Code's own turn P1 runs after a background task, with the
- * bridge's reader held. Another input X, with D2's exact words and a uuid of its own, as a
- * plugin's prompt or a person's typed input would carry, goes into Claude Code's stdin first, and
- * the hook drops it at P1's first fold point: the transcript then holds a dropped_by_hook removal
- * naming X's uuid and a block notice that quotes D2's words. D2 is handed over after that, P1's
- * output follows its handover, and the hook holds D2 at P1's next fold point until the kill, so no
- * row names D2. With the transcript as Claude Code left it, the restart leaves D2 undecided: no
- * handoff and no decision of it, since no drop names D2.
- */
 export async function refusedFoldIdentical(c: Case): Promise<void> {
   const [runs, once, hold, before, own] = await ownTurnWithHook(c, 2, 120);
   touch(once);
@@ -3210,7 +2886,6 @@ export async function refusedFoldIdentical(c: Case): Promise<void> {
       .length;
   const runsOnWords = () => records(runs).filter((r) => (r.prompt || "").includes(c.token));
   const xUuid = randomUUID();
-  // The bridge's own line shape, its keys sorted, with X's uuid in place of D2's.
   const xLine = Buffer.from(
     `${JSON.stringify({
       message: { content: [{ text: c.token, type: "text" }], role: "user" },

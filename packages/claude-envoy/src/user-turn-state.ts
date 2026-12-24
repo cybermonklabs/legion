@@ -143,8 +143,6 @@ export type AttemptFacts = Pick<DecideInput, "record" | "conflict" | "ownRowRead
 export interface LateWrite {
   readonly key: string
   readonly uuid: string
-  /** The session that accepted the Send, which Dispatch takes its receipt from and a restart
-   *  after a /clear is not; a watch an earlier release saved names none. */
   readonly actor?: string
   readonly row: boolean
   readonly take: boolean
@@ -304,8 +302,6 @@ export interface ReceiptTurnState extends TurnState {
   lateWrites(): readonly LateWrite[]
   lateRowRead(uuid: string): boolean
   saveLateWrites(watches: readonly LateWrite[]): Promise<void>
-  /** Retires the attempt's reservation and remembers, in the same save, that Dispatch refused its
-   *  handoff record for good. */
   refuseHandoff(key: string): Promise<void>
   handoffRefused(key: string): boolean
   legacyUnknown(key: string): boolean
@@ -1944,8 +1940,6 @@ function recordTurnState(
           : undefined,
       )
     },
-    // A refusal of the write a Stop covered settles the Send also after the cannot-tell answer it
-    // got at its bound while that write was still open, owed or posted.
     oweRefusal: (key) =>
       transition(key, (record) =>
         awaitsAnswer(record) ||

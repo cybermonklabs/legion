@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// cannotTellReply is the plugin's error reply of a Send whose arrival cannot be told
-// (packages/claude-envoy/src/user-turn-router.ts, NATIVE_WRITE_UNKNOWN_REPLY).
 const cannotTellReply = "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice."
 
 func postAttemptReply(t *testing.T, world *writeReceiptWorld, version string, input map[string]any) (int, map[string]any) {
@@ -186,8 +184,6 @@ func TestATranscriptUnreadReplyStaysBesideALaterReceiptOrExpiry(t *testing.T) {
 		if code, answer := postAttemptReply(t, world, "v1", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}); code != http.StatusOK {
 			t.Fatalf("transcript_unread reply: %d %+v", code, answer)
 		}
-		// The deadline pass selects the attempt by its own predicate (pendingWriteReceiptSQL), which
-		// a coded reply leaves unsettled, and finds its session gone.
 		world.due(t)
 		world.listener.Store(0)
 		if _, err := world.server.writeReceiptPass(t.Context()); err != nil {
@@ -318,8 +314,6 @@ func TestAReplacedMovedReplyCountsNoUnreadReply(t *testing.T) {
 	}
 }
 
-// replyThread is the conversation of world's message as its session reads it: the message, with
-// its attempts, and every reply under it.
 func replyThread(t *testing.T, world *writeReceiptWorld) (model.Message, []model.Message) {
 	t.Helper()
 	response := bearerRequest(t, world.handler, http.MethodGet, "/api/v1/messages/"+world.message.ID+"?session=s1", nil)

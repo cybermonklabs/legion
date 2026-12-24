@@ -66,9 +66,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds and so holds to
-// the 107 bytes a socket path holds on Linux (`socketPathRefusal`). The maker names a directory
-// <prefix>-XXXXXX, which also holds the session's state.
 const prefix = "inbox-receipts-send"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("inbox-receipts-send.test.ts's inbox", (root) =>
@@ -104,28 +101,6 @@ interface Line {
   readonly handoff_record?: boolean
 }
 
-/** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
- *  take, undefined for a refusal that carries no code, `malformed` for an answer that names the
- *  line and says nothing of it, `hangup` for none: the connection the line came on ends unanswered),
- *  receipts connection. `answerWith` changes the answer of the lines after it, and when they are
- *  answered. A stop line is answered stopped, once the gate `holdStops` sets settles where one is
- *  set, and names the Send only while the bridge answers its line `withdrawn`. A card of an
- *  attempt, a line that names its rows and no message, is taken, or refused with `cardCode` where
- *  that is given. `refuseOthers` has every line that names no message but a failure notice, an
- *  agent's message or a card, refused with no code. `dropEach` has Claude Code drop every prompt
- *  for good, as a hook that blocks each one does: a refusal with no code names that lasting drop
- *  (`drop`), and a card and the failure notice are refused so too. `askHandoffs` has the bridge
- *  answer the lines in the order they came, as its queue writes them, and ask for the handoff of
- *  each line marked handoff_record when it reaches that line, answering the line and every line
- *  behind it only once that handoff line is acknowledged; a line acknowledged handoff_refused is
- *  retired unwritten and refused with no code. `written` lists the lines it handed to
- *  Claude Code, in that order. `reportTake` adds the bridge's report of the take (`taken`) to each
- *  answer with a code, as an answer coded transcript_unread carries it where evidence other than
- *  the Send's row proves the take. As the bridge does, it sends a taken line only on a receipts
- *  connection whose opening line lists taken in its reads. `refuseWith` sets the words of a
- *  refusal with no code. `loseNextHandoffAck` has the connection the next ack of a handoff line
- *  comes on end before the bridge reads that ack, as a dropped connection loses it, so the line
- *  stays owed. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -141,23 +116,16 @@ async function bridge(
   let losingHandoffAck = false
   let takenReport: object | undefined
   let refusalText = "Claude Code did not take this delivery"
-  /** The row id the bridge takes a person's Send's line under, where not the line's own. */
   let takeRow: string | undefined
   let takes = 0
   const lines: Line[] = []
   const written: Line[] = []
   const receipts: Socket[] = []
-  /** What each receipts connection's opening line lists in its reads. */
   const reading = new Map<Socket, readonly string[]>()
-  // The receipts lines not acknowledged yet, which the bridge's journal owes and writes again on
-  // each new receipts connection (`Journal.Receipts`).
   const owed: Record<string, unknown>[] = []
   const reads = (socket: Socket, receipt: Record<string, unknown>): boolean =>
     receipt["kind"] !== "taken" || (reading.get(socket)?.includes("taken") ?? false)
-  /** The end of the bridge's queue while it asks for handoffs: each line is answered after it. */
   let queue = Promise.resolve()
-  /** What each handoff line still unacknowledged lets go of once its ack comes, with what the ack
-   *  names, by id and uuid. */
   const handoffAcks = new Map<string, (of: string) => void>()
   const server = createServer((socket) => {
     sockets.add(socket)
@@ -255,8 +223,6 @@ async function bridge(
   servers.push(server)
   server.listen(path)
   await once(server, "listening")
-  /** Writes a receipts line about `about`, the Send's line by default, on the latest receipts
-   *  connection, and on each later one until the line is acknowledged. */
   const receipt = async (
     fields: Record<string, unknown>,
     about = lines.find((line) => line.message === MESSAGE),
@@ -266,8 +232,6 @@ async function bridge(
     owed.push(line)
     if (socket.writable && reads(socket, line)) socket.write(`${JSON.stringify(line)}\n`)
   }
-  /** Asks for the handoff of `about` on the receipts connection, and resolves with what the
-   *  plugin's ack of that handoff line names once it comes. */
   const handedOver = async (about: Line): Promise<string> => {
     const acked = Promise.withResolvers<string>()
     handoffAcks.set(`${about.id}\n${about.uuid}`, acked.resolve)
@@ -280,12 +244,9 @@ async function bridge(
     receipts,
     send: () => lines.find((line) => line.message === MESSAGE),
     sends: () => lines.filter((line) => line.message === MESSAGE),
-    /** The lines of the relay's failure notice, which name no Dispatch message. */
     notices: () => lines.filter((line) => line.content?.includes("message not shown")),
-    /** The cards of an attempt the bridge got: lines that name its rows and no message. */
     cards: () =>
       lines.filter((line) => line.message === undefined && line.legacy_uuid !== undefined),
-    /** How many lines of the Send the bridge answered taken. */
     takes: () => takes,
     answerWith: (next: string | undefined, after?: Promise<void>) => {
       answering = next
@@ -317,30 +278,18 @@ async function bridge(
     },
     settle: (about?: Line, row?: string) =>
       receipt({ kind: "settled", ...(row === undefined ? {} : { row_uuid: row }) }, about),
-    /** A refused line, naming `drop` as the lasting drop it shows where that is given. */
     refuse: (count: number, error = "the bridge proved the Send not taken", drop?: string) =>
       receipt({ kind: "refused", count, error, ...(drop === undefined ? {} : { drop }) }),
-    /** A refused line that says a Stop withdrew the Send, with the Stop's words. */
     withdraw: (count: number, error: string) =>
       receipt({ kind: "refused", count, error, withdrawn: true }),
-    /** A transcript_unread line: the take is durable, and no sync has covered the Send's row;
-     *  `taken` is the bridge's report of a take evidence other than its row proves. */
     unread: (error = "no sync of the transcript has covered its row", taken?: object) =>
       receipt({ kind: "transcript_unread", error, ...(taken === undefined ? {} : { taken }) }),
-    /** A taken line, of the Send's line or of `about`: evidence other than the Send's row, its echo
-     *  or a result naming it alone, proved its take after its transcript_unread answer or line went
-     *  out. */
     taken: (about?: Line) => receipt({ kind: "taken", taken: TAKEN_ROW_UNSAVED }, about),
-    /** The acknowledgements of the Send's taken lines. */
     takenAcks: () => lines.filter((line) => line.kind === "ack" && line.of === "taken"),
-    /** A handoff line: the bridge hands the Send over once its handoff is recorded. */
     handoff: () => receipt({ kind: "handoff" }),
   }
 }
 
-/** Holds the turn state's saves it gates in the pane it is given to, once its mode is set: `hang`
- *  never makes the save, and `save, then hang` makes it and never answers, as a process that dies
- *  there does. */
 class SaveGate {
   mode: "pass" | "hang" | "save, then hang" = "pass"
   held = 0
@@ -353,69 +302,26 @@ class SaveGate {
   }
 }
 
-/** Holds the error replies the pane it is given to posts, once its mode is set: `hang` never posts
- *  one, `land, then hang` posts it, so Dispatch holds it, and never answers, as a process that dies
- *  there does, `refuse` fails it unposted, as a post Dispatch gave no answer past the reply
- *  route's retries does, and `wait` posts it once `gate` settles. */
 class ReplyPosts {
   mode: "pass" | "hang" | "land, then hang" | "refuse" | "wait" = "pass"
   held = 0
   readonly gate = Promise.withResolvers<void>()
 }
 
-/** The error each scratch directory's Send's attempt holds at Dispatch, which an error reply
- *  without a reason set there, as Dispatch's answer to that reply records
- *  (`message_delivery.go`), across the panes of one directory: the first such reply fails the
- *  attempt, and Dispatch leaves a failed attempt as it is. */
 const failedAtDispatch = new Map<string, string>()
 
-/** The reason each scratch directory's Send's attempt holds at Dispatch, which an error reply
- *  with a reason set there while the attempt was unsettled: Dispatch stores only the reason then,
- *  keeps the attempt's state, and clears the reason when a later error reply fails the attempt. */
 const reasonAtDispatch = new Map<string, string>()
 
-/** The scratch directories whose Send's attempt Dispatch holds accepted with a write receipt: a
- *  pane's accept of it, or an accept a process before it made. */
 const acceptedAtDispatch = new Set<string>()
 
-/** The scratch directories whose Send's attempt Dispatch holds accepted with no write receipt, as
- *  a release before write receipts accepted each Send, keeping no reservation of it. */
 const acceptedWithoutReceiptAtDispatch = new Set<string>()
 
-/** The scratch directories whose Send's attempt Dispatch holds accepted as no user turn, with no
- *  write receipt: such an acceptance keeps the Send's card (`handledTurn`), and its thread does not
- *  show the attempt accepted as a user turn with no write receipt, so the card gets no cannot-tell
- *  reply. */
 const acceptedAsNoUserTurnAtDispatch = new Set<string>()
 
-/** The scratch directories whose Send's attempt Dispatch holds written, which its answer to a
- *  recovery of the attempt then says. */
 const writtenAtDispatch = new Set<string>()
 
-/** The session whose accept of each scratch directory's Send Dispatch took first, across the
- *  panes of one directory: as Dispatch does, it takes that attempt's handoff record, write receipt
- *  and taken receipt only from it. */
 const acceptingAtDispatch = new Map<string, string>()
 
-/** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
- *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
- *  Code's transcript finds, or the read itself; `rowSync`, where given, is the server's sync of a
- *  Send's transcript row (`nativeRowSync`). With `dispatchReplies`, the router posts each reply
- *  through the session's own reply route, to the Dispatch `DISPATCH_URL` names, and records none.
- *  With `staleAccepts`, Dispatch refuses `ACCEPT_STALE` each accept that states no reason it comes
- *  late (`handled`), as for an attempt opened more than a minute before. With `unanswered`, each
- *  accept and each recovery fails as one Dispatch gives no answer to does; with `noAcceptance`,
- *  Dispatch answers each recovery that this session holds no acceptance of the attempt
- *  (`RECOVER_NO_ACCEPTANCE`); and with `threadFails`, each read of the Send's thread fails.
- *  `clock`, where given, is the turn state's clock as the router reads it (`UserTurnState.now`).
- *  With `handoffPending`, the accept's and the recovery's answer hold the attempt's handoff
- *  pending, as a Dispatch that serves the handoff record answers a session that records its
- *  handoffs; `holdHandoffsPending` changes that for the answers after it. `acceptWithoutReceipts`
- *  has each accept after it answered with no write receipt, as a Dispatch older than write
- *  receipts answers it. With `manualRetries`, the router's retry timer of a handoff record or a
- *  taken receipt that waits tries again only at `tryAgain` or `retryNow`; otherwise each is its
- *  own. `postsAs`, where given, is the session the router posts as from its start, as after a
- *  /clear before a restart; it is the session the pane's identity names otherwise. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -438,11 +344,9 @@ async function pane(
     postsAs,
   }: {
     readonly stops?: boolean
-    /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
     readonly takeSaves?: SaveGate
     readonly writeSaves?: SaveGate
     readonly writePosts?: { readonly before?: Promise<void>; readonly after?: Promise<void> }
-    /** Gates the saves of the inbox's held deliveries (`saveInboxHolds`). */
     readonly holdSaves?: SaveGate
     readonly replyPosts?: ReplyPosts
     readonly rowSync?: () => NativeRowSync
@@ -465,31 +369,18 @@ async function pane(
   })
   const nats = new FakeNats()
   const dispatchCalls: unknown[][] = []
-  /** What the plugin posted to the attempt, in order: each reply, each write receipt and each
-   *  taken receipt. */
   const posts: unknown[][] = []
-  /** The options of each accept the plugin asked for. */
   const acceptOptions: unknown[] = []
-  /** How many handoff records Dispatch refuses before it takes one. */
   let handoffRefusals = 0
-  /** What Dispatch answers each handoff record with, to the request's path, through the real
-   *  client's write (`answerHandoffsWith`), taking the record where that answer is undefined;
-   *  undefined while it takes each record. */
   let handoffAnswer:
     | ((path: string) => Response | undefined | Promise<Response | undefined>)
     | undefined
-  /** Each handoff record Dispatch took. */
   const handoffsRecorded: unknown[][] = []
   let pendingHandoffs = handoffPending
   let withoutReceipts = false
-  /** The tries of owed handoff records and taken receipts that wait for `tryAgain` or
-   *  `retryNow`, with manual retries. */
   const retries: (() => void)[] = []
-  /** The session the router posts as, which a /clear moves (`clearSession`). */
   let currentSession = postsAs ?? SESSION
-  /** Dispatch's refusal of the next `left` taken receipts (`refuseTaken`). */
   let takenRefusal: { readonly error: () => Error; left: number } | undefined
-  /** Dispatch's refusal of the next `left` write receipts (`refuseWritten`). */
   let writtenRefusal: { readonly error: () => Error; left: number } | undefined
   const accepted = (id: string) => ({
     message_id: id,
@@ -602,7 +493,6 @@ async function pane(
       }
       const answer = handoffAnswer
       if (answer !== undefined) {
-        // No pause between attempts: a 5xx ends the write at once, unsettled, as its last does.
         return new DispatchClient(
           "http://dispatch.test",
           bearerCredential(fixtureSecret("dsp")),
@@ -662,7 +552,6 @@ async function pane(
   const warnings: string[] = []
   let router: UserTurnRouter | undefined
   let turnState: UserTurnState | undefined
-  /** How many times the router waited for the session's Stops (`stopsSettled`). */
   let stopWaits = 0
   const client = recordingClient([], {
     subscribe: async () => ({
@@ -786,10 +675,7 @@ async function pane(
     acceptWithoutReceipts: (legacy: boolean) => {
       withoutReceipts = legacy
     },
-    /** How many tries of handoff records wait for `tryAgain`. */
     retriesWaiting: () => retries.length,
-    /** Makes each try of a handoff record that waits, and resolves once a record is asked again,
-     *  by those tries or by the bridge's line sent again on a reopened receipts connection. */
     tryAgain: async (): Promise<void> => {
       const asking = dispatchCalls.filter(([call]) => call === "handoff").length
       for (const retry of retries.splice(0)) retry()
@@ -798,27 +684,21 @@ async function pane(
         () => dispatchCalls.filter(([call]) => call === "handoff").length > asking,
       )
     },
-    /** Makes each try of a handoff record or a taken receipt that waits, and waits for nothing. */
     retryNow: () => {
       for (const retry of retries.splice(0)) retry()
     },
-    /** Aborts the plugin's stop signal, the first step of its stop. */
     stop: () => {
       lifetime.abort()
     },
-    /** Moves the session the router posts as to `next`, as Claude Code's /clear does. */
     clearSession: (next: string) => {
       currentSession = next
     },
-    /** Has Dispatch answer the next `times` taken receipts with `error`, and take none of them. */
     refuseTaken: (error: () => Error, times: number) => {
       takenRefusal = { error, left: times }
     },
-    /** Has Dispatch answer the next `times` write receipts with `error`, and take none of them. */
     refuseWritten: (error: () => Error, times: number) => {
       writtenRefusal = { error, left: times }
     },
-    /** The Send's attempt as Dispatch's thread of its message holds it. */
     attemptAtDispatch: async () =>
       (await dispatch.getMessageThread(MESSAGE, SESSION)).message.deliveries?.[0],
     router: () => {
@@ -833,8 +713,6 @@ async function pane(
       if (session.turnStop === undefined) throw new Error("the session has no turn stop")
       return session.turnStop
     },
-    /** The relay hands the Send's frame over for the `delivered`th time, and answers how the
-     *  session settled it. */
     deliver: (delivered: number): Promise<string> => {
       const reply = `_INBOX.send-${delivered}`
       nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply, delivered })
@@ -876,10 +754,6 @@ test("a receipt-capable bridge's take of a person's Send records the take but no
   }
 })
 
-// The bridge sends a settled line of every take of a person's Send's line, also one it answers
-// taken because a sync already covered the Send's row, and that line proves the write: the Send is
-// watched from its taken answer for it, and its write receipt posts once at that line where the
-// mod has no link to the session and so reports no row of it.
 test("a person's Send a receipt-capable bridge answers taken gets one write receipt at the bridge's settled line, though no event of its row ever comes", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -916,11 +790,6 @@ test("a person's Send a receipt-capable bridge answers taken gets one write rece
   }
 })
 
-// A person's Send the bridge takes under a row id of its own, whose row this session cannot save:
-// Claude Code has the Send, so its take stands, a Stop withdraws nothing of it and posts no error
-// reply, and it shows taken with its row unsaved until the bridge's settled line saves the row,
-// whose written receipt then replaces that status. Control: today's failure, which records no take
-// and lets a Stop withdraw the Send (`row-unsaved-no-take`).
 for (const stopped of [false, true]) {
   test(`a person's Send the bridge takes under a row this session cannot save keeps its take${stopped ? ", is withdrawn by no Stop," : ""} and shows taken with its row unsaved until the settled line saves the row`, async () => {
     const directory = scratch()
@@ -1000,10 +869,6 @@ test("a person's Send a receipt-capable bridge answers taken whose row's event c
   }
 })
 
-// A bridge that found no journal of the session takes a person's Send on a restored row of its
-// words that Claude Code wrote under a row id of its own only where the row came after the
-// message, less a skew of clocks: the line gives the time of the frame's envelope as published_at,
-// to the second as the frame's card writes it.
 test("a person's Send's line gives the bridge the time of the frame's envelope as published_at, to the second as the frame's card writes it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -1025,10 +890,6 @@ test("a person's Send's line gives the bridge the time of the frame's envelope a
   }
 })
 
-// After a restart whose read of the restored transcript keeps failing, the bridge lets a line that
-// names no Dispatch message past the delivery that read left owed only on a time no sending host
-// set: the time Envoy's stream stored its frame, which the NATS server stamps and the relay's
-// header carries. The line gives it as the header carries it, to the nanosecond.
 test("an agent's message's line gives the bridge the time Envoy's stream stored its frame as stored_at", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -1053,10 +914,6 @@ test("an agent's message's line gives the bridge the time Envoy's stream stored 
   }
 })
 
-// The bridge sends a settled line only once a read of the transcript found the Send's row and an
-// fsync covered it, so the line that ends a person's Send's hold is the Send's native write: its
-// write receipt posts once there, whether the mod's event of the row came before the line, comes
-// after it, or never comes, as where the mod cannot bind its socket and so has no link.
 test("a person's Send whose hold the bridge's settled line ends gets one write receipt at that line, though no event of its row ever comes", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "take_unrecorded")
@@ -1133,7 +990,6 @@ test("a person's Send the bridge answers undecided stays not yet known: no refus
   }
 })
 
-/** Real files, each open and fsync of which `events` records by the file's name. */
 function watchedFiles(events: string[]): RowSyncFiles {
   return {
     stat: (path) => stat(path),
@@ -1153,10 +1009,6 @@ function watchedFiles(events: string[]): RowSyncFiles {
   }
 }
 
-// Where the bridge takes receipts it is the transcript's one syncer: it reports a take only once
-// it has synced the Send's row. A bridge whose fsync failed reports no take and holds the Send,
-// and the plugin makes no fsync of the row itself, since a second syncer's handle could see a
-// success where the writeback error went to the bridge's (lib/errseq.c). No write receipt posts.
 test("a receipt-capable bridge that reports no take, as when its fsync failed, leaves the Send held: the plugin makes no fsync of the transcript and posts no write receipt", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -1200,7 +1052,6 @@ test("a receipt-capable bridge's hold of a person's Send whose take it could not
     session.router().observe(liveRow(sent.uuid))
     answer.resolve()
     await until("the receipts connection", () => inbox.receipts[0])
-    // Every action queued on the attempt before this one, a write receipt's among them, has ended.
     await actOnAttempt(KEY, () => undefined)
     expect(session.dispatchCalls).toEqual([["accept", MESSAGE, 1]])
 
@@ -1272,10 +1123,6 @@ test("a receipt-capable bridge's refusal of a held person's Send whose own row c
   }
 })
 
-// The bridge answers a marked person's Send `transcript_unread` once no read of the transcript
-// decided it within its bound. The plugin rejects the frame, posts the cannot-tell reply, which
-// ends the reservation, and watches the line: the bridge's later evidence sends one settled or
-// refused line of it on the receipts connection.
 const CANNOT_TELL = {
   target: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
   result: { error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread", followUp: false },
@@ -1284,9 +1131,6 @@ const CANNOT_TELL = {
 type Pane = Awaited<ReturnType<typeof pane>>
 type Bridge = Awaited<ReturnType<typeof bridge>>
 
-/** Hands the pane the Send, which the bridge answers `transcript_unread`, where `watched` the
- *  watch's receipts connection opening, and lets recovery post the cannot-tell reply; answers the
- *  bridge's line of the Send. */
 async function answeredUnread(session: Pane, inbox: Bridge, watched = true): Promise<Line> {
   expect(await session.deliver(1)).toBe("nak")
   if (watched) await until("the receipts connection of the watch", () => inbox.receipts[0])
@@ -1297,7 +1141,6 @@ async function answeredUnread(session: Pane, inbox: Bridge, watched = true): Pro
   return sent
 }
 
-/** Every action queued on the attempt, a write receipt's or a reply's among them, has ended. */
 async function attemptQuiet(inbox: Bridge, acks: number) {
   await until(
     "the acknowledgement",
@@ -1306,10 +1149,6 @@ async function attemptQuiet(inbox: Bridge, acks: number) {
   await actOnAttempt(KEY, () => undefined)
 }
 
-// The bridge sends a settled line only once a read of the transcript found the Send's row and an
-// fsync covered it, so a watched Send's settled line posts its write receipt, after the cannot-tell
-// reply, which stays as posted, whether the Send's own row came before the line, comes after it,
-// or never comes.
 for (const order of ["the settled line, then the row", "the row, then the settled line"] as const) {
   test(`a Send the bridge answered transcript_unread gets one write receipt at the bridge's late settled line, after the cannot-tell reply that ended its reservation (${order})`, async () => {
     const directory = scratch()
@@ -1394,9 +1233,6 @@ test("a late settled line of a Send answered transcript_unread whose own row nev
   }
 })
 
-// The settled line of a Send answered transcript_unread can come before recovery has posted its
-// cannot-tell reply. The watch keeps the line, and the write receipt posts once that reply is
-// recorded, after it.
 test("a late settled line that comes before the cannot-tell reply of a Send answered transcript_unread posts one write receipt once that reply is recorded, after it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -1462,9 +1298,6 @@ test("a late refused line of a Send answered transcript_unread posts the refusal
   }
 })
 
-// The same where the refused line names a lasting drop the bridge classified: the refusal posts
-// that drop's given-up reply over the cannot-tell reply, the text of what the refusal proves.
-// Control: a lasting drop answered with the never-took reply (`late-drop-never-took`).
 test("a late refused line naming a lasting drop of a Send answered transcript_unread posts the drop's given-up reply, and no write receipt", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -1487,10 +1320,6 @@ test("a late refused line naming a lasting drop of a Send answered transcript_un
   }
 })
 
-// The bridge sends a held Send's line coded transcript_unread in place of its settled line where
-// the take is durable and no sync has covered the row, and only on a receipts connection whose
-// opening line reads it. The plugin answers the Send with the cannot-tell reply once, counts no
-// refusal, hands the Send over no more, and acknowledges the line with no count.
 test("a held person's Send the bridge's transcript_unread line names gets the cannot-tell reply once, no failure notice and no second hand-over, and the line is acknowledged with no count", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -1510,10 +1339,6 @@ test("a held person's Send the bridge's transcript_unread line names gets the ca
   }
 })
 
-// The bridge sends that line also where a sync has not covered the row within its bound yet, and
-// keeps the take owed: once a sync covers the row it sends the settled line too. The plugin takes
-// that settled line as the take of the Send it watches after the cannot-tell reply, and posts the
-// write receipt once, whether or not a row event of the Send came.
 for (const row of ["its own row came", "no event of its row came"] as const) {
   test(`a Send the bridge's transcript_unread line names gets one write receipt at the bridge's later settled line, after the cannot-tell reply (${row})`, async () => {
     const directory = scratch()
@@ -1535,9 +1360,6 @@ for (const row of ["its own row came", "no event of its row came"] as const) {
   })
 }
 
-// The Send's own row can also come while that cannot-tell reply is on its way. The bridge's line
-// left the Send's write unknown, so the row counts no write, and the watch stays for the settled
-// line, which posts the write receipt after the reply as it would for a row after it.
 test("a held Send whose own row comes while the cannot-tell reply of the bridge's transcript_unread line is posted gets one write receipt at the bridge's later settled line, after that reply", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -1566,11 +1388,6 @@ test("a held Send whose own row comes while the cannot-tell reply of the bridge'
   }
 })
 
-// A failed fsync of the transcript's directory, saved by a run beside no bridge that takes
-// receipts, holds every row of the file after a restart beside one: the bridge's handle cannot see
-// that error, so the settled line of a held Send no watch names proves no write of it. The line is
-// still taken, which ends the hold and the Send's frame, and the next recovery pass, which passes
-// over an attempt a frame holds, posts the cannot-tell reply; no write receipt posts.
 test("a held Send whose own row a failure saved by an earlier run holds gets the cannot-tell reply at the next recovery pass after the bridge's settled line, which is taken, and no write receipt", async () => {
   const directory = scratch()
   const transcript = await savedDirectoryFailure(directory)
@@ -1604,10 +1421,6 @@ test("a held Send whose own row a failure saved by an earlier run holds gets the
   }
 })
 
-// The settled line of a watched Send, answered transcript_unread, proves no write of a row such a
-// saved failure holds either: the cannot-tell reply that ended its reservation stands, and no write
-// receipt posts, whether that transcript_unread was the answer to the Send's line or a receipts
-// line of it.
 for (const source of ["the answer to its line", "a receipts line"] as const) {
   test(`a Send the bridge said transcript_unread of in ${source}, whose own row a failure saved by an earlier run holds, gets no write receipt at the bridge's later settled line, and the cannot-tell reply stands`, async () => {
     const directory = scratch()
@@ -1640,9 +1453,6 @@ for (const source of ["the answer to its line", "a receipts line"] as const) {
   })
 }
 
-/** Writes, in `directory`, an empty transcript and a turn file holding a failed fsync of that
- *  transcript's directory, as a run beside no bridge that takes receipts saves one; answers the
- *  transcript's path. */
 async function savedDirectoryFailure(directory: string): Promise<string> {
   const transcript = join(directory, "transcript.jsonl")
   await writeFile(transcript, "")
@@ -1661,16 +1471,10 @@ async function savedDirectoryFailure(directory: string): Promise<string> {
   return transcript
 }
 
-/** Claude Code's user row of the line `uuid`, as its transcript holds it. */
 function userRow(uuid: string): string {
   return `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`
 }
 
-// Beside a bridge that takes receipts the plugin syncs no row, so a Send's own row it recorded is
-// no durable write: only the bridge's synced take makes one. A bridge's transcript_unread of such a
-// Send, as the receipts line or as the answer to its line, gets the cannot-tell reply once, as for
-// a Send whose row the plugin has not seen, and the bridge's later settled line, sent once a sync
-// covers the row, posts the write receipt once.
 test("a held Send whose own row the plugin recorded gets the cannot-tell reply once at the bridge's transcript_unread line, and one write receipt at its later settled line", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -1704,10 +1508,6 @@ test("a Send whose own row the plugin recorded before the bridge answered its li
     answered.resolve()
     expect(await delivered).toBe("nak")
     await until("the receipts connection of the watch", () => inbox.receipts[0])
-    // The row's write queued an action on the attempt behind the frame's (`nativeWrite`), and a
-    // recovery pass does not wait for its step where another action holds the attempt: the step
-    // takes its turn after the pass returns. An action held across the pass makes that so every
-    // time, and the reply is read once the step has had its turn.
     const held = Promise.withResolvers<void>()
     const holding = actOnAttempt(KEY, () => held.promise)
     await session.router().recover()
@@ -1730,7 +1530,6 @@ test("a Send whose own row the plugin recorded before the bridge answered its li
   }
 })
 
-/** Reports the Send's own row `sent` names live, and waits until the turn file saves its write. */
 async function rowRecorded(session: Pane, directory: string, sent: Line): Promise<void> {
   session.router().observe(liveRow(sent.uuid))
   await until("the Send's write saved", async () =>
@@ -1740,10 +1539,6 @@ async function rowRecorded(session: Pane, directory: string, sent: Line): Promis
   )
 }
 
-/** Sends the person's Send, which the bridge holds undecided, runs `before` with its line, then
- *  writes the bridge's transcript_unread line of it, on a receipts connection whose opening line
- *  reads that line, and waits for its acknowledgement, by which the cannot-tell reply is recorded;
- *  answers the Send's line. */
 async function unreadAtBridge(
   session: Pane,
   inbox: Bridge,
@@ -1766,14 +1561,6 @@ async function unreadAtBridge(
   return sent
 }
 
-// The bridge sends a taken line of a Send whose transcript_unread answer or line went out with no
-// report of its take, since only the Send's row proved the take then, once its echo or a result
-// naming it alone proves it: after the answer at the bridge's bound, its echo, or after a stalled
-// sync of its row, whose bound sends the line, a result. The plugin posts that line's report as the
-// taken receipt over the cannot-tell reply, so the person reads that the session took the Send and
-// that its transcript record is not saved yet, and acknowledges the line once the receipt is
-// posted. The Send's row, once a sync covers it, still sends the settled line, whose write receipt
-// replaces the taken one.
 const TAKEN_ROW_UNSAVED = { reason: "row_unsaved" }
 
 const LATE_TAKES = [
@@ -1787,9 +1574,6 @@ const LATE_TAKES = [
   ],
 ] as const
 
-/** The pane and the bridge of a Send the bridge says transcript_unread of with no report, on
- *  `surface`: the answer to its line, or the receipts line of the Send it held take_unrecorded,
- *  once recovery has posted the cannot-tell reply; and the Send's line. */
 async function unreadUnreported(surface: "answer" | "line", options?: Parameters<typeof pane>[2]) {
   const directory = scratch()
   const inbox = await bridge(
@@ -1851,8 +1635,6 @@ for (const [surface, send] of LATE_TAKES) {
   })
 }
 
-// The bridge sends a taken line once on each receipts connection until its ack, so a line whose
-// ack the bridge lost comes again: the receipt it posted stands, and nothing more is posted.
 test("a taken line that comes again, as after an ack the bridge lost, posts no second taken receipt", async () => {
   const { inbox, session } = await unreadUnreported("answer")
   try {
@@ -1870,11 +1652,6 @@ test("a taken line that comes again, as after an ack the bridge lost, posts no s
   }
 })
 
-// A Send the bridge answers transcript_unread after the late take carries the bridge's report on
-// that answer, and the bridge sends the taken line too: the report is posted once, in place of the
-// cannot-tell reply, whether recovery posts it before the taken line comes or the line comes
-// first. A taken line that comes before recovery has posted the cannot-tell reply of an answer
-// with no report puts its report in that reply's place.
 for (const [report, order] of [
   ["the report", "recovery, then the taken line"],
   ["the report", "the taken line, then recovery"],
@@ -1904,8 +1681,6 @@ for (const [report, order] of [
   })
 }
 
-/** Has the bridge ask for the handoff of the Send's line on the receipts connection, and waits
- *  until the plugin acknowledges it. */
 async function handoffAcknowledged(inbox: Bridge): Promise<void> {
   await inbox.handoff()
   await until("the handoff line's acknowledgement", () =>
@@ -1913,10 +1688,6 @@ async function handoffAcknowledged(inbox: Bridge): Promise<void> {
   )
 }
 
-// A /clear moves the session to a new id, and Dispatch takes an attempt's receipt only from the
-// session that accepted it. The taken receipt of a taken line that comes after a /clear posts as
-// the session the Send's watch was made under, so Dispatch takes it: the line is acknowledged
-// once, and the receipts connection stays open and acknowledges a handoff line after it.
 for (const [surface, send] of LATE_TAKES) {
   test(`${send} gets its taken receipt from the session that accepted it at a taken line after a /clear, which is acknowledged once, as a handoff line after it is`, async () => {
     const { inbox, session } = await unreadUnreported(surface)
@@ -1938,9 +1709,6 @@ for (const [surface, send] of LATE_TAKES) {
   })
 }
 
-/** Dispatch's refusals of a receipt that every later post of it gets too: 403 ACCEPT_FORBIDDEN,
- *  where the post is not the accepting session's, and 404 MESSAGE_NOT_FOUND, where its message is
- *  gone. */
 const FINAL_REFUSALS = [
   [
     "403 ACCEPT_FORBIDDEN",
@@ -1954,12 +1722,6 @@ const FINAL_REFUSALS = [
   ["404 MESSAGE_NOT_FOUND", () => new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "not found")],
 ] as const
 
-// A taken line whose taken receipt Dispatch refused for good is then acknowledged once with
-// nothing posted, stderr says why, and the receipts connection stays open and acknowledges a
-// handoff line after it. So is one whose report Dispatch's own 400 refuses, as its check of a
-// report's form (`takenProblem` in `message_write_receipts.go`) does for forms the plugin's schema
-// takes: every later post of that report gets the same 400. Control: the rethrow that ends the
-// receipts connection at each such post.
 for (const [refusal, error] of [
   ...FINAL_REFUSALS,
   [
@@ -1996,12 +1758,6 @@ for (const [refusal, error] of [
   })
 }
 
-// A taken receipt that Dispatch's router answers 404 NO_ROUTE, as a build older than the route or
-// an older replica during a rolling deploy does, waits for a Dispatch that serves the route, which
-// then shows the take: the taken line stays unacknowledged on the open receipts connection, which
-// acknowledges a handoff line after it, stderr says so once, and the receipt posts once the route
-// answers, which the line's one ack follows. Control: the rethrow that ends the receipts
-// connection at each such post.
 test("a taken line whose taken receipt Dispatch's router answers 404 NO_ROUTE waits on the open receipts connection, which acknowledges a handoff line after it, and its receipt posts once the route answers", async () => {
   const { inbox, session } = await unreadUnreported("answer", { manualRetries: true })
   try {
@@ -2036,9 +1792,6 @@ test("a taken line whose taken receipt Dispatch's router answers 404 NO_ROUTE wa
   }
 })
 
-// A taken receipt whose post ends short of Dispatch's answer may still be taken by a later post,
-// so its line is not acknowledged: the connection reopens, the bridge sends the line again, and
-// the receipt posts then, once.
 test("a taken line whose taken receipt fails short of Dispatch's answer comes again on the reopened connection and posts its receipt once", async () => {
   const { inbox, session } = await unreadUnreported("answer")
   try {
@@ -2057,11 +1810,6 @@ test("a taken line whose taken receipt fails short of Dispatch's answer comes ag
   }
 })
 
-// A restart forgets that the bridge's answer left a Send's write unknown, so a Send answered
-// transcript_unread whose cannot-tell reply never posted is restored reserved with its watch, and
-// no recovery pass posts a report for it until a later answer leaves its write unknown again. A
-// taken line of it that comes then is acknowledged once, with its report kept for that pass,
-// rather than refused until a pass that may never come.
 test("a taken line of a restored Send whose write no answer of the restarted plugin left unknown is acknowledged once, and the receipts connection stays open", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -2089,10 +1837,6 @@ test("a taken line of a restored Send whose write no answer of the restarted plu
   }
 })
 
-// A /clear moves the session to a new id, and Dispatch takes an attempt's write receipt only from
-// the session that accepted it. A held Send whose transcript_unread line comes after a /clear is
-// watched under the session this process accepted it as, so the bridge's later settled line posts
-// its one write receipt as that session, and the watch ends with nothing left to post again.
 test("a held Send whose transcript_unread line comes after a /clear gets one write receipt from the session that accepted it at the bridge's settled line, and its watch ends", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "take_unrecorded")
@@ -2116,9 +1860,6 @@ test("a held Send whose transcript_unread line comes after a /clear gets one wri
   }
 })
 
-// The same holds for a Send the bridge answered taken, which the inbox watches for the settled
-// line of that take: that line, after a /clear, posts its one write receipt as the session that
-// accepted it.
 test("a Send the bridge answered taken whose settled line comes after a /clear gets one write receipt from the session that accepted it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -2141,9 +1882,6 @@ test("a Send the bridge answered taken whose settled line comes after a /clear g
   }
 })
 
-// A write receipt that Dispatch refuses for good at a watched Send's settled line is answered so
-// by every later post too, so none posts: stderr says why, the settled line is acknowledged once,
-// and the watch ends rather than stay saved for every restart to post again.
 for (const [refusal, error] of FINAL_REFUSALS) {
   test(`a watched Send whose write receipt Dispatch refuses with ${refusal} at the bridge's settled line posts none, says so, and its watch ends`, async () => {
     const directory = scratch()
@@ -2171,11 +1909,6 @@ for (const [refusal, error] of FINAL_REFUSALS) {
   })
 }
 
-// A write receipt whose post at a watched Send's settled line ends short of Dispatch's answer may
-// still be taken by a later post, so its watch stays saved, and the restarted plugin posts it once.
-// The watch saves the session that accepted the Send, since Dispatch takes the receipt only from
-// it, so a restart that posts as another session, as after a /clear, posts it as that one too.
-// Control: the restored watch posting as the restart's session.
 for (const postsAs of [undefined, "ses_cleared"] as const) {
   test(`a watched Send whose write receipt fails short of Dispatch's answer at the bridge's settled line keeps its watch saved, and the restarted plugin${postsAs === undefined ? "" : " that posts as another session"} posts the receipt once`, async () => {
     const directory = scratch()
@@ -2223,10 +1956,6 @@ for (const postsAs of [undefined, "ses_cleared"] as const) {
   })
 }
 
-// The bridge's refused line of a watched Send says whether a Stop withdrew it (`withdrawn`): a
-// Stop's cancel that Claude Code dropped it at, or a restart's withdrawal of a Send a Stop
-// targeted. The reply then names the bridge's withdrawal with the Stop's words. The control's line
-// carries the same words with no such word, and gets the reply that Claude Code never took it.
 const STOP_WORDS = "withdrawn by a stop of turn turn-1"
 const WITHDREW = {
   target: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
@@ -2266,10 +1995,6 @@ for (const withdrawn of [true, false] as const) {
   )
 }
 
-// The turn state saves the watch with whether the row and the settled line have come, so a
-// plugin restarted after the row, as one is at each restart of its bridge, still posts the write
-// receipt at the settled line, and one restarted after the settled line, which posted the receipt,
-// posts none more for the row.
 const ROW_FIRST = "the row before the restart, the settled line after"
 for (const order of [ROW_FIRST, "the settled line before the restart, the row after"] as const) {
   test(`a Send the bridge answered transcript_unread gets one write receipt at the bridge's late settled line, across a restart of the plugin (${order})`, async () => {
@@ -2359,13 +2084,6 @@ test("a server restarted after the cannot-tell reply posts the bridge's withdraw
   }
 })
 
-// A Stop whose bridge answer withdrew a Send the bridge had answered transcript_unread names that
-// Send's attempt. The cannot-tell reply confirmed the attempt's receipt, so the plugin holds it
-// only as a watch for the bridge's later line (`UserTurnRouter.lateWatched`): the Stop records its
-// withdrawal of that attempt before it names it, and the bridge's refused line that says a Stop
-// withdrew the Send then posts nothing more, since the Stop's answer is its outcome, and ends the
-// watch. Without the watch among a Stop's candidates the Stop names no Send, and the refused line
-// posts the bridge's withdrawal in place of the Stop's.
 test("a Stop whose bridge answer withdrew a Send answered transcript_unread names its watched attempt, and the bridge's later refused line posts nothing more", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -2397,12 +2115,6 @@ test("a Stop whose bridge answer withdrew a Send answered transcript_unread name
   }
 })
 
-// The bridge answers its Stop before it sends the refused line of the Send that Stop withdrew,
-// but the two lines come on different connections, so the refused line can be read first. It
-// waits for the Stop still waiting for its answer (`UserTurnRouterOptions.stopsSettled`): the
-// Stop's answer then names the watched attempt, and the refused line posts nothing more. A refused
-// line that does not wait posts the bridge's withdrawal and ends the watch first, and the Stop then
-// names no Send.
 test("a refused line that says a Stop withdrew a watched Send waits for that Stop's answer, which names the Send", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -2415,8 +2127,6 @@ test("a refused line that says a Stop withdrew a watched Send waits for that Sto
     const stopped = session.turnStop().stopTurn("bridge-turn")
     await until("the Stop on the bridge", () => inbox.lines.some((line) => line.kind === "stop"))
     await inbox.withdraw(1, STOP_WORDS)
-    // The refused line reaches the plugin before the Stop's answer: it waits for the Stop, or,
-    // where it does not, posts its reply at once.
     await until(
       "the refused line read",
       () => session.stopWaits() > 0 || session.replies.length > 1,
@@ -2440,13 +2150,6 @@ test("a refused line that says a Stop withdrew a watched Send waits for that Sto
   }
 })
 
-// A message the bridge withdrew that a Stop's answer could not take is settled by the bridge's own
-// refused line, once, also where only that line reaches a plugin restarted after the Stop. The
-// watched Send's own row came before the Stop, so its Send may have run, and the Stop takes no
-// attempt of it: it leaves the message out of its answer. The restarted plugin restores the watch,
-// and the bridge's refused line that says a Stop withdrew the Send posts the bridge's withdrawal
-// once; a later recovery pass posts nothing more. Refused for that message, the Stop would answer
-// cannot_stop.
 test("a message a Stop could not take gets the bridge's withdrawal reply once, from the bridge's refused line after the plugin restarts", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -2483,14 +2186,6 @@ test("a message a Stop could not take gets the bridge's withdrawal reply once, f
   }
 })
 
-// A process before this one handed the Send's line to a bridge that takes receipts, which holds it
-// undecided, and died; that bridge journals its lines across the restart, so it may hold the line
-// of a restored plain reservation still reserved, and only its own answer that it removed the line
-// untaken withdraws one. A Stop whose bridge withdrew no line names nothing of the Send, nor does a
-// second Stop, and the Send stays owed. Claude Code then starts it, the bridge's settled line
-// comes, and the Send gets one write receipt and one take, and no Stop's reply. Control: a receipt
-// session's Stop that withdraws a restored reservation by its own record
-// (`receipt-stop-withdraws-restored`).
 test("a Stop of a restarted pane whose bridge withdrew no line names nothing of the restored Send that bridge holds, nor does a second Stop, and the bridge's settled line posts one write receipt", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -2530,20 +2225,9 @@ test("a Stop of a restarted pane whose bridge withdrew no line names nothing of 
   }
 })
 
-// A Send whose line went to a bridge that takes receipts on a connection that ended before the
-// bridge answered it: the bridge read the line and keeps it in its journal, so it may still hand it
-// to Claude Code, and the Send is no Stop's to withdraw by this session's own record. A Stop whose
-// bridge withdrew no line names nothing of it and leaves it unknown, so its frame that comes back
-// hands the bridge no second line, and its cannot-tell reply comes from the first pass past its
-// bound, and none before. Controls: a line whose connection ended that a Stop may then withdraw by
-// its own record, which it names (`receipt-unanswered-withdrawable`); a Stop that leaves it as it
-// is, whose frame hands the bridge the line again (`stop-covers-nothing`); a mark whose reply the
-// first pass after the Stop posts (`unknown-mark-posts-at-stop`).
 test("in a pane whose bridge takes receipts, a Send whose line's connection ended before the bridge answered is named by no Stop, its frame hands the bridge no second line, and its cannot-tell reply comes at its bound", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "hangup")
-  // The server stamps each frame's wait start from the wall clock, so the turn state's clock starts
-  // there.
   let clock = Date.now()
   const session = await pane(directory, undefined, { stops: true, clock: () => clock })
   const cannotTell = () =>
@@ -2582,10 +2266,6 @@ test("in a pane whose bridge takes receipts, a Send whose line's connection ende
   }
 })
 
-/** Hands `session` the Send, whose line's connection the bridge ends before it answers; a Stop
- *  then leaves the Send unknown, and the recovery pass once `advance` has moved the turn state's
- *  clock past its bound posts its cannot-tell reply. The bridge answers each line taken from then
- *  on. Answers the bridge's line of the Send. */
 async function cannotTellAtBound(session: Pane, inbox: Bridge, advance: () => void): Promise<Line> {
   session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
   await session.nats.settled("_INBOX.send")
@@ -2603,16 +2283,6 @@ async function cannotTellAtBound(session: Pane, inbox: Bridge, advance: () => vo
   return sent
 }
 
-// A Send the bridge may have written on a line whose connection ended before it answered, which a
-// Stop left unknown, gets the cannot-tell reply at its bound. A row under the message's tag alone,
-// which can be any attempt's, supersedes nothing. Claude Code's row of the Send under its line's
-// own id then comes: that row is the Send's own, so it shows the Send written and supersedes the
-// reply. This process syncs no row beside a bridge that takes receipts, so the write receipt waits
-// for the bridge's durable take, which a line marked row_seen asks for and which hands Claude
-// Code nothing. The receipt posts once, after the reply, and the row's event again and a later
-// pass post nothing more. Controls: the live supersede only where records are kept
-// (`supersede-records-only`); a written save that leaves the reply supersedable
-// (`supersede-posts-twice`).
 test("beside a bridge that takes receipts, a Send a Stop left unknown whose cannot-tell reply posted at its bound gets one write receipt when its own row then comes, which supersedes that reply", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "hangup")
@@ -2647,11 +2317,6 @@ test("beside a bridge that takes receipts, a Send a Stop left unknown whose cann
   }
 })
 
-// The same after a restart: the Send's line's connection ended before the bridge answered, and its
-// process then ended. The hand-over saved the Send's wait start before the line went out, so the
-// restarted session still has it: a Stop then leaves the restored Send unknown, and its cannot-tell
-// reply comes at that start plus `UNKNOWN_SEND_BOUND_MS`, and none before. Control: a hand-over
-// beside such a bridge that saves no wait start (`receipts-hand-over-unsaved`).
 test("in a pane whose bridge takes receipts, a Send whose line's connection ended unanswered before a restart, which a Stop then left unknown, gets its cannot-tell reply at the bound from the wait start its hand-over saved", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "hangup")
@@ -2683,14 +2348,6 @@ test("in a pane whose bridge takes receipts, a Send whose line's connection ende
   }
 })
 
-// The same Send's own row comes with no event of it: Claude Code wrote it while no process of this
-// plugin watched the transcript, so the plugin restarted after the cannot-tell reply, or it came
-// in a form no event names the Send's row in, as a fold that names it only by source_uuid. A
-// recovery pass reads the transcript once for it, with no wait and no fsync, finds it and
-// supersedes the reply with one write receipt; a later pass, whose read finds the row again, posts
-// nothing more. Controls: the pass's supersede only where records are kept
-// (`supersede-records-only`); a written save that leaves the reply supersedable
-// (`supersede-posts-twice`).
 for (const read of [
   "the first pass after a restart",
   "a later pass of the same process",
@@ -2743,14 +2400,6 @@ for (const read of [
   })
 }
 
-// An earlier process of this plugin handed the Send to the bridge, which held it; a Stop left it
-// unknown, and a recovery pass past its bound posted its cannot-tell reply while the bridge still
-// held the line, as a cannot-tell gated by the clock alone does. That process saved the reply's
-// receipt confirmed and resting on the Send's own row, the bridge's take still pending, beside the
-// hold, and ended. This restart restores the hold, which no watch names. The bridge's settled line
-// of it then proves the Send's write: it supersedes the reply with one take and one write receipt,
-// and a later pass posts nothing more. Control: a settled line that takes no write over the posted
-// reply (`settled-hold-posts-nothing`).
 test("a Send whose cannot-tell reply an earlier process posted while the bridge held its line gets one write receipt at the bridge's settled line of the hold the restart restored", async () => {
   const directory = scratch()
   const uuid = inboxAttemptUUID({ messageId: MESSAGE, attempt: 1 })
@@ -2787,14 +2436,6 @@ test("a Send whose cannot-tell reply an earlier process posted while the bridge 
   }
 })
 
-// A Send the bridge answered transcript_unread is watched for the bridge's settled line, which
-// alone proves its write, since the bridge said no sync covered its row. A restart before its
-// cannot-tell reply posted restores the watch, and a Stop then leaves the restored Send unknown;
-// its reply posts at its bound, from the wait start its hand-over saved, with the watch unsettled,
-// and none before. Its own row then comes and a bridge that
-// answers a line marked row_seen taken stands by, but the row is no write here: the settled line
-// posts the one write receipt, after the reply, as it does for every watched Send. Control: the
-// reply of a watched Send left supersedable by its own row (`watched-reply-supersedable`).
 test("a watched Send a Stop left unknown after a restart gets one write receipt, at the bridge's settled line, after its cannot-tell reply, and none on its own row", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -2847,11 +2488,6 @@ test("a watched Send a Stop left unknown after a restart gets one write receipt,
   }
 })
 
-// The plugin acknowledges a settled line only once its turn state holds the take the line gives:
-// the late watch's (`late_writes`) or the held Send's (`take_pending`). A plugin that dies while it
-// saves that take, or after the save and before the ack, has acknowledged nothing, so the
-// restarted plugin gets the line again on its reopened receipts connection, saves the take, which
-// a save already made leaves as it is, and posts the write receipt exactly once.
 for (const kind of ["a watched Send answered transcript_unread", "a held Send"] as const) {
   for (const crash of [
     "while the take's save runs",
@@ -3089,11 +2725,6 @@ test("a settled line with no hold and no attempt identity is not acked or saved 
   }
 })
 
-// The plugin acknowledges a refused line of a watched Send only once its reply is recorded and the
-// watch's end saved. A plugin that dies while the reply's post runs gets the line again after its
-// restart and posts the reply then; one that dies after Dispatch took the reply, before its
-// record, finds the attempt failed in Dispatch's thread and posts nothing more. Either way the
-// right reply is posted exactly once.
 for (const withdrawn of [true, false] as const) {
   for (const crash of [
     "while the reply's post runs",
@@ -3137,10 +2768,6 @@ for (const withdrawn of [true, false] as const) {
   }
 }
 
-// A Stop withdraws a held person's Send: the bridge sends its refused line, with the Stop's words,
-// to the hold this process's frame keeps, or to the hold a restarted plugin restored. A plugin that
-// dies while it saves the hold's end has acknowledged nothing: the restarted plugin gets the line
-// again, ends the hold, and acknowledges the line once.
 for (const where of [
   "a hold of this process's frame",
   "a hold restored after a plugin restart",
@@ -3182,9 +2809,6 @@ for (const where of [
   })
 }
 
-// The Stop-owed refused line of a watched Send comes after a plugin restart, to the watch that
-// restart restored. A plugin that dies again while the reply's post runs gets the line once more
-// after its next restart, and the reply is posted once.
 test("a late refused line that says a Stop withdrew a Send answered transcript_unread, which comes after a plugin restart whose plugin then dies while the reply's post runs, gets its reply posted once after the next restart", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -3221,8 +2845,6 @@ test("a late refused line that says a Stop withdrew a Send answered transcript_u
   }
 })
 
-// The plugin keeps every watch until its settled or refused line ends it: the watches are as many
-// as the Sends whose owed mark the bridge holds, and none is dropped for a newer one.
 test("65 Sends the bridge answered transcript_unread are all watched, and each gets one write receipt at the bridge's settled line", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
@@ -3264,10 +2886,6 @@ test("65 Sends the bridge answered transcript_unread are all watched, and each g
   }
 })
 
-// A row Claude Code wrote while no process of this plugin watched its transcript reaches no live
-// event: the restarted plugin finds the watched Send's row in the restore's read of the
-// transcript, or, where that read fails, in a recovery pass's read. The write receipt posts at the
-// bridge's settled line, before the restart or after it, and that row posts none more.
 for (const order of [
   "the settled line after the restart",
   "the settled line before the restart",
@@ -3330,10 +2948,6 @@ for (const order of [
   })
 }
 
-// A bridge whose journal cannot record refuses a marked person's Send `frame_unrecorded`: it
-// handed nothing over and keeps nothing, so the relay offers the frame again until the bridge can
-// record it. Such a refusal counts toward no give-up, so no failure notice names the Send while it
-// waits.
 test("a person's Send the bridge refuses frame_unrecorded past the third time gets no failure notice, stays owned, and is written once when the bridge takes it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "frame_unrecorded")
@@ -3346,8 +2960,6 @@ test("a person's Send the bridge refuses frame_unrecorded past the third time ge
     }
     expect(inbox.sends()).toHaveLength(5)
     expect(inbox.notices()).toEqual([])
-    // A marked line keeps a receipts connection open only until its answer: a refusal holds
-    // nothing, so none stays open.
     await until("every receipts connection closed", () =>
       inbox.receipts.every((socket) => socket.destroyed),
     )
@@ -3356,7 +2968,6 @@ test("a person's Send the bridge refuses frame_unrecorded past the third time ge
 
     inbox.answerWith("ok")
     expect(await session.deliver(6)).toBe("done")
-    // A copy of the frame after its `done` was lost hands nothing over again.
     expect(await session.deliver(7)).toBe("done")
     expect(inbox.takes()).toBe(1)
     expect(inbox.sends()).toHaveLength(6)
@@ -3369,10 +2980,6 @@ test("a person's Send the bridge refuses frame_unrecorded past the third time ge
   }
 })
 
-// The bridge's Stop withdraws a Send it refused frame_unrecorded and names it, and answers a later
-// offer of it `withdrawn`: between two offers the session's own record of the Stop answers every
-// later frame, and an offer the bridge has when the Stop lands is answered `withdrawn`. The record
-// is what answers the frame after a restart, which keeps no frame this process settled.
 for (const when of ["between two offers", "while an offer waits on the bridge"] as const) {
   test(`a person's Send the bridge refused frame_unrecorded three times is offered no more once a Stop names it ${when}, nor after a restart: it never runs, and no failure notice is shown`, async () => {
     const directory = scratch()
@@ -3427,19 +3034,11 @@ for (const when of ["between two offers", "while an offer waits on the bridge"] 
   })
 }
 
-/** The state the session's turn file saves of the Send's attempt's reservation, or undefined where
- *  it saves none. */
 async function savedReceipt(directory: string) {
   const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
   return saved.receipt_states?.find(([key]) => key === KEY)?.[1]
 }
 
-// A person's Send whose attempt this session holds reserved is recovery's, whatever fails its
-// frame: only its own outcome settles it, as a take and its write, a refusal with its reply, the
-// cannot-tell reply, a lasting drop's error reply, a Stop's withdrawal or Dispatch's gone deadline.
-// So each frame of it that fails meanwhile is answered nak, counting toward no give-up, and no
-// failure notice tells the session that the Send is not coming back. Here the bridge refuses each
-// line of it with no code, and each frame sent again hands it over again.
 test("a person's Send this session holds reserved that the bridge refuses with no code is answered nak past the third time, with no failure notice, and stays reserved", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), undefined)
@@ -3458,12 +3057,6 @@ test("a person's Send this session holds reserved that the bridge refuses with n
   }
 })
 
-// The same where the bridge refuses each line in the words a released bridge gives a line it wrote
-// whose step ended before Claude Code echoed it: beside a bridge that takes receipts those words
-// follow a proved non-take, so each frame sent again hands the Send over again, and with no line
-// of it held a Stop withdraws it by its record. Control: the rule for a released bridge's not-taken
-// answer applied beside this bridge, which leaves the line as one the bridge may hold
-// (`not-taken-beside-guarded`).
 test("a person's Send this session holds reserved that the bridge refuses in a released bridge's not-taken words is handed over again at each frame, stays reserved, and a Stop withdraws it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), undefined)
@@ -3487,9 +3080,6 @@ test("a person's Send this session holds reserved that the bridge refuses in a r
   }
 })
 
-// The same where the bridge's inbox socket never opens, as before the bridge binds it: no line
-// reaches the bridge, and the relay never gives the frame up, though its notice could reach no one
-// either. Once the socket opens, the next frame hands the Send over.
 test("a person's Send this session holds reserved whose inbox socket never opens is answered nak past the third time, never given up, and stays reserved", async () => {
   const directory = scratch()
   const written: string[] = []
@@ -3514,8 +3104,6 @@ test("a person's Send this session holds reserved whose inbox socket never opens
   }
 })
 
-// The same where the bridge answers each line of the Send with the line's id alone, an answer the
-// inbox reads as a refusal.
 test("a person's Send this session holds reserved whose line the bridge answers malformed is answered nak past the third time, with no failure notice, and stays reserved", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "malformed")
@@ -3533,8 +3121,6 @@ test("a person's Send this session holds reserved whose line the bridge answers 
   }
 })
 
-// A frame of which this session holds no reservation, as an agent's message or a card, is the
-// relay's to give up: the third refusal of its line shows the failure notice naming it.
 test("an agent's message the bridge refuses with no code counts toward the give-up: its third refusal shows the failure notice naming it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -3563,8 +3149,6 @@ test("an agent's message the bridge refuses with no code counts toward the give-
   }
 })
 
-// So is a person's Send whose reservation has settled: Dispatch refused its accept for good, which
-// retired the reservation and leaves each frame of the Send its card.
 test("a card of a person's Send whose reservation Dispatch's refusal retired counts toward the give-up: its third refusal shows the failure notice naming the Send", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -3586,11 +3170,6 @@ test("a card of a person's Send whose reservation Dispatch's refusal retired cou
   }
 })
 
-// The Legion bridge keeps a person's Send's line under the Send's Dispatch message id, never under
-// its frame's event id, which is all the failure notice's header names. So the notice of a person's
-// Send's frame, here its card's, names its message and attempt in the two fields right after the
-// event id, before every field a sender sets, where the bridge reads them to keep the notice of a
-// Send it holds from Claude Code.
 test("the failure notice of a person's Send names its Dispatch message and attempt in the fields right after its event id", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -3614,11 +3193,6 @@ test("the failure notice of a person's Send names its Dispatch message and attem
   }
 })
 
-// A restored Send whose native write the restore's failed read of Claude Code's transcript leaves
-// unknown is recovery's to decide: the Legion bridge's journal owes the line it holds, and a
-// recovery pass settles it once a read does. Each frame of it that comes back meanwhile hands
-// nothing to the bridge and is answered nak, counting toward no give-up, so no failure notice
-// tells the session that the Send is not coming back.
 test("a frame of a restored Send whose write the restore's failed read leaves unknown is answered nak past the third time, with no failure notice and no line", async () => {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
@@ -3643,12 +3217,6 @@ test("a frame of a restored Send whose write the restore's failed read leaves un
   }
 })
 
-// The same restored Send, and a Stop whose bridge withdrew no line comes while the read is pending.
-// That bridge journals its lines, so it may hold the Send's line: the Stop withdraws nothing of it
-// by this session's own record, and leaves it unknown instead. Its frame meanwhile hands the
-// bridge nothing; once a read finds no row of it, a recovery pass posts its cannot-tell reply once,
-// and its frame then settles with no line. Control: a Stop that leaves alone a restored Send whose
-// read is pending (`cover-skips-pending-read`).
 test("in a pane whose bridge takes receipts, a Stop while a restored read is pending leaves the restored Send unknown, whose frame then hands the bridge no line, and its cannot-tell reply comes once", async () => {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
@@ -3685,11 +3253,6 @@ test("in a pane whose bridge takes receipts, a Stop while a restored read is pen
   }
 })
 
-// A Send a release before write receipts recorded handled and never accepted, of which this
-// session holds no reservation, stays undecided while Dispatch's thread of it cannot be read: each
-// redelivery reads again, and the first read that succeeds decides it. Its frames meanwhile hand
-// the bridge no line and are answered nak, counting toward no give-up, so no failure notice tells
-// the session that a Send still to be decided is not coming back.
 test("a frame of a Send recorded handled before write receipts whose thread cannot be read is answered nak past the third time, with no failure notice and no line", async () => {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
@@ -3712,11 +3275,6 @@ test("a frame of a Send recorded handled before write receipts whose thread cann
   }
 })
 
-// A Send whose accept Dispatch gives no answer to, nor the recovery each later frame of it asks
-// for, stays reserved and unresolved, which recovery settles: a later frame or a recovery pass asks
-// Dispatch again. Its frames meanwhile hand the bridge no line and are answered nak, counting
-// toward no give-up, so no failure notice tells the session that a Send Dispatch may hold accepted
-// is not coming back.
 test("a frame of a Send this session holds reserved whose accept and recovery Dispatch gives no answer to is answered nak past the third time, with no failure notice and no line", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -3737,8 +3295,6 @@ test("a frame of a Send this session holds reserved whose accept and recovery Di
   }
 })
 
-/** The error reply of a Send the bridge answered not taken at each offer, by the lasting drop its
- *  last answer names: the words the person reads on the Send's card. */
 const GIVEN_UP_REPLIES = {
   hook: "Claude Code did not run this message: a hook in the session blocked it. Send it again to run it.",
   prompt_check:
@@ -3747,13 +3303,6 @@ const GIVEN_UP_REPLIES = {
 
 const LATER = "44444444-4444-4444-8444-444444444444"
 
-// A UserPromptSubmit hook that blocks every prompt, or a prompt check Claude Code fails each time,
-// leaves a person's Send unrun at each offer: the bridge answers each line not taken, naming that
-// lasting drop, and the relay gives the frame up at its third failed delivery. The plugin posts the
-// error reply that names the drop on the Send's attempt itself, never into the session, since the
-// same hook drops the failure notice too. A reply with no reason fails the attempt at Dispatch and
-// clears its hold, and it settles the attempt here: the frame is answered done though nobody was
-// shown the notice, a copy of it hands the bridge nothing, and a later Send runs.
 for (const drop of ["hook", "prompt_check"] as const) {
   test(`a person's Send the bridge answers not taken with a lasting ${drop} drop at each of three offers gets the error reply that names the drop at the give-up, and never runs`, async () => {
     const directory = scratch()
@@ -3790,14 +3339,6 @@ for (const drop of ["hook", "prompt_check"] as const) {
   })
 }
 
-// A hook that drops a person's Send from Claude Code's queue while another turn runs leaves the
-// Send undecided first: the bridge answers each line undecided, and once the transcript shows the
-// drop it refuses the line on the receipts connection, naming the hook's drop. Each refusal fails
-// the frame, and the bridge's third gives it up: the plugin posts the hook's error reply, which
-// settles the attempt, so the frame is answered done though the hook drops the notice too. A
-// refused line that names no drop, as an older bridge's record holds none, settles nothing: the
-// attempt stays reserved, recovery's to settle, so even the bridge's third refusal gives nothing up
-// and the frame is answered nak, with no error reply and no failure notice.
 for (const drop of ["hook", undefined] as const) {
   test(`a person's Send the bridge holds undecided and then refuses ${drop === undefined ? "naming no drop" : `naming a lasting ${drop} drop`} at each of three offers ${drop === undefined ? "gets no error reply and no failure notice, and stays reserved" : "gets the error reply that names the drop at the give-up"}`, async () => {
     const directory = scratch()
@@ -3835,12 +3376,6 @@ for (const drop of ["hook", undefined] as const) {
   })
 }
 
-// A give-up's error reply that Dispatch does not answer past the reply route's retries is owed in
-// the session's turn file, and the frame goes back to the stream, since nobody was told. The next
-// recovery pass, in this process or at the next start, posts it where Dispatch answers the attempt
-// accepted and unsettled, with no reason, so Dispatch fails the attempt with its words, and records
-// the attempt settled, so a later pass posts nothing more. A written receipt Dispatch holds by then
-// settles the attempt instead, and nothing is posted.
 for (const then of [
   "a later pass posts it once",
   "the next start posts it once",
@@ -3887,8 +3422,6 @@ for (const then of [
   })
 }
 
-// Only the relay's give-up posts the error reply: a Send a hook blocks at two offers and lets
-// through at the third runs once, and nothing says it failed.
 test("a person's Send the bridge answers not taken with a hook's drop at two offers and takes at the third runs once, with no error reply", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), undefined)
@@ -3908,10 +3441,6 @@ test("a person's Send the bridge answers not taken with a hook's drop at two off
   }
 })
 
-/** Writes the session's turn file as one that handled the Send's attempt and holds no reservation
- *  of it: each frame of the attempt is then its card. `release` is who wrote it: the plugin
- *  (`this`), as a frame whose accept Dispatch refused for good leaves it, or a release before
- *  write receipts, which saves no `handled_before_receipts`. */
 async function handledWithNoReservation(
   directory: string,
   release: "this" | "before receipts" = "this",
@@ -3930,12 +3459,6 @@ async function handledWithNoReservation(
   )
 }
 
-// A person's Send this session keeps as its card, never accepted as its turn, meets a lasting drop
-// at each offer: the bridge answers each line of the card not taken, naming the drop, and the
-// relay gives the frame up at its third failed delivery. Where Dispatch's thread shows the attempt
-// never accepted and unsettled, the plugin posts the same error reply a turn gets, so Dispatch
-// fails the attempt with its words and the person's card reads Failed, not Sent; the frame is
-// answered done though the hook drops the notice too, and a later frame hands the bridge nothing.
 for (const drop of ["hook", "prompt_check"] as const) {
   test(`a card of a person's Send the bridge answers not taken with a lasting ${drop} drop at each of three offers gets the error reply that names the drop at the give-up, which fails the attempt at Dispatch`, async () => {
     const directory = scratch()
@@ -3973,8 +3496,6 @@ for (const drop of ["hook", "prompt_check"] as const) {
   })
 }
 
-// Only the relay's give-up posts a card's error reply: a card a hook blocks at two offers and lets
-// through at the third runs once, and Dispatch is told nothing of it.
 test("a card of a person's Send the bridge answers not taken with a hook's drop at two offers and takes at the third gets no error reply", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -3997,11 +3518,6 @@ test("a card of a person's Send the bridge answers not taken with a hook's drop 
   }
 })
 
-// A card's give-up error reply that Dispatch does not answer past the reply route's retries is
-// owed in the session's turn file, and the frame goes back to the stream, since nobody was told.
-// The next start's recovery pass reads Dispatch's thread again and posts the reply once where the
-// attempt is still never accepted and unsettled, with no recover or accept call, which would take
-// the card's attempt as a turn; a later pass and a later frame of it post nothing more.
 test("a card's give-up error reply Dispatch does not answer is owed in the turn file, and the next start posts it once with no recover or accept call", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -4046,9 +3562,6 @@ test("a card's give-up error reply Dispatch does not answer is owed in the turn 
   }
 })
 
-// A card of an attempt Dispatch's thread shows accepted is of a Send a process of this session
-// took as its turn, an earlier release's accept that kept no reservation among them, whose turn
-// may have run: its give-up posts no error reply, which would fail that attempt, and owes none.
 test("a card of a person's Send whose attempt Dispatch's thread shows accepted gets no error reply at the give-up, and owes none", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -4072,13 +3585,6 @@ test("a card of a person's Send whose attempt Dispatch's thread shows accepted g
   }
 })
 
-// The Legion bridge answers a card's line transcript_unread where it cannot tell whether Claude
-// Code has the Send, as its first-start count does for a card whose text its restored rows
-// outnumber, and never writes the card. Where Dispatch's thread shows the attempt never accepted
-// and unsettled, the plugin posts the cannot-tell reply a Send's line answered transcript_unread
-// gets, with that reason, so Dispatch keeps the attempt's state and records the reason, and the
-// person's card reads not yet known rather than sent. The frame is answered done with no notice,
-// and a later frame of it hands the bridge nothing.
 test("a card of a person's Send the bridge answers transcript_unread gets the cannot-tell reply once, which Dispatch records as the attempt's reason", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -4108,11 +3614,6 @@ test("a card of a person's Send the bridge answers transcript_unread gets the ca
   }
 })
 
-// A card's cannot-tell reply that Dispatch does not answer past the reply route's retries is owed
-// in the session's turn file, and the frame goes back to the stream. The next start's recovery
-// pass reads Dispatch's thread again and posts the reply once where the attempt is still never
-// accepted and unsettled, with no recover or accept call; a later pass and a later frame of it
-// post nothing more.
 test("a card's cannot-tell reply Dispatch does not answer is owed in the turn file, and the next start posts it once with no recover or accept call", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -4154,9 +3655,6 @@ test("a card's cannot-tell reply Dispatch does not answer is owed in the turn fi
   }
 })
 
-// A card answered transcript_unread whose attempt Dispatch's thread shows accepted with a write
-// receipt is of a Send a process with write receipts took as its turn: it gets no cannot-tell reply
-// here, and owes none.
 test("a card of a person's Send the bridge answers transcript_unread whose attempt Dispatch's thread shows accepted with a write receipt gets no reply, and owes none", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -4177,13 +3675,6 @@ test("a card of a person's Send the bridge answers transcript_unread whose attem
   }
 })
 
-// A release before write receipts accepted the Send and kept no reservation of it, so Dispatch
-// holds the attempt accepted with no write receipt, which reads delivered to the person while
-// nothing has told whether Claude Code has the Send. This session shows the frame as its card,
-// since it cannot read Claude Code's transcript for the Send's words, and the bridge answers that
-// card transcript_unread, never writing it. The cannot-tell reply's reason fails nothing, so it
-// posts on that accepted and unanswered attempt too, once, and the person's card reads not yet
-// known; nothing records the Send written or taken, and a later frame hands the bridge nothing.
 test("a card of a person's Send an earlier release accepted with no write receipt gets the cannot-tell reply once when the bridge answers it transcript_unread, and nothing records the Send written or taken", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory, "before receipts")
@@ -4215,9 +3706,6 @@ test("a card of a person's Send an earlier release accepted with no write receip
   }
 })
 
-// A card answered transcript_unread whose attempt Dispatch's thread already shows answered with
-// the cannot-tell reply's code, as a reply an earlier process posted and never recorded leaves it,
-// is recorded answered with no second post, and its frame is answered done.
 test("a card of a person's Send the bridge answers transcript_unread whose attempt Dispatch already holds the cannot-tell reply for is recorded answered with no second post", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -4236,10 +3724,6 @@ test("a card of a person's Send the bridge answers transcript_unread whose attem
   }
 })
 
-// A guarded Legion bridge holds a card's line back legacy_unknown where an earlier release's line
-// of its message may be the same Send, and writes nothing: whether Claude Code has the Send cannot
-// be told, as for a card answered transcript_unread, so the card gets the same cannot-tell reply,
-// coded transcript_unread, under the same guard, and the person's card reads not yet known.
 test("a card of a person's Send the bridge holds back legacy_unknown gets the cannot-tell reply once, which Dispatch records as the attempt's reason", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
@@ -4265,9 +3749,6 @@ test("a card of a person's Send the bridge holds back legacy_unknown gets the ca
   }
 })
 
-/** A front to the Dispatch stand-in on `port` that cuts its first connection once a request
- *  arrives on it, so nothing of that request reaches the stand-in, and joins each later connection
- *  to the stand-in. `cut` answers how many it cut. */
 async function cutFirstConnection(
   port: number,
 ): Promise<{ readonly url: string; readonly cut: () => number }> {
@@ -4295,9 +3776,6 @@ async function cutFirstConnection(
   return { url: `http://127.0.0.1:${address.port}`, cut: () => cut }
 }
 
-// The give-up's error reply goes through the session's own reply route, a keyed write that asks
-// Dispatch again under its key while Dispatch gives no answer: a 503, or a connection cut before
-// the request reached Dispatch, is asked again until the reply lands, once.
 for (const failure of ["answers 503", "cuts the connection"] as const) {
   test(`the give-up's error reply to which Dispatch first ${failure} is asked again under its key until it lands`, async () => {
     const posted: { readonly path: string; readonly key: string | null; readonly body: unknown }[] =
@@ -4360,11 +3838,6 @@ for (const failure of ["answers 503", "cuts the connection"] as const) {
   })
 }
 
-// A person's Send that a guarded bridge holds back legacy_unknown is recovery's to answer: whether
-// Claude Code has it cannot be told, so no frame of it hands it over again, and while its
-// reservation holds each frame is answered nak with no failure notice. Recovery posts the
-// cannot-tell reply, which settles it, and the next frame is answered done. No line but the Send's
-// own carries the frame's words or the body Dispatch stored.
 test("a Send the bridge held back legacy_unknown is answered nak past the third time with no failure notice and none of its words in the session, until recovery's cannot-tell reply settles it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "legacy_unknown")
@@ -4391,12 +3864,6 @@ test("a Send the bridge held back legacy_unknown is answered nak past the third 
   }
 })
 
-// Beside a bridge that takes receipts, a restored reservation whose message's tag row the restore's
-// read found, as an earlier release wrote it, rests on that row alone, which only Dispatch's thread
-// can tie to this attempt. Where the thread cannot be read, recovery gives the final cannot-tell
-// reply: the reservation ends, a later pass posts nothing more, and the next frame hands nothing to
-// the bridge. Control: a reply that gives the reason that holds the attempt open at Dispatch, as
-// the provisional cannot-tell reply does (`receipt-bridge-tag-open`).
 test("on a bridge that takes receipts, a tag row with an unreadable thread gets the final cannot-tell reply", async () => {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
@@ -4404,7 +3871,6 @@ test("on a bridge that takes receipts, a tag row with an unreadable thread gets 
   await writeFile(file, JSON.stringify({ handled: [KEY], receipt_states: [[KEY, "reserved"]] }))
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
   const session = await pane(directory, new Set([inboxUserUUID(MESSAGE)]), { threadFails: true })
-  // A reply with no reason is final: Dispatch fails the attempt rather than holding it.
   const final = { ...CANNOT_TELL, result: { error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false } }
   try {
     await session.router().recover()
@@ -4419,16 +3885,6 @@ test("on a bridge that takes receipts, a tag row with an unreadable thread gets 
   }
 })
 
-// The give-up of a card of a Send the bridge holds back legacy_unknown: this session's record holds
-// the attempt handled with no reservation, as a turn file an earlier release wrote does, and
-// Dispatch records the attempt's acceptance as no user turn, so the frame is a card of the attempt,
-// which the bridge holds back as it does a card whose row no read finds. Dispatch's thread shows
-// the attempt accepted, and not as a user turn with no write receipt, so no cannot-tell reply
-// answers the card and the relay gives the frame up. The frame's summary is the Send's own words,
-// so its notice never carries them into the session: where the transcript holds a row of the Send,
-// under its message's tag as that release wrote it, the session has the Send, so no notice is
-// written and the frame is settled as shown; where it holds none, the notice names the Send's
-// message and attempt and not its words.
 for (const transcript of ["holds the Send's row", "holds no row of the Send"] as const) {
   test(`the give-up of a card of a Send the bridge held back legacy_unknown writes none of the Send's words into the session where the transcript ${transcript}`, async () => {
     const directory = scratch()
@@ -4463,11 +3919,6 @@ for (const transcript of ["holds the Send's row", "holds no row of the Send"] as
   })
 }
 
-// The same give-up where the bridge's first-start rule matched the card's words to a restored row:
-// it answers the card transcript_unread (`refuseByWords`), and Dispatch's thread shows the attempt
-// accepted, so no cannot-tell reply answers the card and the relay gives the frame up. The rule
-// matched those words to a row the session may already hold, so the notice names the Send without
-// them, or the model would read them a second time.
 test("the give-up of a card of a Send whose words the first-start rule matched writes none of the Send's words into the session", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory, "before receipts")
@@ -4493,9 +3944,6 @@ test("the give-up of a card of a Send whose words the first-start rule matched w
   }
 })
 
-/** Runs a first pane whose Send the bridge holds, and closes it once its turn state saved the
- *  hold; answers the line the bridge holds, which `sent` reads. The attempt's owner and its
- *  frame's claim live for one process, so a restart starts with neither. */
 async function heldThenClosed(directory: string, sent: () => Line | undefined): Promise<Line> {
   const first = await pane(directory)
   try {
@@ -4511,9 +3959,6 @@ async function heldThenClosed(directory: string, sent: () => Line | undefined): 
   }
 }
 
-// The restarted pane finds the restored Send's own row in the restore's read of Claude Code's
-// transcript (`read`), or as a row Claude Code appends after it (`live`). Each recovery pass this
-// row awaits starts after the one before it ended, so it reads the row.
 for (const row of ["read", "live"] as const) {
   test(`a restarted server reopens the receipts connection by itself for the hold its turn state saved, posts no write receipt on the restored Send's own row while the hold waits, and exactly one once the settled line it acknowledges ends the hold (${row})`, async () => {
     const directory = scratch()
@@ -4573,10 +4018,6 @@ for (const row of ["read", "live"] as const) {
   })
 }
 
-// The settled line of a hold the turn state restored proves the Send's write as the settled line
-// of a frame's hold does: the restarted server records the take and posts the write receipt once
-// at that line, though neither the restore's read of the transcript nor a row event gave the
-// Send's row, as where the mod has no link, and a row event after it posts no second one.
 test("a restarted server posts one write receipt at the settled line that ends the hold its turn state saved, with no row of the Send read or reported, and none more for the row event after it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -4605,11 +4046,6 @@ test("a restarted server posts one write receipt at the settled line that ends t
   }
 })
 
-// A Stop after a restart leaves unknown a restored Send whose line the bridge still holds. The
-// bridge answers a line it holds at its own bound, so that answer bounds the Send's reply, not the
-// clock: past the Send's wait start plus `UNKNOWN_SEND_BOUND_MS`, while the hold stands, a pass
-// posts nothing, and the bridge's settled line then gives one write receipt and no cannot-tell
-// reply. Control: a mark's reply that the clock alone bounds (`mark-clock-alone`).
 test("after a restart, a Send a Stop left unknown whose line the bridge still holds gets no cannot-tell reply while the hold stands, past its bound too, and one write receipt at the bridge's settled line", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -4639,14 +4075,6 @@ test("after a restart, a Send a Stop left unknown whose line the bridge still ho
   }
 })
 
-/**
- * Starts a pane on a turn state that saves an agent's line the bridge holds unanswered since
- * `heldFor` milliseconds ago, or no line held unanswered where that is undefined, as a plugin
- * restarted behind that hold finds it, beside a Dispatch that refuses as stale each accept that
- * states no reason it is late. The relay then hands it the person's Send, stored 90 s ago, on the
- * Send's `delivered`th delivery. Answers the reason the accept stated ("none" for none), and how
- * many of the Send's own lines and of its cards the bridge got.
- */
 async function sendBehindSavedHold(delivered: number, heldFor: number | undefined) {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -4686,11 +4114,6 @@ async function sendBehindSavedHold(delivered: number, heldFor: number | undefine
   }
 }
 
-// A person's Send the listener kept back behind the session's full window of frames, which lines
-// the bridge held unanswered from before Envoy stored the Send filled, reaches a plugin restarted
-// behind that hold on its first delivery, past Dispatch's minute. The turn state gives the hold's
-// start, so the accept states that the Send waited behind the bridge's hold, Dispatch takes it, and
-// the bridge gets the Send's own line and no card.
 test("a person's Send kept back behind lines the bridge held since before its store reaches a restarted plugin past the minute as the person's own turn", async () => {
   expect(await sendBehindSavedHold(1, 120_000)).toEqual({
     statement: "behind_bridge_hold",
@@ -4699,9 +4122,6 @@ test("a person's Send kept back behind lines the bridge held since before its st
   })
 })
 
-// A copy delivered before, a turn state that saves no held line, and a hold that began after
-// Envoy stored the Send each leave the late accept with no reason, which Dispatch refuses stale,
-// so the Send keeps its card.
 test("a late copy, a turn state with no held line, or a hold that began after the store states nothing, and the Send keeps its card", async () => {
   for (const [delivered, heldFor] of [
     [2, 120_000],
@@ -4718,10 +4138,6 @@ test("a late copy, a turn state with no held line, or a hold that began after th
   }
 })
 
-/** Runs a first pane whose Send's line the bridge never answers, gives it Claude Code's row of
- *  the Send, then kills the bridge and closes the pane: the Send's write is saved and its receipt
- *  waits for the bridge's take, with no hold of its line and no write receipt posted. Answers the
- *  Send's line. */
 async function writtenThenKilled(directory: string): Promise<Line> {
   const killed = await bridge(
     join(directory, "inbox.sock"),
@@ -4751,10 +4167,6 @@ async function writtenThenKilled(directory: string): Promise<Line> {
   }
 }
 
-/** What the resumed bridge and the plugin hold of the Send's handovers marked row_seen, for a wait
- *  that gives up: the bridge's lines of the Send, the plugin's warnings, what Dispatch was asked,
- *  and whether the turn state waits for the take of a write it recorded with no hold of its line,
- *  without which the router hands no such line (`handSeenAgain`). */
 function seenAgainState(inbox: Bridge, session: Pane): string {
   const state = session.state()
   const take =
@@ -4764,15 +4176,6 @@ function seenAgainState(inbox: Bridge, session: Pane): string {
   return `the bridge got ${Bun.inspect(inbox.sends())}; the plugin warned ${Bun.inspect(session.warnings)}; Dispatch was asked ${Bun.inspect(session.dispatchCalls)}; ${take}`
 }
 
-// The restarted plugin hands the resumed bridge the Send's line once more, under the same ids,
-// marked row_seen and with no content, and once more when the relay brings the Send's frame back
-// while no take has come. A bridge that knows the mark answers it taken from its journal, and the
-// write receipt posts once. A bridge that predates the mark refuses the line, which it reads as
-// malformed, and the receipt stays held; its frame comes back once the plugin has read that
-// refusal, since a frame that comes back while the restore's line waits for its answer shares that
-// line (`handSeenAgain`). Claude Code is never handed a second copy of the Send, and Dispatch is
-// asked to recover it at most TAKE_WAIT_RECOVERS times by the recovery passes, here the restore's
-// and five heartbeats', and once by the frame.
 for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
   test(`a Send whose row Claude Code wrote while the bridge that took its line was killed before its take is handed to a resumed bridge that ${resumedBridge} once more, marked row_seen, and Dispatch is asked to recover it a bounded number of times`, async () => {
     const directory = scratch()
@@ -4831,12 +4234,6 @@ for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
   })
 }
 
-// A Stop withdrew attempt 1 of the message, J, whose row under J's own id the turn file holds by
-// identity, before J's write was recorded, and the person sent the message again: attempt 2, N.
-// J's row is no row of N, so it decides nothing for N after a restart: N's line goes to the bridge
-// with its words, not marked row_seen, and no write receipt of N posts before the bridge's take.
-// Control: a row that names any attempt of the message (`identityRowOf` in
-// `../src/user-turn-state`).
 test("a retry whose earlier attempt's row the turn file holds by identity is handed to a receipt-capable bridge with its words, and that row decides nothing for it", async () => {
   const directory = scratch()
   const path = join(directory, "inbox.sock")
@@ -4873,12 +4270,6 @@ test("a retry whose earlier attempt's row the turn file holds by identity is han
   }
 })
 
-// A person's Send of a message came first as a card, whose row the pane's inbox names by the
-// message alone, with no attempt; the person sent the message again: attempt 2. A card's row is
-// always another attempt's, so it is no evidence of a retry's write, and the bridge's journal
-// guards its own lines: that row decides nothing, and the retry's line goes to the bridge once,
-// with no reply. Control: a row with no attempt read through Dispatch's thread, which holds the
-// card's attempt beside the retry (`receipt-unkeyed-arm`).
 test("beside a bridge that takes receipts, a retry after a card whose row names its message alone is handed over once", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -4895,9 +4286,6 @@ test("beside a bridge that takes receipts, a retry after a card whose row names 
   }
 })
 
-/** Leaves over `directory` the turn file of a pane's process beside a bridge that takes no
- *  receipts, one record per attempt, with `setup` run on its state and `syncRow`, where given, its
- *  sync of a Send's row: what a pane upgraded to a bridge that takes receipts restores. */
 async function recordSessionFile(
   directory: string,
   setup: (state: RecordTurnState) => Promise<void>,
@@ -4916,9 +4304,6 @@ async function recordSessionFile(
   await state.idle()
 }
 
-/** The error replies a session that keeps one record per attempt posts at one recovery pass over a
- *  copy of the turn file `directory` holds, where Dispatch holds the Send accepted and unsettled:
- *  what the earlier session would have posted had it lived. */
 async function recordPassReplies(directory: string): Promise<unknown[]> {
   const file = userTurnStateFile(scratch(), SESSION)
   await mkdir(dirname(file), { recursive: true })
@@ -4958,15 +4343,6 @@ async function recordPassReplies(directory: string): Promise<unknown[]> {
   return replies
 }
 
-// A pane whose bridge takes no receipts had a person's Send handed over when its process ended,
-// and came back beside a bridge that takes receipts: the upgrade. That bridge's journal holds no
-// line of the Send, and beside it no row is a write's proof but the Send's own, so nothing tells
-// whether Claude Code has it: the restored session answers it cannot-tell once and hands the
-// bridge nothing. In a pane whose released bridge names lines by their message (rows `message`),
-// the Send's row may be in the transcript under an id of the bridge's own, which ties it to no
-// attempt; in a pane whose bridge wrote under the attempt's own id (rows `attempt`), the Send was
-// handed just before the restart and its row had not come. Handing either over again could run
-// it twice. Control: the record saved as a plain reservation (`handed-projected-reserved`).
 test.each([
   ["message", new Set(["released-bridge-row"])],
   ["attempt", new Set<string>()],
@@ -4994,10 +4370,6 @@ test.each([
   },
 )
 
-// The same upgrade, after the earlier session owed one Send its cannot-tell reply and another its
-// give-up reply, each unposted when its process ended: each posts once after the restart, and
-// neither Send is handed over. Control: an earlier session that saves its records alone, with no
-// receipt states, unknown marks or give-ups beside them (`projection-dropped`).
 test("after a pane's upgrade to a bridge that takes receipts, an owed cannot-tell reply and an owed give-up reply its earlier session saved each post once", async () => {
   const directory = scratch()
   const other = "44444444-4444-4444-8444-444444444444"
@@ -5035,15 +4407,6 @@ test("after a pane's upgrade to a bridge that takes receipts, an owed cannot-tel
   }
 })
 
-// The same upgrade, where the earlier session saved its file while a sync of a Send's write still
-// read for the row: one save always lands in that window, as the record of the Send's words row
-// that started the sync. The file holds the Send's record as it was before the write, so the
-// restored session holds its write unknown, as the record would: it answers the Send cannot-tell
-// once and hands the bridge nothing. No control fails this row alone: the saved words row of the
-// Send answers it cannot-tell beside such a bridge whatever the projection holds
-// (`answerByRecord`); the state's row "a record saved %s is restored beside a bridge that takes
-// receipts to the answer the record gives" holds the projection's choice
-// (`projection-by-lifecycle`).
 test("a Send whose write's sync was still reading when its pane's file was saved gets one cannot-tell reply after an upgrade to a bridge that takes receipts, and is not handed over again", async () => {
   const directory = scratch()
   const reading: NativeRowSync = {
@@ -5078,14 +4441,6 @@ test("a Send whose write's sync was still reading when its pane's file was saved
   }
 })
 
-// The same upgrade, where the earlier session's sync found the row of a Send's words durable and
-// saved the Send written, and the post of its receipt did not land before the process ended. The
-// released bridge wrote that row under an id of its own, so the bridge that takes receipts holds
-// no row under the attempt's own id, and a line of it handed to that bridge again would stay owed
-// for good (the bridge answers it undecided). The file confirms the take beside the written record
-// (`take_confirmed`), since this plugin's own sync made the row durable, so the restored session
-// posts the write receipt once and hands the bridge nothing. Control: a save that confirms no take
-// beside a record projected written (`written-take-unconfirmed`).
 test("a Send saved written on a row of its words, whose receipt had not posted when its pane's process ended, gets its write receipt once after an upgrade to a bridge that takes receipts", async () => {
   const directory = scratch()
   const synced: NativeRowSync = {
@@ -5117,13 +4472,6 @@ test("a Send saved written on a row of its words, whose receipt had not posted w
   }
 })
 
-// The same upgrade, where the earlier session owed a Send its refusal reply: the composer refused
-// the write, and the reply's post did not land before the process ended. The restored session
-// keeps no refusal reply of its own, so the Send comes back as an owed give-up, whose reply says
-// what the refusal's did, that the Send did not run and can be sent again, and is posted as the
-// refusal's would have been, an error reply with no reason, which Dispatch settles failed. Nothing
-// is handed over. Control: the save that saved an owed refusal as a plain reservation
-// (`projection-by-lifecycle`).
 test("a Send whose refusal reply was owed when its pane's process ended gets the reply that it did not run after an upgrade to a bridge that takes receipts, posted as the refusal's, and is not handed over", async () => {
   const directory = scratch()
   await recordSessionFile(directory, async (state) => {
@@ -5152,12 +4500,6 @@ test("a Send whose refusal reply was owed when its pane's process ended gets the
   }
 })
 
-// Beside a bridge that takes receipts, only a row under its line's own id is a Send's row, so a
-// row of a Send's words that lands while the bridge still holds the Send's line unanswered links
-// nothing to it. A restart while the bridge holds that line then restores no held row's link of
-// the Send: its pass posts no cannot-tell reply, and the bridge's own answer of the line decides
-// it. Control: a session beside such a bridge that holds a row of a writing Send's words
-// (`receipts-holds-words`).
 test("beside a bridge that takes receipts, a row of a Send's words that lands while the bridge holds the Send's line unanswered links nothing, so after a restart no cannot-tell reply comes and the bridge's answer decides the Send", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok", new Promise(() => undefined))
@@ -5186,14 +4528,6 @@ test("beside a bridge that takes receipts, a row of a Send's words that lands wh
   }
 })
 
-// A file an earlier release saved beside a bridge that took no receipts, with no records, can hold
-// a row held while a Send of its words wrote, linked to the Send's reserved attempt. A pane
-// restored beside a bridge that takes receipts has a different bridge from the one that had the
-// Send's line, since beside a bridge that takes receipts no row is linked (row above), and the
-// bridge is Claude Code's parent: the earlier bridge, which keeps no journal, ended with the Claude
-// Code it wrote the line to. No host still holds the line, so the Send gets the cannot-tell reply
-// at once and is not handed over. Control: a link that decides nothing beside such a bridge
-// (`links-decide-nothing`).
 test("a Send a held row was linked to in an earlier release's file gets the cannot-tell reply at once beside a bridge that takes receipts, and is not handed over", async () => {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
@@ -5227,13 +4561,6 @@ test("a Send a held row was linked to in an earlier release's file gets the cann
   }
 })
 
-// In a pane whose bridge takes receipts, a Stop left a reserved Send unknown: the restore's read of
-// its transcript had failed, and the line the bridge withdrew may have been another attempt's
-// (`stopLeftUnknown`), so the mark was saved. After a restart, recovery answers the Send with the
-// cannot-tell reply, whose reason names the unread transcript as every cannot-tell reply's does
-// (377), so Dispatch keeps the attempt open and the person reads it as not yet known; nothing is
-// handed over. Control: 52dcefea's reason, which named the transcript only for the bridge's own
-// answer and a dropped row (`receipt-unknown-mark-unreasoned`).
 test("beside a bridge that takes receipts, a Send a Stop left unknown gets the cannot-tell reply naming the unread transcript after a restart, so it reads as not yet known, and is not handed over", async () => {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
@@ -5267,11 +4594,6 @@ test("beside a bridge that takes receipts, a Send a Stop left unknown gets the c
   }
 })
 
-// The plugin accepts a Send beside a bridge that takes receipts asking Dispatch to keep its handoff
-// record (handoff required), and the bridge's handoff line of that Send records the handoff in
-// Dispatch before the line is acknowledged, so the bridge hands the Send over only after it. A
-// record Dispatch does not take sends no ack, and the record is asked again on the retry timer,
-// with the receipts connection kept open, and the line is acknowledged then.
 test("the bridge's handoff line of an accepted Send records its handoff in Dispatch before its ack, also after a record Dispatch did not take", async () => {
   const directory = scratch()
   const answer = Promise.withResolvers<void>()
@@ -5305,11 +4627,6 @@ test("the bridge's handoff line of an accepted Send records its handoff in Dispa
   }
 })
 
-// After a plugin restart the bridge asks again for the handoff record of a Send it holds, before
-// it hands the Send over: the restarted server finds the Send's attempt from the hold its turn
-// state saved and records the handoff in Dispatch before it acknowledges the line, a record
-// Dispatch does not take included, so a gone session's Send reads as handed over. A server that
-// finds only attempts by what this process accepted acknowledges the line with no record.
 test("a held person's Send the bridge asks for its handoff record after a plugin restart gets the record before the ack", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -5336,9 +4653,6 @@ test("a held person's Send the bridge asks for its handoff record after a plugin
   }
 })
 
-/** Dispatch's router's answer to a path no route of its build serves (`writeNoRoute` in
- *  packages/envoy/internal/dispatch/routes/router.go), as a Dispatch older than the handoff record
- *  answers that record. */
 function noHandoffRoute(path: string): Response {
   return Response.json(
     { code: "NO_ROUTE", error: `no route for POST ${path}`, hint: "GET /api/v2 lists every route" },
@@ -5346,37 +4660,23 @@ function noHandoffRoute(path: string): Response {
   )
 }
 
-/** Words of the plugin's line that Dispatch serves no route for a Send's handoff record. */
 const HANDOFF_FALLBACK = "has no route for a Send's handoff record"
-/** Words of the plugin's line that names a Send held for its handoff record. */
 const HANDOFF_HELD = "waits for its handoff record"
-/** Words of the plugin's line that names a Send whose handoff record Dispatch took after it
- *  waited, or after it went with none. */
 const HANDOFF_TAKEN = "took the handoff record"
-/** Words of the plugin's line that Dispatch refused a Send's handoff record for good. */
 const HANDOFF_REFUSED = "refused the handoff record"
 
-/** The plugin's acknowledgements of the bridge's handoff lines. */
 function handoffAcks(inbox: Bridge): Line[] {
   return inbox.lines.filter((line) => line.kind === "ack" && line.of === "handoff")
 }
 
-/** The handoff records the plugin asked Dispatch for. */
 function handoffCalls(session: Pane): unknown[][] {
   return session.dispatchCalls.filter(([call]) => call === "handoff")
 }
 
-/** Each line the bridge handed to Claude Code, in order: a Send's message, or an agent's message's
- *  event id. */
 function writtenLines(inbox: Bridge): string[] {
   return inbox.written.map((line) => line.message ?? line.id)
 }
 
-// A Dispatch older than the handoff record accepts each Send with no write receipt, so no record is
-// owed, and its router answers the record 404 NO_ROUTE, a code no handler answers. The plugin then
-// acknowledges the bridge's handoff line with no record, so the bridge writes the Send and every
-// line behind it, in order; it says so once and asks that Dispatch for no record until
-// HANDOFF_ROUTE_RECHECK_MS has passed, so the handoff line of the next Send is acknowledged at once.
 test("a Send accepted with no write receipt whose handoff record Dispatch's router answers 404 NO_ROUTE is written once with no record, the lines behind it in order, and the plugin says so once", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -5418,10 +4718,6 @@ test("a Send accepted with no write receipt whose handoff record Dispatch's rout
   }
 })
 
-// The first Send HANDOFF_ROUTE_RECHECK_MS after Dispatch's router answered 404 NO_ROUTE asks for its
-// handoff record again, so a Dispatch rolled forward to a build that serves the route records the
-// handoffs again; a Send before then, which a Dispatch with no write receipts accepted, asks for
-// none.
 test("the first Send accepted with no write receipt HANDOFF_ROUTE_RECHECK_MS after Dispatch's router answered 404 NO_ROUTE asks for its handoff record again, and gets it once Dispatch serves the route", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -5466,9 +4762,6 @@ test("the first Send accepted with no write receipt HANDOFF_ROUTE_RECHECK_MS aft
   }
 })
 
-/** Resolves once the pane's held handoff record waits for its next try, the bridge's handoff line
- *  is acknowledged, or a second receipts connection opened, as one ended at a record not taken
- *  does. */
 async function nextTryOrAnswer(session: Pane, inbox: Bridge): Promise<void> {
   await until(
     "the held record's next try, the handoff line's ack, or a reopened receipts connection",
@@ -5479,10 +4772,6 @@ async function nextTryOrAnswer(session: Pane, inbox: Bridge): Promise<void> {
   )
 }
 
-/** Hands the pane a Send and an agent's message behind it, the bridge asking for the Send's
- *  handoff record, which Dispatch answers with `answer`: the Send and the line behind it stay held,
- *  and the record is asked again on the retry timer, the receipts connection kept open, until
- *  Dispatch takes it; then both are written, in order. */
 async function heldUntilRecorded(answer: (path: string) => Response) {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -5516,15 +4805,11 @@ async function heldUntilRecorded(answer: (path: string) => Response) {
   }
 }
 
-// Every other refusal of the handoff record keeps the Send held, with every line behind it: a 5xx
-// comes from a Dispatch that may serve the route, so the record may still be made.
 test("a Send whose handoff record Dispatch answers 500 stays held with the line behind it until Dispatch takes the record", () =>
   heldUntilRecorded(() =>
     Response.json({ code: "INTERNAL", error: "internal server error" }, { status: 500 }),
   ))
 
-// So does a page something in front of Dispatch wrote, which says nothing of whether Dispatch serves
-// the route or can take the record.
 test("a Send whose handoff record is refused with a proxy's 404 page stays held with the line behind it until Dispatch takes the record", () =>
   heldUntilRecorded(
     () =>
@@ -5534,11 +4819,6 @@ test("a Send whose handoff record is refused with a proxy's 404 page stays held 
       }),
   ))
 
-// An owed handoff record Dispatch's router answers 404 NO_ROUTE holds its Send in place, with a
-// later Send queued behind it, and stderr names the held Send once. At HANDOFF_ROUTE_RECHECK_MS the
-// Send is handed over and the later Send follows, in order; the held Send's record is asked again
-// late, holding nothing, and Dispatch takes it once its route answers again, which stderr names.
-// Control: today's code, which hands an owed Send over at the bound and never records it later.
 test("a Send whose owed handoff record Dispatch's router answers 404 NO_ROUTE holds its place with a later Send behind it, goes at HANDOFF_ROUTE_RECHECK_MS with the later Send after it, and gets its record late once the route answers", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -5588,14 +4868,6 @@ test("a Send whose owed handoff record Dispatch's router answers 404 NO_ROUTE ho
   }
 })
 
-// Dispatch's own refusal of a Send's handoff record for good gives the Send up: the plugin answers
-// the bridge's handoff line handoff_refused, never with the handoff ack, retires the reservation
-// with no reply owed, and says why; the bridge then retires the line unwritten, and the line behind
-// it goes on. The Send's own frame, which the bridge then refuses, settles at that first offer as
-// given up: no later offer accepts it again or asks for its record, and no failure notice or failed
-// delivery shows, since the spec names no text for it. Control: the plain handoff ack, under which
-// the bridge writes the Send; and the bridge's refusal thrown as a failed offer, which the relay
-// offers again and, at its third, shows the session a failure notice of.
 for (const [refusal, answer] of [
   [
     "404 MESSAGE_NOT_FOUND",
@@ -5674,12 +4946,6 @@ for (const [refusal, answer] of [
   })
 }
 
-// The bridge keeps no record of a handoff_refused ack, so where its connection ends before it
-// reads the ack, it asks for the Send's record again on the next one. That Send was given up, its
-// reservation retired, so the plugin answers handoff_refused again and asks Dispatch nothing:
-// asked, Dispatch's router could answer 404 NO_ROUTE from an older replica, which reads as a record
-// no Send owes, and the bridge would write the Send Dispatch refused. Control: the plain
-// handoff_refused answer with no memory of the refusal.
 test("a Send whose handoff record Dispatch refused for good, whose handoff_refused ack the bridge lost with its connection, is answered handoff_refused again, asking Dispatch nothing, and never written", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -5722,10 +4988,6 @@ test("a Send whose handoff record Dispatch refused for good, whose handoff_refus
   }
 })
 
-// Dispatch takes a Send's handoff record only from the session that accepted the Send, which a
-// /clear moves to a new id. A record that a transient failure held is asked again, after such a
-// /clear, as the session that accepted the Send, so Dispatch takes it and the Send is written once.
-// Control: the record asked again as the session's current id, which Dispatch refuses for good.
 test("a Send whose handoff record a transient failure held gets it at the next try after a /clear, asked as the session that accepted it, and is written once", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -5748,9 +5010,6 @@ test("a Send whose handoff record a transient failure held gets it at the next t
   }
 })
 
-// At the plugin's stop no Send held for its handoff record is asked for again: a try armed before
-// the stop asks Dispatch nothing, and an ask in flight at the stop that Dispatch answers with a
-// failure arms no next try. Control: a next try the stop does not reach.
 for (const when of ["armed before the stop", "in flight at the stop"] as const) {
   test(`a Send held for its handoff record has it asked no more after the plugin's stop, with its try ${when}`, async () => {
     const directory = scratch()
@@ -5785,9 +5044,6 @@ for (const when of ["armed before the stop", "in flight at the stop"] as const) 
   })
 }
 
-// A transcript_unread line that carries the bridge's report of the take, which evidence other than
-// the Send's row proves, gets the taken receipt with that report once, in place of the cannot-tell
-// reply, and the bridge's later settled line posts the write receipt after it.
 test("a held person's Send whose transcript_unread line carries the bridge's report of its take gets one taken receipt with that report, no cannot-tell reply, then the write receipt at the settled line", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -5817,15 +5073,8 @@ test("a held person's Send whose transcript_unread line carries the bridge's rep
 
 const toolNames = (count: number): string[] =>
   Array.from({ length: count }, (_, index) => `Tool${index}`)
-/** A tool name of TAKEN_TOOL_NAME_MAX_BYTES UTF-8 bytes, in half as many characters. */
 const LONGEST_TOOL_NAME = "é".repeat(TAKEN_TOOL_NAME_MAX_BYTES / 2)
 
-// Dispatch refuses a report of a take past its bounds (`DeliveryTake` in `@legion/contracts`):
-// more than TAKEN_TOOL_NAMES_MAX tool names, a name of more than TAKEN_TOOL_NAME_MAX_BYTES UTF-8
-// bytes, or a word it does not take. Such a report, on the bridge's answer of the Send's line or on
-// its transcript_unread line, reads as none, and the session posts the cannot-tell reply; a report
-// at those bounds is posted as the taken receipt. The name past the bound holds fewer characters
-// than the bound counts bytes, so only a count of its bytes refuses it.
 const TAKEN_REPORTS = [
   [
     "at Dispatch's bounds",
@@ -5854,10 +5103,6 @@ const TAKEN_REPORTS = [
   ],
 ] as const
 
-/** Hands the pane a person's Send whose take the bridge reports `taken` on `surface`: its answer
- *  of the Send's line, coded transcript_unread, or the transcript_unread line of the Send it held
- *  undecided, which is acknowledged once the session has answered the Send. Lets recovery answer
- *  the Send, and answers what the session posted to its attempt. */
 async function postsOfReportedTake(
   surface: "answer" | "line",
   taken: object,
@@ -5900,10 +5145,6 @@ for (const [surface, send] of [
   }
 }
 
-// A late first accept that states the bridge's hold, and that Dispatch fails without committing
-// it, leaves the Send's reservation in the turn state with that reason. A restarted plugin's retry,
-// the unaccepted path's accept once Dispatch holds no acceptance, states the hold again, so
-// Dispatch takes it past its minute, and the bridge gets the Send's own line and no card.
 test("a late first accept stating the bridge's hold that Dispatch fails uncommitted states it again on a restarted plugin's retry, and the Send runs as the person's own line", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -5955,11 +5196,6 @@ test("a late first accept stating the bridge's hold that Dispatch fails uncommit
   }
 })
 
-// A Dispatch with no receipt routes answers an accept with no write receipt, so the plugin keeps
-// no reservation of the attempt it handled, and that Dispatch answers both the write receipt and a
-// recovery 404 NO_ROUTE. The bridge's settled line of that Send's line is acknowledged with no
-// reservation made again, so no recovery pass asks that Dispatch to recover the attempt, each
-// heartbeat, and no write receipt is posted.
 test("a settled line of a Send this session handled and holds no reservation of, as behind a Dispatch with no receipt routes, reserves nothing, and no recovery pass asks to recover it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -5996,11 +5232,6 @@ test("a settled line of a Send this session handled and holds no reservation of,
   }
 })
 
-// While Dispatch's router answers the handoff record 404 NO_ROUTE, no handoff record can be made,
-// so an accept asks for none: Dispatch then holds no handoff pending that a gone session's Send
-// would read by. The first accept HANDOFF_ROUTE_RECHECK_MS after that answer asks for it again, as
-// its handoff line asks for the record again. Each accept here is answered with no write receipt,
-// as a Dispatch older than the handoff record answers it, so no record is owed.
 test("a Send accepted within HANDOFF_ROUTE_RECHECK_MS of Dispatch's router answering a handoff record 404 NO_ROUTE asks for no handoff record, and the first accept after it asks again", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -6040,10 +5271,6 @@ test("a Send accepted within HANDOFF_ROUTE_RECHECK_MS of Dispatch's router answe
   }
 })
 
-// A Dispatch that answered the accept with the attempt's handoff pending serves the handoff record,
-// so a 404 NO_ROUTE for that record comes from a replica of an older build, in a mixed rollout:
-// the Send and the line behind it stay held, the record is asked again, no fallback starts, and
-// the next Send's accept still asks for its handoff record.
 test("a Send whose accept answered its handoff pending stays held, with the line behind it, while its record is answered 404 NO_ROUTE, until Dispatch records it, and no fallback starts", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -6089,10 +5316,6 @@ test("a Send whose accept answered its handoff pending stays held, with the line
   }
 })
 
-// The turn state keeps that the accept answered the handoff pending, so after a plugin restart the
-// bridge's handoff line of the Send it holds, which comes before any frame of the Send returns to
-// say so again, is a mixed rollout's too: a 404 NO_ROUTE keeps the line held and starts no
-// fallback, and the record is asked again until Dispatch takes it.
 test("after a plugin restart, the handoff record of a held Send whose accept answered its handoff pending is asked again on 404 NO_ROUTE, and the line stays held until Dispatch records it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -6124,12 +5347,6 @@ test("after a plugin restart, the handoff record of a held Send whose accept ans
   }
 })
 
-// A Dispatch that answered the accept with the attempt's handoff pending, and whose router then
-// answers the record 404 NO_ROUTE for longer than a rolling deploy lasts, as one rolled back while
-// the pod keeps this release does, may never take it, and the person reads no word of the held
-// Send. So once Dispatch's router has answered handoff records so for HANDOFF_ROUTE_RECHECK_MS,
-// with no record taken and no handoff answered pending since, the line is acknowledged with no
-// record yet, the line behind it follows in order, and the plugin says so once.
 test("a Send whose accept answered its handoff pending is written with no record, the line behind it in order, once Dispatch's router has answered its record 404 NO_ROUTE for HANDOFF_ROUTE_RECHECK_MS, and the plugin says so once", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -6173,10 +5390,6 @@ test("a Send whose accept answered its handoff pending is written with no record
   }
 })
 
-// That clock runs from Dispatch's first 404 NO_ROUTE since it last took a record or answered a
-// handoff pending, not from each Send's own: a second Send that Dispatch answered with its handoff
-// pending before then goes with no record at its own record's first 404 NO_ROUTE, rather than
-// holding every line behind it for another HANDOFF_ROUTE_RECHECK_MS.
 test("a second Send whose accept answered its handoff pending is written with no record at its record's first 404 NO_ROUTE once Dispatch's router has answered handoff records so for HANDOFF_ROUTE_RECHECK_MS", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -6219,11 +5432,6 @@ test("a second Send whose accept answered its handoff pending is written with no
   }
 })
 
-// A Dispatch that answers an accept with its handoff pending serves the route, so that answer
-// starts the clock again: a Send so answered after more than HANDOFF_ROUTE_RECHECK_MS of 404
-// NO_ROUTE answers, as from a Dispatch rolling forward to a build that serves the route, stays held
-// at its record's 404 NO_ROUTE from an older replica until Dispatch records it. The Send before it,
-// which that Dispatch accepted with no write receipt, owes no record and went with none.
 test("a Send whose accept answered its handoff pending after HANDOFF_ROUTE_RECHECK_MS of 404 NO_ROUTE answers stays held at its record's 404 NO_ROUTE until Dispatch records it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
@@ -6263,11 +5471,6 @@ test("a Send whose accept answered its handoff pending after HANDOFF_ROUTE_RECHE
   }
 })
 
-// A record Dispatch takes shows it serves the route, so it starts that clock again too: a Send
-// Dispatch answered with its handoff pending, whose record Dispatch's router answers 404 NO_ROUTE
-// after Dispatch took the record of the Send before it, as an older replica late in a rolling
-// deploy does, stays held until Dispatch records it, though HANDOFF_ROUTE_RECHECK_MS has passed
-// since the first 404 NO_ROUTE answer.
 test("a second Send whose accept answered its handoff pending stays held at its record's 404 NO_ROUTE until Dispatch records it, once Dispatch took the first's record after nearly HANDOFF_ROUTE_RECHECK_MS of 404 NO_ROUTE answers", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")

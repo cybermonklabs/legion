@@ -1,18 +1,10 @@
 #!/usr/bin/env bash
-# fetch-strace.sh <dir>: fetches Debian's strace and each library it needs that the system lacks,
-# as the build Job's account (it cannot install packages), unpacks them under <dir>/root, and
-# writes <dir>/strace, which runs that strace through the system's dynamic loader with the
-# unpacked libraries. The loader's --library-path leaves the environment as it is, so a traced
-# program inherits no library path of strace's. apt checks each package against the signed index;
-# the script prints each package's sha256.
 set -euo pipefail
 [[ $# -eq 1 ]] || { printf 'usage: fetch-strace.sh <dir>\n' >&2; exit 2; }
 dest=$1
 mkdir -p "$dest/debs" "$dest/root"
 dest=$(cd -- "$dest" && pwd -P)
 apt=()
-# The Job's setup leaves apt's index only where it installed packages; without one, an index of
-# this script's own, which an account that is not root may fetch.
 if ! compgen -G '/var/lib/apt/lists/*_Packages' >/dev/null; then
   mkdir -p "$dest/apt/lists/partial" "$dest/apt/cache/archives/partial"
   apt=(-o "Dir::State::Lists=$dest/apt/lists" -o "Dir::Cache=$dest/apt/cache" -o Debug::NoLocking=1)

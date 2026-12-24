@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# claude-served-load.sh: the Load row of c-output-durability on one session store, as a stand-in:
-# a Job cannot run thousands of Claude Codes, and the row measures the store, which the bridge's own
-# journal code drives. It runs copies of that code (TestServedRowsLoad, in
-# packages/daemon/internal/claudebridge under the e2e tag), each over its own journal store, so
-# its own connection, as a bridge holds, against a PostgreSQL this run starts: PostgreSQL 16 behind
-# pgbouncer in transaction mode, the production session store's major version and connection
-# settings, fetched as PGDG packages (claude-served-rows/fetch-postgres.ts). At each factor of
-# --base the copies play one turn of a real served session's journal (claude-served-rows/
-# load-turn.jsonl) every --period-ms, and the run records commits per turn and the store's commit
-# times. A limit the store or the host meets at a count is a result, kept in summary.json.
-#
-# usage: bash scripts/e2e/claude-served-load.sh --out <dir> --base <n> [--factors 1,5,10]
-#          [--turns 40] [--period-ms 4951] [--processes 4]
-# Needs Linux on x86-64 with go, bun, xz, dpkg-deb, dpkg-query, jq and HTTPS to apt.postgresql.org
-# and the release's own archive; never CI. Exit status: 0 every factor ran, 1 a step failed, 2 a
-# refused input.
 set +x
 set -euo pipefail
 umask 077
@@ -78,11 +62,6 @@ free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, soc
 pg_port=$(free_port) bouncer_port=$(free_port)
 
 echo "== store"
-# The production session store's settings: PostgreSQL 16 with max_connections 2000 and an idle
-# transaction ended after 5 minutes, its clients through a transaction-mode pooler with 52 server
-# connections for a (database, login) pair, 10000 client connections, prepared statements kept
-# across pooled transactions (1000), and a server connection kept for an hour. Memory and CPU are
-# the Job's, not the production instance's.
 "$pg_bin/initdb" -D "$pgdata" -U postgres --auth=trust --no-locale -E UTF8 >"$out/logs/initdb.log" 2>&1 || fail "initdb failed; see logs/initdb.log"
 cat >>"$pgdata/postgresql.conf" <<EOF
 listen_addresses = '127.0.0.1'
@@ -95,7 +74,6 @@ EOF
 "$pg_bin/pg_ctl" -D "$pgdata" -l "$out/logs/postgres.log" -w -t 60 start >/dev/null || fail "PostgreSQL did not start; see logs/postgres.log"
 "$pg_bin/psql" -X -q -h 127.0.0.1 -p "$pg_port" -U postgres -c "create database load" postgres || fail "could not create the load database"
 printf '"postgres" ""\n' >"$work/users.txt"
-# pgbouncer holds a descriptor for each client and each server connection.
 ulimit -n "$(ulimit -H -n)"
 cat >"$work/pgbouncer.ini" <<EOF
 [databases]
@@ -133,8 +111,6 @@ echo "== build"
 
 stat_commits() { "$pg_bin/psql" -X -A -t -h 127.0.0.1 -p "$pg_port" -U postgres -d load -c "select xact_commit from pg_stat_database where datname = 'load'"; }
 
-# One process with no copies makes Oh My Pi's tables first, as the launcher's keeper does before
-# any bridge writes; processes that each made them at once would race on PostgreSQL's catalog.
 mkdir -p "$work/files-prepare"
 OMP_SESSION_STORAGE=sql OMP_SESSION_SQL_DSN_FILE=$work/dsn SERVED_ROWS_LOAD_OUT=$work/prepare.jsonl \
   SERVED_ROWS_LOAD_COPIES=0 SERVED_ROWS_LOAD_FIRST=0 SERVED_ROWS_LOAD_TURNS=1 SERVED_ROWS_LOAD_PERIOD_MS=1 \

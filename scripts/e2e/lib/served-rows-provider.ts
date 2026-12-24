@@ -1,34 +1,14 @@
-// The Anthropic Messages stand-in every served session calls as its ANTHROPIC_BASE_URL. It answers
-// each request from the plan a row set for a token in the request's newest user text, and records
-// each request on arrival and the moment its answer's bytes enter the response stream (the
-// provider's handoff, where the display clock starts). It reads no key and keeps no message text
-// beyond the newest user text's first 600 characters.
 import { appendFileSync } from "node:fs";
 import { field, TOKEN } from "./served-rows-stack";
 
 const MODEL = "claude-sonnet-4-5";
 
-/** What the stand-in answers to the first conversation request that carries a token. */
 export type Plan =
-  // A text answer, at once: `text`, or "OK <token>".
   | { kind: "text"; text?: string }
-  // Nothing until the row releases the token, then the plan `after` (a text answer by default).
   | { kind: "hold"; after?: Plan }
-  // A tool call: Bash running `command`, with `description`; the request that carries its result
-  // gets `next` where given, else "OK <token>". A `next` that is a tool call or a subagent with a
-  // `next` of its own goes on so, one result at a time; a `next` that holds is held under the
-  // turn's token, which releases it.
   | { kind: "tool"; command: string; background?: boolean; description?: string; next?: Plan }
-  // A subagent: Claude Code's Agent tool (Task where the request names no Agent tool), its child
-  // given `prompt`, whose own request is answered from the plan of a token the prompt carries;
-  // the request that carries the subagent's result gets `next` where given, else "OK <token>".
   | { kind: "agent"; prompt: string; next?: Plan }
-  // A text answer of `bytes` bytes, in deltas of 64 KiB.
   | { kind: "large"; bytes: number }
-  // A text answer whose first bytes go at once and whose end waits until the row releases the
-  // token, so the model's answer has started and its step has not ended. With `blockEnded` the
-  // wait comes once the answer's only content block has ended: Claude Code 2.1.310 and 2.1.311
-  // show the answer's first assistant line, and with it the Send's echo, only then.
   | { kind: "stall"; blockEnded?: boolean };
 
 export interface ProviderRequest {
@@ -36,24 +16,17 @@ export interface ProviderRequest {
   at: number;
   path: string;
   stream: boolean;
-  // A conversation request carries Claude Code's tools; a side request (a title, a summary) none.
   main: boolean;
   lastUser: string;
   tokens: string[];
-  // Every token any user message of the request carries, with how often.
   context: Record<string, number>;
   toolResult: boolean;
-  // The newest user message is Claude Code's own notice of a background task it ran
-  // (`<task-notification>`): the request of the turn Claude Code starts by itself for that task.
   taskNotice: boolean;
   plan?: Plan["kind"];
   answeredAt?: number;
   endedAt?: number;
-  // The answer's body as the stand-in sent it: its length and sha256.
   bodyBytes?: number;
   bodySha256?: string;
-  // The answer's text, where it is one, as the stand-in sent it: its length in bytes and its
-  // sha256, apart from the envelope, whose message id counts the run's requests.
   textBytes?: number;
   textSha256?: string;
 }
@@ -76,7 +49,6 @@ export class Provider {
   readonly requests: ProviderRequest[] = [];
   private readonly plans = new Map<string, Plan>();
   private readonly used = new Set<string>();
-  // The plan of the answer to a tool call's result, by the tool call's token, until it is used.
   private readonly nexts = new Map<string, Plan>();
   private readonly holds = new Map<string, { promise: Promise<void>; resolve: () => void }>();
   private readonly held = new Set<string>();
@@ -104,33 +76,26 @@ export class Provider {
     this.server?.stop(true);
   }
 
-  /** Sets what the first conversation request carrying `token` in its newest user text gets. */
   plan(token: string, plan: Plan): void {
     this.plans.set(token, plan);
   }
 
-  /** Lets a held answer go on to its plan's `after`. */
   release(token: string): void {
     this.holds.get(token)?.resolve();
   }
 
-  /** Whether the stand-in holds the answer to a request carrying `token` now. */
   holding(token: string): boolean {
     return this.held.has(token);
   }
 
-  /** The conversation requests whose newest user text carries `token`. */
   carrying(token: string): ProviderRequest[] {
     return this.requests.filter((request) => request.main && request.tokens.includes(token));
   }
 
-  /** The conversation requests any of whose user messages carries `token`. */
   reaching(token: string): ProviderRequest[] {
     return this.requests.filter((request) => request.main && (request.context[token] ?? 0) > 0);
   }
 
-  /** The conversation requests of the turns Claude Code started by itself for a background task
-   *  that finished. */
   taskNotices(): ProviderRequest[] {
     return this.requests.filter((request) => request.main && request.taskNotice);
   }
@@ -223,7 +188,6 @@ export class Provider {
       this.write({ kind: "released", seq: record.seq, token: holder });
       plan = plan.after ?? { kind: "text" };
     }
-    // A stalled answer starts at once and finishes when the row releases its token.
     let stalled: Promise<void> | undefined;
     if (plan.kind === "stall" && planned !== undefined) {
       const hold = Promise.withResolvers<void>();
@@ -247,8 +211,6 @@ export class Provider {
     stalled?: Promise<void>
   ): Response {
     const id = `msg_sr_${record.seq}`;
-    // A tool result's request carries no token of its own; its answer names the newest planned
-    // token of the conversation, the turn's, so the page draws it under that token.
     const planned = [...this.used].filter((t) => (record.context[t] ?? 0) > 0).slice(-1);
     const named = (record.tokens.length > 0 ? record.tokens : planned).join(" ") || "ok";
     const blocks: { start: object; deltas: object[] }[] = [];
@@ -293,7 +255,6 @@ export class Provider {
         deltas.push({ type: "text_delta", text: text.slice(at, at + 65536) });
       blocks.push({ start: { type: "text", text: "" }, deltas });
     }
-    // Hashed once the answer's bytes are out, so the hash holds back none of them.
     const recordText = () => {
       if (text === undefined) return;
       record.textBytes = Buffer.byteLength(text);

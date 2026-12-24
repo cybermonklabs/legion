@@ -25,7 +25,6 @@ import {
 } from "./user-turn-state"
 
 const ROW = "row-own"
-/** The report a released bridge's taken answer carries, which the plugin builds itself. */
 const ROW_UNSAVED: InboxTakenReport = { reason: "row_unsaved" }
 const HOLDS: Live = { ...NOT_LIVE, holds: true }
 const SYNCING: Live = { ...NOT_LIVE, syncing: true }
@@ -33,7 +32,6 @@ const READ_PENDING: Live = { ...NOT_LIVE, restoreReadPending: true }
 const QUEUED: CommandInput = { state: "queued", replyPending: false }
 const STARTED: CommandInput = { state: "started", replyPending: false }
 
-/** The decision `decide` gives one attempt: every caller's column, as the table spells it. */
 const cell = (
   frame: Decision["frame"],
   pass: Decision["pass"],
@@ -46,13 +44,11 @@ const cell = (
   } = {},
 ): Decision => ({ canWithdraw: false, answerGivenUp: false, ...more, frame, pass }) as Decision
 
-/** The cannot-tell answer for `cause`. */
 const untold = (
   cause: CannotTellCause,
   more: { readonly canWithdraw?: boolean; readonly answerGivenUp?: boolean } = {},
 ): Decision => cell("cannot-tell", "cannot-tell", { cannotTell: cause, ...more })
 
-/** The answer of a cause whose frame waits for a pass that posts the cannot-tell reply. */
 const waits = (cause: CannotTellCause): Decision =>
   cell("wait", "cannot-tell", { cannotTell: cause })
 
@@ -70,8 +66,6 @@ const input = (
 
 const stopUnknown: AttemptRecord = { state: "cannot-tell", posted: false, cause: "unknown" }
 
-// One row per cell of `decide`'s table: each caller's column for one record, the evidence beside
-// it, live input, command and card.
 const CELLS: readonly (readonly [string, DecideInput, Decision])[] = [
   [
     "a restored reservation this release saved with no write while the restore's transcript read is pending: a Stop may withdraw it",
@@ -421,13 +415,6 @@ const RESTORED_HAND_OVER = cell("hand-over", "nothing", { answerGivenUp: true })
 const PAST_BOUND = { replyHeld: false }
 const BEFORE_BOUND = { replyHeld: true }
 
-// One row per case of a Send handed over to the mod before a restart that no process holds. The
-// mod writes one Envoy event id once, from its own write-once record of it, so a frame before the
-// Send's bound hands such a Send over again only where that record covers the second write: the
-// frame carries the event id the handed save kept, no answer of the mod to that write came (`wrote`
-// `unknown`), and no answer said the mod's record did not save. Every other frame hands nothing
-// over, and the Send gets its cannot-tell reply at its bound. A recovery pass asks with no frame,
-// and only the record decides it.
 const WRITE_ONCE: readonly (readonly [string, DecideInput, Decision])[] = [
   [
     "a frame of the event id the handed save kept, where no answer of the mod came, before the Send's bound",
@@ -527,10 +514,6 @@ test.each(WRITE_ONCE)("decide, beside the mod after a restart: %s", (_name, give
 
 const UNKNOWN_BY_PASS = waits("unknown")
 
-// One row per record past the Send's bound, or just before it, that no process holds. A record a
-// write of which may have run unseen is handed over no more past the bound and gets the
-// cannot-tell answer a Stop's unknown mark gets, which a recovery pass posts; before the bound, and
-// for a record whose every write was refused having written nothing, a frame hands it over again.
 const AT_BOUND: readonly (readonly [string, DecideInput, Decision])[] = [
   [
     "a Send handed over whose write ended unanswered, past its bound",
@@ -576,9 +559,6 @@ test.each(AT_BOUND)("decide, at the Send's bound: %s", (_name, given, expected) 
   expect(decide(given)).toEqual(expected)
 })
 
-// One row per pair of pieces of evidence that can stand at once, each told apart by which comes
-// first: the attempt's own row, a failed fsync's mark, a guarded bridge's hold, a Stop's unknown
-// mark and a withdrawal.
 const ORDER: readonly (readonly [string, DecideInput, Decision])[] = [
   [
     "a guarded bridge's hold beside a Stop's unknown mark: the hold stands",
@@ -648,7 +628,6 @@ test.each(ORDER)("decide, in order: %s", (_name, given, expected) => {
 const KEY = "message#1"
 const turns = temporaryDirectories("claude-envoy-attempt-record")
 
-/** A turn state on a file of its own, with the attempt KEY reserved and `setup` run on it. */
 async function reservedState(
   setup: (state: RecordTurnState) => Promise<void>,
   syncRow?: NativeRowSync,
@@ -660,7 +639,6 @@ async function reservedState(
   return { file, state }
 }
 
-/** Runs `act` while the turn file `file` cannot be written, and answers what it rejected with. */
 async function whileUnwritable(file: string, act: () => Promise<unknown>): Promise<unknown> {
   const saved = `${file}.saved`
   await rename(file, saved)
@@ -676,12 +654,6 @@ async function whileUnwritable(file: string, act: () => Promise<unknown>): Promi
   }
 }
 
-// A post's record step saves the error reply posted from the record standing when the post comes
-// back: an owed answer of the posted state is posted on its row and cause; a record a row of the
-// attempt's own landing during the post moved off its owed answer becomes the posted answer on that
-// row, which a sync of the row then supersedes; and a record the sync of its own row already moved
-// to written or confirmed stays as it is, its receipt to post or posted. Control: a record step
-// that saves whatever record stands as answered (`posted-record-confirms-standing`).
 const POSTED: readonly (readonly [
   string,
   (state: RecordTurnState) => Promise<void>,
@@ -719,8 +691,6 @@ test.each(POSTED)(
   },
 )
 
-// Each state is saved before the act it permits, so where its save fails the act does not run, and
-// the record is what a later frame or pass reads, which each row's last column gives.
 const SAVES: readonly (readonly [
   string,
   (state: RecordTurnState) => Promise<void>,
@@ -807,8 +777,6 @@ test.each(SAVES)("a failed save of %s", async (_name, setup, act, after, next) =
   const { file, state } = await reservedState(setup)
   expect(await whileUnwritable(file, () => act(state))).toBeInstanceOf(Error)
   after(state)
-  // What the next frame and pass of the attempt do: they read the record as the failed save left
-  // it.
   const decision = decide({
     ...state.attemptFacts(next.key ?? KEY),
     live: NOT_LIVE,
@@ -819,10 +787,6 @@ test.each(SAVES)("a failed save of %s", async (_name, setup, act, after, next) =
   expect([decision.frame, decision.pass]).toEqual([next.frame, next.pass])
 })
 
-// A Stop's withdrawal is saved before the Stop answers. A save of it that fails leaves it in
-// memory and goes again until one lands, so the record reads withdrawn meanwhile, and the next
-// frame and pass of the attempt refuse it; the save that lands holds it. Control: a failed save
-// that takes the withdrawal back (`save-takes-back`).
 test("a failed save of a Stop's withdrawal of a reserved attempt: the record stays withdrawn, so its frame refuses it, and the save goes again until it lands", async () => {
   const file = userTurnStateFile(turns(), "session")
   const warnings: string[] = []
@@ -861,7 +825,6 @@ test("a failed save of cannot-tell owed, before its reply: no reply posts, and t
     await state.linkRow("row-held", KEY)
   })
   const posted: string[] = []
-  // As the router answers an attempt cannot-tell: the answer saved owed, then its reply posted.
   const answer = () =>
     state.oweCannotTell(KEY, "link").then(() => {
       posted.push(KEY)
@@ -895,7 +858,6 @@ test("a failed save of confirmed leaves the write unconfirmed, and the next sett
   )
   const receipts: string[] = []
   const saved = `${file}.saved`
-  // The receipt posts, and the file cannot be written from then on, so the confirmation's save fails.
   const receiptThenUnwritable = async () => {
     receipts.push(KEY)
     await rename(file, saved)

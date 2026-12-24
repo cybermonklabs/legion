@@ -1,6 +1,3 @@
-// The rows of claude-crash-recovery that judge how the bridge takes, gives back and decides a
-// live Send, from taken-before-answer to lost-write-probe, and the lost-write fixtures the owned
-// rows run. scripts/e2e/docs/claude-crash-recovery.md says what each row and control claims.
 import { AssertionError } from "node:assert";
 import { randomUUID } from "node:crypto";
 import {
@@ -67,7 +64,6 @@ function hex(): string {
   return randomUUID().replaceAll("-", "");
 }
 
-/** value rounded to digits decimal places, for the evidence's figures. */
 function round(value: number, digits: number): number {
   const scale = 10 ** digits;
   return Math.round(value * scale) / scale;
@@ -81,32 +77,26 @@ function touch(path: string): void {
   closeSync(openSync(path, "a"));
 }
 
-/** re.escape(text), for a pattern of JavaScript's flavour. */
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** c.native, which throws before a native runs rather than reading null. */
 function native(c: Case): Identity {
   if (c.native === null) throw new TypeError("the case has no native process");
   return c.native;
 }
 
-/** identity(pid)'s state, which throws once the process is gone rather than reading undefined. */
 function processState(pid: number): string {
   const found = identity(pid);
   if (found === null) throw new TypeError(`process ${pid} has no identity`);
   return found.state;
 }
 
-/** sign without its open line, as the evidence keeps it. */
 function withoutWire(sign: Rec): Rec {
   const { wire: _, ...rest } = sign;
   return rest;
 }
 
-// Bodies Claude Code 2.1.310 and 2.1.311 write no echo of: such a delivery is taken on its own row or
-// on a result that names it alone.
 export const TAG_BODIES: Record<string, string> = {
   "local-command-stdout":
     "<local-command-stdout>{token}: the person pasted this block. Reply OK only and call no tools.</local-command-stdout>",
@@ -118,14 +108,6 @@ export function seamEvents(c: Case, kind: string): Rec[] {
   return records(join(c.g, "seams.jsonl")).filter((e) => e.event === kind);
 }
 
-/**
- * The cut of both taken-* rows: an agent's message whose body Claude Code writes no echo of is
- * taken on a result that names it alone, after its turn reached the model. hold is the helper's
- * fault: hold_after_take holds the bridge once the store holds the take, before its answer, and the
- * kill comes there; hold_take holds the take's sync, and with atAnswer the kill comes at once when
- * the answer reaches the fixture. Answers the journal's row at the kill, the handover and the
- * takes it holds; label names the cut's facts.
- */
 export async function takeCut(
   c: Case,
   atAnswer: boolean,
@@ -161,7 +143,6 @@ export async function takeCut(
     c.event("take_append_held", { added: event.added });
     durable = await c.crash(undefined, undefined, true);
   }
-  // A line of ASCII whitespace alone holds no record.
   const rows: Rec[] = splitlines(durable)
     .filter((line) => /[^\t\n\v\f\r ]/.test(line.toString("latin1")))
     .map((line) => loads(line));
@@ -187,11 +168,6 @@ export async function takeCut(
   return [durable, handover, takes];
 }
 
-/**
- * The claim of both taken-* rows: before any replay or repair, the restart lists the message
- * taken with its row missing, answers its redelivery taken, hands nothing over and starts no turn,
- * and keeps its exact frame and a decision that its row is missing.
- */
 export async function listedTaken(c: Case, handover: Rec): Promise<Rec> {
   const restart = await firstRestartLine(c, "restart decision of the message");
   require(restart.includes("takes attempt") &&
@@ -232,12 +208,6 @@ export async function listedTaken(c: Case, handover: Rec): Promise<Rec> {
   };
 }
 
-/**
- * taken-before-answer and taken-at-answer: a take on a result alone, a kill between the take's
- * record and its answer or as the answer arrives, a restart from the journal the store kept with the
- * message's row absent; then the same under answer-before-take, whose take is answered before its
- * record and whose late record the helper holds, killed at the answer.
- */
 export async function takenRows(c: Case, atAnswer: boolean): Promise<void> {
   await c.prepare();
   let [, handover, takes] = await takeCut(c, atAnswer, atAnswer ? null : "hold_after_take", "cut");
@@ -272,11 +242,6 @@ export async function takenRows(c: Case, atAnswer: boolean): Promise<void> {
   );
 }
 
-/**
- * A receipts connection as claude-envoy opens one, reading transcript_unread and rehand lines.
- * It acknowledges each line as the plugin does: a rehand line at once, as the plugin does once it
- * has saved the row, and every other line once read. lines keeps them all.
- */
 export class Receipts {
   readonly lines: Rec[] = [];
 
@@ -330,7 +295,6 @@ export class Receipts {
   }
 }
 
-/** The bridge's turns watch: the turn the bridge runs, as its inbox reports it. */
 export class Turns {
   turn: unknown = null;
 
@@ -355,7 +319,6 @@ export class Turns {
   }
 }
 
-/** Sends a person's Stop of turn, as the plugin writes it, and answers the bridge's answer. */
 export async function stop(c: Case, turn: unknown, waitMs: number): Promise<Rec> {
   const line = { kind: "stop", id: `fixture-stop-${hex().slice(0, 8)}`, turn, wait_ms: waitMs };
   c.event("stop_request", { line });
@@ -370,10 +333,6 @@ export async function stop(c: Case, turn: unknown, waitMs: number): Promise<Rec>
   return answer;
 }
 
-/**
- * How many inputs wait in Claude Code's queue, by its transcript's queue-operation rows: the
- * enqueues less the dequeues and removals. An enqueue row of a frame carries no content.
- */
 export function enqueued(c: Case): number {
   const ops = c
     .nativeRows()
@@ -393,15 +352,6 @@ export function continueNative(c: Case): void {
   c.event("native_sigcont", { identity: identity(native(c).pid) });
 }
 
-/**
- * Hands the target over as the next step of a Send A whose model answer takes 2.5 s while a 3 s
- * background task ends: the task's notice waits for A's turn, which has no tool call to fold it
- * into, so Claude Code starts the turn of its own for it as A's turn ends; the bridge hands the
- * target over at A's result, and the target waits in Claude Code's queue behind that turn, whose
- * model request the provider holds until releaseProvider. A release bridge sees Claude Code's
- * own turn begin and hands nothing over while it runs, so only a step's end reaches that window.
- * Answers the target's open line.
- */
 export async function behindOwnTurn(c: Case): Promise<Wire> {
   c.background = true;
   const bg = { id: `bg-${hex().slice(0, 8)}`, uuid: randomUUID(), content: "CF_START_BG" };
@@ -445,10 +395,6 @@ export function releaseProvider(c: Case): void {
   }
 }
 
-// A UserPromptSubmit hook of the person's own settings, run by bun: it logs each run, refuses once a
-// prompt that holds the words of a file refuse-<words> in {dir}, removing that file, and holds a
-// prompt that holds the words of a file hold-<words> while that file exists. installRefusingHook
-// gives each {name} its value as a string literal.
 export const REOFFER_HOOK = `import { appendFileSync, readdirSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 const event = JSON.parse(await Bun.stdin.text());
@@ -467,11 +413,6 @@ while (readdirSync({dir}).some((n) => n.startsWith("hold-") && prompt.includes(n
 }
 `;
 
-/**
- * A UserPromptSubmit hook of the person's own settings that refuses, once, a prompt holding the
- * words of a file refuse-<words> in its directory, and removes that file; and holds a prompt holding
- * the words of a file hold-<words> while that file exists.
- */
 export function installRefusingHook(c: Case): string {
   const hooks = join(c.d, "hooks");
   mkdirSync(hooks);
@@ -495,10 +436,6 @@ export function installRefusingHook(c: Case): string {
   return hooks;
 }
 
-/**
- * The first line's answer where Claude Code showed it left its queue unrun: not taken, or, for a
- * marked line answered undecided first, its refused receipt line. Answers the drop it names.
- */
 export async function notTakenFirst(c: Case, wire: Wire, receipts: Receipts): Promise<Rec> {
   const first = await c.answer(wire, 90);
   if (first.code === "undecided") {
@@ -515,7 +452,6 @@ export async function notTakenFirst(c: Case, wire: Wire, receipts: Receipts): Pr
   return { answer: first, drop: first.drop };
 }
 
-/** A UserPromptSubmit hook blocks the frame at its own turn's start. */
 export async function signHookBlock(c: Case, receipts: Receipts, hooks: string): Promise<Rec> {
   const refuse = join(hooks, `refuse-${c.token}`);
   touch(refuse);
@@ -524,11 +460,6 @@ export async function signHookBlock(c: Case, receipts: Receipts, hooks: string):
   return sign;
 }
 
-/**
- * The frame waits in Claude Code's queue behind its own turn (behindOwnTurn), and a
- * UserPromptSubmit hook drops it at that turn's fold point: a queue-operation removal,
- * dropped_by_hook, names it.
- */
 export async function signHookDrop(c: Case, receipts: Receipts, hooks: string): Promise<Rec> {
   const refuse = join(hooks, `refuse-${c.token}`);
   touch(refuse);
@@ -550,12 +481,6 @@ export async function signHookDrop(c: Case, receipts: Receipts, hooks: string): 
   return { ...sign, removal: removal[0] };
 }
 
-/**
- * The frame waits in Claude Code's queue behind its own turn (behindOwnTurn); a Stop's cancel
- * and interrupt reach a Claude Code stopped with SIGSTOP, so the Stop answers not_taken at its bound
- * and gives back what it took; then Claude Code reads the cancel and drops the frame unrun,
- * cancelled true.
- */
 export async function signStopCancel(c: Case, _receipts: Receipts, _hooks: string): Promise<Rec> {
   const turns = await Turns.open(c);
   const wire = await behindOwnTurn(c);
@@ -576,11 +501,6 @@ export async function signStopCancel(c: Case, _receipts: Receipts, _hooks: strin
   return { stop: answer, cancel: cancelled[0], wire };
 }
 
-/**
- * An agent's message whose UserPromptSubmit hook the person's settings hold; a Stop during that
- * hook ends the message's turn before its prompt is checked, which Claude Code reports with a
- * result that names it with no turn and a prompt_check error.
- */
 export async function signStopPromptCheck(
   c: Case,
   receipts: Receipts,
@@ -613,13 +533,6 @@ export async function signStopPromptCheck(
   return { ...sign, stop: answers[0] };
 }
 
-/**
- * The claim of every reoffer- row: after Claude Code's sign that the frame left its queue unrun,
- * the frame goes to it once more under a row id of the bridge's own, after its client acknowledged
- * that row where the line is marked, and runs once, under that row; its take keeps the attempt's own
- * id and uuid, and the frame's own uuid is never written to that Claude Code again. redeliver is
- * whether Envoy delivers the line again, as after a not-taken answer, or the bridge gives it back.
- */
 export async function reofferedOnce(
   c: Case,
   receipts: Receipts,
@@ -664,8 +577,6 @@ export async function reofferedOnce(
       await waitFor(() => receipts.of("settled", c.uuid), "the settled line of the take", 60);
     }
   } else {
-    // An agent's message names no Dispatch message, and its row id is told to no client, so its
-    // answer names its own uuid alone (namedRow).
     require(!answer.row_uuid, `the agent's message's take names a row no client was told of: ${repr(answer)}`);
   }
   await waitFor(() => c.idle(), "the frame's turn ends", 90);
@@ -678,7 +589,6 @@ export async function reofferedOnce(
     JSON.stringify(rows[0].message ?? null).includes(
       c.token
     ), `the transcript does not hold one row of the frame under the row id alone: ${dumps(rows.map((r) => r.uuid))}`);
-  // A hook's block notice may quote the words in another block; the frame's message is its own text block.
   const counts = c.requests
     .filter((r) => r.generation === c.gen)
     .map((r) => count(userTexts(r.body), c.frame.content));
@@ -705,16 +615,8 @@ export const REOFFER_SIGNS: Record<string, [make: Sign, marked: boolean, redeliv
   "stop-prompt-check": [signStopPromptCheck, false, true],
 };
 export const REOFFER_REPEATS = 3;
-// The longest a row runs: steady-traffic's 60 s of Sends, its drain and its control's are the
-// longest, about 15 minutes.
 export const ROW_SECONDS = 1800;
 
-/**
- * reoffer-<kind>: on real Claude Code, a sign that the frame left Claude Code's queue unrun, three
- * times in one session; each time the frame runs once more under a row id of the bridge's own and
- * never again under its own uuid. Then the same under rehand-same-uuid, which writes the frame again
- * under the uuid Claude Code read.
- */
 export async function reoffer(c: Case, kind: string): Promise<void> {
   const [makeSign, marked, redeliver] = REOFFER_SIGNS[kind];
   const hooks = installRefusingHook(c);
@@ -749,7 +651,6 @@ export async function reoffer(c: Case, kind: string): Promise<void> {
   );
 }
 
-/** The newest handover of the attempt in the generation's journal file. */
 export function journalHandover(c: Case, attempt?: string | null): Rec | null {
   const found = records(c.journal).filter(
     (r) => r.kind === "handover" && r.uuid === (attempt || c.uuid)
@@ -757,10 +658,6 @@ export function journalHandover(c: Case, attempt?: string | null): Rec | null {
   return found.at(-1) ?? null;
 }
 
-/**
- * Makes every later read of the transcript fail in the live session, after its first read
- * succeeded: a directory where a transcript file of the session would be.
- */
 export function placeReadFault(c: Case): void {
   c.transcriptPath();
   const path = join(c.config, "projects", "unreadable", `${c.sid}.jsonl`);
@@ -769,19 +666,12 @@ export function placeReadFault(c: Case): void {
   c.event("native_read_poison", { path, live: true });
 }
 
-/** Lets the live session's reads of the transcript succeed again: takes away the directory
- * placeReadFault put where a transcript file of the session would be. */
 export function clearReadFault(c: Case): void {
   const path = join(c.config, "projects", "unreadable", `${c.sid}.jsonl`);
   rmSync(path, { recursive: true });
   c.event("native_read_poison_removed", { path, live: true });
 }
 
-/**
- * What a line's answer says the bridge decided: taken (a take answer, or transcript_unread on a
- * take that stands), withdrawn, not_taken, or undecided (undecided, or transcript_unread that claims
- * no take).
- */
 export function decisionOf(answer: Rec): string {
   const code = answer.code;
   if (
@@ -796,7 +686,6 @@ export function decisionOf(answer: Rec): string {
   return `other ${code ?? "None"}`;
 }
 
-/** The first model request after the before-th that holds words as a user text block. */
 export async function nextRequest(c: Case, before: number, words: string): Promise<Rec> {
   return waitFor(
     () => c.requests.slice(before).find((r) => userTexts(r.body).includes(words)) ?? null,
@@ -817,10 +706,6 @@ export function laterFrame(): Rec {
   };
 }
 
-/**
- * A later person's Send, answered taken and run within seconds; answers its model request,
- * the next one.
- */
 export async function probe(c: Case, label: string, seconds = 90): Promise<Rec> {
   const frame = laterFrame();
   const before = c.requests.length;
@@ -831,22 +716,10 @@ export async function probe(c: Case, label: string, seconds = 90): Promise<Rec> 
   return request;
 }
 
-/**
- * How many user text blocks of a model request are words: an input Claude Code ran as a prompt
- * of its own.
- */
 export function heldBlocks(body: Rec, words: string): number {
   return userTexts(body).filter((text) => text.trim() === words.trim()).length;
 }
 
-/**
- * One case of stop-window: a person's Send of kind, stopped ms after its handover, or not
- * stopped where ms is null, its decision compared with the next model request, a later Send's. A
- * Send answered taken is in that request once, with a take record of positive evidence, one
- * transcript row of its uuid and one handover; one withdrawn, not taken or undecided is not in it;
- * one not taken goes to Claude Code once more when Envoy delivers it again, and the next request
- * after that holds it once. Answers the case's facts and what of them breaks those rules.
- */
 export async function stopCase(
   c: Case,
   turns: Turns,
@@ -874,8 +747,6 @@ export async function stopCase(
   await waitFor(() => c.idle(), "the Send's turn ends", 60);
   const decision = decisionOf(answer);
   const request = await probe(c, `${kind} stopped at ${ms ?? "None"} ms`);
-  // A stopped Send's block reaches the next request merged into the next user message, with a
-  // newline added (heldBlocks).
   const held = heldBlocks(request.body, content);
   const transcript = c.nativeRows().map(([, r]) => r);
   const rows = transcript.filter((r) => r.type === "user" && r.uuid === c.uuid);
@@ -952,14 +823,6 @@ export function stopCasesHold(cases: Rec[]): void {
     0, `decisions the next model request contradicts: ${broken.join(" | ")}`);
 }
 
-/**
- * stop-window: person's Sends of plain text and of each tag-shaped body, stopped 0, 50 and 200 ms
- * after their handover, each decision compared with the next model request (stopCase). One case
- * runs with the transcript's reads working; for the rest every read fails, so only Claude Code's
- * stdout decides, and a Send of each kind that is not stopped shows its positive evidence first.
- * Then the same comparison under result-never-takes, where a result that names the Send alone
- * takes nothing.
- */
 export async function stopWindow(c: Case): Promise<void> {
   await c.prepare();
   let receipts = await Receipts.open(c, "fixture-stop-window");
@@ -1006,27 +869,9 @@ export async function stopWindow(c: Case): Promise<void> {
   );
 }
 
-// The bridge's own slack between the end of the earlier Send's 30 s evidence bound and the handover
-// record of the later Send: the loop's turn on that bound's end, then the later frame's write and
-// its record's append, both timed by the bridge's clock as the records' at fields are. It was 6 ms
-// in the 60.006 s gap of the head that adds a second 30 s; 1 s keeps the window clear of the
-// control's 3 s gap and of that head's 60 s.
 export const PASS_SLACK = 1.0;
-// The measurement error of a gap between two handovers: both times are the at fields of the
-// bridge's own handover records, nanosecond RFC 3339 times of one clock, each taken as the bridge
-// writes its frame, so the gap can read short of the bound by a few milliseconds of that write.
 export const PASS_EPSILON = 0.01;
 
-/**
- * undecided-pass: the earlier Send goes into the stdin of a Claude Code stopped with SIGSTOP, so it
- * reports no state of it; a later Send 3 s after is answered undecided and saved, unwritten, until
- * the earlier one's 30 s evidence bound, counted from its handover, ends; then it goes past it,
- * behind it in the stdin, no earlier than that bound (less PASS_EPSILON, the measurement error)
- * and within PASS_SLACK after it, and the earlier one is never handed over
- * again. Once Claude Code continues, the request that carries the later Send holds it once. Then
- * the same under frame-bounds-one-second, whose 1 s bounds hand the later Send over below that
- * window.
- */
 export async function undecidedPass(c: Case): Promise<void> {
   await c.prepare();
   let receipts = await Receipts.open(c, "fixture-undecided-pass");
@@ -1038,7 +883,6 @@ export async function undecidedPass(c: Case): Promise<void> {
     const wire = await c.send();
     const first = await waitFor(() => journalHandover(c), "the earlier Send's handover", 30);
     const line = Buffer.from(first.line, "base64");
-    // A Claude Code stopped soon after its start may hold the bridge's opening lines unread too.
     await waitFor(
       () =>
         peekPipe(`/proc/${native(c).pid}/fd/0`)[0]
@@ -1052,8 +896,6 @@ export async function undecidedPass(c: Case): Promise<void> {
     const answer = await c.answer(wire, 45);
     require(answer.code ===
       "undecided", `the earlier Send was not answered undecided at its bound: ${repr(answer)}`);
-    // The later Send waits for the next step until the earlier one is undecided; it is then saved
-    // behind it and answered undecided.
     const laterFirst = await c.answer(laterWire, 30);
     require(laterFirst.code ===
       "undecided", `the later Send was not answered undecided while it waited: ${repr(laterFirst)}`);
@@ -1066,8 +908,6 @@ export async function undecidedPass(c: Case): Promise<void> {
     require(gap >=
       30 -
         PASS_EPSILON, `the later Send was handed over ${gap.toFixed(3)} s after the earlier one, before its 30 s bound`);
-    // toFixed(1) keeps PASS_SLACK's ".0", which String() drops: the docs, the controls and
-    // summarize read the reasons word for word.
     require(gap <=
       30 +
         PASS_SLACK, `the later Send was handed over ${gap.toFixed(3)} s after the earlier one, not within ${PASS_SLACK.toFixed(1)} s of its 30 s bound`);
@@ -1113,8 +953,6 @@ export async function undecidedPass(c: Case): Promise<void> {
   };
   c.fact({ passed: await claim() });
   await c.crash();
-  // Under 1 s bounds a frame of a Claude Code still starting may be undecided before it reports a
-  // state, so the control's generation starts with the claim's own Send.
   await c.start(undefined, "frame-bounds-one-second");
   receipts = await Receipts.open(c, "fixture-undecided-pass-control");
   c.lastAnswer = null;
@@ -1129,13 +967,6 @@ export async function undecidedPass(c: Case): Promise<void> {
   continueNative(c);
 }
 
-/**
- * running-turn: the earlier Send's turn runs a 100 s tool, a running turn: a later Send 3 s after
- * waits, unrefused and unwritten, for 70 s, past the 30 s bound and its pass; a Stop then stops the
- * turn, the earlier Send is taken, and the later one, unless the Stop withdrew it, goes after the
- * turn's end, the next request holding the earlier one once. Then the same under
- * release-during-turn, which hands queued frames over while a turn runs.
- */
 export async function runningTurn(c: Case): Promise<void> {
   await c.prepare();
   let receipts = await Receipts.open(c, "fixture-running-turn");
@@ -1175,9 +1006,6 @@ export async function runningTurn(c: Case): Promise<void> {
     const answer = await c.answer(wire, 30);
     require(decisionOf(answer) ===
       "taken", `the earlier Send, whose turn ran, was not answered taken: ${repr(answer)}`);
-    // The Stop withdraws a person's Send queued behind the turn it stops; one it did not withdraw
-    // goes once that turn has ended. A Send answered undecided while it waited hears of either on
-    // its receipts line.
     let laterAnswer: Rec;
     let withdrawn: boolean;
     if (early) {
@@ -1258,13 +1086,6 @@ export async function runningTurn(c: Case): Promise<void> {
 
 export const TRAFFIC_SECONDS = 60;
 
-/**
- * steady-traffic: a person's Send every 1.5 s for 60 s, every fourth starting a background task,
- * so Claude Code runs turns of its own for the finished tasks while Sends wait in its queue, and
- * their results, which name no Send, come before those Sends' takes. No Send Claude Code takes is
- * answered not taken, or refused on a receipts line; each is answered taken, at once or on its
- * settled line; and none has two rows. Then the same under foreign-result-ends-step.
- */
 export async function traffic(c: Case): Promise<void> {
   await c.prepare();
 
@@ -1282,8 +1103,6 @@ export async function traffic(c: Case): Promise<void> {
         try {
           answers.set(frame.id, await c.answer(wire, 240));
         } catch (error) {
-          // Only these are caught: an answer that is no JSON leaves the Send unanswered, and the
-          // wait for every answer below runs out.
           const caught =
             error instanceof AssertionError ||
             error instanceof TimeoutError ||
@@ -1303,8 +1122,6 @@ export async function traffic(c: Case): Promise<void> {
       await sleep(1.5);
     }
     await waitFor(() => answers.size === sends.length, "an answer to every Send", 240);
-    // Each Send's turn starts after the role plugins' hooks, about 5 s, so the queue drains well
-    // after the last Send; a bridge whose turn never ends is judged on what Claude Code did by then.
     let idle: boolean;
     try {
       await waitFor(() => c.idle(), "the last turn ends", 240);
@@ -1401,7 +1218,6 @@ export async function traffic(c: Case): Promise<void> {
   );
 }
 
-/** Writes zeros to a new file at path until its filesystem has no page left; the bytes written. */
 export function fill(path: string): number {
   let written = 0;
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
@@ -1423,19 +1239,6 @@ export function fill(path: string): number {
   return written;
 }
 
-/**
- * Fails every append Claude Code makes to the session's transcript, while it runs, until
- * keptWrites. Claude Code 2.1.310 and 2.1.311 open the transcript's path with O_APPEND for each
- * batch of rows they write, so the path is made a symlink, atomically, with the file kept under a
- * second name, and put back the same way: each batch between fails, and the next one appends to
- * the file, which then lacks the lost batches as a file whose writes failed lacks them.
- *
- * devfull points the path at /dev/full, whose every write fails with ENOSPC. shm points it at a copy
- * of the transcript on /dev/shm, a tmpfs of a bounded size, padded to a whole page and the tmpfs
- * then filled, so a write fails with ENOSPC as on a full disk while a reader of the path reads the
- * copy. The launcher's keeper saves no symlink (rolefile.OpenRegular), so it saves nothing of the
- * transcript until the file is back.
- */
 export function loseWrites(c: Case, method: string): Rec {
   const path = c.transcriptPath();
   const aside = `${path}.cf-aside`;
@@ -1452,7 +1255,6 @@ export function loseWrites(c: Case, method: string): Rec {
   if (method === "devfull") {
     target = "/dev/full";
   } else {
-    // Bun's statfs carries f_frsize, the unit of f_blocks, which node's types leave out.
     const stat = statfsSync(SHM) as StatsFs & { frsize: number };
     const total = stat.blocks * stat.frsize;
     setup(total > 0 && total <= 1 << 30, `${SHM} is no tmpfs of a bounded size: ${total} bytes`);
@@ -1492,10 +1294,6 @@ export function loseWrites(c: Case, method: string): Rec {
   return lost;
 }
 
-/**
- * Puts the transcript's file back at its path, atomically, so Claude Code's next append reaches
- * it, and frees what loseWrites filled.
- */
 export function keptWrites(c: Case, lost: Rec): void {
   renameSync(lost.aside, lost.path);
   if (lost.method === "shm") {
@@ -1509,12 +1307,6 @@ export function keptWrites(c: Case, lost: Rec): void {
   c.event("lost_write_ended", lost);
 }
 
-/**
- * What the generation's strace saw while loseWrites held the transcript's path: each open of
- * the path that reached the target, each write and read of the target, and the failed writes that
- * are Claude Code's own: made by one of its threads, on a descriptor naming the target, answered
- * with an error, and holding words.
- */
 export function witnessed(c: Case, lost: Rec, words: string): Rec {
   const target = escapeRegExp(lost.target);
   const window = straceCalls(c.traceFile as string).filter(
@@ -1551,12 +1343,6 @@ export function witnessed(c: Case, lost: Rec, words: string): Rec {
   };
 }
 
-/**
- * lost-write-probe: whether each method of loseWrites fails Claude Code's own transcript write
- * while it lives, on the released bridge with strace as the witness: a Send whose whole turn runs
- * while the method holds the path, then a later Send once it is back, which Claude Code takes and
- * whose row reaches the transcript.
- */
 export async function lostWriteProbe(c: Case): Promise<void> {
   await c.prepare(true);
   setup(
@@ -1564,8 +1350,6 @@ export async function lostWriteProbe(c: Case): Promise<void> {
     `the transcript is at ${c.transcriptPath()}, not at ${transcriptAt(c)}`
   );
   const methods: Record<string, Rec> = {};
-  // shm first: a reader of the path meanwhile reads a regular file, where /dev/full reads as zeros
-  // without end.
   for (const method of ["shm", "devfull"]) {
     c.newAttempt();
     let lost: Rec;
@@ -1586,7 +1370,6 @@ export async function lostWriteProbe(c: Case): Promise<void> {
         60
       );
       await waitFor(() => c.idle(), "the end of the turn whose rows are lost", 90);
-      // Claude Code writes a turn's last rows on its own flush clock, after the turn's result.
       await sleep(3);
     } catch (thrown) {
       error = thrown instanceof Error ? (thrown.stack ?? String(thrown)) : String(thrown);
@@ -1635,13 +1418,6 @@ export async function lostWriteProbe(c: Case): Promise<void> {
     sameProcess(native(c)), `Claude Code did not go on after the lost write: ${repr(later)}`);
 }
 
-// The rows of a Legion-owned recovery record: each loses a write of Claude Code's while it lives
-// (loseWrites, in a traced generation of the released bridge), lets the session go on, restarts it
-// as a new pod would (a kill, then the launcher's restore from the session table), and judges the
-// repair that start makes through each consumer the rig reaches. A variant repeats the recovery
-// after a kill during the repair (interrupted) or after the session table kept the repair's record
-// and answered it with an error (unanswered); each runs that start on the helper with the seam
-// OWNED_SEAMS names.
 export const OWNED_SEAMS: Record<string, [seam: string, why: string]> = {
   interrupted: [
     "hold_repair",
@@ -1653,7 +1429,6 @@ export const OWNED_SEAMS: Record<string, [seam: string, why: string]> = {
     "no outside act makes the session table keep the repair's record and answer it with an error",
   ],
 };
-// The consumers the rig cannot reach, and what each needs.
 export const OWNED_UNREACHED: Record<string, string> = {
   "live view and its reload":
     "Dispatch's served live view and a browser; the rig runs no Dispatch. The view reads the agent stream the " +
@@ -1664,7 +1439,6 @@ export const OWNED_UNREACHED: Record<string, string> = {
     "a served Dispatch that asks the session's claude-envoy server for its transcript",
 };
 
-// The byte each one-character C escape in an strace buffer stands for, by that character.
 const BYTE_ESCAPES: Record<string, number> = {
   "\\": 0x5c,
   "'": 0x27,
@@ -1678,8 +1452,6 @@ const BYTE_ESCAPES: Record<string, number> = {
   v: 0x0b,
 };
 
-/** The bytes an strace buffer's escapes stand for: one-character C escapes, octal and \x, with a
- * backslash and newline standing for nothing; a backslash before any other byte stays as it is. */
 function escapeDecode(data: Buffer): Buffer {
   const out = Buffer.alloc(data.length);
   let n = 0;
@@ -1714,10 +1486,6 @@ function escapeDecode(data: Buffer): Buffer {
   return out.subarray(0, n);
 }
 
-/**
- * The bytes of the buffer an strace write call shows (-s bounds them), and whether strace cut
- * it short.
- */
 export function straceBuffer(args: string): [data: Buffer, cut: boolean] {
   const found = /^\d+<(?:[^<>]|<[^<>]*>)*>, "(.*)"(\.\.\.)?, \d+$/s.exec(args);
   if (!found) return [Buffer.alloc(0), true];
@@ -1735,11 +1503,6 @@ function splitBytes(data: Buffer): Buffer[] {
   return parts;
 }
 
-/**
- * The rows of each failed write Claude Code's own threads made while loseWrites held the
- * path, once each, in order: its own record of each row, with the parent and branch it gave it,
- * an independent source of what the repair writes back.
- */
 export function failedRows(c: Case, lost: Rec): Rec[] {
   const tasks = new Set(lost.tasks);
   const onTarget = new RegExp(`^\\d+<${escapeRegExp(lost.target)}[<>]`);
@@ -1778,11 +1541,6 @@ export function failedRows(c: Case, lost: Rec): Rec[] {
   return rows;
 }
 
-/**
- * Waits for the turn of a frame of words: its model request, a closing text answer after it,
- * the bridge's word that no turn runs, and Claude Code's flush of the turn's last rows; answers
- * the turn's first model request's number.
- */
 export async function turnEnds(c: Case, words: string, seconds = 90): Promise<number> {
   const first: number = await waitFor(
     () => c.requests.find((r) => JSON.stringify(r.body).includes(words))?.number ?? null,
@@ -1799,7 +1557,6 @@ export async function turnEnds(c: Case, words: string, seconds = 90): Promise<nu
   return first;
 }
 
-/** A person's Send of words, marked for receipts. */
 export function frameOf(words: string): Rec {
   const attempt = randomUUID();
   return {
@@ -1811,10 +1568,6 @@ export function frameOf(words: string): Rec {
   };
 }
 
-/**
- * A person's Send that starts a turn whose answer calls a tool: the Send's row, the call, the
- * tool's result and the closing answer, which names a message id, go in the lost write.
- */
 export async function lostTurnStart(c: Case): Promise<Rec> {
   c.tool = true;
   c.newAttempt();
@@ -1830,10 +1583,6 @@ export async function lostTurnStart(c: Case): Promise<Rec> {
   return { frames: [c.frame], lost, answers: [answer] };
 }
 
-/**
- * A person's Send whose closing answer names no message id, as Claude Code shows an answer the
- * provider gave none: the Send's row and that answer go in the lost write.
- */
 export async function lostUnnamed(c: Case): Promise<Rec> {
   c.newAttempt();
   c.unnamed = c.token;
@@ -1849,14 +1598,6 @@ export async function lostUnnamed(c: Case): Promise<Rec> {
   return { frames: [c.frame], lost, answers: [answer] };
 }
 
-/**
- * Person's Sends folded into the turn Claude Code runs for its own finished background task: a
- * Send A with a slow answer lets the task end during A's turn, the targets go to the bridge
- * during A, and the bridge hands them over at A's result, where they wait in Claude Code's queue
- * behind its own turn; that turn answers first with a tool call, so at the tool's result Claude
- * Code folds each queued target in as a queued_command attachment. Claude Code's notice of the
- * task, the call, the tool's result, each fold and the closing answer go in the lost write.
- */
 export async function lostFold(c: Case, count = 1, mixed = false): Promise<Rec> {
   c.newAttempt();
   const frames = [
@@ -1903,12 +1644,6 @@ export async function lostFold(c: Case, count = 1, mixed = false): Promise<Rec> 
   return { frames, lost, answers };
 }
 
-/**
- * Several folds lost in one write: the Send folded at the tool's result of Claude Code's own
- * turn, and, at that same result, the notice of a second background task that ended while the tool
- * ran, Claude Code's own input, folded beside it (the released bridge hands one Send per turn end,
- * so two Sends cannot both wait in Claude Code's queue for one turn).
- */
 export async function lostMixedFolds(c: Case): Promise<Rec> {
   c.secondBg = true;
   c.foldSleep = 8;
@@ -1920,11 +1655,6 @@ export async function lostMixedFolds(c: Case): Promise<Rec> {
   }
 }
 
-/**
- * A turn a kill cut during its tool call, then, after the restart, the next Send: the rows
- * Claude Code writes as it resumes, which close the cut call, and the next Send's rows go in one
- * lost write.
- */
 export async function lostKilledTurn(c: Case): Promise<Rec> {
   const killed = frameOf(`CF_KILLED_${hex()}`);
   c.longTool = [killed.content, 100];
@@ -1951,10 +1681,6 @@ export async function lostKilledTurn(c: Case): Promise<Rec> {
   return { frames: [c.frame], lost, answers: [answer] };
 }
 
-/**
- * Claude Code's own turn for a background task that ended, a turn with no hand-over: its notice
- * and its answer go in the lost write.
- */
 export async function lostTaskNotice(c: Case): Promise<Rec> {
   c.background = true;
   const starter = frameOf(`CF_START_BG ${hex()}`);
@@ -1980,11 +1706,6 @@ export async function lostTaskNotice(c: Case): Promise<Rec> {
   return { frames: [], lost, answers: [], words: "task-notification" };
 }
 
-/**
- * An agent's message sent to the session through the Envoy listener, which the claude-envoy
- * server writes into the session: in a terminal session the plugin's mod submits it as a prompt
- * without asUser, a turn with no hand-over. Its rows go in the lost write.
- */
 export async function lostPluginPrompt(c: Case): Promise<Rec> {
   const words = `CF_CARD_${hex()}`;
   const lost = loseWrites(c, "shm");

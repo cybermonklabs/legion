@@ -1,97 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154,SC2329 # lib/rig.sh (with the files it sources) and lib/dispatch-identity.sh assign the <name>_pid, port, DSN, started_at, setting_flags and dispatch_identity_* variables; the EXIT trap, until_true, soft_wait and "run_case_$name" call the functions
-# Person's Sends across the first relaunch of a Claude Code tmux pane onto this checkout's bridge,
-# from a daemon whose bridge keeps no journal. The gates: no accepted Send is lost, none reaches the
-# model twice, none comes back as a card in place of the person's own turn, and the relaunched pane
-# resumes the same session.
-#
-# The rig is a real `legion start` daemon under `runtime: tmux`, real Claude Code (the pinned
-# native build), the Envoy listener, Dispatch and NATS, every service this checkout's, and a
-# Messages stand-in of the run's own as every pane's model (upgrade-row.ts provider). The tree's
-# root architect is lib/pane-stub.py, the stub Oh My Pi that answers the boot gate and sleeps; the
-# implementer is the pane under test (`worker_backends: {implementer: claude}`). The panes reach
-# Dispatch as a tmux deployment's do, through DISPATCH_URL and DISPATCH_TOKEN_FILE, here given as
-# provider keys: a daemon with a dispatch_url opens the workflow, which logs in as GitHub Apps.
-#
-# Cases (UPGRADE_ROW_CASES, comma-separated; A,W,R by default):
-#   A  the daemon built at UPGRADE_ROW_OLD_ROOT starts the pane with claude-envoy 7.3.0
-#      (UPGRADE_ROW_LEGACY_TGZ, held to its sha256) in LEGION_CLAUDE_PLUGIN_DIR; that daemon
-#      stops, the directory takes this checkout's plugin, and this checkout's daemon boots on the
-#      same state directory, whose stale-plugin lane relaunches the pane.
-#   C  as A, with the claude-envoy of UPGRADE_ROW_OLD_ROOT behind that commit's daemon, which must
-#      be main at its merge base with HEAD, as git reads it from origin: its bridge keeps no journal
-#      and its contract is below the head's, so the head daemon's boot moves the pane onto this
-#      checkout's plugin across contracts.
-#   D  as W, with C's plugin and daemon.
-#   E  as A, with claude-envoy 8.3.3 behind the daemon of 8.3.3's own commit (contract 343): the
-#      head daemon's boot moves the pane onto this checkout's plugin across contracts.
-#   F  claude-envoy 9.0.2 behind the daemon of 9.0.2's own commit, which must declare the head's
-#      contract: LEGION_CLAUDE_PLUGIN_DIR keeps 9.0.2 across the head daemon's boot, and the pane's
-#      Claude Code is killed with S1's turn in flight, so the daemon's own resume starts this
-#      checkout's bridge with the kept plugin; where the contracts differ the case fails before it
-#      starts, and where that start is not on both, the run fails UNSTAGED.
-#   W  as A, with S0's turn in flight across the restart: the lane holds the relaunch to the turn's
-#      end, S1 arrives during that turn.
-#   O  this checkout's plugin behind the daemon of UPGRADE_ROW_OLD_ROOT at another contract (C's
-#      commit): that daemon refuses the registration, and the case records the refusal and what a
-#      Send the pane took before it shows, judged by no Send gate (run_case_O).
-#   R  as A, but the directory keeps 7.3.0 at the head daemon's boot, so the head refuses the first
-#      start's registration, and the head's plugin takes the directory at that refusal (run_case_R).
-#   M  as A, with the false-match, count, folded and late-frame Sends behind S1's turn and the
-#      ordinary restart after the relaunch (run_case_M); FM, X, Y and Z are judged cannot-tell, and
-#      every other Send by the ordinary gates.
-#   N  as M, with C's plugin and daemon in place of 7.3.0's, so main's own claude-envoy takes the
-#      moved Sends on the old pane (run_case_N).
-#   P  as A, with PT and PC behind S1's held turn, which 7.3.0 accepts and answers with its
-#      moved-Send reply as it closes at the relaunch; the relaunched pane stands for a new pod,
-#      whose claude-envoy starts once the old pane's has exited, on plugin data of its own that
-#      holds no turn file (run_case_P). PT is judged by the ordinary gates, PC cannot-tell, and the
-#      run is UNSTAGED where either was not so moved.
-#   T  no daemon: Claude Code interactive in a tmux pane with this checkout's claude-envoy as a
-#      terminal session loads it, whose mod writes each Send. S1 is written into S0's held turn, and
-#      the restart (Claude Code killed, `claude --resume` on the same plugin data) comes while the
-#      case's Dispatch proxy holds S1's write receipt; S1 is judged by the receipt gate
-#      (run_case_T, upgrade-row-r2.ts). T needs no UPGRADE_ROW_OLD_ROOT.
-#   B0 no daemon: the claude-bridge of UPGRADE_ROW_OLD_ROOT, which takes no receipts, over this
-#      checkout's claude-envoy. A0 goes while the session is idle, so that bridge writes it at once
-#      and the model answers it; the restart waits for A0's receipt; A0 is judged by the receipt
-#      gate (run_case_B0).
-#   B1 as B0, but S2's turn is still held at the stand-in when the restart comes, and a second
-#      restart follows; S2 is judged by the one-run gate (run_case_B1).
-#   B2 as B1, with one restart and S3 queued at that bridge behind S2's held turn, so its line dies
-#      with the bridge; S3 is judged by the cannot-tell gate (run_case_B2).
-#   B3 as B0, upgraded: S1's row is taken by its words and its write saved, and
-#      the restart, while the case's Dispatch proxy holds S1's write receipt, starts this checkout's
-#      claude-bridge, which takes receipts; S1 is judged by the receipt gate (run_case_B3).
-#   TW as T with no restart: A accepted and written while the case's proxy holds its write receipt,
-#      then Claude Code stopped by its pid past the mod's held poll, and W sent; each offer of W
-#      fails at the admission's read of the mod's state, before the accept. About 30 s on, past the
-#      third offer and inside Dispatch's minute of a first accept, Claude Code continues: W is
-#      accepted once and runs once, and A, which kept its handoff record and the waiting line
-#      through the stop, gets its receipt (run_case_TW).
-#   TL as TW without A, Claude Code held stopped about 90 s, past that minute: once it continues,
-#      Dispatch refuses W's accept as stale and W reaches Claude Code once as a card (run_case_TL).
-#   TG as T with no restart: S handed over and written, Claude Code killed while the case's proxy
-#      holds S's write receipt, so the session goes with S's handoff recorded (run_case_TG).
-#   VG as TG on B0's rig: the released bridge writes S, and that bridge is killed (run_case_VG).
-#   VB on B0's rig: B held by the released bridge behind F's held turn past B's bound, so B's
-#      cannot-tell posts while its write is open; F's release lets the bridge answer B taken, and
-#      the plugin posts the taken status (run_case_VB).
-#   TG and VG end their session for real, so the listener and Dispatch run with short session
-#      windows, and no daemon case runs beside them.
-# Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
-# (A0), S1 and S2 at the relaunch as each case says, and an anchor after (A1); in T, B1 and B2, the
-# Send whose turn is held (S0, S2) is judged by the one-run gate, and B1, B2 and B3 send no A0.
-# The last line is `upgrade row: <case>/<Send> <verdict>, …`, and the exit is 1 where a gate fails;
-# table.md in the evidence holds the per-Send and per-case table.
-#
-# Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT (for C, D, N and O, a checkout
-# of main's merge base with HEAD; for B0, B1, B2, B3, VB and VG, a checkout whose claude-bridge
-# takes no receipts and names no attempt rows; T, TW, TL and TG need none), UPGRADE_ROW_LEGACY_TGZ (a
-# published claude-envoy package held to its sha256: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2
-# for F), UPGRADE_ROW_EVIDENCE (kept), UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read
-# only where no tmux is on PATH),
-# LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and drops its databases on).
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
@@ -126,7 +34,6 @@ fail() {
 }
 [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/upgrade-row-evidence.XXXXXX")
 mkdir -p "$evidence/logs"
-# Each B case's bridge opens its log under the evidence path after changing directory.
 evidence=$(cd "$evidence" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ur.XXXXXX")
 export LEGION_E2E_RUN=$work
@@ -140,7 +47,6 @@ export LEGION_E2E_RUN=$work
 daemons=()
 tmux_servers=()
 databases=()
-# The watchers and samplers a case of a Send no restart decides runs until it ends (end_watchers).
 case_watchers=()
 case_name='' cdir='' cev='' state='' token='' session='' cli='' ptoken='' judged=''
 cleanup() {
@@ -148,8 +54,6 @@ cleanup() {
   trap - EXIT
   set +e
   if [ "$status" != 0 ] && [ -z "$judged" ]; then
-    # fail records its own stop; a step that set -e ended left none, and its case stopped short all
-    # the same.
     if [ -n "${cev:-}" ] && [ -d "$cev" ] && [ ! -e "$cev/aborted.json" ]; then
       printf '%s\nexit %s at: %s' "$check" "$status" "$BASH_COMMAND" | mark_abort "$cev"
     fi
@@ -193,7 +97,6 @@ trap cleanup EXIT
 declare -A keeper_pids=() daemon_pids=()
 tmux_bin=
 
-# ---- prerequisites ------------------------------------------------------------------------------
 begin prerequisites
 for tool in bun go jq curl psql python3 tar sha256sum od; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -221,8 +124,6 @@ for name in "${wanted[@]}"; do
     A | C | D | E | F | M | N | O | P | R | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
     B0 | B1 | B2 | B3 | VB | VG)
       [ -d "$old_root/packages/daemon/internal/claudebridge" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the claude-bridge that runs the pane"
-      # The plugin writes a line under its message's tag only to a bridge that takes no receipts and
-      # names no attempt rows, as every released bridge does.
       ! grep -q -s -E 'LEGION_CLAUDE_INBOX_(RECEIPTS|ATTEMPT_ROWS)' "$old_root"/packages/daemon/internal/claudebridge/*.go ||
         fail "case $name needs a claude-bridge that takes no receipts and names no attempt rows; the one at UPGRADE_ROW_OLD_ROOT names LEGION_CLAUDE_INBOX_RECEIPTS or LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
       ;;
@@ -267,7 +168,6 @@ if [[ ,$cases, == *,C,* || ,$cases, == *,D,* || ,$cases, == *,N,* || ,$cases, ==
   note "main's merge base with the head is $main_base, the old daemon's commit"
 fi
 
-# ---- builds -------------------------------------------------------------------------------------
 begin build
 mkdir -p "$work/bin" "$work/old" "$work/plugins" "$work/claude"
 {
@@ -310,7 +210,6 @@ note "Claude Code $("$claude_bin" --version) at $claude_bin; contracts: head $he
 sha256sum "$work/bin/legion" "$work/old/legion" "$claude_bin" 2>/dev/null | tee "$evidence/build-sha256.txt" | sed 's/^/   /'
 bun_bin=$(command -v bun)
 
-# ---- services -----------------------------------------------------------------------------------
 begin services
 start_process natsd "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
@@ -324,11 +223,6 @@ provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs
 )
 dispatch_identity_start
 listener_port='' dispatch_port=''
-# A case that ends its session for real (TG, VG) reads what Dispatch's own gone deadline leaves
-# of its Send, so the listener and Dispatch take the session windows claude-served-rows.sh gives
-# them: a session that beats every second, as each R2 case's server does (ENVOY_HEARTBEAT_MS),
-# reads live, gone 30 s after its last beat, and Dispatch's gone deadline is that horizon. The
-# listener reaps every second.
 session_windows=() reap_window=() gone_horizon_ms=3600000
 if [ -n "$ends_session" ]; then
   session_windows=(ENVOY_SESSION_LIVE_WINDOW=10s ENVOY_SESSION_GONE_HORIZON=30s)
@@ -357,8 +251,6 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env
   --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/bin/dispatch"
 dispatch_url=http://127.0.0.1:$dispatch_port
 until_true 120 Dispatch sh -c 'curl -fsS --max-time 2 "$1/healthz" | jq -e ".ok and .nats"' _ "$dispatch_url"
-# The windows each service runs with, read from its own environment: the setup fact of each case
-# that ends its session (sendCaseVerdict in upgrade-row-r2.ts).
 if [ -n "$ends_session" ]; then
   jq -n --arg live "$(env_of "$listener_pid" ENVOY_SESSION_LIVE_WINDOW || true)" \
     --arg gone "$(env_of "$listener_pid" ENVOY_SESSION_GONE_HORIZON || true)" \
@@ -372,20 +264,14 @@ fi
 start_process provider bun "$root/scripts/e2e/upgrade-row.ts" provider --log "$evidence/provider.jsonl" --port-file "$work/provider.port"
 until_true 30 "the Messages stand-in" test -s "$work/provider.port"
 provider_url=http://127.0.0.1:$(cat "$work/provider.port")
-# Each case's LEGION_BUN_PATH, the wrapper case_setup writes, which the monitor passes over until it
-# runs bun.
 plugin_wrapper='plugin-bun'
 start_process monitor bun "$root/scripts/e2e/upgrade-row.ts" monitor --out "$evidence/processes.jsonl" --mark "$work" \
   --legion "$work/bin/legion,$work/old/legion" --claude "$claude_bin" --plugin-wrapper "$plugin_wrapper"
 note "NATS $nats_url, listener $envoy_url, Dispatch $dispatch_url, Messages stand-in $provider_url"
 
-# ---- one case's rig -----------------------------------------------------------------------------
 helper() { bun "$root/scripts/e2e/upgrade-row.ts" "$@"; }
 token_of() { printf 'UR%s%s-%s' "$1" "$2" "$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"; }
 
-# case_setup NAME lays out one case: its project, state directory, database, kept port, the
-# implementer claim's Claude Code directory (model and key helper), the provider keys and
-# legion.yaml. The case's own variables are globals the steps below read.
 case_setup() {
   case_name=$1
   cdir=$work/case-$1
@@ -405,7 +291,6 @@ case_setup() {
   databases+=("$db")
   run_database_url_env daemon_dsn LEGION_TEST_PG_DSN "$db" "the run creates and drops a database there" || fail "$daemon_dsn"
   keep_port "keeper_$1" daemon_port
-  # keep_port starts the keeper as this shell's last background job (start_process), so $! is its pid.
   keeper_pids[$1]=$!
   (umask 077 && printf 'upgrade-row-operator-%s\n' "$project" >"$cdir/operator-token")
   (
@@ -415,12 +300,6 @@ case_setup() {
   )
   printf '#!/bin/sh\necho upgrade-row-stand-in-key\n' >"$cdir/claude-key-command"
   chmod 0700 "$cdir/claude-key-command"
-  # Every daemon runs the claude-envoy server as LEGION_BUN_PATH with the plugin's
-  # dist/envoy-channel.js (claudelaunch.MCPConfig). This wrapper, named there, copies each server's
-  # stderr (its envoy-channel: lines) into plugin-stderr-gen<generation>-<pid>.log beside the case's
-  # other evidence, by the pane's LEGION_GENERATION and the server's pid as processes.jsonl records
-  # it; the server's stderr stays a pipe that Claude Code reads. With -p the copy goes on once
-  # Claude Code has exited, so the lines of a stop that outlasts it are kept too.
   # shellcheck disable=SC2016 # the wrapper expands these, not this shell
   printf '#!/usr/bin/env bash\nexec %q "$@" 2> >(tee -p -a %q/plugin-stderr-gen"$LEGION_GENERATION"-$$.log >&2)\n' \
     "$bun_bin" "$cev" >"$cdir/$plugin_wrapper"
@@ -472,8 +351,6 @@ EOF
   note "case $1: project $project, claim $token, state $state"
 }
 
-# gate_for CHECKOUT CONTRACT writes the stub Oh My Pi from CHECKOUT's lib/pane-stub.py and the two
-# plugin manifests its boot gate reads, pi-legion's declaring CONTRACT (lib/pane-rig.sh's).
 gate_for() {
   local checkout=$1 contract=$2 plugins=$cdir/home/.omp/plugins/node_modules/@sjawhar
   bun -e '
@@ -532,8 +409,6 @@ gate_for() {
   ' "$checkout/packages/pi-envoy/package.json" "$plugins/pi-envoy/package.json"
 }
 
-# put_plugin SOURCE replaces the case's LEGION_CLAUDE_PLUGIN_DIR with a copy of SOURCE by a rename,
-# keeping the directory it replaces beside it.
 put_plugin() {
   rm -rf -- "$plugin_live.next"
   cp -a "$1" "$plugin_live.next"
@@ -542,7 +417,6 @@ put_plugin() {
   note "LEGION_CLAUDE_PLUGIN_DIR $plugin_live now holds $(jq -c '{version, daemonApiVersion: .legion.daemonApiVersion}' "$plugin_live/package.json")"
 }
 
-# start_daemon NAME BINARY starts BINARY's `legion start` on the case's legion.yaml and kept port.
 start_daemon() {
   local name=$1 binary=$2
   daemons+=("$name")
@@ -551,7 +425,6 @@ start_daemon() {
     LEGION_LISTEN_FD=3 HOME="$cdir/home" TERM=dumb TMPDIR="$cdir/tmp" TMUX_TMPDIR="$cdir/tmux" XDG_STATE_HOME="$cdir/xdg" \
     LEGION_OMP_PATH="$cdir/stub/omp" LEGION_TMUX_PATH="$tmux_bin" LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$cdir/$plugin_wrapper" \
     LEGION_CLAUDE_PLUGIN_DIR="$plugin_live" "$binary" start --config "$cdir/legion.yaml"
-  # start_kept starts the daemon as this shell's last background job (start_process), so $! is its pid.
   daemon_pids[$name]=$!
   await_start "$name" "${daemon_pids[$name]}" 300 "the daemon $name to answer /healthz" curl -fsS --max-time 5 "http://127.0.0.1:$daemon_port/healthz"
   note "daemon $name ($binary) serves on 127.0.0.1:$daemon_port"
@@ -585,7 +458,6 @@ dispatch_knows() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/agents" |
     jq -e --arg s "$1" '(if type == "array" then . else (.agents // []) end) | any(.session_id == $s)' >/dev/null
 }
-# answered TOKEN: the stand-in answered a conversation request whose newest user text names TOKEN.
 answered() {
   jq -s -e --arg t "$1" '([.[] | select(.kind == "request" and .main and (.lastUserTokens | index($t))) | .seq]) as $s
     | any(.[]; .kind == "answered" and ((.seq as $q | $s | index($q)) != null))' "$evidence/provider.jsonl" >/dev/null
@@ -601,7 +473,6 @@ accepted() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
     jq -e '.message.deliveries[-1].accepted_as == "user_turn"' >/dev/null
 }
-# A case with no claim (T, B0, B1, B2, B3) has no claim to be at rest.
 at_rest() { [ -z "$token" ] || claim_is '(.state == "idle" or .state == "ready") and .pending == null'; }
 delay() { printf '{"token":"%s","ms":%s}' "$1" "$2" | curl -fsS -X POST -H 'content-type: application/json' --data @- "$provider_url/__ur/delay" >/dev/null; }
 spec() {
@@ -612,8 +483,6 @@ send_now() {
   helper send --dispatch "$dispatch_url" --user "$person" --spec "$1" --out "$cev/sends/$2.json" --deadline-ms 60000 ||
     fail "the Send $2 was not stored; see $cev/sends/$2.json"
 }
-# soft_wait SECONDS DESCRIPTION COMMAND… is until_true for a wait whose running out is a finding,
-# not the end of the run: it notes the timeout and returns 1.
 soft_wait() {
   local limit=$1 what=$2 began=$SECONDS
   shift 2
@@ -624,8 +493,6 @@ soft_wait() {
   note "NOTE: ${limit}s passed and $what did not happen"
   return 1
 }
-# anchor LABEL: an ordinary Send, waited for until the stand-in answered it, the claim is at rest and
-# Dispatch holds an outcome for it.
 anchor() {
   local label=$1 tok id
   tok=$(token_of "$case_name" "$label")
@@ -635,8 +502,6 @@ anchor() {
   until_true 120 "the claim to be at rest after $label" at_rest
   soft_wait 60 "Dispatch to hold an outcome for $label" settled "$id" || true
 }
-# quiet SECONDS LIMIT waits, bounded by LIMIT, for SECONDS with no new model request while the
-# claim is at rest: what a late redelivery would break.
 quiet_since() {
   local last
   last=$(jq -s '[.[] | select(.kind == "request") | .at] | max // 0' "$evidence/provider.jsonl")
@@ -669,7 +534,6 @@ end_case() {
   stop_daemon "$name"
   TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
 }
-# the_pane: spawn the root and the implementer, and wait for the implementer's registered session.
 the_pane() {
   spawn "$issue_root" architect
   spawn "$issue" implementer
@@ -683,18 +547,10 @@ the_pane() {
   note "pane generation $(generation), session $session, plugin contract $(claim_json | jq -r .pluginContract)"
 }
 
-# ---- cases A, C and E: a pane an older daemon started, relaunched by the head daemon's boot -------
-# A is 7.3.0 behind 7.3.0's daemon, E 8.3.3 behind 8.3.3's and C main's own claude-envoy behind
-# main's daemon; each plugin declares its daemon's contract, below the head's. The head daemon's
-# boot pass runs before its API serves (bootStalePlugins), and posts the claim, which the store
-# holds idle since S1's turn began while no daemon ran (refreshStalePlugins); its machine relaunches
-# an idle claim on another contract at once (refreshPlugin, relaunchStale), cutting S1's turn.
 run_case_A() { relaunched_at_boot A "$work/plugins/legacy"; }
 run_case_C() { relaunched_at_boot C "$work/plugins/old"; }
 run_case_E() { relaunched_at_boot E "$work/plugins/legacy"; }
 plugin_contract() { jq -r '.legion.daemonApiVersion // "none"' "$1/package.json"; }
-# across_contracts NAME PLUGIN: PLUGIN declares the old daemon's contract and not the head's, which
-# is what makes the head daemon's lane move the pane.
 across_contracts() {
   local declared
   declared=$(plugin_contract "$2")
@@ -740,11 +596,6 @@ relaunched_at_boot() {
   end_case "${name}_daemon_head"
 }
 
-# ---- case F: a pane at the head's contract that keeps its plugin onto the head's bridge ----------
-# Equal contracts leave the stale-plugin lane idle, so the relaunch is staged: F kills the pane's
-# Claude Code with S1's turn in flight and the daemon resumes the claim itself.
-# old_pane_under_head NAME PLUGIN: the old daemon starts the pane on PLUGIN, which the directory
-# keeps across the head daemon's boot.
 old_pane_under_head() {
   case_setup "$1"
   put_plugin "$2"
@@ -776,8 +627,6 @@ after_relaunch() {
 }
 pane_claude() { pane_claude_of "$evidence/processes.jsonl" "$issue"; }
 argv_unread() { jq -R -s -c --arg i "$issue" '[split("\n")[] | fromjson? | select(.kind == "start" and .issue == $i and .argvUnread != null) | {pid, argvUnread}]' "$evidence/processes.jsonl"; }
-# The monitor records a Claude Code process only once its argv names its session, so a pane started
-# a moment ago may not be in its record yet.
 recorded_pane_claude() {
   local claude deadline=$((SECONDS + 10))
   until claude=$(pane_claude) && [ "$claude" != null ]; do
@@ -812,9 +661,6 @@ run_case_F() {
   killed_in_flight
   kept_start
 }
-# kept_start writes whether case F staged its start: the session's first Claude Code started with
-# --resume (the daemon's resume after the kill) is a child of this checkout's claude-bridge and the
-# parent of the kept package's MCP server. Where it is not, the case is UNSTAGED and the run fails.
 kept_start() {
   jq -R -s --arg s "$session" --arg head "$work/bin/legion" --arg version "$legacy_version" --argjson contract "$head_contract" '
     [split("\n")[] | fromjson? | select(.kind == "start")] as $r
@@ -834,13 +680,6 @@ kept_start() {
   jq -e '.verdict | startswith("staged")' "$cev/staging.json" >/dev/null || fail "$(jq -r .verdict "$cev/staging.json")"
 }
 
-# ---- cases W and D: a phase worker in a turn when the stale-plugin relaunch is due ----------------
-# As A and C, but S0's turn is in flight under the old daemon and held there across the restart, so
-# the store holds the claim working at the head daemon's boot: the boot pass posts it with no credit
-# (refreshStalePlugins), and its machine holds the relaunch to the turn's end (refreshPlugin,
-# holdStaleRelaunch), which runs it then (afterTurn). S1 arrives during that turn, then S0 is
-# released, and S2 goes the moment that relaunch is logged. W runs 7.3.0 behind 7.3.0's daemon, D
-# main's own claude-envoy behind main's.
 run_case_W() { relaunched_at_turn_end W "$work/plugins/legacy"; }
 run_case_D() { relaunched_at_turn_end D "$work/plugins/old"; }
 relaunched_at_turn_end() {
@@ -889,14 +728,6 @@ relaunched_at_turn_end() {
   end_case "${name}_daemon_head"
 }
 
-# ---- case O: the head's plugin behind the daemon of main, at another contract ----------------------
-# The plugin-first rollout's older-bridge half where the two do not speak one contract: main's daemon
-# starts the pane with this checkout's plugin, whose registration that daemon refuses. The pane runs
-# main's bridge, and S3 reaches it while the daemon is held stopped from the session's first sight at
-# the listener until the pane has taken S3; the daemon then refuses the registration, relaunches the
-# pane on the same plugin, and refuses it again until the claim fails. The case records the refusal's
-# reason, the claim's end, and what S3 shows: the model requests that carried it, its transcript rows
-# and Dispatch's record.
 run_case_O() {
   local s3 from daemon_pid staging
   case_setup O
@@ -907,7 +738,6 @@ run_case_O() {
   spawn "$issue_root" architect
   from=$(stat -c %s "$evidence/logs/O_daemon_old.log")
   s3=$(token_of O S3)
-  # S3's model request stays open, so its turn is in flight when the daemon refuses the pane.
   delay "$s3" 60000
   helper watch-b --log "$evidence/logs/O_daemon_old.log" --from "$from" --claim "$token" --issue "$issue" --mark "$work" \
     --claude "$claude_bin" --plugin-live "$plugin_live" \
@@ -920,14 +750,11 @@ run_case_O() {
   spawn "$issue" implementer
   wait "$watcher" || note "watch-b ended $?: see $cev/watch/watch-b.jsonl"
   session=$(jq -R -s -r '[split("\n")[] | fromjson? | select(.kind == "session-found") | .session] | first // empty' "$cev/watch/watch-b.jsonl")
-  # Each later refusal costs one launch failure, so the fourth fails the claim.
   soft_wait 900 "the claim to fail after its refused registrations" claim_is '.state == "failed"' || true
   delay "$s3" 0
   soft_wait 120 "Dispatch to hold an outcome for S3" settled "$(jq -r '.id // empty' "$cev/sends/S3.json")" || true
   record final
   collect
-  # A pane whose registration was refused may leave no session file on its claim, so the session's
-  # transcript is read from the pane's Claude Code directory.
   [ -s "$cev/transcript.jsonl" ] || cp -- "$state/claude/$token"/projects/*/"$session.jsonl" "$cev/transcript.jsonl" 2>/dev/null || true
   end_case O_daemon_old
   staging=$(helper stage-b --case O --send-token "$s3" --claim "$token" --session "$session" --daemon-log "$evidence/logs/O_daemon_old.log" \
@@ -936,12 +763,6 @@ run_case_O() {
   note "$staging"
 }
 
-# ---- case R: a first start refused at registration, then a start on a matching plugin -------------
-# As A, but the plugin directory still holds 7.3.0 when the head daemon boots: the boot pass
-# relaunches the pane onto it, the head bridge's first start runs and the head daemon refuses its
-# registration at 340 (staleRegistration), and the head's plugin takes the directory at that
-# refusal, so the launch the refusal raises is the first on a matching plugin. Its journal is the
-# refused start's, and the first-start rule must still decide S1, which the old pane took.
 run_case_R() {
   local plugin=$work/plugins/legacy s1 s2 gen1 swapper watcher
   across_contracts R "$plugin"
@@ -984,19 +805,6 @@ run_case_R() {
   end_case R_daemon_head
 }
 
-# ---- cases M and N: the false-match, count, folded, late-frame and ordinary-restart parts --------
-# M runs them on 7.3.0 behind 7.3.0's daemon, N on C's plugin and daemon: main's own claude-envoy
-# behind main's, whose bridge also keeps no journal. Each is as A, with more Sends behind S1's held
-# turn while no daemon runs: Z1 and Z2, whose words one row holds folded together; FM1, whose words
-# a row that no Legion line names holds; X1 and X2 of one text against one such row; and Y1 to Y3
-# of one text against two. The old bridges hand a queued line over only at a step of the turn
-# running, and the stand-in holds S1's one step open, so the driver writes each such row itself,
-# after its Sends' creation, inside the rule's window (append-row): the folded row as Claude Code
-# writes inputs that waited behind a turn, one per line. LF is the Send of the stop grace, whose
-# Dispatch record is then dated two hours back, so the plugin recovers an attempt older than an
-# hour. After the relaunch, T0 holds a turn of the head's bridge, TR waits behind it, a row of TR's
-# words is written, and the pane's Claude Code is killed: an ordinary restart, whose journal holds a
-# transcript read, so TR runs once.
 append_row() { helper append-row --claude-config "$state/claude/$token" --session "$session" --text "$1" >>"$cev/appended-rows.jsonl"; }
 run_case_M() { restored_rows M "$work/plugins/legacy"; }
 run_case_N() { restored_rows N "$work/plugins/old"; }
@@ -1046,9 +854,6 @@ restored_rows() {
   watcher=$!
   start_daemon "${name}_daemon_head" "$work/bin/legion"
   wait "$watcher" || note "watch-a ended $?: see $cev/watch/watch-a.jsonl"
-  # The plugin reads the attempt's age from Dispatch's record of the message (handledAttemptOutcome
-  # in packages/pi-shared/src/accept-user-turn.ts), so the record is dated back before the relaunched
-  # pane's plugin reads it; the evidence says whether the date moved and when.
   id=$(jq -r '.id // empty' "$cev/sends/LF.json")
   if [ -n "$id" ] && psql "$dispatch_dsn" -X -q -v ON_ERROR_STOP=1 -c "update messages set created_at = created_at - interval '2 hours' where id = '$id'" >>"$evidence/logs/psql.log" 2>&1; then
     curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$id" |
@@ -1091,22 +896,6 @@ restored_rows() {
   end_case "${name}_daemon_head"
 }
 
-# ---- case P: the moved Sends across a pod replacement ---------------------------------------------
-# As A, with PT and PC sent behind S1's held turn while no daemon runs: the old bridges hand a queued
-# line over only at a step of the turn running, so 7.3.0 accepts each and has not handed it to
-# Claude Code when the head daemon's boot relaunches the pane, and as it closes it posts its
-# moved-Send reply and returns the frame. A row of PC's words is written after its creation
-# (append-row); no row holds PT's. The relaunch stands for a pod replacement (pod_wrapper), so the
-# head's claude-envoy finds no turn file that records either Send as handled.
-# pod_wrapper rewrites the case's LEGION_BUN_PATH wrapper for that. A pod's claude-envoy keeps its
-# turn file (turns/<session>.json) and its other records under CLAUDE_PLUGIN_DATA,
-# <configDir>/envoy-plugin-data on the pod's own disk, which dies with the pod, and a new pod starts
-# once the old one is gone. So each server writes its generation, pid and start time to pod/pids,
-# and a server of a generation after the one pod/replaced names waits up to 10 s for the servers of
-# the earlier generations to exit, then runs on pod/data, a directory of its own that starts empty.
-# Every start writes what it ran on to plugin-starts.jsonl: its generation and pid, its plugin
-# data, whether that is the new pod's, whether the old pane's servers were gone, and the files under
-# its turns/.
 pod_wrapper() {
   mkdir -p "$cdir/pod/data"
   {
@@ -1187,25 +976,11 @@ run_case_P() {
   end_case P_daemon_head
 }
 
-# ---- the R2 cases: a Send written before a restart ------------------------------------------------
-# T, B0, B1, B2 and B3 run no daemon. Each case's claude-envoy reaches Dispatch through a proxy of
-# the case's own (upgrade-row-r2.ts dispatch-proxy, DISPATCH_URL); in T and B3 its receipt fault
-# holds every write-receipt post at the request until the restart, which drops them unanswered, so
-# none reaches Dispatch. A restart kills Claude Code (T) or the bridge (B0 to B3) and every process
-# below it (the claude-envoy server among them) and starts it again with --resume on the same
-# configuration directory, so on the same plugin data and turn file; in B3 it starts this
-# checkout's claude-bridge in place of the old one. restart.json records each restart with what the
-# fault held.
 written() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
     jq -e '.message.deliveries[-1].write_receipt == "written"' >/dev/null
 }
 
-# r2_setup NAME lays out a case of no daemon: its directories, a fresh session id, Claude Code's
-# configuration directory (the stand-in's key helper and model, onboarding and the folder's trust
-# settled, envoy.json naming the rig's listener and NATS and the proxy as Dispatch), the MCP config
-# that runs this checkout's claude-envoy server with its plugin data under that directory, and the
-# case's Dispatch proxy. The claim token is empty, so at_rest holds at once.
 r2_setup() {
   case_name=$1 token='' cdir=$work/case-$1 cev=$evidence/case-$1
   session=$(cat /proc/sys/kernel/random/uuid)
@@ -1241,8 +1016,6 @@ r2_setup() {
   note "case $1: session $session, Dispatch proxy $case_dispatch"
 }
 
-# hold_receipts arms the receipt fault; held_receipt_of ID says whether it holds a post of message
-# ID; drop_receipts closes each post it holds unanswered, ends it, and prints what it held.
 hold_receipts() {
   receipt_rule=$(jq -cn '{path: "^/api/v2/messages/[^/]+/deliveries/[0-9]+/write-receipts$"}' |
     curl -fsS -X POST -H 'content-type: application/json' --data @- "$proxy_control/hold" | jq -er .rule) ||
@@ -1251,7 +1024,6 @@ hold_receipts() {
 held_receipt_of() {
   curl -fsS "$proxy_control/held?rule=$receipt_rule" | jq -e --arg id "$1" 'any(.[]; .path | contains("/messages/\($id)/"))' >/dev/null
 }
-# drop_receipts runs in a command substitution, so its caller clears receipt_rule.
 drop_receipts() {
   if [ -z "$receipt_rule" ]; then
     printf '[]'
@@ -1261,9 +1033,6 @@ drop_receipts() {
     curl -fsS -X POST -H 'content-type: application/json' --data @- "$proxy_control/drop" | jq -ce .dropped
 }
 
-# r2_restart N KILL START: the case's Nth restart. KILL ends what runs the session, the fault drops
-# what it holds, START starts it again with --resume, and restart.json records the kill's time,
-# what the fault held then, and the resume once the session is live again.
 r2_restart() {
   local held killed_at
   [ -s "$cev/restart.json" ] || printf '{"restarts": []}\n' >"$cev/restart.json"
@@ -1279,10 +1048,6 @@ r2_restart() {
   mv -f "$cev/restart.json.next" "$cev/restart.json"
 }
 
-# r2_live waits for the session to read live at the listener advertising the steer mode, and for
-# Dispatch to list it. A session advertises a mode once it can take it (claude-envoy's
-# sessionCapabilities), which can come after it reads live, and Dispatch fails a Send to a session
-# that does not advertise its mode.
 steers() {
   curl -fsS --max-time 3 -H "@$work/envoy-auth-header" "$envoy_url/v1/registry/$1?include=unresponsive" |
     jq -e '.state == "live" and ((.capabilities // []) | index("steer") != null)' >/dev/null
@@ -1301,16 +1066,7 @@ r2_collect() {
   cp "$cdir/mcp.json" "$cev/mcp.json.txt"
 }
 
-# ---- case T: a terminal session's Send written into a turn, and a restart before its receipt ----
-# Claude Code runs interactive in a tmux pane of the case's own, with this checkout's claude-envoy
-# as a terminal session loads it: the mod from the plugin's directory (--plugin-dir) and the MCP
-# server from mcp.json, with no LEGION_CLAUDE_INBOX, LEGION_ROLE or LEGION_ISSUE, so the mod writes
-# each Send. S0's turn is held at the stand-in, S1 arrives during it, so the mod writes S1 as a row
-# of that turn under Claude Code's own id (hooks/mod-writer.ts writeMessage), and the plugin saves
-# the write before it posts S1's receipt, which the fault holds; the restart comes then.
 term() { TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "ur-$case_name" "$@"; }
-# terminal_ready answers the dialogs Claude Code 2.1.310 and 2.1.311 can show before the prompt, as
-# lib/live-stop-claude.ts does, and succeeds once the prompt shows.
 terminal_ready() {
   local pane
   pane=$(term capture-pane -p -t term) || return 1
@@ -1327,14 +1083,6 @@ first_child() {
   read -r child < <(proc_children "$1") || true
   [ -n "$child" ] && printf '%s\n' "$child"
 }
-# terminal_start ARGS… starts Claude Code in the case's pane, ARGS naming the session (--session-id
-# or --resume): the first start makes the pane, and a later one respawns it once Claude Code died.
-# tmux runs a command given as several words with no shell, so the pane's process is Claude Code,
-# and its pid is the pane's. The start runs in the case's working directory, which the pane takes.
-# Where terminal_held is set, the pane's process is a shell that runs Claude Code as its child and
-# waits: tmux resumes a pane's process that a SIGSTOP stopped (it sends SIGCONT to each child it
-# sees stop, but for SIGTTIN and SIGTTOU), and a shell with no job control never reports its
-# child's stop, so Claude Code stays stopped there.
 terminal_start() {
   local how=(respawn-pane -k -t term) launch=("$claude_bin" --strict-mcp-config --mcp-config "$cdir/mcp.json" --plugin-dir "$work/plugins/head" "$@") pane
   term has-session -t term 2>/dev/null || how=(new-session -d -s term -x 200 -y 50)
@@ -1360,8 +1108,6 @@ terminal_kill() {
   proc_descendants "$claude_pid" "${started_at[$claude_pid]}" >>"$cev/killed.txt" || true
   kill_frozen "$claude_pid" || true
 }
-# terminal_case NAME [held] lays out case NAME (r2_setup) and starts its terminal session on T's rig,
-# under a holder shell where `held` is given (terminal_start).
 terminal_case() {
   local setting
   r2_setup "$1"
@@ -1396,16 +1142,6 @@ run_case_T() {
   term kill-server >/dev/null 2>&1 || true
 }
 
-# ---- cases B0 to B3: a pane whose bridge takes no receipts, across a restart -----------------------
-# Main's claude-bridge, built at UPGRADE_ROW_OLD_ROOT, runs `claude -p` in stream-json with this
-# checkout's claude-envoy as packages/daemon/internal/runtime/tmux/claude.go configures it, with no
-# daemon: its stdin, which the shim holds in a pane, is a fifo the driver holds open. That bridge
-# sets no receipts or attempt-rows variable, so the plugin writes each line under its message's tag
-# (packages/claude-envoy/src/legion-inbox.ts, InboxRows `message`) and syncs rows itself, and the
-# bridge writes each line under an id of its own, so no row names the message. B0's A0 is written by
-# that bridge and answered before a restart, B1's and B2's S2 written with its turn still held at
-# the stand-in, B2's S3 queued behind S2's turn and never written, and B3's S1 written and answered
-# before a restart onto this checkout's claude-bridge; B1 restarts twice, B0, B2 and B3 once.
 bridge_start() { bridge_run "$work/old/legion" "main's" "$@"; }
 head_bridge_start() { bridge_run "$work/bin/legion" "this checkout's" "$@"; }
 bridge_run() {
@@ -1425,10 +1161,6 @@ bridge_kill() {
   proc_descendants "$case_bridge_pid" "${started_at[$case_bridge_pid]}" >>"$cev/killed.txt" || true
   kill_frozen "$case_bridge_pid" || true
 }
-# B0: A0 goes while the session is idle, so the old bridge writes it at once, under an id of its
-# own, answers its line taken, and the model answers it; the plugin takes A0's row by its words and
-# that row's sync posts the receipt. The restart waits up to a minute for that receipt, so the take
-# comes before the kill wherever the plugin takes the row at all; A0 must not be handed over again.
 run_case_B0() {
   local a0 shim id
   r2_setup B0
@@ -1449,13 +1181,6 @@ run_case_B0() {
   exec {shim}>&-
   stop_pid "$case_proxy_pid"
 }
-# B1 and B2: S2's turn is still held at the stand-in when the restart comes, so the old bridge has
-# written S2 and the model has not answered it; S2 must not be handed over again after the restart,
-# nor after B1's second. In B2, S3 goes behind S2's held turn, so the old bridge holds S3's line for
-# its next step, which never comes before the restart: S3 is handed over, and its line dies with
-# that bridge, which writes each line under a fresh id. R2's "still reaches it, once" governs a Send
-# known not taken; S3 is known neither way, so its outcome is R3's cannot-tell, and the person can
-# send it again.
 run_case_B1() { mid_turn_case B1 2 ''; }
 run_case_B2() { mid_turn_case B2 1 queued; }
 mid_turn_case() {
@@ -1492,13 +1217,6 @@ mid_turn_case() {
   exec {shim}>&-
   stop_pid "$case_proxy_pid"
 }
-# B3: the upgrade from a released bridge to this checkout's, which takes receipts.
-# S1 goes while the session is idle, so the old bridge writes it at once and the model answers it;
-# the plugin takes S1's row by its words, and its sync saves the write before the receipt posts,
-# which the case's Dispatch proxy holds. That hold is the stage: the restart comes only once the
-# proxy holds S1's post, so the write is saved and its receipt has not reached Dispatch. The restart
-# starts this checkout's claude-bridge on the same plugin data, where S1's receipt must post once,
-# with no reply and no second hand-over.
 run_case_B3() {
   local s1 shim id
   r2_setup B3
@@ -1521,30 +1239,17 @@ run_case_B3() {
   stop_pid "$case_proxy_pid"
 }
 
-# ---- the R2 cases of a Send no restart decides ------------------------------------------------------
-# TW, TL and TG run on T's rig, and VB and VG on B0's, each with no restart. Each case's judged Send
-# is read by its gate in upgrade-row-r2.ts (SEND_GATES): Dispatch's record of it, read through the
-# case (watch-attempt) and at named points (snapshot), and the card's own rule over those reads;
-# Dispatch's log of the session's posts of it, and the case's proxy's exchanges; and what the driver
-# recorded (facts.json) and the servers' stderr. TG and VG end their session for real, so
-# Dispatch's own gone deadline decides what the Send reads, under the short session windows the run
-# gives its listener and Dispatch for them.
 now_ms() { date +%s%3N; }
-# fact NAME JSON sets NAME in the case's facts.json.
 fact() {
   [ -s "$cev/facts.json" ] || printf '{}\n' >"$cev/facts.json"
   jq --arg name "$1" --argjson value "$2" '.[$name] = $value' "$cev/facts.json" >"$cev/facts.json.next"
   mv -f "$cev/facts.json.next" "$cev/facts.json"
 }
-# watch_attempt LABEL ID records each change of Dispatch's record of the Send ID, and of whether
-# Dispatch lists the session, in watch/attempt-LABEL.jsonl until the case's end_watchers.
 watch_attempt() {
   start_process attempt_watch bun "$root/scripts/e2e/upgrade-row-r2.ts" watch-attempt --dispatch "$dispatch_url" \
     --user "$person" --id "$2" --session "$session" --out "$cev/watch/attempt-$1.jsonl"
   case_watchers+=("$attempt_watch_pid")
 }
-# sample_procs NAME PID START… records each change of each named process's state, held to its start,
-# in procs.jsonl until the case's end_watchers.
 sample_procs() {
   local specs=()
   while [ $# -ge 3 ]; do
@@ -1559,8 +1264,6 @@ end_watchers() {
   for pid in "${case_watchers[@]}"; do stop_pid "$pid"; done
   case_watchers=()
 }
-# snapshot LABEL ID POINT reads Dispatch's record of the Send ID, and whether it lists the session,
-# into snapshot-LABEL-POINT.json: the read the gate judges the card's rule over at POINT.
 snapshot() {
   bun "$root/scripts/e2e/upgrade-row-r2.ts" snapshot --dispatch "$dispatch_url" --user "$person" --id "$2" \
     --session "$session" --out "$cev/snapshot-$1-$3.json" || fail "Dispatch's record of $1 could not be read at its $3 point"
@@ -1572,9 +1275,6 @@ dispatch_forgot() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/agents" |
     jq -e --arg s "$1" '(if type == "array" then . else (.agents // []) end) | all(.session_id != $s)' >/dev/null
 }
-# end_session KILL ends the session for real with KILL (terminal_kill, bridge_kill), so its server
-# beats no more, records the time, and waits for Dispatch to stop listing the session: the session
-# gone, as the card reads it.
 end_session() {
   killed_at=$(now_ms)
   "$1"
@@ -1583,25 +1283,15 @@ end_session() {
     fact goneAt "$(now_ms)"
   fi
 }
-# past_gone_deadline waits for Dispatch's gone deadline of a Send whose session ended at killed_at to
-# pass: twice the gone horizon and 15 s on, as claude-served-rows.sh's gone rows wait.
 past_gone_deadline() {
   local left=$((killed_at + 2 * gone_horizon_ms + 15000 - $(now_ms)))
   [ "$left" -le 0 ] || sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
 }
 
-# ---- cases TW and TL: a terminal session whose mod polls no more ------------------------------------
 stopped_state() {
   case $(proc_stat_field "$1" 3 state) in T | t) return 0 ;; esac
   return 1
 }
-# stop_mod stops the terminal's Claude Code by its exact pid (freeze_if … STOP), so its mod polls no
-# more while the claude-envoy server below it runs on, samples both, and waits past the mod's held
-# poll (MOD_POLL_HOLD_MS, 5 s): the held poll has answered empty, and a request then waits in the
-# link's queue until its timeout (ModRequestNotSentError, packages/claude-envoy/src/mod-link.ts). A
-# terminal session admits a person's Send only once it has read the mod's state (`admitTerminal`,
-# packages/claude-envoy/src/envoy-channel-server.ts), a request of 1 s, so each offer fails there,
-# before the accept, and the frame comes again after the listener's nak delay.
 stop_mod() {
   local server pid start args
   while read -r pid start; do
@@ -1612,8 +1302,6 @@ stop_mod() {
   server_pid=${server% *}
   freeze_if "$claude_pid" "${started_at[$claude_pid]}" STOP || fail "the terminal's Claude Code $claude_pid is not the process its pane started"
   stopped_at=$(now_ms)
-  # Something that resumes the process (as tmux resumes its pane's own process) would let the mod
-  # poll on and take the Send, so the stop is read back a second on, before the case goes on.
   sleep 1
   stopped_state "$claude_pid" ||
     fail "Claude Code $claude_pid reads state $(proc_stat_field "$claude_pid" 3 state) a second after SIGSTOP, so something resumed it and its mod would poll on"
@@ -1624,7 +1312,6 @@ stop_mod() {
   sample_procs claude "$claude_pid" "${started_at[$claude_pid]}" server "$server_pid" "${server#* }"
   sleep 4.5
 }
-# unpolled_send LABEL: the Send of TW and TL, past the mod's held poll.
 unpolled_send() {
   local tok
   tok=$(token_of "$case_name" "$1")
@@ -1633,8 +1320,6 @@ unpolled_send() {
   send_now "$(spec "$1" "$tok" "Upgrade row case $case_name, Send $1, sent once the mod polls no more: reply with $tok." "$session")" "$1"
   watch_attempt "$1" "$(jq -r .id "$cev/sends/$1.json")"
 }
-# hold_stopped SECONDS keeps Claude Code stopped until SECONDS after the Send; continue_mod then
-# continues it by the same pid.
 hold_stopped() {
   local left=$((sent_at + $1 * 1000 - $(now_ms)))
   [ "$left" -le 0 ] || sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
@@ -1643,10 +1328,6 @@ continue_mod() {
   fact continuedAt "$(now_ms)"
   freeze_if "$claude_pid" "${started_at[$claude_pid]}" CONT || fail "the terminal's Claude Code $claude_pid could not be continued"
 }
-# TW: A is accepted, handed over and written while the case's proxy holds its write receipt; then
-# Claude Code stops, and W is held off at the admission's read of the mod's state for about 30 s,
-# past the third offer and inside Dispatch's minute of a first accept. Once Claude Code continues,
-# W is accepted once and runs once, and the receipt fault ends, sending A's held receipt on.
 run_case_TW() {
   local a aid id
   terminal_case TW held
@@ -1680,9 +1361,6 @@ run_case_TW() {
   stop_pid "$case_proxy_pid"
   term kill-server >/dev/null 2>&1 || true
 }
-# TL: as TW without A, Claude Code held stopped about 90 s, past Dispatch's minute of a first accept;
-# once it continues, W's accept is refused stale and W reaches Claude Code once as a card, after
-# which Dispatch's record of it is read again.
 run_case_TL() {
   local id
   terminal_case TL held
@@ -1703,11 +1381,6 @@ run_case_TL() {
   term kill-server >/dev/null 2>&1 || true
 }
 
-# ---- cases TG and VG: a Send handed over, its session then ended for good ----------------------------
-# handed_then_gone KILL: S goes while the session is idle and runs; the case's Dispatch proxy holds
-# its write receipt, so the host had it and no receipt reached Dispatch, and KILL ends the session
-# then, with nothing started again. Past Dispatch's gone deadline the Send reads what its recorded
-# handoff leaves it.
 handed_then_gone() {
   local s id held
   hold_receipts
@@ -1727,14 +1400,12 @@ handed_then_gone() {
   r2_collect
   stop_pid "$case_proxy_pid"
 }
-# TG: the mod writes S, and Claude Code is ended by its exact pid, with the server below it.
 run_case_TG() {
   terminal_case TG
   anchor A0
   handed_then_gone terminal_kill
   term kill-server >/dev/null 2>&1 || true
 }
-# VG: the released bridge writes S, and that bridge is ended with Claude Code and the server below.
 run_case_VG() {
   local shim
   r2_setup VG
@@ -1746,19 +1417,12 @@ run_case_VG() {
   exec {shim}>&-
 }
 
-# ---- case VB: a Send the released bridge holds behind F's held turn -------------------------------------
-# tee_claude_stream has the case's bridge run Claude Code through a wrapper that execs it, keeping
-# its pid, with its stdout copied into claude-stream.jsonl: the stream-json lines the bridge reads,
-# whose replayed user rows, command rows and results show which of them ended a Send's step.
 tee_claude_stream() {
   # shellcheck disable=SC2016 # the wrapper expands these, not this shell
   printf '#!/usr/bin/env bash\nexec %q "$@" > >(tee -a %q)\n' "$claude_bin" "$cev/claude-stream.jsonl" >"$cdir/claude-tee"
   chmod 0755 "$cdir/claude-tee"
   bridge_claude=$cdir/claude-tee
 }
-# behind_held_turn LABEL: F's turn is held at the stand-in; LABEL's Send goes during it, which the
-# released bridge holds for its next step, a step of F's turn, and the driver records that hold and
-# the Send's id in HELD_ID.
 behind_held_turn() {
   local f tok line
   f=$(token_of "$case_name" F)
@@ -1779,9 +1443,6 @@ release_held_turn() {
   delay "$held_turn" 0
   fact releasedAt "$(now_ms)"
 }
-# VB: F stays held past B's bound, so the cannot-tell posts while B's write to the bridge is open;
-# then F is released, the bridge writes B and answers it taken, and the plugin's taken receipt is
-# held at the proxy, sent on alone, and read as Dispatch stores it, before any later receipt lands.
 run_case_VB() {
   local shim
   r2_setup VB
@@ -1816,8 +1477,6 @@ run_case_VB() {
   stop_pid "$case_proxy_pid"
 }
 
-# The table is read after each case, so a later case's failure keeps the earlier cases' rows; a gate
-# that fails is judged once, at the end. A case done, no later failure marks it stopped short.
 for name in "${wanted[@]}"; do
   begin "case-$name"
   "run_case_$name"

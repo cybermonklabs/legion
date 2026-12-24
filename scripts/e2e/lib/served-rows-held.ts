@@ -1,5 +1,3 @@
-// c-held-status-view's served rows, under its named test "held status reaches the live view and
-// changes no delivery decision", and c-not-lost-local's held-open-hang, which shares A's claims.
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { heldReports } from "./served-rows-held-kit";
@@ -16,9 +14,6 @@ export const BEHIND_LINE = "Held: waiting behind an earlier message the session 
 export const WAITING_LINE =
   "Waiting for the session to confirm a transcript write or store a reply.";
 
-/** Fails every read the bridge makes of the session's transcripts, while a resumed Claude Code
- *  still reads its own: a directory of the projects tree that no read may enter, load-stream's
- *  plant (served-rows-load.ts). Gives the call that lifts it. */
 export function poisonReads(session: Session): () => void {
   const poison = join(session.config, "projects", "zz-no-entry");
   mkdirSync(poison, { recursive: true });
@@ -31,21 +26,18 @@ export function poisonReads(session: Session): () => void {
 
 export const OUTPUT_HELD = "Output held: the session record cannot be saved yet";
 
-/** The session line of `n` messages held because their records cannot be saved. */
 function recordUnsavedLine(n: number): string {
   return n === 1
     ? "1 message held: the session's record cannot be saved"
     : `${n} messages held: the session's record cannot be saved`;
 }
 
-/** Whether the live row `rows` holds `text` among its notices or its words. */
 function shows(rows: RowState[], text: string): boolean {
   return rows.some(
     (row) => row.notices.some((notice) => notice.includes(text)) || row.text.includes(text)
   );
 }
 
-/** The index in the transcript of the user row of each token, or -1. */
 function order(session: Session, tokens: string[]): number[] {
   const rows = session.transcript();
   return tokens.map((t) =>
@@ -53,20 +45,6 @@ function order(session: Session, tokens: string[]): number[] {
   );
 }
 
-/**
- * Item 3's rows L0 to L4 with L-reason and L-count. Claude Code is frozen by SIGSTOP of its own
- * pid, checked by its start, with every read of its transcript failing (the file unreadable). F,
- * handed over, is undecided 30 s after its handoff (L0); G, sent 1 s after F, and H, 4 s after,
- * each show "Held: waiting behind an earlier message the session has not confirmed" on their live
- * row within 30 s of their own wait start (L1, L2), taken from the answer to their POST; F's row
- * shows the undecided input's held line in place of the waiting line, with no waiting line beside
- * it (L-reason). At F's 30 s bound G goes past F to the frozen Claude Code and waits for its own
- * take (awaiting_take, which no count counts), and H waits behind G: from G's handover to its own
- * bound the session line reads "2 messages held, starting with one the session has not
- * confirmed", Dispatch's count of F, the undecided input, and H (L-count); a reload keeps F's and
- * H's held lines and G's waiting line alone (L3). Then the transcript is readable again and
- * Claude Code continues: F, then G, then H, are written once each (L4).
- */
 export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const readable = session.unreadableTranscript();
@@ -79,9 +57,6 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
     const sentG = await view.send(`Held row G: reply with ${g}.`);
     await sleep(Math.max(0, sentF.answeredAt + 4000 - Date.now()));
     const sentH = await view.send(`Held row H: reply with ${h}.`);
-    // The first time the page showed each line, read every half second until all have shown or
-    // 50 s past F's wait start: G goes past F at F's 30 s bound, and H would go past G at G's own
-    // bound, 30 s after that.
     const seen: Record<string, number | undefined> = {};
     const mark = (name: string, holds: boolean) => {
       if (holds && seen[name] === undefined) seen[name] = Date.now();
@@ -107,7 +82,6 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
           .journalFile()
           .some((record) => record.kind === "handover" && record.message === sentG.id)
       ) {
-        // The page's line is read after Dispatch's holds show G past F, never before them.
         const read = {
           f: (await ctx.dispatch.latest(sentF.id))?.held_reason,
           g: (await ctx.dispatch.latest(sentG.id))?.held_reason,
@@ -283,12 +257,6 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
   }
 }
 
-/**
- * Z1: a started frame whose model answer the stand-in holds 40 s is never undecided or held. Every
- * read the bridge makes of the transcript fails from before Z's send until its answer is released
- * (poisonReads): the bridge otherwise reads Z's row about a second after Z starts and takes it, so
- * no started, untaken frame would be left at its 30 s bound.
- */
 export async function heldStartedNoBound(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const z = token("Z");
@@ -332,7 +300,6 @@ export async function heldStartedNoBound(ctx: RowContext): Promise<void> {
   );
 }
 
-/** Whether a live row offers Retry or reads Delivered. */
 function retryOrDelivered(row: RowState | undefined): boolean {
   return (
     (row?.controls ?? []).some((control) => /retry/i.test(control)) ||
@@ -340,14 +307,6 @@ function retryOrDelivered(row: RowState | undefined): boolean {
   );
 }
 
-/**
- * A, with M3's clear: the session store is down at the bridge's start, so a person's Send S is
- * refused before its handoff because the journal cannot record it. Within 30 s of S's wait start
- * S's row shows "Held: the session's record of this message cannot be saved yet" and the session
- * line reads "1 message held: the session's record cannot be saved"; a reload keeps both, with no
- * Retry and no Delivered. Once the store returns S is taken, and within 30 s of its durable take
- * the held line and the session line go, also after a reload.
- */
 export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
   const s = token("S");
@@ -356,10 +315,6 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
   await recordUnsavedCleared(ctx, session, view, sent, s, () => ctx.store.set("pass"));
 }
 
-/** A's claims of S, a Send refused because its record cannot be saved: within 30 s of its wait
- *  start its row shows the held line and the session line counts it, and a reload keeps both,
- *  with no Retry and no Delivered. Gives S's row as the page drew it when the held line first
- *  showed. */
 async function recordUnsavedShown(
   ctx: RowContext,
   session: Session,
@@ -380,8 +335,6 @@ async function recordUnsavedShown(
   }
   await view.shot("held-a");
   await view.reload();
-  // The reload's thread loads its rows and their delivery lines after the page's frame, so S's
-  // row is waited for until it shows its held line, and judged as it stands at the cap.
   const keptRow = await view
     .until(
       "S's row to show its held line after the reload",
@@ -416,8 +369,6 @@ async function recordUnsavedShown(
   return drawn;
 }
 
-/** M3's clear once `restore` lets S's record be saved: S is taken, within 30 s of its durable take
- *  its held line and the session line go, and after a reload they stay gone. */
 async function recordUnsavedCleared(
   ctx: RowContext,
   session: Session,
@@ -447,7 +398,6 @@ async function recordUnsavedCleared(
     )
     .catch(() => undefined);
   await view.reload();
-  // S's answer drawn on the reloaded page shows its thread and their delivery lines are loaded.
   const answerDrawn = await view
     .until("S's answer on the reloaded page", () => view.drawn(s), 30_000)
     .catch(() => undefined);
@@ -474,19 +424,6 @@ async function recordUnsavedCleared(
   );
 }
 
-/**
- * Held-open-hang: the store is down at the bridge's start, so its first open of the journal fails.
- * Before the open is tried again the row holds the rewrite seam, then lets the store pass, so the
- * retried open reads the store and hangs in its sync of the journal's temp file, past the open's
- * 20 s bound. The rewrite seam is the one to hold, since that temp file is opened O_EXCL, which the
- * seam bridge files under it, and a hung store fails at its 10 s call bound, before the open's.
- * Before S is sent the seam bridge's record shows that sync held, and the hold request's own
- * rewrite refused for want of an open journal, so no rewrite ran and the open is what is held.
- * A person's Send S, queued behind the open, then has A's claims, with no Retry and no Delivered as
- * its held line first shows, and while the open hangs S has no handover record and no user row.
- * Once the seam is released the open ends, claude-envoy's next offer of S is written and taken,
- * and M3's clear follows; over the whole row S has one handover, one user row and one model request.
- */
 export async function heldOpenHang(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx, {
     seam: {
@@ -553,7 +490,6 @@ export async function heldOpenHang(ctx: RowContext): Promise<void> {
     await recordUnsavedCleared(ctx, session, view, sent, s, () =>
       session.seamMode("rewrite", "pass")
     );
-    // Time for a second write of S to show, as from an offer claude-envoy sent before the take.
     await sleep(10_000);
   } finally {
     ctx.facts.seams = seamEvents();
@@ -572,13 +508,6 @@ export async function heldOpenHang(ctx: RowContext): Promise<void> {
   );
 }
 
-/**
- * M3's exit part: with S held record_unsaved as in A, the session stops cleanly, so its bridge
- * exits: the session's count goes to 0 and S's attempt keeps its hold. The count is read from the
- * bridge's own session held report at the session's Dispatch proxy, which Dispatch answered: a
- * clean stop takes the session off the listener's roster, which Dispatch's agents list reads, so
- * that list then names no count of the session at all.
- */
 export async function heldExitCount(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
   const s = token("S");
@@ -623,20 +552,10 @@ export async function heldExitCount(ctx: RowContext): Promise<void> {
   );
 }
 
-/** The session line of output held beside `n` held messages. */
 function outputAndMessagesLine(n: number): string {
   return `${OUTPUT_HELD}. ${n === 1 ? "1 message held." : `${n} messages held.`}`;
 }
 
-/**
- * T, U and B: F is handed over with the store up, its answer comes once the store has stopped, and
- * the capture holds it: within 30 s the session line reads "Output held: the session record cannot
- * be saved yet" (T). A person's Send G then comes, which the journal cannot record, so G is held
- * record_unsaved: the session line reads "Output held: the session record cannot be saved yet. N
- * messages held." (B), where N counts each identity Dispatch holds once, F's among them where F
- * is held as well as output-held (U), and equals the count Dispatch stores. Once the store
- * returns and F and G are written, the count goes back to 0 and the line goes (T).
- */
 export async function heldOutputCount(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const f = token("F");
@@ -723,14 +642,6 @@ export async function heldOutputCount(ctx: RowContext): Promise<void> {
   );
 }
 
-/**
- * Event: the live view is open and visible with the agent registry's poll paused (the browser
- * suite's `window.__dispatchAgentRegistryPollMs`, set to an hour before the page loads); the
- * session's held count then changes (S refused because the journal cannot record it), and the
- * open view shows the session line within 30 s of S's wait start, read after the event Dispatch
- * sends for that change. The page stays visible because a hidden page fetches nothing on an event
- * (`api/query-refresh.ts`), so hiding it would pause the event's path with the poll.
- */
 export async function heldEvent(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
   const registryReads: { at: number; path: string }[] = [];
@@ -745,8 +656,6 @@ export async function heldEvent(ctx: RowContext): Promise<void> {
   await view.reload();
   await sleep(5000);
   const quietFrom = Date.now();
-  // Longer than the poll's own 15 s cadence, with nothing changing the session, so a registry
-  // read in this window would be the poll's.
   await sleep(20_000);
   const quietReads = registryReads.filter((read) => read.at >= quietFrom);
   check(quietReads.length === 0, "Event: the agent registry's poll is paused", { quietReads });
@@ -781,14 +690,6 @@ export async function heldEvent(ctx: RowContext): Promise<void> {
   );
 }
 
-/**
- * L0 to L4's chain: Claude Code is frozen with its transcript unreadable, and three Sends, F1 to
- * F3, go a second apart, so F1 is handed over and F2 and F3 wait behind it with no take answer.
- * A fourth Send, S, then shows "Held: waiting behind an earlier message the session has not
- * confirmed" on its live row within 30 s of its own wait start, and keeps it at every read until
- * the bridge hands S over: past the frames ahead's bounds while Claude Code stays frozen, or, 120 s
- * after S's wait start, once the transcript is readable again and Claude Code continues.
- */
 export async function heldChain(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   let readable: (() => void) | undefined = session.unreadableTranscript();
@@ -817,8 +718,6 @@ export async function heldChain(ctx: RowContext): Promise<void> {
         resumedAt = Date.now();
       }
       const row = await view.rowOf(sent.id);
-      // Read after the row, so a row read without the line before the handover is a lapse and
-      // one read after it is not.
       const handed = session
         .journalFile()
         .some((record) => record.kind === "handover" && record.message === sent.id);
@@ -857,13 +756,6 @@ export async function heldChain(ctx: RowContext): Promise<void> {
   }
 }
 
-/**
- * A Send behind an earlier line that Claude Code took within 20 s shows no line that it waits
- * behind an unconfirmed message: F's answer starts and stalls, so F is taken while its turn runs,
- * and G, sent at once, waits for the next step behind F; G's live row never shows "Held: waiting
- * behind an earlier message the session has not confirmed" in the 30 s after its wait start. Once
- * F's answer ends, G runs.
- */
 export async function heldTakenNoLine(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const [f, g] = [token("F"), token("G")];

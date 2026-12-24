@@ -1,6 +1,3 @@
-// What a served row runs with: the stack, the pin, the Messages stand-in, the store proxy,
-// Dispatch's records and the browser, and the sessions, live views and other pages it opens, which
-// the run ends and keeps the evidence of once the row is over.
 import {
   chmodSync,
   copyFileSync,
@@ -35,9 +32,7 @@ import type { StoreProxy } from "./served-rows-store";
 import { type Dispatch, LiveView, type Showing, type ViewOptions } from "./served-rows-view";
 
 export class RowContext {
-  /** The values the row was judged on, which the report keeps beside its verdict. */
   readonly facts: Record<string, unknown> = {};
-  /** The screenshot of each state the row took, or why it has none (`capture`). */
   readonly screenshots: Screenshots = {};
   private readonly sessions: Session[] = [];
   private readonly views: LiveView[] = [];
@@ -53,12 +48,9 @@ export class RowContext {
     readonly store: StoreProxy,
     readonly dispatch: Dispatch,
     private readonly browser: BrowserContext,
-    // Whether each session reaches Dispatch through a Dispatch proxy of its own (the default), or
-    // directly (--no-dispatch-proxy).
     readonly viaDispatchProxy = true
   ) {}
 
-  /** A fresh session on the row's pin, launched, live at the listener and listed by Dispatch. */
   async session(options: Omit<SessionOptions, "pin"> = {}): Promise<Session> {
     const session = new Session(
       this.stack,
@@ -90,7 +82,6 @@ export class RowContext {
     return session;
   }
 
-  /** The live view of `session`, open in a page of its own. */
   async view(session: Session, options: ViewOptions = {}): Promise<LiveView> {
     const view = new LiveView(this.browser, this.stack, this.record, this.dir);
     this.views.push(view);
@@ -98,17 +89,12 @@ export class RowContext {
     return view;
   }
 
-  /** A page of its own as the person, beside the live views: Dispatch's other surfaces read a
-   *  Send there (served-rows-held-kit.ts, the card and the Inbox thread). */
   async page(): Promise<Page> {
     const page = await this.browser.newPage();
     this.pages.push(page);
     return page;
   }
 
-  /** A fresh session and its live view, with an anchor Send answered, drawn and written, so its
-   *  transcript exists and its turn is over. Main's Dispatch keeps no write receipts, so on main's
-   *  stack the anchor's draw and its turn's end say so alone. */
   async anchored(
     options: Omit<SessionOptions, "pin"> = {},
     viewOptions: ViewOptions = {}
@@ -125,14 +111,10 @@ export class RowContext {
         60_000,
         250
       );
-    // Claude Code ends a turn only after its Stop hooks, seconds after the answer is written; a
-    // row that freezes it before then holds the bridge in that turn, and nothing is handed over.
     await waitFor("the anchor's turn to end", () => session.turnsEnded() >= 1, 60_000, 100);
     return { session, view };
   }
 
-  /** Waits until the stand-in has answered the conversation request carrying `token` and the
-   *  view has drawn that answer, and gives both times. */
   async answeredAndDrawn(
     view: LiveView,
     token: string,
@@ -154,9 +136,6 @@ export class RowContext {
     );
   }
 
-  /** Keeps a screenshot of `state` as `view` shows it, beside the row's facts. A capture that fails
-   *  keeps why and throws nothing: the run fails a row that kept no screenshot of a state it names
-   *  only once the row has run, so a row's own failed assertion stays its verdict. */
   async capture(view: LiveView, state: ShownState, showing: Showing): Promise<void> {
     try {
       const path = await view.capture(state, showing, this.hidden());
@@ -175,8 +154,6 @@ export class RowContext {
     this.facts.screenshots = this.screenshots;
   }
 
-  /** The values no screenshot may show, each named by what it is: the run's tokens, the session
-   *  store's password, this machine's name and the run's own directory. */
   private hidden(): Hidden[] {
     return [
       {
@@ -197,9 +174,6 @@ export class RowContext {
     ];
   }
 
-  /** Ends every view and session of the row and keeps their records: each session's journal (file
-   *  and store row), transcript, plugin data, Claude Code's stdout where the session copies it, and
-   *  the facts. */
   async finish(): Promise<void> {
     for (const view of this.views) await view.close().catch(() => {});
     for (const page of this.pages) await page.close().catch(() => {});
@@ -223,12 +197,8 @@ export class RowContext {
         cpSync(session.pluginData, join(keep, "plugin-data"), { recursive: true });
       const seams = join(session.seamDir, "seams.jsonl");
       if (existsSync(seams)) copyFileSync(seams, join(keep, "seams.jsonl"));
-      // Claude Code keeps each MCP server's stderr, the claude-envoy plugin's among them, here.
       const mcpLogs = join(session.home, ".cache", "claude-cli-nodejs");
       if (existsSync(mcpLogs)) cpSync(mcpLogs, join(keep, "claude-cli-logs"), { recursive: true });
-      // Claude Code's stdout names the session's directories, which lie in the run's work
-      // directory, so it is kept only as the screenshots are: with what the run hides put out of
-      // it, and checked to hold none of it (privateIn).
       if (existsSync(session.claudeStdoutPath)) {
         const hidden = this.hidden();
         const kept = withoutPrivate(readFileSync(session.claudeStdoutPath, "utf8"), hidden);
@@ -248,9 +218,6 @@ export class RowContext {
   }
 }
 
-/** Copies the session's transcript at `path` to the row's evidence at `to`. A row that kills a
- *  session nothing resumes may leave its transcript unreadable (`Session.unreadableTranscript`),
- *  so the copy gives its owner, this run, the read back first. */
 export function keepTranscript(path: string, to: string): void {
   chmodSync(path, statSync(path).mode | 0o400);
   copyFileSync(path, to);

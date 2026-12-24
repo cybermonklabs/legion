@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// fakeClaudeVersion is what this test binary, the fake Claude Code, prints for a lone --version: a
-// listed version, so a rig's capture records one that recovery opens for, as a pod's pinned Claude
-// Code's does. The bridge's probe passes no FAKE_CLAUDE variable, so the answer comes before
-// TestMain.
 const fakeClaudeVersion = "2.1.311"
 
 func init() {
@@ -27,8 +23,6 @@ func init() {
 	}
 }
 
-// writeProgram writes a shell script that a test runs, as internal/execfile says a test writes
-// one, and answers its path.
 func writeProgram(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -204,8 +198,6 @@ func TestACapturesStartBarsReplayUnlessItNamesAListedVersionAndNoSetting(t *test
 	}
 }
 
-// coverageRig is a bridge over the fake Claude Code, run through a wrapper that answers a lone
-// --version with version where it is set (garbage where it is "garbage"), and the fake otherwise.
 func coverageRig(t *testing.T, version string, extra ...string) *rig {
 	t.Helper()
 	files := &journalFiles{}
@@ -219,8 +211,6 @@ func coverageRig(t *testing.T, version string, extra ...string) *rig {
 	return r
 }
 
-// answerVersion runs cfg's Claude Code through a wrapper that answers a lone --version with
-// version, and runs the fake otherwise.
 func answerVersion(t *testing.T, cfg *Config, version string) {
 	t.Helper()
 	cfg.Argv[0] = writeProgram(t, "claude", `if [ "$#" = 1 ] && [ "$1" = --version ]; then echo `+shellprefix.Literal(version)+`; exit 0; fi

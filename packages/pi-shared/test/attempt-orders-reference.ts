@@ -30,7 +30,6 @@ const messages = `http://dispatch.test/api/v1/messages/${ATTEMPT_MESSAGE_ID}`;
 const messagesV2 = `http://dispatch.test/api/v2/messages/${ATTEMPT_MESSAGE_ID}`;
 export const fixtureToken = fixtureSecret("ord");
 
-/** Raw HTTP leaves dead-generation awaits inert, without a real client's deadline timer. */
 export function post(
   dispatch: FakeDispatch,
   route: Exclude<DispatchRoute, "stop-answer" | "agent-reply">,
@@ -39,7 +38,6 @@ export function post(
   followUp = false,
   attempt = 1
 ): Promise<Response> {
-  // The accept and the reply are /api/v1 routes, and the recovery and the write receipt /api/v2 rows.
   const url =
     route === "reply"
       ? `${messages}/reply${followUp ? "?follow_up=true" : ""}`
@@ -57,8 +55,6 @@ export function post(
   });
 }
 
-/** Dispatch that tells its stand-in host when `runOrder` starts to settle, which it does by
- *  losing the Stop answers not yet sent. */
 class SettlingDispatch extends FakeDispatch {
   settling: () => void = () => undefined;
   override loseStopAnswers(): void {
@@ -67,7 +63,6 @@ class SettlingDispatch extends FakeDispatch {
   }
 }
 
-/** The body a stand-in host posts for a request the reference makes. */
 function requestBody(
   route: OrderRequestID["route"],
   purpose: OrderModelState["requests"][number]["purpose"]
@@ -94,11 +89,6 @@ function requestBody(
   }
 }
 
-/**
- * A stand-in host that does what the reference does. It follows the model through each host
- * control and through each Dispatch boundary the runner releases, posts each request the model
- * makes at the flush after it makes it, and settles by the model's own settlement.
- */
 export class ReferenceDriver implements HostDriver {
   readonly host: AttemptHost;
   readonly kind: AttemptKind;
@@ -109,9 +99,7 @@ export class ReferenceDriver implements HostDriver {
   }
   #state = initialOrderState();
   #fetch: typeof fetch;
-  /** The retry's requests the reference answered at arrival since the last flush. */
   readonly #retryArrivals: RetryArrival[] = [];
-  /** The arrival sequence of each request the model made, by generation/route/ordinal. */
   readonly #posted = new Map<string, number>();
   #stopAnswer: number | undefined;
 
@@ -163,7 +151,6 @@ export class ReferenceDriver implements HostDriver {
     );
   }
 
-  /** Post one request and wait for it to arrive; its answer is the model's to read. */
   async #send(
     route: Exclude<DispatchRoute, "stop-answer" | "agent-reply">,
     body: Record<string, unknown>,
@@ -177,7 +164,6 @@ export class ReferenceDriver implements HostDriver {
     return arrived.sequence;
   }
 
-  /** Take the one Dispatch boundary the runner released since the last flush, if any. */
   #sync(): boolean {
     const held = new Map(
       this.dispatch.pendingRequests().map((request) => [request.id, request.committed])
@@ -221,7 +207,6 @@ export class ReferenceDriver implements HostDriver {
     this.#take("retry");
     return Promise.resolve();
   }
-  /** The agent's reply names attempt 1, as the CLI's does where its thread read finds none. */
   async agentReply(): Promise<void> {
     this.#take("agent-reply");
     const count = this.dispatch.posts.filter((posted) => posted.route === "agent-reply").length;
@@ -234,7 +219,6 @@ export class ReferenceDriver implements HostDriver {
     ).catch(() => undefined);
     await this.dispatch.arrived("agent-reply", count + 1);
   }
-  /** The answers list as the session reads it, through the read's route. */
   async answers(): Promise<SessionAnswerCommand | undefined> {
     const response = await this.dispatch.fetch(
       `http://dispatch.test/api/v1/agents/${ATTEMPT_SESSION_ID}/answers?command_outcomes=true`
@@ -278,7 +262,6 @@ export class ReferenceDriver implements HostDriver {
     this.#take("pass", occurrence);
     return Promise.resolve();
   }
-  /** The settling hook has already moved the model past the Stop's answer window. */
   expireStopAnswerWindow(): Promise<void> {
     return Promise.resolve();
   }
@@ -307,7 +290,6 @@ export class ReferenceDriver implements HostDriver {
         this.dispatch.attempt + 1
       );
   }
-  /** Held HTTP settles at Dispatch, in arrival order (`releaseNext`); then the host steps. */
   settle(): Promise<boolean> {
     if (this.#state.requests.length > 0) return Promise.resolve(false);
     const next = observeRetryArrivals(

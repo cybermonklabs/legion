@@ -131,9 +131,6 @@ func TestOutputSessionHoldsDeduplicateAndRestoreDeliveryHolds(t *testing.T) {
 	}
 }
 
-// responseStore is the journal's store under a test that, while it says so, refuses each batch
-// that holds a capture's response record (refuse), or leaves the first such batch unanswered
-// until release (hold).
 type responseStore struct {
 	journalStore
 	refuse, hold     atomic.Bool
@@ -188,7 +185,6 @@ func TestACaptureHeldAnswerIsHeldOutputOfTheHandover(t *testing.T) {
 			r.release("model")
 			shown := heldCall{method: "Session", count: 1, reason: HeldOutputUnsaved}
 			if refused {
-				// The clock has not moved, so no outputHeldDelay has passed.
 				r.reported(held, shown)
 			} else {
 				testwait.Receive(t, "the store's append of the answer's record", sink.entered)

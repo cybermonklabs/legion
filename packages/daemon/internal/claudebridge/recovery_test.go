@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// earlierHandover is the journal of an earlier bridge of the session that handed the marked Send
-// over and was killed before anything decided it: its records around the handover's, in order.
 func earlierHandover(t *testing.T, before, after []JournalRecord, change func(*JournalRecord)) ([]JournalRecord, []byte) {
 	t.Helper()
 	line, err := userLine(sendScript, nil, dispatchUUID)
@@ -113,7 +111,6 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 				rerunNamed(t, r, row.hook)
 				r.stepEnds()
 				if row.legacy {
-					// claude-envoy 7.3.0 takes no receipts: its line's take gets no settled line.
 					r.takenAlone(inbox, id)
 				} else {
 					r.takenOnceSynced(inbox, id)
@@ -180,7 +177,6 @@ func TestARestartDecidesFromTheRestoredTranscript(t *testing.T) {
 	t.Run("a failed read", func(t *testing.T) {
 		seed, _ := earlierHandover(t, start, nil, nil)
 		r := restartRig(t, &journalFiles{}, nil, readAhead, seed, func(config string) {
-			// A directory where the transcript file goes fails every read of it.
 			if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -197,26 +193,16 @@ func TestARestartDecidesFromTheRestoredTranscript(t *testing.T) {
 	})
 }
 
-// sidechainRows is a subagent's transcript file as Claude Code 2.1.310 and 2.1.311 write one: its
-// first row, the subagent's prompt, has a null parentUuid, each later row's parent is the row
-// before it, and only its promptId and agentId tie it to the turn that started it, through rows
-// of the main transcript. Every row is timestamped at, to the millisecond.
 func sidechainRows(at time.Time) string {
 	stamp := at.UTC().Format("2006-01-02T15:04:05.000Z")
 	return `{"parentUuid":null,"isSidechain":true,"promptId":"prompt","agentId":"agent","type":"user","message":{"role":"user","content":"Look around."},"uuid":"sidechain-prompt","timestamp":"` + stamp + `"}` + "\n" +
 		`{"parentUuid":"sidechain-prompt","isSidechain":true,"agentId":"agent","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]},"uuid":"sidechain-answer","timestamp":"` + stamp + `"}` + "\n"
 }
 
-// sidechainFile is where a subagent's transcript of the session lies under config.
 func sidechainFile(config string) string {
 	return filepath.Join(config, "projects", "project", sessionID, "subagents", "agent-agent.jsonl")
 }
 
-// subagentBeforeTheRestart is a prepare for restartRig and heldRig, which then take no seed: it
-// leaves the journal holding seed, as an earlier bridge did (seedJournal), and then writes a
-// subagent file whose rows carry the time it writes them. So they are written at or after every
-// seeded record, and before the start of the restarted bridge's capture, which Run makes after
-// prepare: rows the Claude Code that took a seeded handover may have written.
 func subagentBeforeTheRestart(t *testing.T, seed []JournalRecord) func(config string) {
 	return func(config string) {
 		t.Helper()
@@ -225,8 +211,6 @@ func subagentBeforeTheRestart(t *testing.T, seed []JournalRecord) func(config st
 	}
 }
 
-// restartCapture is the start of the rig's own capture: the restarted bridge's, which it makes
-// before its Claude Code starts. Every capture the earlier bridges started is "capture".
 func restartCapture(r *rig) JournalRecord {
 	r.t.Helper()
 	for _, record := range r.journal() {
@@ -238,10 +222,6 @@ func restartCapture(r *rig) JournalRecord {
 	return JournalRecord{}
 }
 
-// rerunNamed fails t unless the newest handover record of the Send, its replay's, names the
-// person's settings.json as the source of a UserPromptSubmit hook Legion does not own, which runs
-// on the replay a second time, and the bridge logged that, where hook; and names nothing
-// otherwise.
 func rerunNamed(t *testing.T, r *rig, hook bool) {
 	t.Helper()
 	want := ""
@@ -258,7 +238,6 @@ func rerunNamed(t *testing.T, r *rig, hook bool) {
 	}
 }
 
-// journalAll is every record of kind about uuid that the journal file holds, in seq order.
 func (r *rig) journalAll(kind JournalKind, uuid string) []JournalRecord {
 	r.t.Helper()
 	var records []JournalRecord
@@ -270,10 +249,6 @@ func (r *rig) journalAll(kind JournalKind, uuid string) []JournalRecord {
 	return records
 }
 
-// syncedAnswer reads, on inbox, the answer to the marked person's Send "send" a restart decided
-// taken: taken once a sync covers a row of its own that reaches the transcript (takenOnceSynced),
-// and transcript_unread where none does, since no sync can cover a row no read found
-// (answerSynced).
 func syncedAnswer(t *testing.T, r *rig, inbox *inboxClient, ownRow bool) {
 	t.Helper()
 	if ownRow {
@@ -285,9 +260,6 @@ func syncedAnswer(t *testing.T, r *rig, inbox *inboxClient, ownRow bool) {
 	}
 }
 
-// rowFoundOnceSynced fails t unless the journal comes to hold a taken decision of the Send whose
-// row the restart's read found that says row_found, once a sync covers that row
-// (recordRowsFound), where found, and otherwise holds none.
 func rowFoundOnceSynced(t *testing.T, r *rig, found bool) {
 	t.Helper()
 	rowFound := func() bool {
@@ -385,15 +357,12 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 			case record == nil || record.Outcome != JournalOutcomeTaken:
 				t.Fatalf("the restart recorded no taken decision: %+v", record)
 			case row.incomplete && record.RowFound:
-				// Only a take whose row the read found, its turn whole, may settle in a rewrite.
 				t.Fatalf("the decided take of a turn left incomplete says row_found: %+v", record)
 			}
 			rowFoundOnceSynced(t, r, !row.incomplete)
 			if record := r.journalHolds(JournalUndecided, dispatchUUID); record != nil {
 				t.Fatalf("the restart recorded %s for a taken attempt: %+v", JournalUndecided, record)
 			}
-			// The one owed mark of a taken attempt is its answer's, which owes the Send's settled
-			// line (holdUnsynced, settleSynced), not the restart's.
 			if record := r.journalHolds(JournalOwed, dispatchUUID); record != nil && !strings.Contains(r.log.String(), "Envoy delivery send is taken, and is answered ") {
 				t.Fatalf("the restart recorded %s for a taken attempt: %+v", JournalOwed, record)
 			}
@@ -408,7 +377,6 @@ func TestARestartAfterAFailedReadJudgesTheTakeAgain(t *testing.T) {
 	seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
 		[]JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}}, nil)
 	first := restartRig(t, &journalFiles{}, nil, readAhead, seed, func(config string) {
-		// A directory where the transcript file goes fails every read of it.
 		if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -434,13 +402,10 @@ func TestARestartAfterAFailedReadJudgesTheTakeAgain(t *testing.T) {
 	}
 }
 
-// rigTranscript is the transcript file of r's session, where the fake writes its rows
-// (fakeTranscript).
 func rigTranscript(r *rig) string {
 	return filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
 }
 
-// ownRows is how many user rows of uuid the transcript file path holds.
 func ownRows(t *testing.T, path, uuid string) int {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -488,10 +453,6 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 		{name: "a crash before its row and any model request", script: "script queued,started,init,echo:lost,gate:go,row,assistant,completed,result:self:1",
 			killed: func(r *rig) bool { return takes(r) == 2 }, replay: true, ownRow: true},
 		{name: "its row in the restored transcript", script: "script queued,started,init,echo,row,gate:go",
-			// The bridge takes the replay by its echo or by its row, whichever it reads first. Where it
-			// reads the row first, the echo that follows records a second take while no sync covers the
-			// row (provesRowTake), so the journal holds one or two takes of the replay beside the first
-			// life's.
 			killed:        func(r *rig) bool { return takes(r) >= 2 && ownRows(r.t, rigTranscript(r), dispatchUUID) == 1 },
 			rowBeforeKill: true, ownRow: true, why: "the restored transcript holds it or a turn it began"},
 		{name: "a response of its capture after it", script: "script queued,started,init,echo:lost,model,gate:go",
@@ -537,8 +498,6 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 				}
 				return
 			}
-			// The first life's client acked the take's settled line durably, after the attempt's
-			// newest handover, so the restart answers taken from that ack and owes no second line.
 			if row.rowBeforeKill {
 				second.takenAlone(again, "send")
 			} else {
@@ -595,8 +554,6 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The Send waits in Claude Code's queue behind a running turn whose last line
-	// the bridge read and recorded before it handed the Send over.
 	running := []JournalRecord{start,
 		{Kind: JournalHandover, ID: "running", UUID: otherUUID, DispatchMessageID: "dispatch-running", Line: runningLine, ReceiptRequired: true, CaptureID: "capture"},
 		{Kind: JournalTake, ID: "running", UUID: otherUUID, Evidence: JournalEvidenceEcho}, response,
@@ -606,7 +563,6 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 	}
 	unreadable := func(config string) {
-		// A directory where the transcript file goes fails every read of it.
 		if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -679,8 +635,6 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 			case recoveredWithdrawn:
 				inbox := r.dialInbox()
 				inbox.writeLine(marked("send", dispatchUUID, sendScript))
-				// Both plugins render this reason in their bridge-reason reply: "Claude Code did not
-				// run this message: the Legion bridge withdrew it (<reason>). Send it again to run it."
 				if got := inbox.answer(); got.ID != "send" || got.OK || got.Code != "withdrawn" || got.Error != reason {
 					t.Fatalf("answer = %+v, want send withdrawn with the bridge reason %q; the bridge logged:\n%s", got, reason, r.log)
 				}
@@ -778,7 +732,6 @@ func TestARestartWithdrawsAnOlderClientsStoppedLineAndRepliesForIt(t *testing.T)
 // never handed over by this restart.
 func TestARestartHandsARestoredFrameOverAwaitingItsTake(t *testing.T) {
 	subagentUnreadable := func(config string) {
-		// A directory where a subagent file goes fails the restart's read, not the snapshot's.
 		if err := os.MkdirAll(sidechainFile(config), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -898,7 +851,6 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 				if row.found {
 					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 				}
-				// A directory where the transcript file goes fails every read of it.
 				unreadable = filepath.Join(config, "projects", "unreadable")
 				if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
 					t.Fatal(err)
@@ -957,8 +909,6 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 	}
 }
 
-// afterNativeRead fails t unless r ends a read of the native transcript within five seconds,
-// whether it succeeds or fails.
 func afterNativeRead(t *testing.T, r *rig) {
 	t.Helper()
 	within(t, r, "a read of the native transcript to end", func() bool {
@@ -967,25 +917,17 @@ func afterNativeRead(t *testing.T, r *rig) {
 	})
 }
 
-// publishedSend is a marked person's Send of uuid, its message message, whose line gives at as its
-// message's time (InboxDelivery.PublishedAt).
 func publishedSend(id, uuid, message string, at time.Time) map[string]any {
 	line := marked(id, uuid, sendScript)
 	line["message"], line["published_at"] = message, at.UTC().Format(time.RFC3339)
 	return line
 }
 
-// seedCaveatUUID and seedRenameUUID are the rows Claude Code writes for the bridge's `/rename` seed
-// of a fresh session (seedRows).
 const (
 	seedCaveatUUID = "0e64e508-1cf9-4d20-a7a2-f9a0ce553b69"
 	seedRenameUUID = "2cbdfa99-4a63-4d6f-8db7-3a691c3bc142"
 )
 
-// seedRows is what Claude Code 2.1.310 writes to a fresh session's transcript, at about at, for
-// the bridge's seed, `/rename` and the rig's title, a local command: a caveat row and the command's
-// row, both user rows with words, and neither named by a journal record, so the start's first read
-// records them as rows of the first-start rule (recordRestoredRows).
 func seedRows(t *testing.T, at time.Time) string {
 	t.Helper()
 	var rows string
@@ -1020,13 +962,10 @@ func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
 	capture := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	seeded := time.Now().Add(-time.Minute)
 	for _, row := range []struct {
-		name  string
-		found bool
-		// searches is whether the row needs a user that permissions bind, which root is not.
+		name     string
+		found    bool
 		searches bool
-		// fresh is whether the session was started fresh: its journal's restored_rows record holds
-		// the seed's rows, which the restored transcript holds too.
-		fresh bool
+		fresh    bool
 	}{
 		{name: "its row, beside a sibling project whose transcript is a directory", found: true},
 		{name: "its row, beside a sibling project the read may not search", found: true, searches: true},
@@ -1057,7 +996,6 @@ func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
 				}
 				sibling = filepath.Join(config, "projects", "sibling")
 				if !row.searches {
-					// A directory where the transcript file goes fails every read of it.
 					if err := os.MkdirAll(filepath.Join(sibling, sessionID+".jsonl"), 0o700); err != nil {
 						t.Fatal(err)
 					}
@@ -1099,12 +1037,9 @@ func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
 			} else if err := os.RemoveAll(sibling); err != nil {
 				t.Fatal(err)
 			}
-			// The owed Send's next read waits unreadBound at most, from no later than its bound.
 			clock.raise(2 * unreadBound)
 			want := 0
 			if row.found {
-				// The native read (decideLate) and the read of the restored transcript (owedReadEnded)
-				// each take it on its row, and the clock's raise starts both, so either may end first.
 				within(t, r, "the owed Send taken on its row", func() bool {
 					take := r.journalHolds(JournalTake, dispatchUUID)
 					return take != nil && take.Evidence == JournalEvidenceRow
@@ -1139,12 +1074,6 @@ func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
 	}
 }
 
-// owedWithAWaitingSend is a restart that left the Send an earlier bridge handed over owed, with its
-// whole context lost and no row of it, since every read of the restored transcript fails on a
-// sibling project; a Send published before the journal's newest read waits with it past its
-// bound; and the clock raised until the owed Send's read starts unreadBound after its last failed
-// read, at 61 s, and the native transcript's at 32 s. prepare, where set, readies the Claude
-// configuration directory too. It answers the rig, its clock and the sibling project.
 func owedWithAWaitingSend(t *testing.T, prepare func(config string)) (*rig, *stopClock, string) {
 	t.Helper()
 	seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}, {Kind: JournalTranscriptRead}}, nil, nil)
@@ -1152,7 +1081,6 @@ func owedWithAWaitingSend(t *testing.T, prepare func(config string)) (*rig, *sto
 	var sibling string
 	r := heldRig(t, &fakeHeld{}, &journalFiles{}, clock, seed, func(config string) {
 		sibling = filepath.Join(config, "projects", "sibling")
-		// A directory where the transcript file goes fails every read of it.
 		if err := os.MkdirAll(filepath.Join(sibling, sessionID+".jsonl"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -1164,8 +1092,6 @@ func owedWithAWaitingSend(t *testing.T, prepare func(config string)) (*rig, *sto
 	inbox := r.dialInbox()
 	inbox.writeLine(publishedSend("old", oldSendUUID, "dispatch-old", time.Now().Add(-time.Hour)))
 	afterNativeRead(t, r)
-	// The owed Send's reads start at 1, 3, 7, 15 and 31 s, each after the one before it ended; the
-	// owed Send's bound passes at 30 s, and the read at 31 s sets the next 30 s on.
 	var at time.Duration
 	for n := 1; n <= 5; n++ {
 		r.owedWait(n, readBackoff(n))
@@ -1179,8 +1105,6 @@ func owedWithAWaitingSend(t *testing.T, prepare func(config string)) (*rig, *sto
 	return r, clock, sibling
 }
 
-// handedInOrder fails t unless Claude Code read the owed Send's replay and then the Send that
-// waited with it, each once.
 func handedInOrder(t *testing.T, r *rig) {
 	t.Helper()
 	var order []string
@@ -1211,7 +1135,6 @@ func TestTheFirstGoodReadDecidesARestartsOwedSendBeforeWhatWaitedWithIt(t *testi
 	clock.raise(unreadBound + 2*rereadDelay)
 	within(t, r, "the owed Send handed over once more at the first good read", func() bool { return r.writes(dispatchUUID) == 1 })
 	within(t, r, "the Send that waited with it handed over", func() bool { return r.writes(oldSendUUID) == 1 })
-	// The Send that waited goes to Claude Code queued behind the replay, which runs both in its turn.
 	r.stepEnds()
 	r.quiet()
 	handedInOrder(t, r)
@@ -1226,8 +1149,6 @@ func TestTheFirstGoodReadDecidesARestartsOwedSendBeforeWhatWaitedWithIt(t *testi
 func TestASendThatWaitsWithARestartsOwedSendStaysHeldUntilARecoveryReadDecidesIt(t *testing.T) {
 	var subagent string
 	r, clock, sibling := owedWithAWaitingSend(t, func(config string) {
-		// A directory where a subagent file goes fails each read of the restored transcript, which
-		// reads the subagent files, and no read of the native transcript, which does not.
 		subagent = sidechainFile(config)
 		if err := os.MkdirAll(subagent, 0o700); err != nil {
 			t.Fatal(err)
@@ -1263,8 +1184,6 @@ func TestASendThatWaitsWithARestartsOwedSendStaysHeldUntilARecoveryReadDecidesIt
 func TestANewSendGoesPastARestartsOwedSendWhileWhatWaitedWithItStaysHeld(t *testing.T) {
 	var subagent string
 	r, clock, sibling := owedWithAWaitingSend(t, func(config string) {
-		// A directory where a subagent file goes fails each read of the restored transcript, which
-		// reads the subagent files, and no read of the native transcript, which does not.
 		subagent = sidechainFile(config)
 		if err := os.MkdirAll(subagent, 0o700); err != nil {
 			t.Fatal(err)
@@ -1275,7 +1194,6 @@ func TestANewSendGoesPastARestartsOwedSendWhileWhatWaitedWithItStaysHeld(t *test
 	}
 	clock.raise(unreadBound + 2*rereadDelay)
 	r.logged("bytes of the native transcript in")
-	// The read of the restored transcript that read starts fails on the subagent file.
 	r.owedReadEnds(6, true)
 	later := r.dialInbox()
 	later.writeLine(publishedSend("later", otherUUID, "dispatch-later", time.Now().Add(time.Minute)))
@@ -1315,7 +1233,6 @@ func TestARestartsOwedSendHoldsALaterSendWhereTheFirstStartRuleMayNeedTheRead(t 
 			seed, _ := earlierHandover(t, row.before, nil, nil)
 			clock := &stopClock{}
 			r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) {
-				// A directory where the transcript file goes fails every read of it.
 				if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -1358,7 +1275,6 @@ func TestARestartsOwedSendHoldsASendARestoredRowMayMatchUntilTheFirstStartRuleRe
 		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"),
 			nativeRow(dispatchUUID)+mintedRow(t, minted, "", issued.Add(time.Second), textBlock(words)))
 		sibling = filepath.Join(config, "projects", "sibling")
-		// A directory where the transcript file goes fails every read of it.
 		if err := os.MkdirAll(filepath.Join(sibling, sessionID+".jsonl"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -1392,24 +1308,13 @@ func TestARestartsOwedSendHoldsASendARestoredRowMayMatchUntilTheFirstStartRuleRe
 	}
 }
 
-// oldSendUUID is the attempt of a person's Send whose message was published before the journal's
-// newest record of a read of the transcript, so that the journal does not prove its line new.
 const oldSendUUID = "6b6b6b6b-6b6b-4b6b-8b6b-6b6b6b6b6b61"
 
-// owedPastBound starts a restart that leaves the Send of dispatchUUID owed, its read failing on a
-// sibling project, from a journal that holds a record of an earlier start's read of the transcript
-// and no capture start, so that the first read that succeeds leaves that Send undecided and hands
-// it over no more. rows, where set, is the restored transcript. It writes line, which waits for
-// the read, raises the clock to the owed Send's bound, and answers the rig, its clock, its held
-// reporter, the line's client and the sibling project, which the caller removes to let reads
-// succeed.
 func owedPastBound(t *testing.T, rows string, line map[string]any) (*rig, *stopClock, *fakeHeld, *inboxClient, string) {
 	t.Helper()
 	return owedPastBoundAfter(t, JournalRecord{Kind: JournalTranscriptRead}, rows, line)
 }
 
-// owedPastBoundAfter is owedPastBound from a journal whose record of the earlier start's read is
-// read.
 func owedPastBoundAfter(t *testing.T, read JournalRecord, rows string, line map[string]any) (*rig, *stopClock, *fakeHeld, *inboxClient, string) {
 	t.Helper()
 	seed, _ := earlierHandover(t, []JournalRecord{read}, nil, nil)
@@ -1420,7 +1325,6 @@ func owedPastBoundAfter(t *testing.T, read JournalRecord, rows string, line map[
 			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
 		}
 		sibling = filepath.Join(config, "projects", "sibling")
-		// A directory where the transcript file goes fails every read of it.
 		if err := os.MkdirAll(filepath.Join(sibling, sessionID+".jsonl"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -1500,8 +1404,6 @@ func TestADeliveryTheJournalDoesNotProveNewWaitsWithARestartsOwedSend(t *testing
 					within(t, r, "the delivery handed over once", func() bool { return r.writes(kind.uuid) == 1 })
 					r.stepEnds()
 				case kind.card:
-					// The row is the older client's own line of the Send, whose UUID is the message's
-					// tag, so the card is answered from that line's take on its row.
 					within(t, r, "the take of the card's Send on its row", func() bool {
 						take := r.journalHolds(JournalTake, kind.row)
 						return take != nil && take.Evidence == JournalEvidenceRow
@@ -1569,9 +1471,6 @@ func TestAStopTargetsASendThatWaitsWithARestartsOwedSend(t *testing.T) {
 	}
 }
 
-// storedAgent is an agent's message of uuid (agentsMessage) whose line gives stored, where set, as
-// the time Envoy's stream stored its frame (InboxDelivery.StoredAt), in RFC 3339 with nanoseconds
-// as the relay's Envoy-Stored-At header carries it.
 func storedAgent(id, uuid string, stored time.Time) map[string]any {
 	line := agentsMessage(id, uuid, sendScript)
 	if !stored.IsZero() {
@@ -1591,8 +1490,7 @@ func storedAgent(id, uuid string, stored time.Time) map[string]any {
 // so.
 func TestAnAgentsMessageGoesPastARestartsOwedSendOnlyByItsStreamsTime(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// stored is when the stream stored the frame, from now; zero gives the line no stored time.
+		name   string
 		stored time.Duration
 		past   bool
 	}{
@@ -1742,8 +1640,6 @@ func TestARewriteKeepsTheCaptureStartThatEndsAnOwedSendsSubagentRows(t *testing.
 		seedJournal(t, cfg, append([]JournalRecord{{Kind: JournalCaptureStart, CaptureID: "second", ClaudeVersion: fakeClaudeVersion}}, later...))
 		records := journalRead(t, path)
 		laterAt := records[slices.IndexFunc(records, func(r JournalRecord) bool { return r.Kind == JournalHandover && r.UUID == otherUUID })].At
-		// The later Send's turn starts a subagent; the third bridge's capture starts after the
-		// subagent's rows, at most 2 ms on.
 		subagentAt := laterAt.Add(time.Millisecond)
 		writeRestored(t, sidechainFile(config), sidechainRows(subagentAt))
 		time.Sleep(time.Until(subagentAt.Add(time.Millisecond)))
@@ -1867,7 +1763,6 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 			prepare: sidechain(sidechainRows(time.Now().Add(-time.Minute)))},
 		{name: "a subagent file that cannot be read", outcome: recoveredOwed,
 			prepare: func(config string) {
-				// A directory where the file goes fails every read of it.
 				if err := os.MkdirAll(sidechainFile(config), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -1925,12 +1820,9 @@ func TestARestartsReadFailsOnAProjectItCannotStat(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	reply := `{"type":"assistant","uuid":"reply","parentUuid":"` + dispatchUUID + `","message":{"role":"assistant"}}` + "\n"
 	for _, row := range []struct {
-		name string
-		// searches is whether the row needs a user that permissions bind, which root is not.
+		name     string
 		searches bool
-		// hide leaves reply's transcript under config where a stat of its project directory fails,
-		// and answers what lets a read reach it again.
-		hide func(t *testing.T, config string) (repair func())
+		hide     func(t *testing.T, config string) (repair func())
 	}{
 		{name: "a projects directory the read may not search", searches: true, hide: func(t *testing.T, config string) func() {
 			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), reply)
@@ -2014,7 +1906,6 @@ func TestARestartsReadOfTheTranscriptHoldsBackNoStop(t *testing.T) {
 			r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(dir string) {
 				config = dir
 				if owed {
-					// A directory where the transcript file goes fails every read of it.
 					if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 						t.Fatal(err)
 					}
@@ -2215,7 +2106,6 @@ func TestAProcessIsKnownByItsPidAndStart(t *testing.T) {
 	}
 }
 
-// writeRestored writes rows as the transcript file path a restore left.
 func writeRestored(t *testing.T, path, rows string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -2243,8 +2133,6 @@ func TestARestartTakeWaitsForItsDecisionToBeDurable(t *testing.T) {
 	receipts := r.receiptClient("recovered")
 	receipts.noAnswer()
 	decision.free()
-	// The rest of the journal's syncs go on: the owed mark of a take answered take_unrecorded, and
-	// the decided record that says row_found once the row's sync ends (recordRowsFound).
 	freeHeldSyncs(files)
 	r.takenOnceSynced(inbox, "send")
 	if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken {
@@ -2373,17 +2261,12 @@ func TestAReleasedLegacyLineStaysPendingWhileItsRecordsCannotSync(t *testing.T) 
 	}
 }
 
-// releasedCardEvent, releasedCardMessage and releasedCardBody are the Envoy event, the Dispatch
-// message and the body of a card claude-envoy 7.3.0 wrote to the inbox: its card path writes the
-// line {id, content}, id the Envoy event's and content the envelope its renderer lays out.
 const (
 	releasedCardEvent   = "992aa8e4930428f89d6c00eb1a8ecd0d"
 	releasedCardMessage = "ce4c0324-f4eb-46d2-a279-539a8c275e4a"
 	releasedCardBody    = "Answer with I3F_8bccfab85dbd."
 )
 
-// releasedCard is the content of claude-envoy 7.3.0's card of a person's message, sent as Envoy
-// event event, with body as that client's layout writes the string.
 func releasedCard(event, message, body string) string {
 	return "envoy:\n" +
 		"  to: you (1d6eaf7b-09d2-4233-9e1b-a37d723b6995)\n" +
@@ -2404,13 +2287,10 @@ func releasedCard(event, message, body string) string {
 		"      body: " + body
 }
 
-// releasedCardLine is the inbox line claude-envoy 7.3.0's card path writes: no UUID, no message.
 func releasedCardLine(event, content string) map[string]any {
 	return map[string]any{"id": event, "content": content}
 }
 
-// releasedSendLine is the inbox line claude-envoy 7.3.0 writes for a person's own message: its id
-// and message are the Dispatch message's, and it carries no UUID.
 func releasedSendLine(message, content string) map[string]any {
 	return map[string]any{"id": message, "message": message, "content": content}
 }
@@ -2419,7 +2299,6 @@ func releasedSendLine(message, content string) map[string]any {
 // in its renderer's place, the envelope's id the line's own, the event message.created, and the
 // message's id the payload's first field. Text anywhere else names nothing, however it is laid out.
 func TestAReleasedCardNamesItsMessageOnlyInItsEnvelopesHeader(t *testing.T) {
-	// The content claude-envoy 7.3.0 wrote for event releasedCardEvent of message releasedCardMessage.
 	const stored = "envoy:\n  to: you (1d6eaf7b-09d2-4233-9e1b-a37d723b6995)\n  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: 992aa8e4930428f89d6c00eb1a8ecd0d\n  expects_reply: optional\n  reply_with:\n    command: dispatch message --body ... --in-reply-to ce4c0324-f4eb-46d2-a279-539a8c275e4a\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n      proven: true\n    payload:\n      id: ce4c0324-f4eb-46d2-a279-539a8c275e4a\n      body: Answer with I3F_8bccfab85dbd."
 	if got := releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody); got != stored {
 		t.Fatalf("releasedCard =\n%s\nwant the stored card\n%s", got, stored)
@@ -2765,7 +2644,6 @@ func TestACardIsAnsweredFromTheAttemptOfItsMessageThatHoldsTheMost(t *testing.T)
 	})
 	b.attempts[JournalAttempt{ID: "second", UUID: exactRetryUUID}].outcome = recoveredUndecided
 	content := releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody)
-	// The bridge finds the attempts in its map's order, which differs from one look to the next.
 	for range 32 {
 		answer := make(chan InboxAnswer, 1)
 		if !b.answeredAsCard(delivery{id: releasedCardEvent, uuid: heldTag(releasedCardEvent), derived: true, content: content, answer: answer}) {
@@ -2793,7 +2671,6 @@ func TestASendItsCardWaitsOnIsHandedOverOnceTheFirstReadEnds(t *testing.T) {
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(releasedSendLine(releasedCardMessage, sendScript))
-	// The card comes on a connection of its own, so only the Send's arrival orders the two.
 	r.logged("Envoy delivery " + releasedCardMessage + " waits")
 	cards := r.dialInbox()
 	cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody)))
@@ -2812,19 +2689,12 @@ func TestASendItsCardWaitsOnIsHandedOverOnceTheFirstReadEnds(t *testing.T) {
 	}
 }
 
-// releasedNoticeID is the id claude-envoy 7.3.0's notifier gives the line of a notice, a random
-// UUID of its own; releasedLaterMessage is a Send that comes after the one a row holds; and
-// releasedUndecidedScript is a Send the fake Claude Code leaves queued at its step's end and runs,
-// echoing it, once the row releases "start" and then "end".
 const (
 	releasedNoticeID        = "6a8f0e0e-6c1f-4a43-9d2e-0d6f1b1c7a10"
 	releasedLaterMessage    = "4b1f9a3e-2c7d-4e8a-9f60-7d3c2b1a0e59"
 	releasedUndecidedScript = "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"
 )
 
-// releasedNotice is the content of the notice claude-envoy 7.3.0's relay writes after the third
-// failed delivery of the frame of Envoy event event (failureNoticeFields, encode5 in
-// dist/envoy-channel.js): summary is the sender's words and refusal the third delivery's refusal.
 func releasedNotice(event, summary, refusal string) string {
 	return "envoy:\n" +
 		"  notice: message not shown\n" +
@@ -2836,13 +2706,10 @@ func releasedNotice(event, summary, refusal string) string {
 		"  detail: \"This session could not be shown this message, so it is not coming back on its own. Read it with the `dispatch read` command on the issue or ask it concerns.\""
 }
 
-// releasedNoticeLine is the inbox line claude-envoy 7.3.0 writes a notice on: an id of its own, and
-// no UUID, message or blocks (createInboxNotifier, src/legion-inbox.ts).
 func releasedNoticeLine(id, content string) map[string]any {
 	return map[string]any{"id": id, "content": content}
 }
 
-// claudeRead is every line the bridge wrote to the fake Claude Code, as its record holds them.
 func claudeRead(recorded string) string {
 	var lines []string
 	for _, line := range strings.Split(recorded, "\n") {
@@ -2853,8 +2720,6 @@ func claudeRead(recorded string) string {
 	return strings.Join(lines, "\n")
 }
 
-// releasedFrame is the record's line of the exact frame the bridge writes Claude Code for content
-// under uuid.
 func releasedFrame(t *testing.T, content, uuid string) string {
 	t.Helper()
 	line, err := userLine(content, nil, uuid)
@@ -2864,7 +2729,6 @@ func releasedFrame(t *testing.T, content, uuid string) string {
 	return "in " + string(bytes.TrimRight(line, "\n"))
 }
 
-// answerWithin is the inbox's next answer where one comes within d, and whether one came.
 func (c *inboxClient) answerWithin(d time.Duration) (stopWireAnswer, bool) {
 	c.t.Helper()
 	if err := c.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
@@ -2885,10 +2749,6 @@ func (c *inboxClient) answerWithin(d time.Duration) (stopWireAnswer, bool) {
 	return got, true
 }
 
-// plainlyRefused reads the inbox's next answer, which must refuse delivery id with a reason and no
-// code, and answers the reason: claude-envoy 7.3.0 counts such a refusal as a failed delivery and
-// goes on to its next (src/legion-inbox.ts). It waits a few seconds: 7.3.0 writes none of its
-// later deliveries while it waits for this answer.
 func (c *inboxClient) plainlyRefused(id string) string {
 	c.t.Helper()
 	got, ok := c.answerWithin(5 * time.Second)
@@ -2901,8 +2761,6 @@ func (c *inboxClient) plainlyRefused(id string) string {
 	return got.Error
 }
 
-// withdrawnAnswer reads the inbox's next answer, which must answer delivery id withdrawn with a
-// reason: a final answer to claude-envoy that claims no take (src/legion-inbox.ts).
 func (c *inboxClient) withdrawnAnswer(id string) {
 	c.t.Helper()
 	var got stopWireAnswer
@@ -2912,9 +2770,6 @@ func (c *inboxClient) withdrawnAnswer(id string) {
 	}
 }
 
-// legacyHandover is the handover record an earlier bridge of the session wrote for claude-envoy
-// 7.3.0's own line of a person's Send of message, and that line: its id and message the Dispatch
-// message's, its UUID the message's tag, and no receipt mark.
 func legacyHandover(t *testing.T, message, body string) (JournalRecord, []byte) {
 	t.Helper()
 	line, err := userLine(body, nil, heldTag(message))
@@ -3034,10 +2889,6 @@ func TestANoticeOfAWithdrawnSendNeverReachesClaudeCode(t *testing.T) {
 	}
 }
 
-// advanceClock is a Config.Clock on which time passes only as a row advances it, and each timer
-// fires once the clock reaches the end it was asked for, as on the wall clock, whatever other
-// timers run beside it. A row reads a bound against it as the time the clock shows when a fact
-// came.
 type advanceClock struct {
 	mu     sync.Mutex
 	now    time.Duration
@@ -3065,7 +2916,6 @@ func (c *advanceClock) After(d time.Duration) <-chan time.Time {
 	return timer.fires
 }
 
-// advance moves the clock on by d and fires every timer whose end it reaches.
 func (c *advanceClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -3073,7 +2923,6 @@ func (c *advanceClock) advance(d time.Duration) {
 	c.fireDue()
 }
 
-// fireDue fires each timer whose end the clock has reached. The caller holds c.mu.
 func (c *advanceClock) fireDue() {
 	waiting := c.timers[:0]
 	for _, timer := range c.timers {
@@ -3087,20 +2936,12 @@ func (c *advanceClock) fireDue() {
 	c.timers = waiting
 }
 
-// time is the clock's time.
 func (c *advanceClock) time() time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
 }
 
-// undecidedReleasedSend starts a fresh session reporting to held on clock, and hands claude-envoy
-// 7.3.0's line of a person's Send to Claude Code, which plays script, leaving it queued behind
-// another turn's result that names no input, which leaves its step open (anotherTurnsResult), so
-// 30 s on the clock later the evidence rule leaves it undecided. It answers the rig and the one
-// connection 7.3.0 writes its deliveries on, one at a time, once the bridge has refused that line,
-// with the clock 30 s past that result: 7.3.0 knows no undecided answer, and while its line waits
-// for an answer it writes no later delivery.
 func undecidedReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock, script string) (*rig, *inboxClient) {
 	t.Helper()
 	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
@@ -3114,11 +2955,6 @@ func undecidedReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock, sc
 	return r, chain
 }
 
-// quietReleasedSend is undecidedReleasedSend on quietRig's Claude Code, of unknown version and
-// reporting no lifecycle state: script, which starts as quietScript does, ends the step of
-// claude-envoy 7.3.0's line without echoing or writing it once the test releases "ends", so the read
-// after that step leaves it undecided, before its bound, and the bridge refuses the line plainly.
-// The clock still reads the line's hand-over.
 func quietReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock, script string) (*rig, *inboxClient) {
 	t.Helper()
 	r := quietRig(t, clock, func(cfg *Config) { cfg.Held = held })
@@ -3132,10 +2968,6 @@ func quietReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock, script
 	return r, chain
 }
 
-// releasedThirdMessage is a Send that comes after releasedLaterMessage; releasedLaterEvent is the
-// Envoy event of claude-envoy 7.3.0's card of releasedLaterMessage; and releasedStuckScript is a
-// Send the fake Claude Code leaves queued at its step's end and never runs, so the evidence rule
-// leaves it undecided for good.
 const (
 	releasedThirdMessage = "7c2e5d1a-3b4f-4a6e-8d9c-0e1f2a3b4c5d"
 	releasedLaterEvent   = "5d0c2b7a9e8f41c3b6a4d2e0f1c3b5a7"
@@ -3182,8 +3014,6 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *tes
 	r.reported(held, heldCall{method: "Message", message: releasedLaterMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Message", message: releasedThirdMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
-	// F's step, the turn Claude Code runs of its own until "end", and the turn whose two steps hand G
-	// and then H over: three turns end.
 	for range 3 {
 		r.stepEnds()
 	}
@@ -3320,7 +3150,6 @@ func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *test
 		}},
 		{name: "not taken", refuse: func(_ *testing.T, b *bridge, _, card delivery) { b.answerNotTaken(card, "") }},
 		{name: "undecided by a read that holds no row of it", refuse: func(_ *testing.T, b *bridge, line, _ delivery) {
-			// The bridge wrote the line in a step that ended without its echo (handOver).
 			b.handed = map[string]*handedFrame{line.uuid: {}}
 			b.native, b.unechoed, b.covered = map[string]struct{}{}, []delivery{line}, 1
 			b.answerUnechoed(nil)
@@ -3358,15 +3187,8 @@ func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *test
 	}
 }
 
-// pluginNoticeID is the id the current claude-envoy gives the line of a relay's notice, a random
-// UUID of its own, under which it also writes the line's row.
 const pluginNoticeID = "7c2d4e1a-5b3f-4c6d-8e9f-0a1b2c3d4e5f"
 
-// pluginSendNotice is the content of the notice the current claude-envoy writes when its relay
-// gives up the frame, of Envoy event event, of attempt attempt of the person's Send of Dispatch
-// message message (reportFailed, failureNoticeFields): with fields, the Send's message and attempt
-// follow the event id, and the summary names them in place of the Send's words. Without fields it
-// is the notice of an older plugin, which names the frame's event id alone.
 func pluginSendNotice(event, message string, attempt int, fields bool) string {
 	send := ""
 	if fields {
@@ -3383,14 +3205,10 @@ func pluginSendNotice(event, message string, attempt int, fields bool) string {
 		"  detail: \"This session could not be shown this message, so it is not coming back on its own. Read it with the `dispatch read` command on the issue or ask it concerns.\""
 }
 
-// pluginNoticeLine is the inbox line the current claude-envoy writes a notice of content on: its
-// own id, the row it derives from that id, and its receipts mark, and no message.
 func pluginNoticeLine(content string) map[string]any {
 	return map[string]any{"id": pluginNoticeID, "uuid": heldTag(pluginNoticeID), "content": content, "take_receipts": true}
 }
 
-// withdrawnWithin reads the inbox's answer to id within a few seconds, which must answer it
-// withdrawn: a final answer that claims no take (src/legion-inbox.ts).
 func (c *inboxClient) withdrawnWithin(id, why string) {
 	c.t.Helper()
 	got, ok := c.answerWithin(5 * time.Second)
@@ -3456,7 +3274,6 @@ func TestAPluginsNoticeOfARestartsOwedSendNeverReachesClaudeCode(t *testing.T) {
 	var unreadable string
 	clock := &stopClock{}
 	r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) {
-		// A directory where the transcript file goes fails every read of it.
 		unreadable = filepath.Join(config, "projects", "unreadable")
 		if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
 			t.Fatal(err)
@@ -3540,8 +3357,6 @@ func TestAReleasedCardOfAnUndecidedOwedOrReplayedSendIsRefused(t *testing.T) {
 			chain.withdrawnAnswer(releasedNoticeID)
 			chain.writeLine(releasedSendLine(releasedLaterMessage, "say the later Send"))
 			if row.unread {
-				// The read that left the earlier Send owed fails for the later one too, which waits
-				// in the queue for a read that succeeds.
 				r.logged("Envoy delivery " + releasedLaterMessage + " waits")
 			} else {
 				if row.replayed {
@@ -3587,9 +3402,6 @@ func TestAReleasedCardOfAnUndecidedOwedOrReplayedSendIsRefused(t *testing.T) {
 	}
 }
 
-// releasedDispatch serves Dispatch's record of message releasedCardMessage to the session's
-// bridge: its one attempt, whose envelope is card releasedCardEvent's, with the fields record
-// holds, or a refusal of the read while record holds none. It takes every held report.
 func releasedDispatch(t *testing.T, record *atomic.Pointer[string]) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -3657,8 +3469,6 @@ func TestAReleasedCardOfASendTheBridgeHoldsNoAttemptOfIsDecidedFromDispatchsReco
 			chain.writeLine(card)
 			if row.unreadable {
 				if got, answered := chain.answerWithin(500 * time.Millisecond); answered {
-					// 7.3.0's relay sends a refused card again, and after its third failure writes
-					// the notice and never sends the card again.
 					for failures := 1; ; failures++ {
 						if got.OK || got.Code == "withdrawn" {
 							t.Fatalf("while Dispatch could not be read the card got %+v, want it held", got)
@@ -3737,8 +3547,6 @@ func TestACardWhoseRecordCannotBeReadIsReadAgainBackingOffTo30s(t *testing.T) {
 		r.waitFor(fmt.Sprintf("read %d of Dispatch's record", n), func() bool { return int(reads.Load()) >= n })
 		wait := min(rereadDelay<<(n-1), unreadBound)
 		at += wait
-		// The bridge sets its wait from the clock's time once read n has ended; a raise before
-		// then could fire another timer of the rig's and move that time on.
 		r.waitFor(fmt.Sprintf("the wait before read %d", n+1), func() bool { return len(waits()) >= n })
 		if got := waits()[n-1]; got != wait.String() {
 			t.Fatalf("the bridge waits %s before read %d, want %v", got, n+1, wait)
@@ -3994,10 +3802,6 @@ func TestAStopWhileACardsOwnHandoverIsRecordedWithdrawsTheCard(t *testing.T) {
 	}
 }
 
-// repliedOnce fails t unless held takes reply, the bridge's post of a claude-envoy 7.3.0 Send's
-// withdrawal that no stop's answer named, within five seconds, and takes no other post of that
-// Send's withdrawal after it. The reply shows the card the bridge's withdrawal, with the stop's
-// words (withdrawalReply); a card with none keeps Delivered until the bridge next starts.
 func repliedOnce(t *testing.T, held *fakeHeld, reply heldCall) {
 	t.Helper()
 	replies := func() []heldCall {
@@ -4044,7 +3848,6 @@ func TestAStopBeforeTheFirstGoodReadWithdrawsACardOnlyOnceAReadFindsNoRow(t *tes
 				if row.ran {
 					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(heldTag(releasedCardMessage)))
 				}
-				// A directory where the transcript file goes fails every read of it.
 				unreadable = filepath.Join(config, "projects", "unreadable")
 				if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
 					t.Fatal(err)
@@ -4210,7 +4013,6 @@ func TestARestartLeavesASendAHookDroppedToItsNextOffer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed, _ := earlierHandover(t, []JournalRecord{start}, []JournalRecord{output}, nil)
-			// The shape of a hook's removal in Claude Code 2.1.310's transcript.
 			removal := `{"type":"queue-operation","operation":"remove","reason":"dropped_by_hook","timestamp":"2026-12-13T18:46:40.512Z","sessionId":"s","commandUuid":"` + row.command + `"}` + "\n"
 			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, func(config string) {
 				writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), removal)
@@ -4261,7 +4063,6 @@ func TestARestartReportsATakeWithItsTurnIncomplete(t *testing.T) {
 		}
 		return JournalRecord{Kind: JournalOutput, Handovers: attempt, MessageID: message, ToolUseIDs: ids, ToolNames: names}
 	}
-	// A taken decision of an earlier restart bars the replay where nothing else does.
 	decided := JournalRecord{Kind: JournalDecided, ID: "send", UUID: dispatchUUID, Outcome: JournalOutcomeTaken}
 	unknown := takenReport{Reason: takenTurnIncomplete, ToolRecord: takenToolsUnknown, HistoryLost: true}
 	for _, row := range []struct {
@@ -4302,10 +4103,6 @@ func TestARestartReportsATakeWithItsTurnIncomplete(t *testing.T) {
 	}
 }
 
-// shownTurnSeed is the journal of the Send's turn that Claude Code showed on its stdout
-// (observedSeed), with mark, the record of what its client was answered before the crash, a model
-// response and the output record of its Bash call after the handover, and the turn's own result
-// where ended.
 func shownTurnSeed(t *testing.T, mark rawRecord, ended bool) []rawRecord {
 	t.Helper()
 	seed := observedSeed(t)
@@ -4327,16 +4124,11 @@ func shownTurnSeed(t *testing.T, mark rawRecord, ended bool) []rawRecord {
 	return lines
 }
 
-// The marks a client's line of the Send can leave: owed, where its take was answered
-// take_unrecorded, and undecided, where its frame was answered undecided before its take.
 var (
 	owedMarkLine      = rawRecord{"kind": JournalOwed, "id": "send", "uuid": dispatchUUID, "message": "dispatch-send", "receipt_required": true}
 	undecidedMarkLine = rawRecord{"kind": JournalUndecided, "id": "send", "uuid": dispatchUUID}
 )
 
-// forkedRestore is a restored transcript whose chain forks at repairParent, the row Claude Code
-// showed before the Send's turn: a start cannot tell which row that turn continues, so it writes
-// none of the turn's rows and its repair stays owed.
 func forkedRestore() string {
 	return claudeRow(repairParent, "") +
 		neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z") +

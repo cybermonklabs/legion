@@ -1,89 +1,5 @@
 package claudebridge
 
-// The journal is the bridge's durable record of each frame it hands to Claude Code and of what
-// it decided about it, read again by the next bridge of the session. It is one file,
-// claudelaunch.JournalPath, created 0600 in a 0700 directory, of one JSON object per line:
-// {"seq":<n>,"kind":"<kind>","at":"<RFC 3339>", ...}, the fields of JournalRecord. seq rises by
-// one for each record appended, and a rewrite keeps each record it keeps byte for byte, under its
-// seq: the store refuses a line whose seq it holds with other bytes (JournalSink.Replace). A
-// rewrite that drops the newest record adds a checkpoint record,
-// {"seq":<n>,"kind":"checkpoint","at":"<RFC 3339>"}, at the next seq, unless it adds a newer line
-// of its own (Journal.withDropped). The checkpoint stays while it is the newest line, so no seq the
-// file or the store ever took is used again. The file and the store hold one checkpoint at most.
-//
-// OpenJournal reads the file and, given a JournalSink, the store's copy, and keeps each record
-// either holds: a missing file, or an older copy of it, comes back from the store. It sends the
-// store any record the file holds past the store's last, then rewrites the file. A final line
-// that is not whole, a kill mid-append, is skipped; a damaged line before a whole record fails the
-// open.
-//
-// Append returns once its records are durable: written and synced to the file, then appended to
-// the store. Records appended while a batch is being synced go in the next batch, one sync and
-// one store append each. The journal sets each record's seq and at. An append that fails returns
-// one of two errors:
-//
-//   - ErrJournalNotWritten: the records are in neither the file nor the store. Appending them
-//     again is the retry. Every Append returns it while the journal's directory is not synced
-//     since a rewrite renamed its file, as below.
-//   - ErrJournalUnconfirmed: the records are in the file, and the store answered an error, so it
-//     may hold them or not. The journal sends that same batch again, before any later record, at
-//     the next Append or Flush; once one of them returns nil, the records are durable. Until
-//     then, every Append returns ErrJournalNotWritten.
-//
-// The journal rewrites itself on OpenJournal and after every 256 appends, with
-// JournalOptions.Holds, the latter after the read JournalOptions.Read makes of the transcript and
-// once the record JournalOptions.Mark gives of how far that read went is durable, and Rewrite
-// rewrites it now with another predicate. A rewrite keeps every record of an unsettled
-// delivery whole, its handover records with their exact stdin line among them, and every output,
-// sealed and failed_write record that names one. Of the response records it keeps, for each
-// handover of an unsettled delivery, the first model answer's one of the capture that handover
-// names after it, and drops the rest, every auxiliary answer's among them; it keeps each
-// capture_start that the handover of an unsettled delivery names, and the newest capture_start,
-// whose capture may still be running and hand over later. A
-// delivery is settled for good when a read of the transcript that succeeded found its row and a
-// sync of the transcript has made that row durable (the predicate answers true), a decided record
-// says taken with row_found (the take's own row, which the restart's read found, was durable by
-// then), a refused record of a handoff record Dispatch refused (handoff_refused) follows its newest
-// handover or saved frame, or a withdrawn record that is not provisional names its message. A take
-// settles nothing, even in a sealed turn, since Claude Code can drop a transcript append that
-// fails: the journal keeps it taken but not yet saved until its row is found. Nor does a decided
-// take without row_found, which a restart recorded with the turn incomplete, with only a
-// descendant of the take found, or before a sync covered its row: its handover and output records
-// stay until a read finds and a sync covers that row, or for the next restart to judge. An owed
-// record settles nothing. An
-// observed_row record stays until a read
-// finds, and a sync covers, the row it names, or a row the repair wrote for it, and while a
-// repair_owed record names it with no repair_done record after it; a repair_owed record goes with
-// the repair_done record that follows it. The recovery_row and recovery_repaired records
-// of a delivery go with it, so the record a start's repair writes from stays until a read finds,
-// and a sync covers, the delivery's row, the one that repair wrote among them.
-// A withdrawn record stays, and so does an outnumbered one (JournalWordsMatched); a restored_rows
-// record stays until it is older than Envoy's stream keeps a frame and restoredSkew. A held record
-// goes with its settled delivery, and once a withdrawn record that is not provisional names its
-// message, unless its delivery still waits on a receipt line as below.
-// Of the sync_failed records of each transcript file, the one that bars the most stays; of the
-// transcript_read records, the newest.
-// A delivery handed over, or held behind undecided input, with receipt_required that an owed or
-// undecided record marks stays even once settled: while no take or refused record has answered the
-// mark, and while a settled or refused line it owes (Receipts) has no later ack. The mark may come
-// before or after its take. A delivery that no record marks retires on the transcript's evidence
-// alone. The ack of a settled line outlives the rest of its settled delivery for as long as Envoy
-// may bring the delivery's frame again, so a redelivery after the rewrite owes no second settled
-// line (Journal.settledAcked): in the newest transcript_read record the rewrite keeps, so the ack
-// keeps no record of its own, and as its own record only where the rewrite keeps no such record.
-// What a rewrite still keeps of a settled delivery is a stop's withdrawn and released records, an
-// outnumbered record (JournalWordsMatched), and a refused record that keeps a give-up count. A
-// rewrite asks the predicate about every delivery, drops nothing where it fails, and does not run
-// while the store has not confirmed a batch. A rewrite syncs the
-// kept lines to a temporary file, replaces the store's lines with exactly those lines, renames the
-// file, then syncs its directory. A store replace that fails drops nothing from the local file. A
-// crash after the store's replace but before the rename leaves the file whole, and the next open
-// joins both copies by seq before it rewrites either. Until a sync of the directory succeeds after
-// the rename, a power loss may undo the rename, and with it any record appended to the renamed
-// file. Where that sync fails, OpenJournal and Rewrite return its error, and the journal logs it
-// (JournalOptions.Log) for a rewrite of its own, which no caller waits on; each later Append syncs
-// the directory first and returns ErrJournalNotWritten, writing nothing, while that sync fails.
-
 import (
 	"bytes"
 	"cmp"
@@ -395,25 +311,21 @@ type JournalRecord struct {
 	Data              []byte           `json:"data,omitempty"`
 	CaptureID         string           `json:"capture_id,omitempty"`
 	Reason            string           `json:"reason,omitempty"`
-	// Shown is what an observed_row record's line shows and Cause what sealed a turn: fields of
-	// their own, apart from Reason, which carries the words of refusals and withdrawals.
-	Shown           string   `json:"shown,omitempty"`
-	Cause           string   `json:"cause,omitempty"`
-	Drop            string   `json:"drop,omitempty"`
-	Dev             uint64   `json:"dev,omitempty"`
-	Ino             uint64   `json:"ino,omitempty"`
-	Size            int64    `json:"size,omitempty"`
-	DirectoryFailed bool     `json:"directory_failed,omitempty"`
-	Provisional     bool     `json:"provisional,omitempty"`
-	Stop            string   `json:"stop,omitempty"`
-	Rows            []string `json:"rows,omitempty"`
-	Path            string   `json:"path,omitempty"`
-	// Dropped and Acked are a transcript_read record's (JournalTranscriptRead).
-	Dropped []JournalDropped `json:"dropped,omitempty"`
-	Acked   []JournalAcked   `json:"acked,omitempty"`
+	Shown             string           `json:"shown,omitempty"`
+	Cause             string           `json:"cause,omitempty"`
+	Drop              string           `json:"drop,omitempty"`
+	Dev               uint64           `json:"dev,omitempty"`
+	Ino               uint64           `json:"ino,omitempty"`
+	Size              int64            `json:"size,omitempty"`
+	DirectoryFailed   bool             `json:"directory_failed,omitempty"`
+	Provisional       bool             `json:"provisional,omitempty"`
+	Stop              string           `json:"stop,omitempty"`
+	Rows              []string         `json:"rows,omitempty"`
+	Path              string           `json:"path,omitempty"`
+	Dropped           []JournalDropped `json:"dropped,omitempty"`
+	Acked             []JournalAcked   `json:"acked,omitempty"`
 }
 
-// attempts are the deliveries the record belongs to.
 func (r JournalRecord) attempts() []JournalAttempt {
 	switch r.Kind {
 	case JournalOutput, JournalSealed, JournalFailedWrite, JournalObservedRow:
@@ -573,39 +485,18 @@ type JournalHolds func(JournalAttempt) (bool, error)
 
 // JournalOptions are a journal's inputs.
 type JournalOptions struct {
-	Path string
-	// Sink is the launcher's store; nil keeps the journal in the local file alone.
-	Sink JournalSink
-	// Holds is the predicate of the journal's own rewrites, called from the journal's goroutine
-	// while the bridge runs. Nil drops nothing.
+	Path  string
+	Sink  JournalSink
 	Holds JournalHolds
-	// Read, where set, reads the transcript into what Holds answers from. The journal calls it
-	// before each rewrite it makes every journalRewriteEvery appends, so a delivery whose row is
-	// in the transcript is not kept only for want of a read. The rewrite at the open reads
-	// nothing first: a restart decides each attempt the journal holds from its own read of the
-	// transcript, and needs the records of those whose rows that read finds.
-	Read func()
-	// Mark, where set, answers whether the rewrite after the read Read just made may go on and the
-	// record of how far that read went to append first, nil for none; the rewrite waits, dropping
-	// nothing, where it may not or that append fails. A later start's first-start rule matches no row
-	// a restored_rows record does not hold once the journal holds such a record
-	// (JournalTranscriptRead), so a rewrite that drops records naming rows first records a read that
-	// covers those rows.
-	Mark func() (*JournalRecord, bool)
-	// Log is where the journal says why a rewrite failed, its store's refusal among them, and that
-	// a rewrite left its file's new name unsynced; nil logs nothing.
-	Log *log.Logger
+	Read  func()
+	Mark  func() (*JournalRecord, bool)
+	Log   *log.Logger
 
-	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
-	// syncDir, where set, replaces syncJournalDir, so a test can fail a directory's sync.
-	syncDir func(dir string) error
-	// rewriteEvery, where above zero, replaces journalRewriteEvery, so a test can make the
-	// journal compact itself after a few appends.
+	openFile     func(name string, flag int, perm os.FileMode) (journalFile, error)
+	syncDir      func(dir string) error
 	rewriteEvery int
 }
 
-// journalFile is what the journal writes through: an *os.File, or a test's file whose syncs it
-// holds, fails or undoes.
 type journalFile interface {
 	io.WriterAt
 	Sync() error
@@ -613,8 +504,6 @@ type journalFile interface {
 	Close() error
 }
 
-// The journal is data that nothing runs, so its mode never holds an execute bit; the mask says so
-// where testexec.Unguarded reads the open.
 func openJournalFile(name string, flag int, perm os.FileMode) (journalFile, error) {
 	file, err := os.OpenFile(name, flag, perm&^0o111)
 	if err != nil {
@@ -626,9 +515,7 @@ func openJournalFile(name string, flag int, perm os.FileMode) (journalFile, erro
 var (
 	ErrJournalNotWritten  = errors.New("the journal did not write the records")
 	ErrJournalUnconfirmed = errors.New("the journal's store has not confirmed the records")
-	// errRenameUnsynced is a rewrite's failure once its rename is done: the directory's sync after
-	// it failed (dirUnsynced), so the file holds the kept lines alone.
-	errRenameUnsynced = errors.New("sync the journal's directory after a rewrite")
+	errRenameUnsynced     = errors.New("sync the journal's directory after a rewrite")
 )
 
 const journalRewriteEvery = 256
@@ -643,8 +530,6 @@ type journalBatch struct {
 	data    []byte
 }
 
-// journalWait is one call waiting on the writer: records to append (none for a Flush), or a
-// rewrite.
 type journalWait struct {
 	records []JournalRecord
 	rewrite bool
@@ -654,15 +539,14 @@ type journalWait struct {
 
 // Journal is an open journal. Its methods are safe to call from any goroutine.
 type Journal struct {
-	path     string
-	sink     JournalSink
-	holds    JournalHolds
-	read     func()
-	mark     func() (*JournalRecord, bool)
-	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
-	syncDir  func(dir string) error
-	log      *log.Logger
-	// rewriteEvery is how many appends the writer makes between its own rewrites.
+	path         string
+	sink         JournalSink
+	holds        JournalHolds
+	read         func()
+	mark         func() (*JournalRecord, bool)
+	openFile     func(name string, flag int, perm os.FileMode) (journalFile, error)
+	syncDir      func(dir string) error
+	log          *log.Logger
 	rewriteEvery int
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -675,16 +559,12 @@ type Journal struct {
 	entries []journalEntry
 	durable int
 
-	// The writer goroutine's own.
 	file        journalFile
 	size        int64
 	next        uint64
 	appended    int
 	unconfirmed *journalBatch
 	dirty       bool
-	// dirUnsynced is whether the sync of the journal's directory after a rewrite's rename failed
-	// and none has succeeded since: until one does, a power loss may undo the rename, and with it
-	// any record appended to the renamed file.
 	dirUnsynced bool
 }
 
@@ -753,8 +633,6 @@ func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
 	return j, nil
 }
 
-// restore joins the store's records with the file's, and sends the store the file's records
-// past its last.
 func (j *Journal) restore(ctx context.Context, local []journalEntry) ([]journalEntry, error) {
 	data, err := j.sink.Load(ctx)
 	if err != nil {
@@ -792,8 +670,6 @@ func (j *Journal) restore(ctx context.Context, local []journalEntry) ([]journalE
 	return entries, nil
 }
 
-// parseJournal reads each whole line. Damaged lines with no whole record after them are the
-// tail a kill left, and skipped; a damaged line before a whole record is refused.
 func parseJournal(data []byte) ([]journalEntry, error) {
 	var entries []journalEntry
 	var damaged error
@@ -818,20 +694,6 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 	}
 }
 
-// receiptsOwed reads the receipt obligations entries hold. A delivery handed over, or held behind
-// undecided input (JournalHeld), with receipt_required that an owed or undecided record marks,
-// before or after its take, owes the plugin a line for each take (settled), refused record
-// (refused), unsynced record (transcript_unread) and late take record (taken) of it that no later
-// ack of that line answers; an ack of its settled line answers its taken line too. So does a
-// delivery whose owed mark carries receipt_required itself, a line marked row_seen
-// (oweSeen), and one whose undecided mark does, a line that waits with a restart's owed attempts
-// (holdWithOwed). A take whose settled line an ack answered owes it again where a later owed mark
-// carries receipt_required itself: the line came again while that ack was not durable, so its
-// client still needs the settled line (answerSynced, answerSeen). A durable ack after the newest
-// handover causes no such mark, and a new handover owes a line of its own. owed holds each with
-// the record it answers. waiting holds every such delivery that owes a line, or whose mark no take
-// or refused record has answered yet. A take of a delivery no record marks was answered on its own
-// request, and owes nothing.
 func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord, waiting map[JournalAttempt]bool) {
 	capable := make(map[JournalAttempt]bool)
 	marked := make(map[JournalAttempt]bool)
@@ -896,43 +758,6 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 	return owed, waiting
 }
 
-// keptJournal is entries less every record of a delivery settled for good and every response
-// record recovery does not read, or all of them where holds fails. A delivery is settled for good
-// where a read of the transcript found its row, a decided record says taken with row_found, a
-// decided record says not taken after the attempt's newest handover or saved frame (JournalHeld),
-// a refused record of a handoff record Dispatch refused (handoff_refused) follows that handover or
-// saved frame, or a withdrawn record that is
-// not provisional names its message, and no receipt answer it owes waits (receiptsOwed); the
-// withdrawn and released records themselves stay, and so do the refused records of an attempt
-// that only a not-taken decision settles, which keep its give-up count. A provisional withdrawal
-// settles nothing: its stop may yet give the line back (JournalReleased), which then needs its
-// held and handover records, and a stop that made it confirms it. Of the response records, each
-// unsettled handover keeps the first model answer's one of the capture it names after it, which
-// is all that recovery reads of them (ResponseSince), and no auxiliary answer's stays; the start of
-// each capture an unsettled handover names, the first start after each such handover, which bounds
-// the subagent rows recovery counts against it (absenceUnproved), and the newest start, stay. Of
-// the sync_failed records of each transcript file, the one that bars the most stays, the newest of
-// those that bar as much; of the transcript_read records, the newest; every outnumbered record
-// (JournalWordsMatched); and each restored_rows record not yet older than Envoy's window and
-// restoredSkew (restoredRowsLive).
-// An observed_row record stays until holds answers that a read found, and a sync covered, the row
-// its RowUUID names, and while an open repair_owed record names that row (openRepairs); one that
-// names no row goes with its turn's deliveries.
-// The second answer is the event id of each hand-over this rewrite drops of a line that names no
-// Dispatch message, and each one an earlier transcript_read record carries, while Envoy may still
-// store a copy of its frame (droppedLive), which the newest transcript_read record kept must
-// carry (Journal.withDropped): such a copy comes with a later stored time under the same event
-// id, which then proves it no newer than its hand-over (goesPastOwed). A line that names its
-// message is judged by Dispatch's time of it, which a copy keeps, so its hand-over leaves no id.
-// Every line kept is the line the journal holds.
-// The third answer is each attempt whose newest handover a settled ack follows, in an ack record
-// or in an earlier transcript_read record that carries it, while Envoy may still bring the
-// attempt's frame again (redeliverable), which the newest transcript_read record kept must carry
-// too (Journal.withDropped): it answers a redelivery taken with no second settled line
-// (Journal.settledAcked), so no settled attempt keeps a record of its own for that. Only where no
-// transcript_read record is kept does each such settled ack stay as a record that long, also where
-// it is all the journal holds of its attempt. A nil holds keeps every record, and the ids and acks
-// the newest transcript_read record carries.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []JournalDropped, []JournalAcked, error) {
 	if holds == nil {
 		for i := len(entries) - 1; i >= 0; i-- {
@@ -947,7 +772,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 	beyondAcks := make(map[JournalAttempt]bool)
 	message := make(map[JournalAttempt]string)
 	withdrawn := make(map[string]bool)
-	// acked holds the time of the settled ack that follows each attempt's newest handover.
 	acked := make(map[JournalAttempt]time.Time)
 	var order []JournalAttempt
 	for _, entry := range entries {
@@ -969,9 +793,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 				notTaken[a] = true
 			}
 		case JournalHandover, JournalHeld:
-			// A frame saved behind undecided input after a not-taken decision, or after Dispatch
-			// refused its handoff record, came again, and the bridge owns it until a later decision
-			// of its own.
 			notTaken[a], handoffRefused[a] = false, false
 			if r.DispatchMessageID != "" {
 				message[a] = r.DispatchMessageID
@@ -1023,8 +844,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 	}
 	captures := make(map[string]bool)
 	newestCapture := -1
-	// bounds holds the first capture start after each unsettled handover that names a capture, and
-	// open whether such a handover has none yet.
 	bounds := make(map[int]bool)
 	open := false
 	barring := make(map[transcriptInode]int)
@@ -1053,9 +872,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 			dropped = append(dropped, JournalDropped{ID: r.ID, At: r.At})
 		}
 	}
-	// awaiting is whether an unsettled handover that names the capture has no model answer's
-	// response of it kept after it yet; the first one after it answers every such handover before
-	// it.
 	awaiting := make(map[string]bool)
 	var kept []journalEntry
 	for i, entry := range entries {
@@ -1071,8 +887,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 				kept = append(kept, entry)
 			}
 		case JournalHeld:
-			// A marked held record may be the only one of its attempt that carries
-			// receipt_required, without which receiptsOwed owes nothing of that attempt.
 			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); waiting[a] || !withdrawn[r.DispatchMessageID] && !settled[a] {
 				kept = append(kept, entry)
 			}
@@ -1118,8 +932,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 	return kept, liveDropped(dropped), liveAcked(acked), nil
 }
 
-// liveAcked is each attempt of acked, at its settled ack's time, while Envoy may still bring its
-// frame again (redeliverable), oldest first.
 func liveAcked(acked map[JournalAttempt]time.Time) []JournalAcked {
 	var live []JournalAcked
 	for a, at := range acked {
@@ -1133,8 +945,6 @@ func liveAcked(acked map[JournalAttempt]time.Time) []JournalAcked {
 	return live
 }
 
-// liveDropped is dropped less each hand-over whose frame Envoy can store no copy of any more
-// (droppedLive): each event id once, at its newest hand-over, oldest first.
 func liveDropped(dropped []JournalDropped) []JournalDropped {
 	newest := make(map[string]time.Time, len(dropped))
 	for _, d := range dropped {
@@ -1152,32 +962,16 @@ func liveDropped(dropped []JournalDropped) []JournalDropped {
 	return live
 }
 
-// droppedLive is whether Envoy may still store a copy of the frame of d, a hand-over a rewrite
-// dropped, for a relay to bring again (redeliverable).
 func droppedLive(d JournalDropped) bool {
 	return redeliverable(d.At)
 }
 
-// redeliverable is whether Envoy may still bring again a frame handed over, or answered, at at: its
-// stream keeps a frame deliveryDuplicateWindow, and its kept lane stores a role message's copy up
-// to keptRoleWindowMax after the frame.
 func redeliverable(at time.Time) bool {
 	return time.Since(at) <= deliveryDuplicateWindow+keptRoleWindowMax
 }
 
-// keptRoleWindowMax is the longest Envoy keeps a role message on a kept lane before it stores the
-// copy a holder takes, a copy with a stored time of its own under the frame's event id: the
-// contract's KEPT_ROLE_WINDOW_MAX_MS, which this module cannot import, so
-// TestTheDuplicateWindowIsTheContractsOwn holds this copy to the constant generated from it.
 const keptRoleWindowMax = 3 * time.Hour
 
-// withDropped is kept with its newest transcript_read record carrying dropped, the hand-overs whose
-// event ids the journal keeps, and acked, the attempts whose settled acks it keeps (keptJournal).
-// Where that record carries other ids or acks, a new one at the
-// next seq, with its rows and its time, takes its place as kept's last line: the store refuses a
-// line whose seq it holds with other bytes (JournalSink.Replace), and the record a rewrite of the
-// journal's own keeps is the one it appended just before (JournalOptions.Mark). The new line
-// consumes its seq even where the rewrite then fails, as a checkpoint does (newEntry).
 func (j *Journal) withDropped(kept []journalEntry, dropped []JournalDropped, acked []JournalAcked) ([]journalEntry, error) {
 	newest := -1
 	for i, entry := range kept {
@@ -1198,10 +992,6 @@ func (j *Journal) withDropped(kept []journalEntry, dropped []JournalDropped, ack
 	return append(slices.Delete(slices.Clone(kept), newest, newest+1), entry), nil
 }
 
-// openRepairs reads the repairs entries hold: owing, the RowUUID each repair_owed record names
-// that no later repair_done record of its file follows, and closed, by its index, each
-// repair_owed record such a repair_done record follows and each repair_done record, which a
-// rewrite drops together.
 func openRepairs(entries []journalEntry) (owing map[string]bool, closed map[int]bool) {
 	owing, closed = make(map[string]bool), make(map[int]bool)
 	done := make(map[string]int)
@@ -1227,10 +1017,6 @@ func openRepairs(entries []journalEntry) (owing map[string]bool, closed map[int]
 	return owing, closed
 }
 
-// restoredRowsLive is whether r, a restored_rows record, may still be needed: a frame Envoy's stream
-// still keeps (deliveryDuplicateWindow) may have been published up to restoredSkew after the newest
-// row r holds, which is older than r itself, so once r is older than both no frame a row of r could
-// take can come.
 func restoredRowsLive(r JournalRecord) bool {
 	return time.Since(r.At) <= deliveryDuplicateWindow+restoredSkew
 }
@@ -1265,7 +1051,6 @@ func (j *Journal) Records() []JournalRecord {
 	return recordsOf(j.entries)
 }
 
-// recordsOf is the records of entries, less the journal's checkpoint.
 func recordsOf(entries []journalEntry) []JournalRecord {
 	records := make([]JournalRecord, 0, len(entries))
 	for _, entry := range entries {
@@ -1324,7 +1109,6 @@ func (j *Journal) wait(w *journalWait) error {
 	return <-w.done
 }
 
-// write serves the waiting calls, every call that arrived during one batch in the next.
 func (j *Journal) write() {
 	defer close(j.done)
 	for {
@@ -1360,9 +1144,6 @@ func (j *Journal) write() {
 	}
 }
 
-// logRewrite says why a rewrite failed, err being its failure: no caller waits on a rewrite of the
-// journal's own, so nothing else says it. A rewrite that renamed its file but could not sync the
-// directory is said once here, and each later append answers it as ErrJournalNotWritten.
 func (j *Journal) logRewrite(err error) {
 	switch {
 	case err == nil:
@@ -1373,9 +1154,6 @@ func (j *Journal) logRewrite(err error) {
 	}
 }
 
-// readTranscript reads the transcript before a rewrite of the journal's own (JournalOptions.Read)
-// and appends the record of how far that read went (JournalOptions.Mark), and answers whether the
-// rewrite may go on.
 func (j *Journal) readTranscript() bool {
 	if j.read != nil {
 		j.read()
@@ -1484,7 +1262,6 @@ func (j *Journal) append(records []JournalRecord) error {
 	return nil
 }
 
-// truncate cuts the file back to its last durable batch.
 func (j *Journal) truncate() error {
 	if err := j.file.Truncate(j.size); err != nil {
 		return err
@@ -1511,18 +1288,12 @@ func (j *Journal) rewrite(holds JournalHolds) error {
 	if kept, err = j.withCheckpoint(j.entries, kept); err != nil {
 		return err
 	}
-	// Lines, not counts: a rewrite that drops no record still records the newest read again where
-	// an id or ack it keeps has passed redeliverable (withDropped).
 	if slices.EqualFunc(kept, j.entries, func(k, e journalEntry) bool { return bytes.Equal(k.line, e.line) }) {
 		return nil
 	}
 	return j.replace(j.ctx, kept)
 }
 
-// withCheckpoint is kept plus the line that holds the journal's highest seq where kept holds no
-// line at or above it: the checkpoint that is already the newest line, else a new one at the next
-// seq. The new one consumes its seq even where the rewrite then fails, since the store may have
-// taken it.
 func (j *Journal) withCheckpoint(entries, kept []journalEntry) ([]journalEntry, error) {
 	if len(entries) == 0 {
 		return kept, nil
@@ -1541,9 +1312,6 @@ func (j *Journal) withCheckpoint(entries, kept []journalEntry) ([]journalEntry, 
 	return append(kept, checkpoint), nil
 }
 
-// newEntry is record as the journal's line at the next seq, at record's own time or, where it
-// gives none, at now. It consumes that seq even where the line is never written, since the store
-// may have taken it.
 func (j *Journal) newEntry(record JournalRecord) (journalEntry, error) {
 	record.Seq = j.next
 	if record.At.IsZero() {
@@ -1561,10 +1329,6 @@ func (j *Journal) newEntry(record JournalRecord) (journalEntry, error) {
 	return entries[0], nil
 }
 
-// replace syncs entries to a new file, replaces the store's lines, renames the file over the
-// journal, then syncs its directory. Once the rename is done it writes to the new file even if
-// that sync fails, since writing to the old file then would lose any later append; append then
-// writes nothing until a sync of the directory succeeds (dirUnsynced).
 func (j *Journal) replace(ctx context.Context, entries []journalEntry) error {
 	temp := j.path + ".rewrite"
 	if err := os.Remove(temp); err != nil && !errors.Is(err, fs.ErrNotExist) {

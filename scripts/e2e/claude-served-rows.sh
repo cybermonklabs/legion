@@ -1,50 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154,SC2317 # lib/rig.sh's starts and keepers and lib/loopback-dsn.sh assign the <name>_pid, port and DSN variables; the EXIT trap calls cleanup
-# The served stack's rows of the Claude Code bridge: real Claude Code (the pinned native builds
-# 2.1.310 and 2.1.311) under the release `legion claude-bridge`, with the claude-envoy server and
-# the role plugins as a Legion launch names them, behind one Envoy listener on NATS, Dispatch
-# serving its web app, and Chromium on Dispatch's live view. claude-served-rows.ts runs the rows;
-# scripts/e2e/docs/claude-served-rows.md says what each asserts.
-#
-# This script builds the stack from the checkout and starts its services: natsd, one plain
-# listener on a port a keeper holds (so a restart serves the same port), Dispatch on a database of
-# the run's own, and dev-oidc-issuer for Dispatch's identity at the listener. The driver owns the
-# sessions, the Messages stand-in, the TCP proxy in front of the session store and the browser.
-#
-#   bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>…]] [--pins <pin>[,<pin>]]
-#       [--control <name>] [--no-dispatch-proxy] [--main-stack] [--token-seed <seed>]
-#
-# --rows takes the driver's row names (`bun scripts/e2e/claude-served-rows.ts --list-rows`), every
-# row by default; --pins takes 2.1.310 and 2.1.311, both by default. --control <name> applies
-# scripts/e2e/claude-served-rows/controls/<name>.patch to the checkout before the builds and
-# reverts it at the end, and runs only the rows that control is the negative control of: such a
-# run must fail them, and the driver's report names the assertion each failed. --no-dispatch-proxy
-# has each session reach Dispatch directly, not through its Dispatch proxy, so a row's outcome
-# can be compared with and without the proxy.
-#
-# A run that selects handoff-main-dispatch also starts main's Dispatch, on a database of its own,
-# for that row's session: the build SERVED_ROWS_MAIN_DISPATCH names, else one this script makes of
-# packages/envoy's ./cmd/dispatch at the merge base of main and HEAD, which it reads from origin.
-#
-# --main-stack builds every part of the stack (legion, the listener, Dispatch and its web app,
-# natsd, fixturebuckets and claude-envoy) from the merge base of main and HEAD, which it reads from
-# origin, and runs this checkout's driver against it. Its launch builder's helper is the merge
-# base's own where the merge base holds one, and HEAD's otherwise, run in the merge base's tree. It
-# runs only the rows the driver names for main's stack (`--main-stack-rows`), builds no seam
-# bridge, and takes no control. --token-seed <seed> makes the run's tokens from <seed>, so two runs
-# given one seed that run the same rows on the same pins are sent the same answer bytes, as a row
-# compared on main's stack and on HEAD's needs.
-#
-# Needs Linux on x86-64, go, bun, git, jq, curl, psql, python3, tar, sha256sum and od, HTTPS to
-# registry.npmjs.org, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), where the run makes
-# and drops its own databases, an absolute TMPDIR of 40 characters at most (the bridge's inbox
-# socket lies below it, and a Unix socket path holds 107 bytes), and a Chromium: Playwright's own
-# (PLAYWRIGHT_BROWSERS_PATH, as a legion-remote-test --browser pod has it) unless
-# SERVED_ROWS_CHROMIUM names another. Manual, never CI: it builds the whole stack, fetches Claude
-# Code and drives Chromium, so it runs in a build Job.
-#
-# Exit status: 0 every selected row passed; 1 a row failed or a step failed (`FAIL <step>: …`);
-# 2 refused (an input or tool is missing).
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
@@ -106,7 +61,6 @@ fail() {
 }
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || refuse 'Linux on x86-64 is required'
-# python3 runs lib/rig.sh's held-port.py and lib/loopback-dsn.sh's loopback-dsn.py.
 for tool in bun go git jq curl psql python3 tar sha256sum od; do
   command -v "$tool" >/dev/null || refuse "$tool is required"
 done
@@ -158,9 +112,6 @@ trap cleanup EXIT
 head_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
 note "head $head_commit; pins $pins; control ${control:-none}; token seed ${token_seed:-none}; work $work; evidence $evidence"
 
-# ---- the rows and the control -------------------------------------------------------------------
-# The driver reads its rows only once the workspace's packages are installed, since it loads the
-# modules its rows run.
 begin install
 (cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 || fail "bun install failed; see logs/bun-install.log"
 row_args=()
@@ -180,7 +131,6 @@ if [[ -n $main_stack ]]; then
   row_args=(--rows "${rows:-$main_stack_rows}")
 fi
 bun "$driver" --check-rows "${row_args[@]}" >/dev/null || refuse 'the rows given are not the driver'\''s'
-# Every row is selected where row_args names none.
 want_main_dispatch=''
 [[ ${#row_args[@]} -gt 0 && ,${row_args[1]}, != *,handoff-main-dispatch,* ]] || want_main_dispatch=1
 if [[ -n $control ]]; then
@@ -192,9 +142,6 @@ if [[ -n $control ]]; then
   note "applied the control $control; the whole stack below is built from the checkout with it"
 fi
 
-# ---- builds -------------------------------------------------------------------------------------
-# take_main_tree puts the tree of the merge base of main and HEAD, which it reads from origin, in
-# $main_tree, once.
 main_base='' main_tree=$work/main-tree
 take_main_tree() {
   [[ -z $main_base ]] || return 0
@@ -242,14 +189,9 @@ if [[ -n $want_main_dispatch && -z $main_dispatch_bin ]]; then
   note "main's Dispatch built at the merge base $main_base"
 fi
 [[ -z $want_main_dispatch || -x $main_dispatch_bin ]] || refuse "SERVED_ROWS_MAIN_DISPATCH names no executable: $main_dispatch_bin"
-# The bridge's command line and environment are the ones the stack's daemon builds for a Claude
-# Code implementer's pod launch: TestServedRowsLaunch (internal/runtime/sandbox, under the e2e tag)
-# writes what that runtime and internal/claudelaunch build, and each session takes them from there
-# (lib/served-rows-session.ts, launchPlan).
 launch_path=packages/daemon/internal/runtime/sandbox/servedrowslaunch_test.go
 launch_copy=head launch_commit=$head_commit
 if [[ -n $main_stack ]]; then
-  # A merge base's own copy is built against its own runtime; a merge base older than it has none.
   if [[ -e $stack_root/$launch_path ]]; then
     launch_copy=merge-base launch_commit=$main_base
   else
@@ -266,11 +208,6 @@ else
 fi
 [[ -s $work/launch.json ]] || fail "the launch builder's helper wrote no launch.json"
 jq '{role, configDir, generationDir, fresh, resumed, mcp, env: [.env[] | sub("=.*"; "=…")]}' "$work/launch.json" >"$evidence/launch-builder.json"
-# The seam bridge, for the rows whose fault is local to the bridge's own files (a failed or held
-# sync of the journal, of a rewrite of it, or of the transcript), which no outside act gives the
-# release bridge: the internal/claudebridge test binary built under the e2e tag, which compiles
-# TestServedRowsSeamBridge into it. Each row that runs on it names the seam in its record. Main's
-# stack runs no seam row, and its bridge has none of the seams.
 seam_bridge=''
 if [[ -z $main_stack ]]; then
   (cd "$root/packages/daemon" && go test -c -tags e2e -vet=off -o "$work/bin/seam-bridge.test" ./internal/claudebridge) \
@@ -288,11 +225,7 @@ done
 plugin_manifest=$(jq -c '{name, version, daemonApiVersion: .legion.daemonApiVersion}' "$work/plugin/package.json")
 note "plugin $plugin_manifest; Claude Code $claude_pins; legion sha256 $(sha256sum "$work/bin/legion" | cut -d' ' -f1)"
 
-# ---- services -----------------------------------------------------------------------------------
 begin services
-# The session windows of the run: a session that beats every second reads live, then gone 30 s
-# after its last beat, and Dispatch's gone deadline of an accepted Send (one hour in production)
-# is that horizon. The listener reaps every second.
 heartbeat_ms=1000 live_window=10s gone_horizon=30s reap_interval=1s
 start_process natsd "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
@@ -356,7 +289,6 @@ if [[ -n $want_main_dispatch ]]; then
   note "main's Dispatch $main_dispatch_url ($main_dispatch_bin, sha256 $(sha256sum "$main_dispatch_bin" | cut -d' ' -f1))"
 fi
 
-# ---- the rows -----------------------------------------------------------------------------------
 begin rows
 jq -n --arg root "$root" --arg work "$work" --arg evidence "$evidence" --arg head "$head_commit" \
   --arg stackCommit "$stack_commit" --argjson mainStack "$([[ -n $main_stack ]] && echo true || echo false)" --arg tokenSeed "$token_seed" \

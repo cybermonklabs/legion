@@ -99,15 +99,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// rowKDispatchBinEnv names the static Dispatch the script builds, which runs in the driver's
-// container beside the listener.
 const rowKDispatchBinEnv = "UPGRADE_ROW_KIND_DISPATCH_BIN"
 
-// rowKTick is how often the driver's daemon sweeps its claims and carries every update round one
-// step (overrides.orphanSweep, idleTick), so the round reads its bound within ten seconds of it.
 const rowKTick = 10 * time.Second
 
-// The Sends staged at the round's bound, by how long before the bound each act is.
 const (
 	rowKS1Before      = 45 * time.Second
 	rowKS3Before      = 25 * time.Second
@@ -140,8 +135,6 @@ func TestUpgradeRowCaseKLive(t *testing.T) {
 	r.step("no-late-delivery-within-two-quiet-minutes", r.quiet)
 	r.step("per-send-verdict", r.verdict)
 }
-
-// ---- the run ------------------------------------------------------------------------------------
 
 type rowKPod struct {
 	Name     string    `json:"name"`
@@ -184,13 +177,12 @@ type rowKReport struct {
 }
 
 type rowKRun struct {
-	t        *testing.T
-	ctx      context.Context
-	evidence string
-	work     string
-	host     string
-	bind     string
-	// images is the deployed image the run starts from and the head's image it upgrades to.
+	t                       *testing.T
+	ctx                     context.Context
+	evidence                string
+	work                    string
+	host                    string
+	bind                    string
 	images                  [2]string
 	kubectl                 string
 	kubeconfig, kubeContext string
@@ -215,7 +207,6 @@ type rowKRun struct {
 	implementer            claim.Token
 	generation             uint64
 
-	// What the run read, in the order it read it.
 	session        string
 	launch         uint64
 	pod1, pod2     rowKPod
@@ -226,9 +217,8 @@ type rowKRun struct {
 	restored       []byte
 	newPodFile     []byte
 	tableWritten   bool
-	// dsn is the daemon's store, which both boots name.
-	dsn    string
-	report rowKReport
+	dsn            string
+	report         rowKReport
 }
 
 func newRowKRun(t *testing.T) *rowKRun {
@@ -278,12 +268,8 @@ func newRowKRun(t *testing.T) *rowKRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Dispatch runs in this container, so it reaches the run's nats-server on loopback, which the
-	// bus takes with no remote opt-in.
 	nats.Host = net.JoinHostPort("127.0.0.1", nats.Port())
 	root := roleProfileEnv(t, testbuild.RootEnv)
-	// The pods' calls present the tokens their roles trade at the run's broker, so Dispatch reads
-	// tokens back there; the broker never reads the account token Dispatch presents.
 	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, binary: roleProfileEnv(t, rowKDispatchBinEnv),
 		natsURL: nats.String(), log: evidenceFile(t, filepath.Join(r.evidence, "dispatch.log")),
 		env: append([]string{"ENVOY_URL=" + r.tools.listener, "ENVOY_TOKEN=" + envoyToken,
@@ -291,8 +277,6 @@ func newRowKRun(t *testing.T) *rowKRun {
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + filepath.Join(root, "packages", "dispatch", "e2e", "fake-broker-account-token")}, dispatchIdentity...)})
 	r.front = serveRowKDispatchFront(t, r.bind, r.host, r.dispatch.base, filepath.Join(r.evidence, "dispatch-pod-calls.log"),
 		r.board, r.project, burstableLiveRepository.String())
-	// A pod signs each Dispatch request for the URL it calls, the front's, which Dispatch refuses
-	// unless DISPATCH_PROOF_ORIGINS names it.
 	r.dispatch.acceptProofsAt(r.front.url)
 	r.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		prefix := "/repos/" + burstableLiveRepository.String()
@@ -340,20 +324,11 @@ func newRowKRun(t *testing.T) *rowKRun {
 	return r
 }
 
-// The audience and the principal of Dispatch's identity at the listener, as
-// scripts/e2e/lib/dispatch-identity.sh gives the tmux rigs theirs.
 const (
 	rowKDispatchAudience  = "envoy-listener-e2e"
 	rowKDispatchPrincipal = "system:serviceaccount:e2e:dispatch"
 )
 
-// rowKDispatchIdentity starts dev-oidc-issuer, the stand-in for a cluster's ServiceAccount token
-// issuer, which keeps Dispatch's token for the listener's audience in a file of dir and rewrites
-// it before it lapses, as scripts/e2e/lib/dispatch-identity.sh does: a Dispatch that presents no
-// identity of its own refuses every person's Send before it calls the listener, and the listener
-// takes a send's source dispatch from that identity alone. It answers the listener's settings
-// (the issuer, the audience and Dispatch's principal) and Dispatch's (its token file). The issuer
-// serves on loopback, which the listener and Dispatch, both in this container, reach.
 func rowKDispatchIdentity(t *testing.T, dir string) (listener, dispatch []string) {
 	t.Helper()
 	tokenFile := filepath.Join(dir, "dispatch-listener-token")
@@ -388,8 +363,6 @@ func rowKHex(t *testing.T, n int) string {
 	return hex.EncodeToString(raw)
 }
 
-// holdSocket holds a listening socket on a port of the bind address for the whole run, so both
-// boots serve on the one port a pod's launcher dials (upgradeSocketListen).
 func (r *rowKRun) holdSocket() (*os.File, int) {
 	listener, port := heldPort(r.t, r.bind)
 	socket, err := listener.File()
@@ -400,7 +373,6 @@ func (r *rowKRun) holdSocket() (*os.File, int) {
 	return socket, port
 }
 
-// configuration writes one boot's legion.yaml on image into dir and loads it.
 func (r *rowKRun) configuration(dir, image string) config.Config {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		r.t.Fatal(err)
@@ -427,8 +399,6 @@ func (r *rowKRun) configuration(dir, image string) config.Config {
 	}
 	return cfg
 }
-
-// ---- steps --------------------------------------------------------------------------------------
 
 type rowKStep struct {
 	r       *rowKRun
@@ -460,8 +430,6 @@ func (s *rowKStep) fail(format string, args ...any) {
 	s.r.t.FailNow()
 }
 
-// await reads met every second until it answers true, and fails the step once bound has passed,
-// naming what did not happen and the last read.
 func (s *rowKStep) await(bound time.Duration, what string, met func() (bool, string)) {
 	var read string
 	if !testwait.Holds(bound, time.Second, func() bool {
@@ -473,8 +441,6 @@ func (s *rowKStep) await(bound time.Duration, what string, met func() (bool, str
 	}
 }
 
-// soft is await for a wait whose running out is a finding, not the end of the run: it notes the
-// timeout and answers false.
 func (s *rowKStep) soft(bound time.Duration, what string, met func() bool) bool {
 	if testwait.Holds(bound, 250*time.Millisecond, met) {
 		return true
@@ -489,11 +455,6 @@ func (r *rowKRun) mark(what string) time.Time {
 	return at
 }
 
-// boot writes the boot's legion.yaml on image, seeds the task at the first boot, and starts the
-// daemon on the run's two held sockets with the Sandbox runtime of claude-plugin-layout-kind.sh's
-// driver: the image's own Claude Code, bridge and claude-envoy, no image probe (the deployed image's
-// plugins speak an older contract than this daemon, which only the probe refuses), and each role's
-// Dispatch credential the token it trades at the run's broker.
 func (r *rowKRun) boot(s *rowKStep, image string) {
 	t := r.t
 	r.boots++
@@ -524,10 +485,6 @@ func (r *rowKRun) boot(s *rowKStep, image string) {
 	s.note("boot %d serves at %s on the worker image %s; its file and log are in %s", r.boots, cfg.DaemonURL, image, dir)
 }
 
-// seed records the task as the daemon's start path leaves it, as automatic_upgrade_live_test.go's
-// seed does: one root of its own tree in implementing, its design gate approved, an open pull
-// request at its branch, holding a slot, its owner's plan in force at version 1 (one task at its
-// one step, the implementer's, under the role's own agent name), and its implementer started.
 func (r *rowKRun) seed(s *rowKStep) {
 	t := r.t
 	artifact := "spec-" + r.issue
@@ -583,9 +540,6 @@ func (r *rowKRun) seed(s *rowKStep) {
 	s.note("seeded %s in implementing with its implementer %s started", r.issue, r.implementer)
 }
 
-// firstLaunch waits for the implementer's first launch to register in a pod of the deployed image,
-// for the listener to list its session live and for Dispatch to list it among the agents a person
-// can send to.
 func (r *rowKRun) firstLaunch(s *rowKStep) {
 	s.await(25*time.Minute, "the implementer's registration on the deployed image, at rest", func() (bool, string) {
 		c := r.claim(s)
@@ -606,9 +560,6 @@ func (r *rowKRun) firstLaunch(s *rowKStep) {
 		r.launch, r.session, r.pod1.Name, r.pod1.UID, r.pod1.Image, c.PluginContract)
 }
 
-// upgrade stops the daemon and boots it again on the head's image. The pod of the deployed image
-// keeps running, the claim is adopted at the launch it had, and no round opens: an image change
-// drains.
 func (r *rowKRun) upgrade(s *rowKStep) {
 	r.d.stop()
 	s.note("the daemon of boot %d stopped; the pod %s keeps running", r.boots, r.pod1.UID)
@@ -627,8 +578,6 @@ func (r *rowKRun) upgrade(s *rowKStep) {
 		r.pod1.UID, r.images[0], r.images[1], r.launch)
 }
 
-// openRound writes the plan in force with a second implementer step and waits for the round the
-// daemon opens over the pod for that slot, and for the round's ask turn to end.
 func (r *rowKRun) openRound(s *rowKStep) {
 	agent := r.nameSecondImplementer(s)
 	var round upgradeRound
@@ -651,9 +600,6 @@ func (r *rowKRun) openRound(s *rowKStep) {
 	})
 }
 
-// nameSecondImplementer writes the plan in force again with one step more, after its last: the
-// implementer's role under the second implementer agent's name, at the next version, as
-// automatic_upgrade_live_test.go's nameSecondImplementer does. It answers that name.
 func (r *rowKRun) nameSecondImplementer(s *rowKStep) claim.Agent {
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
 	records := record.NewStore()
@@ -700,9 +646,6 @@ func (r *rowKRun) nameSecondImplementer(s *rowKStep) claim.Agent {
 	return agent
 }
 
-// stageSends stages S1, S3 and S2 at the round's bound (the file's header), waits for the old pod
-// to be gone, and reads the transcript the session store holds then, which the new pod's launcher
-// restores.
 func (r *rowKRun) stageSends(s *rowKStep) {
 	s1 := r.newSend("S1", "starts the turn the round's bound steps over")
 	s3 := r.newSend("S3", "taken just before the kill")
@@ -731,8 +674,6 @@ func (r *rowKRun) stageSends(s *rowKStep) {
 		s.note("S1's answer went; Claude Code took S3 into the turn and its request is held, the turn running into the bound: %s", rowKClaimLine(r.claim(s)))
 	}
 
-	// Polled every 100 ms rather than at await's second: S2 is to reach the pod inside its stop
-	// grace, and the old bridge sends Claude Code SIGTERM as soon as the pod's own stop reaches it.
 	var read string
 	if !testwait.Holds(time.Until(r.bound.Add(8*time.Minute)), 100*time.Millisecond, func() bool {
 		pod, err := r.kube.CoreV1().Pods(roleProfileNamespace).Get(r.ctx, r.pod1.Name, metav1.GetOptions{})
@@ -782,8 +723,6 @@ func (r *rowKRun) stageSends(s *rowKStep) {
 	s.note("the session store holds %d bytes of %s once the old pod is gone, the transcript the new pod's launcher restores", len(restored), path)
 }
 
-// resumed waits for the implementer's launch in a new pod of the head's image and reads that its
-// session is the one it had (a gate), and keeps the transcript file the new pod's launcher restored.
 func (r *rowKRun) resumed(s *rowKStep) {
 	s.await(20*time.Minute, "the implementer's launch in a new pod after the replacement", func() (bool, string) {
 		c := r.claim(s)
@@ -809,8 +748,6 @@ func (r *rowKRun) resumed(s *rowKStep) {
 		c.Generation, c.Session, r.pod2.Name, r.pod2.UID, r.pod2.Image, len(r.newPodFile))
 }
 
-// anchorAfter sends A1 and reads that the request that carries it holds A0's turn: the resumed
-// session is the conversation it was, the second half of the same-session gate.
 func (r *rowKRun) anchorAfter(s *rowKStep) {
 	a1 := r.anchor(s, "A1", "an anchor after the replacement")
 	request, ok := r.model.newestFor(a1.Token)
@@ -820,8 +757,6 @@ func (r *rowKRun) anchorAfter(s *rowKStep) {
 	s.note("A1's request #%d holds A0's turn: the resumed session is the conversation it was", request.Seq)
 }
 
-// quiet waits, bounded, for two minutes with no new main model request while the implementer is
-// at rest: what a late redelivery would break. Its running out is a finding.
 func (r *rowKRun) quiet(s *rowKStep) {
 	if s.soft(10*time.Minute, "two minutes with no model request and the implementer at rest", func() bool {
 		return time.Since(r.model.lastMainAt()) >= 2*time.Minute && r.atRestWith(r.claim(s))
@@ -830,9 +765,6 @@ func (r *rowKRun) quiet(s *rowKStep) {
 	}
 }
 
-// verdict reads the store's final transcript and the bridge's journal, joins every Send to what
-// carried it, writes the table, and fails where a Send is lost, reached the model twice or came back
-// as a card.
 func (r *rowKRun) verdict(s *rowKStep) {
 	rows := r.writeTable()
 	var failed []string
@@ -852,7 +784,6 @@ func (r *rowKRun) verdict(s *rowKStep) {
 	}
 }
 
-// writeTable writes table.json and table.md from what the run read so far and prints the table.
 func (r *rowKRun) writeTable() []rowKRow {
 	var final, journal []byte
 	if r.session != "" {
@@ -880,12 +811,6 @@ func (r *rowKRun) writeTable() []rowKRow {
 	return rows
 }
 
-// ---- reads and acts -----------------------------------------------------------------------------
-
-// claim is the implementer as the operator's listing shows it now, or the zero claim, which no wait
-// of the driver takes as met, while the daemon lists none: the seed records the role's start, and
-// the claim is listed only once the booted daemon has run that start, after the boot serves. A
-// failed or retired implementer fails the step.
 func (r *rowKRun) claim(s *rowKStep) api.OperatorClaim {
 	for _, c := range r.d.claims() {
 		if c.Token != r.implementer {
@@ -907,7 +832,6 @@ func rowKClaimLine(c api.OperatorClaim) string {
 	return fmt.Sprintf("state %s, launch %d, session %q, round %q", c.State, c.Generation, c.Session, c.UpdateRound)
 }
 
-// claimPod is the pod c's locator names, which must run image under gVisor.
 func (r *rowKRun) claimPod(s *rowKStep, c api.OperatorClaim, image string) rowKPod {
 	if c.Locator == nil || c.Locator.Sandbox == nil {
 		s.fail("the implementer has no Sandbox locator: %s", rowKClaimLine(c))
@@ -943,7 +867,6 @@ func (r *rowKRun) claimPod(s *rowKStep, c api.OperatorClaim, image string) rowKP
 	return rowKPod{}
 }
 
-// envoyLive is whether the run's listener lists session live.
 func (r *rowKRun) envoyLive(session string) bool {
 	request, err := http.NewRequest(http.MethodGet, r.tools.listener+"/v1/registry/"+url.PathEscape(session)+"?include=unresponsive", nil)
 	if err != nil {
@@ -961,14 +884,12 @@ func (r *rowKRun) envoyLive(session string) bool {
 	return response.StatusCode == http.StatusOK && json.NewDecoder(response.Body).Decode(&entry) == nil && entry.State == "live"
 }
 
-// newSend is a Send of label to the implementer's session, with a token of its own, not yet posted.
 func (r *rowKRun) newSend(label, purpose string) *rowKSend {
 	token := "URK" + label + "-" + rowKHex(r.t, 5)
 	return &rowKSend{Label: label, Purpose: purpose, Token: token, Session: r.session,
 		Body: fmt.Sprintf("Upgrade row case K, Send %s (%s): reply with %s.", label, purpose, token)}
 }
 
-// post posts send as the person's and fails the step where Dispatch did not store it.
 func (r *rowKRun) post(s *rowKStep, send *rowKSend) {
 	postRowKSend(r.dispatch.base, send, time.Minute)
 	r.sends = append(r.sends, send)
@@ -980,8 +901,6 @@ func (r *rowKRun) post(s *rowKStep, send *rowKSend) {
 	s.note("%s stored as %s after %d attempts: %q", send.Label, send.ID, send.Attempts, send.Body)
 }
 
-// anchor posts an ordinary Send and waits until the stand-in answered it, the implementer is at
-// rest and Dispatch holds an outcome for it.
 func (r *rowKRun) anchor(s *rowKStep, label, purpose string) *rowKSend {
 	send := r.newSend(label, purpose)
 	r.post(s, send)
@@ -998,7 +917,6 @@ func (r *rowKRun) anchor(s *rowKStep, label, purpose string) *rowKSend {
 	return send
 }
 
-// round is the implementer's update round on record.
 func (r *rowKRun) round() upgradeRound {
 	var round upgradeRound
 	_ = r.st.Pool().QueryRow(r.ctx, `select update_round, update_reasons, update_opened_at from claims where token = $1`,
@@ -1006,7 +924,6 @@ func (r *rowKRun) round() upgradeRound {
 	return round
 }
 
-// decline is the issue's row of idle_release_declines, which a round's keep of the pod writes.
 func (r *rowKRun) decline() *upgradeDecline {
 	var d upgradeDecline
 	if err := r.st.Pool().QueryRow(r.ctx, `select declined_at, checked_at, role, reason, head, commits, changed, pod_uid
@@ -1016,10 +933,6 @@ func (r *rowKRun) decline() *upgradeDecline {
 	return &d
 }
 
-// storedTranscript is the implementer's Claude Code transcript as the session store holds it now:
-// the newest row whose path is a transcript of the session (claudelaunch.Transcript), read as the
-// launcher restores it. The head bridge's journal is stored under the same `<session>.jsonl` name
-// and is written after the transcript, so the name alone picks the journal at the end of the run.
 func (r *rowKRun) storedTranscript() (string, []byte, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 	defer cancel()
@@ -1051,7 +964,6 @@ func (r *rowKRun) storedTranscript() (string, []byte, error) {
 	return "", nil, fmt.Errorf("the session store holds no Claude Code transcript among its rows of %s: %q", suffix, paths)
 }
 
-// storedFile is the session store's row at path, nil where it holds none or cannot be read.
 func (r *rowKRun) storedFile(path string) []byte {
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 	defer cancel()
@@ -1067,8 +979,6 @@ func (r *rowKRun) storedFile(path string) []byte {
 	return content
 }
 
-// podFile is path in the roles container of the pod named pod, read with the host's kubectl
-// (the driver's container has none of its own).
 func (r *rowKRun) podFile(pod, path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("no transcript path is known")
@@ -1084,8 +994,6 @@ func (r *rowKRun) podFile(pod, path string) ([]byte, error) {
 	return out, err
 }
 
-// rowKDaemonLines is every line of the daemon log at path that names the round's replacement, its
-// last word's refusal or its keep of the pod.
 func rowKDaemonLines(path string) []string {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -1108,7 +1016,6 @@ func rowKSleepUntil(at time.Time) {
 	}
 }
 
-// keep writes body into the evidence at name; a failed write is an error of the run, not its end.
 func (r *rowKRun) keep(name string, body []byte) {
 	path := filepath.Join(r.evidence, name)
 	err := os.MkdirAll(filepath.Dir(path), 0o755)
@@ -1129,8 +1036,6 @@ func (r *rowKRun) keepJSON(name string, value any) {
 	r.keep(name, append(body, '\n'))
 }
 
-// finish writes the table where the run stopped before it, report.json, and on a failure each of
-// the project's pods' metadata and status and its roles container's log.
 func (r *rowKRun) finish() {
 	if !r.tableWritten && len(r.sends) > 0 {
 		r.writeTable()

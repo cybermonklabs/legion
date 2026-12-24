@@ -22,22 +22,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// contractInstant is every date-time of a stand-in's answer.
 const contractInstant = "2026-01-01T00:00:00Z"
 
-// contractDocuments is where the contracts package holds Dispatch's OpenAPI documents, one
-// directory each, dispatch-openapi for /api/v1 and dispatch-openapi-v2 for /api/v2, with an entry
-// for each path and for each component.
 var contractDocuments = filepath.Join("..", "..", "..", "contracts", "schemas")
 
-// contractV1 and contractV2 are the directories of Dispatch's two OpenAPI documents.
 var (
 	contractV1 = filepath.Join(contractDocuments, "dispatch-openapi")
 	contractV2 = filepath.Join(contractDocuments, "dispatch-openapi-v2")
 )
 
-// contractComponent is component of the OpenAPI document in dir, or nil where it holds none, which
-// fails the test with Errorf, since a stand-in's handler calls it off the test's goroutine.
 func contractComponent(t *testing.T, dir, component string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "components", "schemas", component+".json"))
@@ -53,13 +46,6 @@ func contractComponent(t *testing.T, dir, component string) map[string]any {
 	return schema
 }
 
-// contractAnswer is the answer Dispatch's OpenAPI document in dir gives component: every member
-// it requires, each the zero of its type, null where it may be null, an enum's first word,
-// contractInstant for a date-time, and set's members in place of those. A member set names that
-// the component does not declare, or a required member that set leaves out and that has no zero,
-// one that names another component, fails the test and gives nil, so a stand-in's answer is a
-// shape of the contract and never hand-written. It fails with Errorf, since a stand-in's handler
-// calls it off the test's goroutine.
 func contractAnswer(t *testing.T, dir, component string, set map[string]any) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "components", "schemas", component+".json"))
@@ -141,9 +127,6 @@ func contractAnswer(t *testing.T, dir, component string, set map[string]any) []b
 	return encoded
 }
 
-// contractRoute is the operation of Dispatch's OpenAPI documents that serves method on path: the
-// document's directory, the values of the path's parameters by their names, the operation's
-// input, its answers by status, and the codes of its refusals with their statuses.
 type contractRoute struct {
 	dir         string
 	params      map[string]string
@@ -160,8 +143,6 @@ type contractRoute struct {
 	RefusalCodes map[string]any `json:"x-refusal-codes"`
 }
 
-// routeOf is the route method on path is served by, as Dispatch's OpenAPI document of path's
-// version holds it, and false where the document holds none.
 func routeOf(t *testing.T, method, path string) (contractRoute, bool) {
 	t.Helper()
 	dir := contractV1
@@ -220,8 +201,6 @@ func routeOf(t *testing.T, method, path string) (contractRoute, bool) {
 	return contractRoute{}, false
 }
 
-// answer is the component the route names for its answer of status 200, the first where it names
-// a choice of several.
 func (r contractRoute) answer() string {
 	schema := r.Responses["200"].Content["application/json"].Schema
 	if choices, ok := schema["oneOf"].([]any); ok && len(choices) > 0 {
@@ -231,10 +210,6 @@ func (r contractRoute) answer() string {
 	return strings.TrimPrefix(ref, "#/components/schemas/")
 }
 
-// contractProblems is each way value departs from schema, a schema of the OpenAPI document in dir,
-// at names value in each: a member of an object the schema does not declare, a required member
-// value leaves out, a word outside the schema's enum, or a value of a type the schema does not
-// allow.
 func contractProblems(t *testing.T, dir string, schema map[string]any, value any, at string) []string {
 	t.Helper()
 	if ref, ok := schema["$ref"].(string); ok {
@@ -294,7 +269,6 @@ func contractProblems(t *testing.T, dir string, schema map[string]any, value any
 	return problems
 }
 
-// contractTypes is the types a schema's type names, one or several.
 func contractTypes(named any) []string {
 	switch named := named.(type) {
 	case string:
@@ -311,7 +285,6 @@ func contractTypes(named any) []string {
 	return nil
 }
 
-// jsonType is the JSON Schema type of value, decoded from JSON.
 func jsonType(value any) string {
 	switch value := value.(type) {
 	case nil:
@@ -331,13 +304,6 @@ func jsonType(value any) string {
 	return "object"
 }
 
-// contractDispatch is a stand-in Dispatch for the held reporter. It serves each request by the
-// route Dispatch's OpenAPI documents hold for it (routeOf), and fails the test on a request they
-// hold no route for and on a body the route's input does not take (contractProblems). It answers
-// with the component the route names for its answer, with the members the reporter reads set: an
-// attempt's held report this session's accepted attempt, a session's its own count, and a read of
-// a message one attempt the session accepted and nothing settled, as Dispatch holds the attempt of
-// each line a plugin accepted. It keeps the method, route and body of each request.
 func contractDispatch(t *testing.T) (*http.Client, string, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -400,14 +366,11 @@ func contractDispatch(t *testing.T) (*http.Client, string, func() []string) {
 	}
 }
 
-// heldParityRun is what one run of the frame script left: the journal's records as runHeldParity
-// compares them, and how often the bridge wrote each line to Claude Code.
 type heldParityRun struct {
 	records []JournalRecord
 	writes  [2]int
 }
 
-// runOrdinal is name's place, from 1, in the order seen first met each name, and 0 for the zero.
 func runOrdinal[T comparable](seen map[T]int, name T) int {
 	var none T
 	if name == none {
@@ -419,20 +382,6 @@ func runOrdinal[T comparable](seen map[T]int, name T) int {
 	return seen[name]
 }
 
-// runHeldParity runs the frame script of TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake's
-// first row with held as the bridge's reporter, name naming the run in its failures: a frame Claude
-// Code of unknown version ends its step on without echoing it, so it is left undecided, and a
-// person's Send marked take_receipts arrives behind it, is held, answered undecided, and taken once
-// the frame's step runs; each answer and each settled line is required as it comes, so a run whose
-// answers or receipts differ fails there. Each run starts a Claude Code and a capture of its own,
-// so a record names its process and its capture by the order in which the run first named each: a
-// record that names none, or another than the run's others, still differs. Whether a take's
-// first evidence is the frame's echo or its row is a race the bridge does not decide, and so is
-// whether the evidence that follows a take on the row comes before a sync covers that row, and is
-// journaled as a take of its own (provesRowTake): so each Send's take records are one take, its
-// first, in its place, with an echo or a row as one evidence. A take of another Send, one on a
-// result, which follows the echo on the same stream, or one in another place among the other
-// records, still differs.
 func runHeldParity(t *testing.T, name string, held HeldReporter) heldParityRun {
 	t.Helper()
 	files := &journalFiles{}
@@ -446,9 +395,6 @@ func runHeldParity(t *testing.T, name string, held HeldReporter) heldParityRun {
 	r.logged("Envoy delivery first is undecided")
 	send.writeLine(line)
 	r.logged("Envoy delivery send waits behind an input Claude Code has not decided")
-	// The undecided answer waits for one journal append alone (saveBehind), which receiptWait
-	// bounds as it bounds a receipt, so a bridge that never answers fails here, not at the test
-	// binary's deadline.
 	got, answered := send.answerWithin(receiptWait)
 	if !answered {
 		t.Fatalf("the %s run never answered the Send undecided within %s", name, receiptWait)
@@ -526,7 +472,6 @@ func TestHeldReportsChangeNoBridgeDecision(t *testing.T) {
 	route := "POST /api/v2/messages/" + attempt.MessageID + "/deliveries/" + strconv.Itoa(attempt.Attempt) + "/held-reports "
 	hold := route + `{"actor":{"id":"bridge-session","kind":"session"},"held":true,"reason":"behind_undecided"}`
 	cleared := route + `{"actor":{"id":"bridge-session","kind":"session"},"held":false}`
-	// The reporter posts off the bridge's loop, so a report may still be on its way as the run ends.
 	testwait.Until(t, "the reporting run's hold of the Send's attempt and then its clear at Dispatch", func() (string, bool) {
 		got := reports()
 		at := slices.Index(got, hold)
@@ -534,7 +479,6 @@ func TestHeldReportsChangeNoBridgeDecision(t *testing.T) {
 	})
 }
 
-// enumOf is the words member of component, in the OpenAPI document in dir, takes, null left out.
 func enumOf(t *testing.T, dir, component, member string) []string {
 	t.Helper()
 	properties, _ := contractComponent(t, dir, component)["properties"].(map[string]any)
@@ -553,8 +497,6 @@ func enumOf(t *testing.T, dir, component, member string) []string {
 	return held
 }
 
-// undeclared is each member of typ, by its JSON name, that component of the OpenAPI document in
-// dir does not declare.
 func undeclared(t *testing.T, dir, component string, typ reflect.Type) []string {
 	t.Helper()
 	properties, _ := contractComponent(t, dir, component)["properties"].(map[string]any)
@@ -583,7 +525,6 @@ func TestHeldReportsAreDispatchsContract(t *testing.T) {
 		if !reason.sessionOnly() {
 			attemptReasons = append(attemptReasons, string(reason))
 		}
-		// No session's count counts a Send that waits for its own take alone.
 		if reason != HeldAwaitingTake {
 			sessionReasons = append(sessionReasons, string(reason))
 		}

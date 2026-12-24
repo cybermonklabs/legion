@@ -52,7 +52,6 @@ func journalAppend(t *testing.T, j *Journal, records ...JournalRecord) {
 	}
 }
 
-// journalRead is the journal file as a reader that knows only the line format sees it.
 func journalRead(t *testing.T, path string) []JournalRecord {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -295,7 +294,6 @@ func TestJournalRewriteKeepsTheToolNamesOfAnUnsettledTake(t *testing.T) {
 	if got := names(); !slices.Equal(got, []string{"Bash"}) {
 		t.Fatalf("the rewrite kept the tool names %q of the unsettled take, want [Bash]", got)
 	}
-	// The take settles once its client acknowledges its settled line.
 	journalAppend(t, j, JournalRecord{Kind: JournalAck, ID: attempt.ID, UUID: attempt.UUID, Of: JournalAckSettled})
 	settled = true
 	if got := names(); len(got) != 0 {
@@ -857,8 +855,6 @@ func TestJournalDirectOkTakeRetiresDeferredTakeSurvivesUntilAck(t *testing.T) {
 	if err := j.Rewrite(opts.Holds); err != nil {
 		t.Fatal(err)
 	}
-	// A settled ack stays while Envoy may bring its frame again, so a redelivery owes no second
-	// settled line; every other record of an acknowledged delivery goes.
 	settledAcks := func(records []JournalRecord) (acked []string, rest []JournalRecord) {
 		for _, r := range records {
 			if r.Kind == JournalAck && r.Of == JournalAckSettled {
@@ -1251,7 +1247,6 @@ func TestARewriteTheStoreRefusesIsLoggedAndLeavesTheFileAsItWas(t *testing.T) {
 	if kinds := journalKinds(journalRead(t, opts.Path)); !bytes.Equal(local, stored) || !slices.Equal(kinds, []JournalKind{JournalHandover, JournalHandover, JournalTake}) {
 		t.Fatalf("after the refused rewrite the file holds %v and %q, the store %q; want the three records appended, in both", kinds, local, stored)
 	}
-	// The refused rewrite's checkpoint took seq 4, which the store may hold (newEntry).
 	journalAppend(t, j, journalFrame("after"))
 	if got := j.Records(); len(got) != 4 || got[3].ID != "after" || got[3].Seq != 5 {
 		t.Fatalf("records after the refused rewrite = %+v, want the later append at seq 5", got)
@@ -1458,7 +1453,6 @@ func TestJournalResponseSinceSkipsAnUnconfirmedBatch(t *testing.T) {
 	}
 }
 
-// journalLine is a record as a bridge reads it from a journal line.
 func journalLine(t *testing.T, line string) JournalRecord {
 	t.Helper()
 	var record JournalRecord
@@ -1468,8 +1462,6 @@ func journalLine(t *testing.T, line string) JournalRecord {
 	return record
 }
 
-// journalAuxiliary is the head record of the capture's answer to request, a call whose answer
-// carries no model output, as the capture writes it.
 func journalAuxiliary(t *testing.T, request uint64) JournalRecord {
 	t.Helper()
 	return journalLine(t, fmt.Sprintf(`{"kind":"response","capture_id":"capture","request":%d,"auxiliary":true}`, request))
@@ -1857,8 +1849,6 @@ type journalHeld struct {
 
 func (h journalHeld) free() { h.once.Do(func() { close(h.release) }) }
 
-// journalHeldOrAnswer waits for the next held sync, and fails the test where the append answers
-// first, which only an append that skipped its sync can do.
 func journalHeldOrAnswer(t *testing.T, held <-chan journalHeld, answer <-chan error) journalHeld {
 	t.Helper()
 	type result struct {
@@ -1882,10 +1872,6 @@ func journalHeldOrAnswer(t *testing.T, held <-chan journalHeld, answer <-chan er
 	return r.held
 }
 
-// journalFiles is the journal's writer under the test: it can hold or fail a sync, hold the sync
-// of a batch whose bytes holdOf answers true for, fail once the sync of a batch whose bytes hold
-// failSyncOf, fail every sync while failing is set, and restore drops every byte each open file
-// holds past its last completed sync, as a restored disk does.
 type journalFiles struct {
 	mu         sync.Mutex
 	files      []*journalTestFile
@@ -1902,15 +1888,12 @@ type journalFiles struct {
 	tempModes  []os.FileMode
 }
 
-// failSyncs has every later sync fail with err, no later one held, as a disk that refuses each
-// sync does, or, where err is nil, sync again.
 func (fs *journalFiles) failSyncs(err error) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.failing, fs.hold = err, false
 }
 
-// failedOnce is whether the sync of a batch holding failSyncOf has failed.
 func (fs *journalFiles) failedOnce() bool {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -1945,11 +1928,6 @@ func (fs *journalFiles) open(name string, flag int, perm os.FileMode) (journalFi
 	return f, nil
 }
 
-// holdSyncs makes each later sync wait until the test frees it, and frees every one still
-// waiting when the test ends, so a test that fails during a hold still closes its journal. The
-// sync of a batch of transcript_read records alone is not held: the bridge appends one once its
-// first read of the transcript ends, before it hands over the frame that read waited for, and the
-// tests that hold syncs free them by the records of frames.
 func (fs *journalFiles) holdSyncs(t *testing.T) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -1965,7 +1943,6 @@ func (fs *journalFiles) holdSyncs(t *testing.T) {
 	})
 }
 
-// holdEverySync is holdSyncs holding the sync of a batch of transcript_read records too.
 func (fs *journalFiles) holdEverySync(t *testing.T) {
 	fs.holdSyncs(t)
 	fs.mu.Lock()
@@ -1973,9 +1950,6 @@ func (fs *journalFiles) holdEverySync(t *testing.T) {
 	fs.holdReads = true
 }
 
-// holdSyncsOf makes each later sync whose unsynced bytes holds answers true for wait until the test
-// frees it, sends each such sync on the channel it answers, and frees every one still waiting when
-// the test ends.
 func (fs *journalFiles) holdSyncsOf(t *testing.T, holds func(unsynced []byte) bool) <-chan journalHeld {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -2037,7 +2011,6 @@ func (f *journalTestFile) Sync() error {
 		fs.failSync = nil
 		return err
 	}
-	// Through the handle: a rewrite's file was renamed after it was opened, so its name is gone.
 	if fs.failSyncOf != "" && bytes.Contains(f.unsynced(), []byte(fs.failSyncOf)) {
 		fs.failSyncOf, fs.failedOf = "", true
 		return errors.New("the disk refused the sync")
@@ -2054,8 +2027,6 @@ func (f *journalTestFile) Sync() error {
 	return nil
 }
 
-// readRecordAlone is whether the bytes f's next sync makes durable are transcript_read records
-// alone. The caller holds the owner's lock.
 func (f *journalTestFile) readRecordAlone() bool {
 	entries, err := parseJournal(f.unsynced())
 	return err == nil && len(entries) > 0 && !slices.ContainsFunc(entries, func(e journalEntry) bool {
@@ -2063,8 +2034,6 @@ func (f *journalTestFile) readRecordAlone() bool {
 	})
 }
 
-// unsynced is what f holds past its last completed sync, read through its handle. The caller holds
-// the owner's lock.
 func (f *journalTestFile) unsynced() []byte {
 	info, err := f.File.Stat()
 	if err != nil || info.Size() <= f.synced {
@@ -2102,11 +2071,6 @@ func (fs *journalFiles) restore(t *testing.T) {
 	}
 }
 
-// journalStore is the launcher's store as the journal relies on it: it holds each record once,
-// by seq; it skips a record it holds already, refusing one that differs, and refuses a record
-// whose seq is not above every seq it holds; Replace makes it hold exactly the lines given, in
-// rising seq order, refusing a line whose seq it holds with other bytes, as
-// ompsessions.JournalStore does.
 type journalStore struct {
 	mu              sync.Mutex
 	held            map[uint64][]byte
@@ -2240,8 +2204,6 @@ func (s *journalStore) snapshot() [][]byte {
 	return calls
 }
 
-// takenTurn is the records of one Send Claude Code took by its echo in a turn of capture: its
-// handover, its take, its turn's output and two responses, and the seal of that turn.
 func takenTurn(id, capture string, request uint64) []JournalRecord {
 	frame := journalFrame(id)
 	frame.CaptureID = capture
@@ -2555,13 +2517,9 @@ func TestTheBridgesJournalForgetsATakenSendOnceItsRowIsWritten(t *testing.T) {
 	inbox := r.dialInbox()
 	uuids := make([]string, 20)
 	for i := range uuids {
-		// Each Send its own message: UUIDs that differ only in their low bits are one message's
-		// attempts, and a later one would be refused as superseded beside an earlier one's echo.
 		uuids[i] = fmt.Sprintf("%08x-0000-4000-8000-000000000000", i+1)
 		id := fmt.Sprintf("send-%d", i)
 		if i == 0 {
-			// Claude Code's append of the first Send's row fails. Its client takes no receipts,
-			// so its answer waits for no sync of a row, and no settled line follows it.
 			inbox.writeLine(InboxDelivery{ID: id, UUID: uuids[i], Message: "dispatch-" + id, Content: "script queued,started,init,echo:lost,assistant,completed,result:self:1"})
 			r.stepEnds()
 			r.takenAlone(inbox, id)
@@ -2619,8 +2577,6 @@ func TestJournalRewriteKeepsTheSyncFailureThatBarsTheMostOfEachFile(t *testing.T
 	}
 }
 
-// syncRig is transcriptRows over one transcript file of the test's own, with the journal open:
-// each fsync of the file waits for the test's answer (answer), and running counts those under way.
 type syncRig struct {
 	t                      *testing.T
 	rows                   *transcriptRows
@@ -2678,7 +2634,6 @@ func (s *syncRig) sync(file *os.File) error {
 	return err
 }
 
-// write appends the row of uuid to the file, as Claude Code does, and answers where it lies.
 func (s *syncRig) write(uuid string) transcriptFile {
 	s.t.Helper()
 	line := nativeRow(uuid)
@@ -2699,7 +2654,6 @@ func (s *syncRig) write(uuid string) transcriptFile {
 
 func (s *syncRig) found(f transcriptFile) { s.rows.found([]transcriptFile{f}) }
 
-// began waits for the next fsync of the file to begin.
 func (s *syncRig) began(what string) {
 	s.t.Helper()
 	select {

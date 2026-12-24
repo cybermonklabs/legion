@@ -34,8 +34,6 @@ func nativeFixture(t *testing.T, text string) Config {
 	return Config{SessionID: "session", Env: []string{"CLAUDE_CONFIG_DIR=" + config}}
 }
 
-// unreadableNativeFixture is a session whose transcript is a directory, which every read of the
-// native transcript fails on.
 func unreadableNativeFixture(t *testing.T) Config {
 	t.Helper()
 	config := t.TempDir()
@@ -45,8 +43,6 @@ func unreadableNativeFixture(t *testing.T) Config {
 	return Config{SessionID: "session", Env: []string{"CLAUDE_CONFIG_DIR=" + config}}
 }
 
-// deliverReconciled hands b d as Run's loop does, and then, as the loop takes it once the read
-// ends, the snapshot of the native transcript that d's UUID sent b to read (readNative).
 func deliverReconciled(t *testing.T, b *bridge, d delivery) {
 	t.Helper()
 	b.deliver(d)
@@ -250,8 +246,6 @@ func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
 		decision := heldSync(t, files, "the restart's take decision")
 		inbox := r.dialInbox()
 		inbox.writeLine(card)
-		// Every frame waits behind the held decision; what follows its release shows whether the
-		// card is handed over.
 		r.logged("Envoy delivery " + releasedCardEvent)
 		inbox.noAnswer()
 		files.mu.Lock()
@@ -269,9 +263,6 @@ func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
 	})
 }
 
-// cardNotHandedOver waits for the bridge to answer the card of Envoy event event from the attempt
-// of Dispatch message message, or to hand some user message to Claude Code, and fails on the
-// latter.
 func (r *rig) cardNotHandedOver(event, message string) {
 	r.t.Helper()
 	r.waitFor("the card to be answered from its Send's attempt or handed over", func() bool {
@@ -283,8 +274,6 @@ func (r *rig) cardNotHandedOver(event, message string) {
 	}
 }
 
-// journalNamesNoCard holds that the journal records nothing under the identity a card of Envoy
-// event event would have of its own: its id, or the UUID the bridge derives from it.
 func (r *rig) journalNamesNoCard(event string) {
 	r.t.Helper()
 	for _, record := range r.journal() {
@@ -367,7 +356,6 @@ func TestDispatchSendNativeLifecycleRunsTheNextQueuedDelivery(t *testing.T) {
 	rig.quiet()
 }
 
-// nativeRow is one complete native user row of uuid, as Claude Code appends it to the transcript.
 func nativeRow(uuid string) string {
 	return `{"type":"user","uuid":"` + uuid + `","message":{"role":"user"}}` + "\n"
 }
@@ -394,8 +382,6 @@ func TestDispatchSendReconcilesATranscriptInALinkedProjectDirectory(t *testing.T
 		}
 	}
 	writeFile(filepath.Join(project, sessionID+".jsonl"), nativeRow(dispatchUUID))
-	// Neither file is a transcript: a read that took either for one would find the later Send's
-	// row there, and never give that Send to Claude Code.
 	const unwritten = "44444444-4444-4444-8444-444444444444"
 	writeFile(file, nativeRow(unwritten))
 	writeFile(filepath.Join(projects, sessionID+".jsonl"), nativeRow(unwritten))
@@ -423,24 +409,11 @@ func TestDispatchSendReconcilesATranscriptInALinkedProjectDirectory(t *testing.T
 	}
 }
 
-// holdTranscript makes this session's native transcript, under the rig's CLAUDE_CONFIG_DIR, a
-// named pipe. The bridge's read of it then lasts until the test writes its rows and closes it
-// (finishTranscript): a reconciliation as long as the test chooses, whatever the machine's speed,
-// where a long transcript would be only as long as the machine makes it.
 func (r *rig) holdTranscript() string {
 	r.t.Helper()
 	return r.holdTranscriptIn("project")
 }
 
-// holdTranscriptIn is holdTranscript in the project directory named project. A pipe in a
-// directory other than the one the fake Claude Code writes its rows to (fakeTranscript) holds
-// each read of the transcript, which reads every project directory in the order of their names,
-// while that file stays a file: a read waits on the pipe before it reads the fake's rows where
-// project's name sorts before "project", and after it where it sorts after. It also makes the
-// empty project directory failRead fails a read in (unreadableProject), here, before any read
-// lists the project directories, which a read does once, as it starts (nativeWrites). A read the
-// bridge starts that no transcriptRead meets waits in its open of the pipe, so the cleanup opens
-// and closes a write end, which ends that read before the rig's own cleanup ends the bridge.
 func (r *rig) holdTranscriptIn(project string) string {
 	r.t.Helper()
 	projects := filepath.Join(filepath.Dir(r.record), "projects")
@@ -462,22 +435,8 @@ func (r *rig) holdTranscriptIn(project string) string {
 	return path
 }
 
-// unreadableProject is the project directory failRead fails a read in: "~" sorts after every
-// letter, so a read reaches it after every held transcript.
 const unreadableProject = "~unreadable"
 
-// transcriptRead waits for the bridge's read to open the held transcript at path, and answers the
-// test's end of it, which that read waits on until finishTranscript writes rows and closes it. The
-// end is opened read-write, an open of a FIFO that never waits: from its start it counts as a
-// writer, so the bridge's read never finds the pipe without one, and as a reader, so a write never
-// finds it without one. The bridge runs in the test process, so its read's open shows as a
-// descriptor of this process (heldElsewhere). The return of a write-only open that waited would
-// not show it: under gVisor, an open of a FIFO that a signal interrupts counts as an open and a
-// close of its end, and os.OpenFile makes it again, so a write-only open can return for a read
-// whose open a signal cut, which holds no read end until it is made again, and a read's open can
-// return for a write-only open a signal cut, and read the pipe to its end. The cleanup closes the
-// end, which ends a read still waiting whatever the test's outcome, so the rig's own cleanup can
-// end the bridge.
 func (r *rig) transcriptRead(path string) *os.File {
 	r.t.Helper()
 	wait := rigWait(r.t)
@@ -488,8 +447,6 @@ func (r *rig) transcriptRead(path string) *os.File {
 	return end
 }
 
-// transcriptOpened is transcriptRead's end of the held transcript at path, and whether the
-// bridge's read opened it within bound.
 func (r *rig) transcriptOpened(path string, bound time.Duration) (*os.File, bool) {
 	r.t.Helper()
 	end, err := os.OpenFile(path, os.O_RDWR, 0)
@@ -509,11 +466,9 @@ func (r *rig) transcriptOpened(path string, bound time.Duration) (*os.File, bool
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	// A walk of /proc is asked at testwait's pace, not at waitFor's.
 	return end, testwait.Holds(bound, testwait.Poll, func() bool { return heldElsewhere(r.t, fifo, own) })
 }
 
-// heldElsewhere is whether a descriptor of this process other than own is open on fifo.
 func heldElsewhere(t *testing.T, fifo os.FileInfo, own uintptr) bool {
 	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")
@@ -524,7 +479,6 @@ func heldElsewhere(t *testing.T, fifo os.FileInfo, own uintptr) bool {
 		if entry.Name() == strconv.FormatUint(uint64(own), 10) {
 			continue
 		}
-		// A descriptor closed since the listing has nothing to stat.
 		if info, err := os.Stat(filepath.Join("/proc/self/fd", entry.Name())); err == nil && os.SameFile(info, fifo) {
 			return true
 		}
@@ -532,7 +486,6 @@ func heldElsewhere(t *testing.T, fifo os.FileInfo, own uintptr) bool {
 	return false
 }
 
-// finishTranscript writes rows to the held transcript and closes it, which ends the bridge's read.
 func finishTranscript(t *testing.T, transcript *os.File, rows string) {
 	t.Helper()
 	if _, err := transcript.WriteString(rows); err != nil {
@@ -811,13 +764,10 @@ func TestDispatchSendReconciliationLeavesALaterPromptsTurnToItself(t *testing.T)
 	}
 }
 
-// writes is how many user messages of uuid the bridge wrote to the fake Claude Code.
 func (r *rig) writes(uuid string) int {
 	return writesIn(r.recorded(), uuid)
 }
 
-// writesIn is how many user messages of uuid recorded, one read of the fake Claude Code's record
-// (rig.recorded), shows the bridge wrote.
 func writesIn(recorded, uuid string) int {
 	n := 0
 	for _, line := range strings.Split(recorded, "\n") {
@@ -828,7 +778,6 @@ func writesIn(recorded, uuid string) int {
 	return n
 }
 
-// userWritesIn is how many user messages of any UUID recorded shows the bridge wrote.
 func userWritesIn(recorded string) int {
 	n := 0
 	for _, line := range strings.Split(recorded, "\n") {
@@ -839,21 +788,16 @@ func userWritesIn(recorded string) int {
 	return n
 }
 
-// stepEnds waits for the turn a delivery started to begin and to end: the step's result has
-// reached the bridge.
 func (r *rig) stepEnds() {
 	r.t.Helper()
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 }
 
-// notTaken is the inbox's answer to delivery id that Claude Code ended its step without taking.
 func notTaken(id string) InboxAnswer {
 	return InboxAnswer{ID: id, Error: errNotTaken.Error()}
 }
 
-// droppedAtPrompt is the inbox's answer to delivery id that a prompt_check result named, which
-// Claude Code never runs again.
 func droppedAtPrompt(id string) InboxAnswer {
 	return InboxAnswer{ID: id, Error: errNotTaken.Error(), Drop: droppedAtPromptCheck}
 }
@@ -939,11 +883,6 @@ func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsUndecidedAndItsRedeliveryIsHe
 	}
 }
 
-// undecidedAndHeld fails t unless delivery, whose step ended without its echo and whose read after
-// that step found no row of it, is undecided: answered so where its line is marked take_receipts,
-// and its request pending where it is not. Envoy's redelivery of it, which it writes on inbox again,
-// must be answered the same way, a later delivery must wait behind it, and the bridge must have
-// written Claude Code the first line of it alone.
 func undecidedAndHeld(t *testing.T, r *rig, inbox *inboxClient, delivery InboxDelivery) {
 	t.Helper()
 	r.logged("Envoy delivery " + delivery.ID + " is undecided: the read of the native transcript after its step found no row of it")
@@ -1026,7 +965,6 @@ func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testi
 			r.quiet()
 			inbox.noAnswer()
 			finishTranscript(t, reading, "")
-			// The delivery's answer, then its redelivery's.
 			row.answered(inbox)
 			row.answered(inbox)
 			r.quiet()
@@ -1106,15 +1044,11 @@ func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
 	inbox.noAnswer()
 }
 
-// readFails ends the bridge's read of the held transcript at path and fails that read (failRead).
 func (r *rig) readFails(path string, n int) {
 	r.t.Helper()
 	r.failRead(path, r.transcriptRead(path), n)
 }
 
-// readFailsWithin is readFails for a read the rig's clock has made due: it waits dueWait for the
-// bridge to open the transcript, so a bridge that never reads again fails at once rather than at
-// the binary's deadline.
 func (r *rig) readFailsWithin(path string, n int) {
 	r.t.Helper()
 	reading, opened := r.transcriptOpened(path, dueWait)
@@ -1124,12 +1058,6 @@ func (r *rig) readFailsWithin(path string, n int) {
 	r.failRead(path, reading, n)
 }
 
-// failRead ends the bridge's read of the held transcript at path through its write end, reading,
-// and fails that read on a transcript that cannot be read, a directory, in the project directory
-// holdTranscriptIn made after every other (unreadableProject). It waits for the bridge to log
-// that read's failure, the nth failed read of the rig, and then takes the directory away: the read
-// has ended by then, and the next one opens that project directory only once it has read the held
-// transcript, which waits for the test (transcriptRead).
 func (r *rig) failRead(path string, reading *os.File, n int) {
 	r.t.Helper()
 	unreadable := filepath.Join(filepath.Dir(filepath.Dir(path)), unreadableProject, sessionID+".jsonl")
@@ -1145,8 +1073,6 @@ func (r *rig) failRead(path string, reading *os.File, n int) {
 	}
 }
 
-// readSucceeds ends the bridge's read of the held transcript at path with rows, and waits for the
-// bridge to log that read's end, the nth read of the rig that succeeded.
 func (r *rig) readSucceeds(path, rows string, n int) {
 	r.t.Helper()
 	finishTranscript(r.t, r.transcriptRead(path), rows)
@@ -1155,8 +1081,6 @@ func (r *rig) readSucceeds(path, rows string, n int) {
 	})
 }
 
-// unreconciled reads the inbox's next answer, which must refuse delivery id as a delivery a read
-// of the transcript that failed leaves: ok:false, no code, and the read's failure.
 func (c *inboxClient) unreconciled(id string) {
 	c.t.Helper()
 	var got stopWireAnswer
@@ -1290,7 +1214,6 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt(
 			inbox.noAnswer()
 			clock.raise(rereadDelay + 3*unreadBound)
 			inbox.unreconciled("agent")
-			// claude-envoy delivers the frame twice more, and gives it up at the third refusal.
 			for failed := 3; failed <= 4; failed++ {
 				inbox.writeLine(message)
 				inbox.unreconciled("agent")
@@ -1399,9 +1322,6 @@ func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	}
 }
 
-// neverWritten reads the inbox's next answer, which must refuse delivery id transcript_unread with
-// a reason that says the bridge never wrote it: a person's Send that waited past its bound for a
-// read to load the snapshot, or a later delivery of its UUID (expireQueue).
 func (c *inboxClient) neverWritten(id string) {
 	c.t.Helper()
 	var got stopWireAnswer
@@ -1448,7 +1368,6 @@ func TestAnAgentsMessageQueuedBeforeTheFirstSnapshotIsKeptPastItsBoundWhileReads
 			inbox.noAnswer()
 			clock.raise(rereadDelay + unreadBound)
 			inbox.unreconciled("agent")
-			// claude-envoy delivers the frame twice more, and gives it up at the third refusal.
 			for failed := 3; failed <= 4; failed++ {
 				inbox.writeLine(message)
 				r.readFails(held, failed)
@@ -1548,7 +1467,6 @@ func TestAPersonsSendQueuedBeforeTheFirstSnapshotIsGivenUpUnwrittenAtItsBound(t 
 	r.readSucceeds(held, "", 1)
 	r.stepEnds()
 	inbox.deliveryAnswer("later", "", "")
-	// This redelivery starts a read too, which frees nothing it is refused for.
 	inbox.writeLine(send)
 	inbox.neverWritten("send")
 	r.readSucceeds(held, "", 2)
@@ -1697,8 +1615,6 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 			agent.writeLine(InboxDelivery{ID: "covered", UUID: coveredUUID, Content: "<bash-stdout>an agent's message</bash-stdout>"})
 			r.readSucceeds(spoiled, "", 1)
 			r.stepEnds()
-			// The read after that step has read the session's transcript once it opens the later
-			// directory's.
 			reading := r.transcriptRead(spoiled)
 			later.writeLine(row.line)
 			r.stepEnds()
@@ -1771,7 +1687,6 @@ func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *te
 			inbox := r.dialInbox()
 			inbox.writeLine(InboxDelivery{ID: "dropped", UUID: "44444444-4444-4444-8444-444444444444", Content: "dropped say never taken", TakeReceipts: true})
 			finishTranscript(t, r.transcriptRead(held), "")
-			// Once the snapshot is loaded, the prompt's result sends both deliveries as its next steps.
 			r.logged("bytes of the native transcript in")
 			pasted := "<bash-stdout>the person pasted this output</bash-stdout>"
 			if row.stopped {
@@ -1782,7 +1697,6 @@ func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *te
 			r.release("r1")
 			var c *inboxClient
 			if row.stopped {
-				// The model frame proves that the bridge has read the stopped step's init.
 				if got := r.nextRaw()["type"]; got != "legion_set_model" {
 					t.Fatalf("want the step's init before stop, got %s", got)
 				}
@@ -1791,9 +1705,6 @@ func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *te
 				r.release("stop-result")
 			}
 			r.endPrompt("prompt", row.stopped)
-			// The read the first delivery's step end started lists the transcript's directory, and
-			// waits on the held transcript before it reads the one Claude Code appends to, from
-			// where the first read ended, so it finds the second delivery's row.
 			finishTranscript(t, r.transcriptRead(held), "")
 			inbox.undecidedAnswer("dropped")
 			r.readFails(held, 1)
@@ -1824,8 +1735,6 @@ func TestAStopWaitsForNoReadAfterAStepOnceASnapshotIsLoaded(t *testing.T) {
 	r.stepEnds()
 	reading := r.transcriptRead(held)
 	turn := r.beginStopPrompt(toolStop)
-	// The inbox answers a connection's lines in the order they came, so the captured delivery has a
-	// connection of its own: the earlier delivery's answer waits for the held read.
 	person := r.dialInbox()
 	person.writeLine(InboxDelivery{ID: "queued", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-queued", Content: "say must not run"})
 	r.logged("Envoy delivery queued waits for the next step")
@@ -1833,10 +1742,6 @@ func TestAStopWaitsForNoReadAfterAStepOnceASnapshotIsLoaded(t *testing.T) {
 	r.waitInterrupts(1)
 	r.release("stop-result")
 	r.endPrompt("prompt", true)
-	// The read is still held. A Stop that waited for it passes its bound here and is answered
-	// not_taken, withdrawing nothing; one that settled at its result is answered once the journal
-	// holds the withdrawal of the delivery's line, which carries no take_receipts mark, durable: a
-	// local sync, which a bound raised at once on the clock would outrun (stopAnsweredOrBound).
 	r.stopAnsweredOrBound(clock, "stop")
 	c.stopAnswer("stop", "stopped", "dispatch-queued")
 	person.deliveryAnswer("queued", "withdrawn by a stop of turn "+turn, "withdrawn")
@@ -1848,14 +1753,10 @@ func TestAStopWaitsForNoReadAfterAStepOnceASnapshotIsLoaded(t *testing.T) {
 	}
 }
 
-// stoppedStep stops the turn a delivery just written to the inbox started, once the bridge has
-// read the step's init, and waits for that stopped step's end: it answers the turn and the stop's
-// client.
 func (r *rig) stoppedStep(w *inboxClient) (string, *inboxClient) {
 	r.t.Helper()
 	turn := w.turnState("watch", true)
 	r.expect("agent_start", nil)
-	// The model frame proves that the bridge has read the step's init.
 	if got := r.nextRaw()["type"]; got != "legion_set_model" {
 		r.t.Fatalf("want the step's init before stop, got %s", got)
 	}
@@ -1878,11 +1779,9 @@ func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) 
 	const pasted = " <bash-stdout>the person pasted this output</bash-stdout>"
 	for _, row := range []struct {
 		name, message, words string
-		// errText is the delivery's answer, the stop's turn id following it for a withdrawal.
-		errText, code string
-		withdrawn     []string
-		// undecided is whether the delivery gets no answer while Claude Code runs.
-		undecided bool
+		errText, code        string
+		withdrawn            []string
+		undecided            bool
 	}{
 		{name: "an agent's delivery written", words: pasted},
 		{name: "a person's delivery written", message: "dispatch-pasted", words: pasted},
@@ -1907,9 +1806,6 @@ func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) 
 				inbox.noAnswer()
 			default:
 				if row.code == "withdrawn" {
-					// This Claude Code reports no state of the Send, so the Stop cancelled it, and the
-					// fake answered that cancel false: the Stop waits for a decision of the Send until
-					// cancelAnswerBound after its press (awaitsEvidence), and the clock must reach it.
 					clock.raise(cancelAnswerBound)
 				}
 				inbox.deliveryAnswer("pasted", want, row.code)
@@ -1980,7 +1876,6 @@ func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
 	clock.raise(stopBound)
 	c.stopAnswer("stop", "stopped")
 	inbox.noAnswer()
-	// The read under way started after the step's end, so it decides the delivery the Stop holds.
 	finishTranscript(t, reading, "")
 	inbox.deliveryAnswer("pasted", "", "")
 	r.quiet()
@@ -2002,8 +1897,6 @@ func TestADeliveryAStopWaitsToSettleIsAnsweredThatClaudeCodeExitedWhenItExits(t 
 		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"})
 	finishTranscript(t, r.transcriptRead(held), "")
 	_, c := r.stoppedStep(w)
-	// The read the Stop waits for is under way and stays held, and the clock is never raised, so
-	// neither that read nor the Stop's bound settles the Stop: only Claude Code's exit does.
 	r.transcriptRead(held)
 	r.stopped()
 	inbox.deliveryAnswer("pasted", errClaudeExited.Error(), "")
@@ -2088,12 +1981,9 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 			r.readSucceeds(held, "", 1)
 			turn := w.turnState("watch", true)
 			r.expect("agent_start", nil)
-			// The model frame proves that the bridge has read the step's init.
 			if got := r.nextRaw()["type"]; got != "legion_set_model" {
 				t.Fatalf("want the step's init before the Send, got %s", got)
 			}
-			// The inbox answers a connection's lines in the order they came, so the captured Send has
-			// a connection of its own.
 			person := r.dialInbox()
 			person.writeLine(InboxDelivery{ID: "queued", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-queued", Content: "say must not run"})
 			r.logged("Envoy delivery queued waits for the next step")
@@ -2195,11 +2085,6 @@ func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testin
 	}
 }
 
-// powerLoss models a machine crash on a disk that survives, for the native transcript: of each
-// file it keeps what the file held when the bridge last fsynced it, of each directory the entries
-// it held as an fsync of it that succeeded began, and nothing else. failFirst, where set, fails
-// that many of the first fsyncs of a file, and failDir that many of the first fsyncs of a
-// directory; hold, where set, holds every fsync until it is closed.
 type powerLoss struct {
 	mu                    sync.Mutex
 	failFirst, failDir    int
@@ -2253,9 +2138,6 @@ func (p *powerLoss) sync(file *os.File) error {
 	return file.Sync()
 }
 
-// after is what path holds once the power is back: what its last fsync kept, where the fsync of
-// each directory from its own up to root, the Claude configuration directory, kept the entry below
-// it, and no file otherwise.
 func (p *powerLoss) after(path, root string) ([]byte, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2284,9 +2166,6 @@ func (p *powerLoss) attemptsAt(path string) int {
 	return p.attempts[path]
 }
 
-// sendAnswered writes the marked person's Send id of uuid with script to r and reads its answer as
-// claude-envoy takes it: taken once a sync covers its row (takenOnceSynced), or, where unread, its
-// row being one no sync can cover, transcript_unread (unreadOnceSynced).
 func sendAnswered(t *testing.T, r *rig, id, uuid, script string, unread bool) {
 	t.Helper()
 	inbox := r.dialInbox()
@@ -2332,8 +2211,6 @@ func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
 			failed := row.failFirst > 0 || row.failDir > 0
 			sendAnswered(t, r, "send", dispatchUUID, script, failed)
 			later := []string{"a1111111-1111-4111-8111-111111111111", "a2222222-2222-4222-8222-222222222222", "a3333333-3333-4333-8333-333333333333", "a4444444-4444-4444-8444-444444444444"}
-			// The last later Send's rewrite may come before its sync, so only the ones before it
-			// are sure to settle.
 			settled := func() bool { return !slices.ContainsFunc(later[:len(later)-1], take) }
 			switch {
 			case row.failFirst > 0:
@@ -2505,7 +2382,6 @@ func TestARestartsDecidedTakeSurvivesAPowerLoss(t *testing.T) {
 			} else {
 				r.waitFor("the failed fsync of the take's row", func() bool { return loss.failures() == 1 })
 			}
-			// The later Send's records give the journal rewrites of its own after the sync.
 			later := r.dialInbox()
 			later.writeLine(marked("later", otherUUID, script))
 			r.takenOnceSynced(later, "later")
@@ -2571,7 +2447,6 @@ func TestARestartBarsTheRowsAFailedTranscriptSyncBarred(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(restored), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				// A link keeps the file's device and inode, as a restart on the same disk does.
 				if err := os.Link(transcript, restored); err != nil {
 					t.Fatal(err)
 				}
@@ -2745,7 +2620,6 @@ func TestASyncFailureWhoseRecordFailsIsRecordedOnceTheJournalRecordsAgain(t *tes
 		if err := os.MkdirAll(filepath.Dir(restored), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		// A link keeps the file's device and inode, as a restart on the same disk does.
 		if err := os.Link(transcript, restored); err != nil {
 			t.Fatal(err)
 		}
@@ -2755,10 +2629,6 @@ func TestASyncFailureWhoseRecordFailsIsRecordedOnceTheJournalRecordsAgain(t *tes
 	seen.refusedAs("send", codeTranscriptUnread)
 }
 
-// writebackErrors models the kernel's report of a writeback error to the fsyncs of a transcript
-// file (lib/errseq.c): an error reaches each handle open when it happened, and a handle opened
-// after it only where no fsync has seen it yet. Each handle counts as opened at its first fsync,
-// which follows its open at once. Directories sync as they are.
 type writebackErrors struct {
 	mu      sync.Mutex
 	errors  int
@@ -2790,7 +2660,6 @@ func (w *writebackErrors) sync(file *os.File) error {
 	return file.Sync()
 }
 
-// failSeenElsewhere is a writeback error of the file that another process's fsync sees first.
 func (w *writebackErrors) failSeenElsewhere() {
 	w.mu.Lock()
 	defer w.mu.Unlock()

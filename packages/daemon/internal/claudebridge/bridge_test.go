@@ -40,7 +40,7 @@ const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 type stopClock struct {
 	mu      sync.Mutex
 	raised  bool
-	now     time.Duration // the clock's time since it started
+	now     time.Duration
 	ceiling time.Duration
 	waiting []stopTimer
 }

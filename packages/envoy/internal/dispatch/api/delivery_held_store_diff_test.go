@@ -8,10 +8,6 @@ import (
 	"testing"
 )
 
-// heldRowsDigest hashes, in one read, the rows of message_deliveries, session_holds and events
-// that a held report must leave as they were: every attempt but the target's whole, the target's
-// without held_reason and held_at, every session's hold but session's own, and every event up to
-// lastEvent.
 func heldRowsDigest(t *testing.T, world *writeReceiptWorld, session string, attempt int, lastEvent int64) string {
 	t.Helper()
 	var digest string
@@ -28,7 +24,6 @@ func heldRowsDigest(t *testing.T, world *writeReceiptWorld, session string, atte
 	return digest
 }
 
-// eventTypesAfter is the type of each event stored after id, oldest first.
 func eventTypesAfter(t *testing.T, world *writeReceiptWorld, id int64) []string {
 	t.Helper()
 	rows, err := world.database.Pool.Query(t.Context(), `select type from events where id > $1 order by id`, id)
@@ -83,10 +78,8 @@ func TestAHeldReportWritesOnlyItsTargetsHeldFields(t *testing.T) {
 		name, route string
 		body        map[string]any
 		status      int
-		// changed is every table the report may change, and appended the type of each event it
-		// appends.
-		changed  []string
-		appended []string
+		changed     []string
+		appended    []string
 	}{
 		{"attempt held record_unsaved", attemptRoute("v1"), map[string]any{"held": true, "reason": "record_unsaved"}, http.StatusOK,
 			[]string{deliveries, events}, []string{"message.delivery"}},

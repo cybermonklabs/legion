@@ -1,20 +1,8 @@
-// A proxy in front of Dispatch for one served session. The session's bridge reads Dispatch's URL
-// from DISPATCH_URL, and its claude-envoy server reads the same variable before envoy.json's
-// serverUrl (envoy-client's dispatch-config.ts), so both reach Dispatch through this one door. It
-// records each write request with the process that sent it, found from the request's TCP
-// connection (/proc/net/tcp names the connection's socket, and a process's descriptors name the
-// socket), so a held report is traced to its process and not only to its token's subject. A
-// request a row's rule matches is answered as the rule says: refused with Dispatch's own error
-// body, dropped (its connection closed with no answer, as a Dispatch that cannot be reached leaves
-// it), or held before or after Dispatch until the row releases it.
 import { appendFileSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { type OwnedProcess, processStart } from "./session-recovery-host";
 
-/** Who sent a request: the session's bridge, its Claude Code, its claude-envoy server, another
- *  process below the bridge, a process outside the session, or none the connection could be
- *  traced to. */
 export type CallerRole = "bridge" | "claude" | "plugin" | "descendant" | "other" | "unknown";
 
 export interface Caller {
@@ -24,12 +12,10 @@ export interface Caller {
   argv?: string[];
 }
 
-/** The session's processes as the proxy names its callers by them. */
 export interface SessionProcesses {
   bridge?: OwnedProcess;
   claude?: OwnedProcess;
   plugin?: OwnedProcess;
-  // Every live process below the bridge, the bridge first.
   tree: number[];
 }
 
@@ -39,28 +25,16 @@ export interface DispatchMatch {
   caller?: CallerRole;
 }
 
-/** What a rule does with a request it matches: forward it; refuse it with Dispatch's error body
- *  ({code, error}, 503 DATABASE_UNAVAILABLE unless named), as a Dispatch whose database is down
- *  refuses; drop it, closing its connection unanswered; or hold it, before it reaches Dispatch
- *  (`request`) or after Dispatch answered it (`response`), until the row releases it. */
 export type DispatchAction =
   | { kind: "pass" }
   | { kind: "refuse"; status?: number; code?: string }
   | { kind: "drop" }
   | { kind: "hold"; at: "request" | "response" };
 
-/** How a held request ends: `forward` sends it on (a request hold) or gives the caller
- *  Dispatch's answer (a response hold); `drop` closes its connection unanswered, so a request
- *  hold never reaches Dispatch and a response hold's caller never learns Dispatch took it. */
 export type Release = "forward" | "drop";
 
-/** A hold of what a server sends across the row's kill of it (`DispatchProxy.holdForKill`). */
 export interface KillHold {
-  /** Drops what the hold keeps and ends it: once the killed server has ended, before another
-   *  starts. */
   drop(): void;
-  /** Ends the hold, forwarding what it still keeps, and the drop of requests traced to no
-   *  process: once the new server runs, or where the row kills no server. */
   end(): void;
 }
 
@@ -70,17 +44,13 @@ export interface DispatchExchange {
   method: string;
   path: string;
   caller: Caller;
-  // The rule that matched the request, by its name, where one did.
   rule?: string;
   outcome: "forwarded" | "refused" | "dropped" | "failed";
-  // When a hold began and how it ended.
   heldAt?: number;
   released?: Release;
-  // Dispatch's answer, where the request reached it, or the proxy's refusal.
   status?: number;
   code?: string;
   endedAt?: number;
-  // A write request's body, cut to 2 KiB: a held report's reason and count.
   body?: string;
 }
 
@@ -102,14 +72,12 @@ export class DispatchRule {
     private readonly retire: (rule: DispatchRule) => void
   ) {}
 
-  /** Whether the rule, still in force, matches a request of `method` to `path`, whoever sent it. */
   reaches(method: string, path: string): boolean {
     if (this.ended) return false;
     if (this.match.method !== undefined && this.match.method !== method) return false;
     return this.match.path.test(path);
   }
 
-  /** Whether the rule takes a request of `method` to `path` from `caller`. */
   takes(method: string, path: string, caller: Caller): boolean {
     return (
       this.reaches(method, path) &&
@@ -117,12 +85,10 @@ export class DispatchRule {
     );
   }
 
-  /** The requests the rule holds now, oldest first. */
   held(): DispatchExchange[] {
     return [...this.holding].map((held) => held.exchange);
   }
 
-  /** The request the rule holds first, once it holds one. */
   whenHeld(): Promise<DispatchExchange> {
     const first = this.held()[0];
     if (first) return Promise.resolve(first);
@@ -131,7 +97,6 @@ export class DispatchRule {
     return promise;
   }
 
-  /** Ends each request the rule holds now as `how`. */
   release(how: Release = "forward"): void {
     for (const held of [...this.holding]) {
       this.holding.delete(held);
@@ -139,7 +104,6 @@ export class DispatchRule {
     }
   }
 
-  /** Stops matching and forwards whatever the rule still holds. */
   end(): void {
     this.ended = true;
     this.release("forward");
@@ -164,8 +128,6 @@ const HOP_HEADERS: Record<string, true> = {
   upgrade: true,
 };
 
-// Dispatch's answer headers the proxy does not pass on: fetch has already decoded the body and
-// the proxy frames it anew.
 const ANSWER_HEADERS_DROPPED: Record<string, true> = {
   "content-encoding": true,
   "content-length": true,
@@ -181,8 +143,6 @@ function argvOf(pid: number): string[] {
   }
 }
 
-/** The inode of the socket whose local port is `from` and remote port `to`, from the kernel's
- *  table of TCP sockets. */
 function socketInode(from: number, to: number): string | undefined {
   for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
     let text: string;
@@ -203,7 +163,6 @@ function socketInode(from: number, to: number): string | undefined {
   return undefined;
 }
 
-/** Whether the process `pid` holds the socket `inode` among its descriptors. */
 function holds(pid: number, inode: string): boolean {
   const link = `socket:[${inode}]`;
   let fds: string[];
@@ -264,8 +223,6 @@ export class DispatchProxy {
     this.server?.close();
   }
 
-  /** Adds a rule, which takes each later request it matches until `end`; the first rule added
-   *  that matches a request takes it. */
   rule(match: DispatchMatch, action: DispatchAction): DispatchRule {
     const name = `${action.kind}-${++this.rulesMade}`;
     const rule = new DispatchRule(name, match, action, (ended) => {
@@ -284,10 +241,6 @@ export class DispatchProxy {
     return rule;
   }
 
-  /** Holds each request `match` takes until `drop`, for a row that kills the server that sends
-   *  them and drops what it sent. A request the server wrote just before its kill can reach the
-   *  proxy after the server has ended, when its connection names no process, so until `end` each
-   *  request of `match`'s method and path traced to no process is dropped too. */
   holdForKill(match: DispatchMatch): KillHold {
     const hold = this.rule(match, { kind: "hold", at: "request" });
     const orphans = this.rule({ ...match, caller: "unknown" }, { kind: "drop" });
@@ -307,7 +260,6 @@ export class DispatchProxy {
     appendFileSync(this.log, `${JSON.stringify({ at: Date.now(), ...event })}\n`);
   }
 
-  /** The process that holds the other end of `socket`, by its connection's ports. */
   private callerOf(socket: Socket): Caller {
     const known = this.callers.get(socket);
     if (known) return known;
@@ -337,7 +289,6 @@ export class DispatchProxy {
         caller = { role, pid, ...(start === undefined ? {} : { start }), argv: argvOf(pid) };
       }
     }
-    // A connection traced to nobody is traced again at its next request.
     if (caller.role !== "unknown") this.callers.set(socket, caller);
     return caller;
   }
@@ -350,8 +301,6 @@ export class DispatchProxy {
     for await (const chunk of request) chunks.push(chunk as Buffer);
     const body = Buffer.concat(chunks);
     const write = method !== "GET" && method !== "HEAD";
-    // Reads go untraced unless a rule that names a caller may take them: a trace reads the
-    // descriptors of the session's processes.
     const caller =
       write ||
       this.rules.some((rule) => rule.match.caller !== undefined && rule.reaches(method, path))
@@ -473,7 +422,6 @@ export class DispatchProxy {
   }
 }
 
-/** The code of Dispatch's refusal body ({code, error}), where `status` is no success. */
 function refusalCode(status: number, payload: Buffer): string | undefined {
   if (status >= 200 && status < 300) return undefined;
   try {

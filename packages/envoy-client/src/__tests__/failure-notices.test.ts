@@ -2,12 +2,6 @@ import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { envoyNoticeText, type FailureNotice, failureNoticeFields } from "../delivery-ledger";
 
-// The daemon's Claude Code bridge reads a relay's notice of a frame it gave up by its words
-// (noticeHeader, noticeEvent, noticeSend and toonString in
-// packages/daemon/internal/claudebridge/inbox.go), and its TestFailureNoticesReadTheContractsFixture
-// reads each notice this test writes to the fixture: a change of the notice's first fields here
-// that the bridge does not follow is red there. `UPDATE_FIXTURES=1` writes the fixture again.
-
 const FIXTURE = new URL("../../../contracts/fixtures/envoy-failure-notices.json", import.meta.url);
 
 type Notice = Omit<FailureNotice, "envelope">;
@@ -31,8 +25,6 @@ const base = {
   readWith: "dispatch read",
 } as const;
 
-/** Each notice the fixture holds: of an agent's message, which names no Send, of a person's Send,
- *  and of a Send whose event id, message id and summary TOON quotes. */
 const notices: readonly { readonly name: string; readonly notice: Notice }[] = [
   {
     name: "a notice of an agent's message",
@@ -61,7 +53,6 @@ test("each notice of the fixture is what envoyNoticeText writes of its fields", 
   const cases = notices.map(({ name, notice }) => ({
     name,
     notice,
-    // failureNoticeFields reads no member of the envelope.
     text: envoyNoticeText(
       failureNoticeFields({ ...notice, envelope: {} as FailureNotice["envelope"] })
     ),

@@ -20,18 +20,10 @@ export interface TargetedMessageAttempt extends DeliveryOutcome {
   readonly attempt: number;
   readonly delivery: MessageDeliveryMode;
   readonly error?: string | null;
-  /** The listener kept this queued attempt for the role it was addressed to, for the role's next
-   *  session, rather than storing it for a session (`keptForRole`). Absent means it did not. */
   readonly keptForRole?: boolean;
-  /** The session this attempt reached (an agent part, so it is drawn by `AgentName`), else the
-   *  address it was aimed at; a role address is text. */
   readonly targetName?: AgentPart;
 }
 
-/** What a failed attempt's line says: that the post's delete ended it, where it carries the
- *  delete's words - a delete ends a send, the send did not fail, as the Pinned tab's
- *  (`event-description.ts`) and the Activity tab's (`activity-model.ts`) lines say it - and why
- *  it failed otherwise. */
 function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
   return attempt.error === DELETED_POST_DELIVERY_ERROR
     ? endedByDeleteText
@@ -40,19 +32,6 @@ function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
 
 const WITHDRAWN = "A stop withdrew this message before it ran.";
 
-/** The headline one targeted message gets: who answered it, that a stop withdrew it before it
- *  ran, that it reached the session's own conversation, that the post's delete ended it or why
- *  it failed, that it is queued for a session that is not running or kept for a role's next
- *  session, that it is still going out, that it is a BTW waiting on an answer, or that it was
- *  delivered, naming the mode as the composer does (`MODE_LABELS`). It is `AgentPart`s, so the
- *  agents it names keep their identity until `AgentParts` draws them.
- *  `asking` is that BTW branch, whose line ends in a separator because it carries a timestamp:
- *  the two belong to one decision, so the caller reads it here rather than restating the
- *  condition.
- *
- *  A BTW is tested before `duplicate`: an outstanding BTW is still waiting on its answer even
- *  when the send that carried it changed nothing, so the human must keep seeing that one is
- *  expected. */
 function deliveryHeadline(
   answeredBy: Actor | undefined,
   delivery: TargetedMessageAttempt | undefined,
@@ -74,16 +53,12 @@ function deliveryHeadline(
   if (notice !== undefined) return { parts: [notice], asking: false };
   if (outcome === "refused" && delivery !== undefined) {
     const cause = failedText(delivery);
-    // Each sentence names a control in the retry row, so it is said only while that row is shown.
     const guidance = retryRow ? failureGuidance(delivery, "card") : undefined;
     return {
       parts: [guidance === undefined ? cause : withGuidance(cause, guidance)],
       asking: false,
     };
   }
-  // A queued attempt is read before a pending one, a BTW's wait and a duplicate: the listener
-  // took the message for a session that is not running, or kept it for a role's next session,
-  // and that is the fact a person acts on, whatever mode it went in.
   if (outcome === "queued") {
     return {
       parts: queuedAttemptParts(targetName, delivery?.keptForRole === true),
@@ -100,9 +75,6 @@ function deliveryHeadline(
   return { parts: ["Sent to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
 }
 
-/** One earlier attempt's line: what it did, and the session it reached when it was made, which
- *  a later role hand-off does not change. An earlier attempt is never what Retry re-sends, so it
- *  never carries the safe-retry promise. */
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
   const reached = attempt.targetName ?? targetName;
   const outcome = attemptOutcome(attempt);
@@ -113,31 +85,19 @@ function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart):
   return [`${verb} to `, reached, ` (${MODE_LABELS[attempt.delivery]})`];
 }
 
-/** What became of a targeted message: answered, withdrawn by a stop, taken into the session's
- *  conversation as the person's own turn, ended by the post's delete, failed, queued for a
- *  session that is not running or kept for a role's next session, asking (BTW), or sent - then
- *  the earlier attempts, oldest first. Shared by the card, by a delivered reply in its thread and
- *  by the Inbox's agent thread (`inbox/agent-thread-turns.tsx`): so it is a module of its own,
- *  and the card's retry row and the Conversation tab's roster stay out of that thread's chunk.
- *  `retryRow` is whether the surface shows `DeliveryRetry` beneath it, whose buttons the failure's
- *  guidance names. */
 export function DeliveryStatus({
   answeredBy,
   deliveries,
   retryRow = false,
   targetName,
 }: {
-  /** The session that answered, once one did. */
   answeredBy?: Actor;
   deliveries: readonly TargetedMessageAttempt[];
   retryRow?: boolean;
-  /** Who the message went to: the session its newest attempt reached, else its address. */
   targetName: AgentPart;
 }): ReactNode {
   const delivery = deliveries.at(-1);
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
-  // The lines after the headline's own (`attemptLines`), such as a not-yet-known reply's words or a
-  // held line, which a session's answer leaves out.
   const details =
     answeredBy === undefined ? attemptLines(attemptOutcome(delivery), delivery).slice(1) : [];
   return (

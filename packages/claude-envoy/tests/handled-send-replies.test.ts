@@ -8,11 +8,6 @@ import {
   NATIVE_WRITE_UNKNOWN_REPLY,
 } from "../src/user-turn-router"
 
-// The daemon's Claude Code bridge copies these reply texts and this rule by hand into Go
-// (packages/daemon/internal/claudebridge/heldreport.go: cannotTellReply, givenUpReplies,
-// withdrawalReply, withdrawn and unreached), and its TestHeldSendRepliesReadTheContractsFixture
-// reads the same fixture: a change on either side that the other does not follow is red on the
-// side that did not move.
 describe("claude-envoy's reply texts read contracts' fixtures/handled-send-replies.json", () => {
   test("the cannot-tell reply, the given-up replies and the withdrawal reply", () => {
     expect(NATIVE_WRITE_UNKNOWN_REPLY).toBe(fixture.replies.native_write_unknown)

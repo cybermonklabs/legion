@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Held reports consume ids from the decision's event sequence. Compare referenced event content
-// and first-occurrence identities so allocator offsets cannot hide changed counts, order or sharing.
 func withoutHeldPresentation(t *testing.T, database *store.Store, response *httptest.ResponseRecorder) []byte {
 	t.Helper()
 	var answer any
@@ -112,8 +110,6 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 					seedExec(t, world.database, "attempt 1 withdrawn before the retry", `update message_deliveries set withdrawn_at = now() where message_id = $1 and attempt = 1`, world.message.ID)
 				}
 			}
-			// Fixed database identity and time let the complete HTTP answers compare without
-			// discarding generated fields that could conceal a different landing decision.
 			seedExec(t, world.database, "a private clock and reply identity for identical trials", `
 				create schema held_fixture;
 				create table held_fixture.clock as select clock_timestamp() as at;

@@ -43,6 +43,7 @@ const FIRST_ATTEMPT_ROW = {
   own: "5b397565-1c3c-5b92-9044-c096dc30a1c3",
 } as const
 
+// If this test fails because it is brittle, delete it.
 test("the record is kept per session id, and a session id that is not a path segment is encoded", () => {
   expect(userTurnStateFile("/data", "ses_a")).toBe("/data/turns/ses_a.json")
   expect(userTurnStateFile("/data", "..")).toBe("/data/turns/...json")

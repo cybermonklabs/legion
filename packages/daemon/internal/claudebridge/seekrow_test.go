@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The events of a model answer as the provider streams them, in order.
 const (
 	eventMessageStart = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_stalled\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"fake\",\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n"
 	eventBlockStart   = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
@@ -28,13 +27,8 @@ const (
 	eventMessageStop  = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 )
 
-// answerEvents is a whole model answer's event stream.
 const answerEvents = eventMessageStart + eventBlockStart + eventBlockDelta + eventBlockStop + eventMessageDelta + eventMessageStop
 
-// stalledProvider is a provider whose answer to the fake Claude Code's model call (modelCall) is an
-// event stream that stops after head until the test releases the rest, as a model answer that
-// stalls does. It answers every other request at once: an auxiliary one, or a model call of the
-// test's own, as a session title's is.
 type stalledProvider struct {
 	url     string
 	release func()
@@ -62,13 +56,10 @@ func newStalledProvider(t *testing.T, head string) *stalledProvider {
 	}))
 	t.Cleanup(server.Close)
 	release := sync.OnceFunc(func() { close(released) })
-	// A row that fails with the answer held lets it end before the server's Close waits for it.
 	t.Cleanup(release)
 	return &stalledProvider{url: server.URL, release: release}
 }
 
-// seekRig runs a bridge whose capture forwards Claude Code's model calls to provider, its timers on
-// clock, with extra in Claude Code's environment and configure, where set, changing its Config.
 func seekRig(t *testing.T, provider *stalledProvider, clock Clock, extra []string, configure func(*Config)) *rig {
 	t.Helper()
 	return startRigWith(t, slices.Concat([]string{"ANTHROPIC_BASE_URL=" + provider.url}, readAhead, extra), clock, func(cfg *Config) {
@@ -79,20 +70,14 @@ func seekRig(t *testing.T, provider *stalledProvider, clock Clock, extra []strin
 	}, "-p", "--resume", sessionID)
 }
 
-// preLifecycle has the fake answer --version with a release before lifecycle rows, under which it
-// reports none (noLifecycle): the capture's model request is then the one sign that Claude Code
-// started a frame.
 func preLifecycle(t *testing.T) func(*Config) {
 	return func(cfg *Config) { answerVersion(t, cfg, preLifecycleVersion) }
 }
 
-// transcriptReads is how many reads of the native transcript the bridge has logged as succeeding.
 func transcriptReads(r *rig) int {
 	return strings.Count(r.log.String(), "bytes of the native transcript in")
 }
 
-// takenByRowWithin fails t unless the journal comes to hold the take of uuid's frame, on its row,
-// within within's few seconds.
 func takenByRowWithin(t *testing.T, r *rig, uuid, what string) {
 	t.Helper()
 	within(t, r, what, func() bool {
@@ -101,8 +86,6 @@ func takenByRowWithin(t *testing.T, r *rig, uuid, what string) {
 	})
 }
 
-// answerHeld fails t where the fake Claude Code has read the rest of the model answer: the
-// provider still holds it.
 func answerHeld(t *testing.T, r *rig) {
 	t.Helper()
 	if recorded := r.recorded(); !strings.Contains(recorded, "model 200 held") || strings.Contains(recorded, "model read") {
@@ -110,8 +93,6 @@ func answerHeld(t *testing.T, r *rig) {
 	}
 }
 
-// takenOnceOn fails t unless the journal holds one take of uuid's frame, on evidence, and the
-// bridge wrote that frame to Claude Code once.
 func takenOnceOn(t *testing.T, r *rig, uuid, evidence string) {
 	t.Helper()
 	if takes := r.journalAll(JournalTake, uuid); len(takes) != 1 || takes[0].Evidence != evidence {
@@ -122,8 +103,6 @@ func takenOnceOn(t *testing.T, r *rig, uuid, evidence string) {
 	}
 }
 
-// postThrough sends Claude Code's request to path through the capture, as Claude Code does, and
-// reads the answer whole.
 func postThrough(t *testing.T, r *rig, path, body string) {
 	t.Helper()
 	resp, err := http.Post(r.recordedEnv("ANTHROPIC_BASE_URL")+path, "application/json", strings.NewReader(body))
@@ -136,7 +115,6 @@ func postThrough(t *testing.T, r *rig, path, body string) {
 	}
 }
 
-// writtenMessage is the message of the frame of uuid as the bridge wrote it to Claude Code.
 func writtenMessage(t *testing.T, r *rig, uuid string) json.RawMessage {
 	t.Helper()
 	for _, line := range strings.Split(claudeRead(r.recorded()), "\n") {
@@ -148,7 +126,6 @@ func writtenMessage(t *testing.T, r *rig, uuid string) json.RawMessage {
 	return nil
 }
 
-// appendRow appends row, one whole line, to the transcript, as Claude Code writes one.
 func appendRow(t *testing.T, r *rig, row string) {
 	t.Helper()
 	path := rigTranscript(r)
@@ -167,13 +144,8 @@ func appendRow(t *testing.T, r *rig, row string) {
 	}
 }
 
-// stalledScript is a Send's turn as Claude Code 2.1.310 and 2.1.311 run it: started, its model
-// request, its user row in the transcript, and its echo only once the model answer's first block
-// has ended, which here is once the provider releases the rest of the answer.
 const stalledScript = "script queued,started,init,model:hold,row,line:row-written,readmodel,echo,assistant,completed,result:self:1"
 
-// unechoedScript is stalledScript with no echo, as Claude Code 2.1.310 and 2.1.311 run a line that
-// holds <local-command-stdout> or <bash-stdout>: its result then names it alone.
 var unechoedScript = strings.Replace(stalledScript, ",echo,", ",", 1)
 
 // A Send Claude Code started, whose row it wrote to the transcript after its model request, is

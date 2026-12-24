@@ -14,10 +14,6 @@ import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { readLines, record } from "./claude-bridge-stop-probe";
 
-// The driver of scripts/e2e/claude-bridge-redelivery.sh: it runs one `legion claude-bridge` and
-// acts as the Legion inbox client and as Envoy around it (scripts/e2e/docs/claude-bridge-redelivery.md).
-// Run as `fake-claude` it is the fake Claude Code of cases 1 and 2.
-
 type Row = { ms: number; channel: string; line: string };
 type Block = { type?: string; text?: string };
 type Frame = {
@@ -31,7 +27,6 @@ type Frame = {
   user_message_uuids?: string[];
   message?: { role?: string; content?: string | Block[] };
 };
-// The bridge's answer line (inbox.go's InboxAnswer).
 type Answer = {
   id?: string;
   ok?: boolean;
@@ -40,7 +35,6 @@ type Answer = {
   drop?: string;
   row_uuid?: string;
 };
-// A line of the bridge's receipts connection (receipts.go's receiptLine).
 type Receipt = {
   kind?: string;
   id?: string;
@@ -51,16 +45,10 @@ type Receipt = {
 };
 type Message = {
   name: string;
-  // The Envoy event's id and the native UUID the plugin gives it (packages/claude-envoy's
-  // createInboxNotifier): both the same on every redelivery.
   id: string;
   uuid: string;
   content: string;
-  // A person's Send as claude-envoy writes it: its Dispatch message, take_receipts and
-  // rehand_uuid. An unmarked line is an agent's message.
   marked: boolean;
-  // Whether claude-envoy holds the frame on the bridge's hold answer, until a receipts line
-  // decides it.
   held: boolean;
   sends: number[];
   answers: {
@@ -74,25 +62,16 @@ type Message = {
   receipts: { ms: number; kind: string; row?: string; drop?: string; count?: number }[];
 };
 
-// The ms of message's first send, which deliver recorded before anything reads it.
 function firstSend(message: Message): number {
   const [sent] = message.sends;
   if (sent === undefined) throw new Error(`${message.name} was never sent`);
   return sent;
 }
 
-// What the bridge says when a step ended without taking a delivery: errNotTaken, in
-// packages/daemon/internal/claudebridge/bridge.go.
 const notTaken = "Claude Code ended the step without taking the delivery";
-// The evidence of a delivery's own take, as the bridge's journal records it: its own transcript
-// row, or a result that names it alone.
 const ownEvidence = ["row", "result"];
-// The bridge's log line of a take (decideTaken in packages/daemon/internal/claudebridge/evidence.go):
-// the delivery's id and the take's evidence.
 const takenLine = /Envoy delivery (\S+) is taken: its (\S+)$/;
 
-// The fields of a record of the bridge's journal that the driver reads (JournalRecord in
-// packages/daemon/internal/claudebridge/journal.go).
 type JournalRecord = {
   seq?: number;
   kind?: string;
@@ -102,36 +81,16 @@ type JournalRecord = {
   row?: string;
 };
 
-// Every case watches each delivery this long from its first send: four of Envoy's redeliveries
-// (five sends) of a frame the session goes on refusing. Their delays are 1, 2, 4 and 8 s
-// (redeliveryDelayMs), so the sends come at about 0, 1, 3, 7 and 15 s; the next delay, 16 s, puts
-// the send after them at about 31 s, past the window.
 const windowMs = 30_000;
-// The pinned Claude Code under bunx can take a while to start; the fake starts at once.
 const startupMs = 120_000;
-// The fake Claude Code drops the first line of each text that holds this, with no row or echo.
 const dropMark = "REDELIVERY-DROPPED-";
-// The bridge's answers that hold a marked line, neither taken nor refused, which claude-envoy
-// keeps the frame on until a receipts line decides it (InboxHoldCode in
-// packages/claude-envoy/src/legion-inbox.ts).
 const holdCodes = ["undecided", "take_unrecorded", "frame_unrecorded"];
-// Case 2 writes each line once the bridge has answered the one before it, as claude-envoy does,
-// or this long after it, where the bridge holds an unmarked line's answer.
 const answerWaitMs = 5_000;
-// How long case 2 watches the dropped line held before the fake names it in a prompt_check result.
 const holdMs = 5_000;
-// An undecided line holds the lines behind it for 30 s from when the bridge leaves it undecided,
-// which comes just before its undecided answer, durable first. Case 2's bound path takes the line
-// behind it as written at that bound where the write comes within this span of that answer, and
-// watches each line this long from its first send, past the bound and the line behind it's run.
 const passEarlyMs = 29_000;
 const passLateMs = 40_000;
 const passWatchMs = 50_000;
 
-// Envoy's listener gives a frame the session refused back to the server with the delay
-// relayNakDelayFor(relayNakDelay, delivered) asks for (packages/envoy/cmd/listener/session_relay.go):
-// relayNakDelay, 1 s, after the frame's first delivery, doubled for each delivery since, up to
-// relayNakDelayMax, 30 s. delivered is how many times the frame was delivered.
 function redeliveryDelayMs(delivered: number): number {
   return Math.min(1_000 * 2 ** (delivered - 1), 30_000);
 }
@@ -147,8 +106,6 @@ function textOf(message: Frame["message"]): string {
   );
 }
 
-// One JSON object line of a stream the driver records, read as the shape that stream writes; a
-// line that is no JSON object is none.
 function parse<T extends object>(line: string): T | undefined {
   try {
     const value: unknown = JSON.parse(line);
@@ -169,8 +126,6 @@ function rowsOf(path: string): Row[] {
     .map((line) => JSON.parse(line) as Row);
 }
 
-// The project directory Claude Code keeps a session's transcript in: its working directory with
-// every character but a letter or a digit written as `-`.
 function projectOf(cwd: string): string {
   return cwd.replace(/[^A-Za-z0-9]/g, "-");
 }
@@ -179,15 +134,6 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-// The fake Claude Code: stream-json on stdin and stdout. Each user message but the seed's
-// `/rename` gets a transcript row of the message's own uuid (one of its own where the message
-// names none) before an init, an assistant line and a result. The first message of each text
-// that holds dropMark gets no row: the fake dropped it, and runs that text when it comes again
-// under another uuid, as Claude Code runs a line again only under a uuid it has not read. It
-// writes no `isReplay` line, as Claude Code 2.1.310 writes none for a user message that holds
-// `<local-command-stdout>` or `<bash-stdout>`. A file `prompt-check-<uuid>` the driver leaves
-// beside the trace has it write the result Claude Code 2.1.310 writes of a line it refused at its
-// prompt check: that uuid alone, no turn, and the prompt_check error.
 function fakeClaude(trace: string, args: string[]) {
   const flag = args.findIndex((arg) => arg === "--session-id" || arg === "--resume");
   const session = flag >= 0 ? args[flag + 1] : undefined;
@@ -269,7 +215,6 @@ function fakeClaude(trace: string, args: string[]) {
   process.stdin.on("end", () => process.exit(0));
 }
 
-// One `legion claude-bridge` and the Claude Code it runs, in a session of its own under dir.
 class Launch {
   readonly dir: string;
   readonly trace: string;
@@ -313,7 +258,6 @@ class Launch {
     readLines(this.proc.stdout, (line) => record(this.trace, "rpc.out", line));
     readLines(this.proc.stderr, (line) => record(this.trace, "stderr", line));
     this.proc.stdin.on("error", (error) => {
-      // The bridge may exit before the driver closes its input.
       if (!("code" in error) || error.code !== "EPIPE") throw error;
     });
     this.proc.once("close", (code, signal) => {
@@ -357,7 +301,6 @@ class Launch {
       .filter((path) => existsSync(path));
   }
 
-  // The records of the bridge's journal for this session (claudelaunch.JournalPath).
   journal(): JournalRecord[] {
     const path = join(this.config, "legion-bridge", `${this.session}.jsonl`);
     if (!existsSync(path)) return [];
@@ -383,13 +326,6 @@ class Launch {
   }
 }
 
-// Envoy and the Legion inbox client at once: one connection, as the plugin keeps one, each
-// answer read in the order the lines went, and a delivery the bridge refused written again, the
-// same line, after the delay Envoy waits before it delivers a refused frame again, for as long as
-// that delivery's window lasts. A marked line the bridge answers with a hold code is held, as
-// claude-envoy holds its frame, until a receipts line decides it: a refused line rejects the frame,
-// which Envoy then delivers again, and a settled line ends the hold, as does a transcript_unread
-// line, after which claude-envoy hands the frame over no more.
 class Envoy {
   readonly socket: Socket;
   receipts?: Socket;
@@ -432,7 +368,6 @@ class Envoy {
   answered(line: string) {
     record(this.trace, "inbox.out", line);
     const message = this.waiting.shift();
-    // Its id is checked against the delivery.
     const answer = parse<Answer>(line);
     if (!message || answer?.id !== message.id) {
       this.failure ??= new Error(
@@ -469,9 +404,6 @@ class Envoy {
     }, delay);
   }
 
-  // The receipts connection claude-envoy opens on the same inbox, reading transcript_unread and
-  // rehand lines (receipts.go). It acknowledges each line, a rehand line as claude-envoy does once
-  // it has saved the row id.
   async openReceipts(path: string) {
     const socket = createConnection({ path });
     this.receipts = socket;
@@ -540,23 +472,13 @@ type Seen = {
   marked: boolean;
   sends: number[];
   answers: Message["answers"];
-  // Each line of the receipts connection that named it, in order.
   receipts: Message["receipts"];
-  // Each user message the bridge wrote to Claude Code within the window, and the uuid it carried.
   writes: { ms: number; uuid: string | null }[];
   echoes: number;
-  // The result line that ended the step the first write started, and the ms of the first answer
-  // and its line in trace.jsonl.
   stepEndMs?: number;
   firstAnswerMs?: number;
   firstAnswerLine?: number;
-  // The first result Claude Code wrote whose user_message_uuids is exactly its uuid: its ms and its
-  // line in trace.jsonl, whose lines are in the order they were recorded, which two rows of one ms
-  // do not show.
   result?: { ms: number; line: number };
-  // Each take of it the bridge's journal records, in order: its evidence, and the row it rests on
-  // where that is not its own (JournalTake's row). Where takesFrom is "log", each take the
-  // bridge's log line names instead, which names no row.
   takes: { evidence: string; row?: string }[];
   takesFrom: "journal" | "log";
   transcriptRows: {
@@ -568,8 +490,6 @@ type Seen = {
   }[];
 };
 
-// What the bridge did with message in launch, over the window from its first send: windowMs, or
-// window where given.
 function observe(launch: Launch, message: Message, window = windowMs): Seen {
   const rows = launch
     .rows()
@@ -605,11 +525,6 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
   );
   const journal = launch.journal();
   const own = journal.filter((entry) => entry.id === message.id && entry.uuid === message.uuid);
-  // The bridge records a frame's hand-over before it writes the frame, and the journal rewrites
-  // itself after every 256 appends, dropping each record of a delivery settled for good and
-  // leaving its seq unused. Nothing bounds the records the model's answers make, so a run can
-  // reach that rewrite: a delivery the rewritten journal holds no record of is read from the
-  // bridge's log line of each take.
   const rewritten = journal.length < Math.max(0, ...journal.map((entry) => entry.seq ?? 0));
   const takesFrom = own.length === 0 && rewritten ? "log" : "journal";
   const takes =
@@ -670,8 +585,6 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
   };
 }
 
-// Each read of the native transcript the bridge logged, with what it read and how long it took,
-// or why it failed.
 type Read = { ms: number; took: string; bytes?: number; error?: string };
 
 function reads(launch: Launch): Read[] {
@@ -687,8 +600,6 @@ function reads(launch: Launch): Read[] {
   });
 }
 
-// Answered taken, written to Claude Code once in its window, and never echoed, with the answer
-// resting on what its case's clause asks: atStepEnd or onOwnEvidence.
 function takenOnce(seen: Seen, clause: (seen: Seen) => string[]): string[] {
   const answer = seen.answers[0];
   const why = answer?.ok
@@ -702,21 +613,12 @@ function takenOnce(seen: Seen, clause: (seen: Seen) => string[]): string[] {
   return why;
 }
 
-// Case 1's clause: answered at its step's result. The fake reports no lifecycle state and makes no
-// model request, so only the read after its step finds its row.
 function atStepEnd(seen: Seen): string[] {
   if (seen.stepEndMs === undefined || (seen.firstAnswerMs ?? 0) < seen.stepEndMs)
     return [`${seen.name} was answered taken before its step's result`];
   return [];
 }
 
-// Case 3's clause. Real Claude Code reports the frame started, so the bridge reads for its row while
-// the step is open too and takes the frame once a read finds it, before the result where the model's
-// answer outlasts the read gap. So the answer rests on one take, on the frame's own row or on a
-// result that names it alone, and comes after that evidence: a take on its row after the bridge
-// wrote it to Claude Code and no earlier than the row's own timestamp, a take on a result after
-// that result. The driver's ms and the row's timestamp read one clock to the millisecond: Claude
-// Code runs on the driver's machine, under the bridge the driver starts.
 function onOwnEvidence(seen: Seen): string[] {
   const [take, ...more] = seen.takes;
   if (take === undefined || more.length > 0 || !ownEvidence.includes(take.evidence)) {
@@ -754,9 +656,6 @@ function onOwnEvidence(seen: Seen): string[] {
   return why;
 }
 
-// Before the prompt_check result: written to Claude Code once, under its own uuid, with no echo and
-// no transcript row, and held: a marked line answered undecided once, an unmarked line answered
-// nothing, its request left pending.
 function heldUndecided(seen: Seen, promptCheckMs: number): string[] {
   const why: string[] = [];
   const before = seen.writes.filter((write) => write.ms < promptCheckMs);
@@ -779,11 +678,6 @@ function heldUndecided(seen: Seen, promptCheckMs: number): string[] {
   return why;
 }
 
-// After the prompt_check result that names it: not taken, by a refused line that names the
-// prompt_check drop for a marked line already answered undecided, and by errNotTaken that names it
-// for an unmarked line. Envoy delivers it again, and the bridge writes that redelivery once, under
-// a row id of its own that a rehand line announced first for a marked line and nothing announced
-// for an unmarked one; the redelivery is taken under that row, its one transcript row.
 function notTakenThenOnceUnderARow(seen: Seen, promptCheckMs: number): string[] {
   const why: string[] = [];
   if (seen.marked) {
@@ -837,8 +731,6 @@ function notTakenThenOnceUnderARow(seen: Seen, promptCheckMs: number): string[] 
   return why;
 }
 
-// A marked line written behind the dropped one: answered undecided and not written while that one
-// is undecided, then written once and taken once the prompt_check result decides it.
 function waitedBehind(seen: Seen, promptCheckMs: number): string[] {
   const why: string[] = [];
   const answer = seen.answers[0];
@@ -858,12 +750,6 @@ function waitedBehind(seen: Seen, promptCheckMs: number): string[] {
   return why;
 }
 
-// Case 2's bound path. The first line, which the fake drops and never names, is answered undecided
-// once and written once, under its own uuid, with no transcript row of it. 30 s after the bridge
-// left it undecided it gets one transcript_unread line, and no settled or refused line, and the
-// line behind it goes: answered undecided while it waited, written once, between passEarlyMs and
-// passLateMs after the first line's undecided answer, and taken. Offered again after its
-// transcript_unread line, the first line is answered undecided and not written.
 function wentPast(first: Seen, second: Seen): string[] {
   const why: string[] = [];
   const undecided = first.answers[0];
@@ -952,11 +838,6 @@ async function runCase(
   return launch;
 }
 
-// Case 2's run: each message goes once the bridge has answered the one before it, as claude-envoy
-// writes a line only then, or answerWaitMs after it went, where the bridge leaves an unmarked
-// line's request pending. The fake drops the first. holdMs later the fake names that one in a
-// prompt_check result, and the run lasts until the first message's window ends. It answers the
-// launch and when the driver asked for the prompt_check result.
 async function runDropped(
   work: string,
   legion: string,
@@ -991,10 +872,6 @@ async function runDropped(
   return { launch, promptCheckMs };
 }
 
-// Case 2's bound path: as runDropped, but the fake never names the dropped first line, so nothing
-// decides it. Once the bridge's transcript_unread line of it comes, the driver, as Envoy, delivers
-// that line once more, as a relay can although claude-envoy then hands the frame over no more. The
-// run lasts passWatchMs from the first line's first send.
 async function runPassed(
   work: string,
   legion: string,
@@ -1197,10 +1074,6 @@ async function main() {
             prompt,
             "This is a local proof. Follow the current user message literally. Use no tools.\n"
           );
-          // The bridge reads the version of the Claude Code it runs as `<argv[0]> --version` with
-          // only PATH and HOME (claudeVersionOf), so argv[0] is a script that runs the tap, whose
-          // bunx answers for the pinned Claude Code, and not bun, which would answer its own
-          // version. The script names bunx's cache itself, since that probe drops it.
           const claude = join(launch.dir, "claude");
           const tap = [
             process.execPath,

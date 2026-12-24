@@ -1,4 +1,3 @@
-// c-output-durability's served rows whose fault is the bridge's own sync, on the seam bridge.
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { RowContext } from "./served-rows-run";
@@ -10,19 +9,10 @@ export const TAKEN_UNSAVED =
 export const NOT_YET_KNOWN =
   "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
 
-/** Whether `text` reads as a Send whose take's row is not saved: taken but not yet saved where
- *  its echo proved the take, else not yet known. */
 function unsaved(text: string): boolean {
   return text.includes(TAKEN_UNSAVED) || text.includes(NOT_YET_KNOWN);
 }
 
-/**
- * The Agents page's cards that hold `t`, read as a person reads them, in a page of its own: the
- * page draws a row's conversation only once the row is opened (`AgentRowDetails`), and only the
- * newest exchange until "Show N older" opens, so the session's row is opened, its older exchanges
- * where the card is folded among them, and each card of the row's conversation list
- * (`TargetedMessageCard`'s item) holding `t` is read, with a screenshot of the open row.
- */
 async function agentsCards(
   ctx: RowContext,
   view: LiveView,
@@ -60,8 +50,6 @@ async function agentsCards(
   }
 }
 
-/** Reads F's live row and Dispatch's attempt until the row reads unsaved or `capMs` passes,
- *  keeping every write receipt Dispatch showed meanwhile in `receipts`. */
 async function watchUnsaved(
   ctx: RowContext,
   view: LiveView,
@@ -84,13 +72,6 @@ async function watchUnsaved(
     .catch(() => undefined);
 }
 
-/**
- * Transcript-sync's display part, a merge gate: every fsync the bridge makes of the transcript
- * fails, from before F is sent and across a restart. F is taken by its echo, so F's live row and
- * its card on the Agents page read "Taken by the session; its transcript record is not saved yet.
- * It was not sent again." (else the not-yet-known text), before and after the restart, never
- * Delivered (Dispatch never holds a written receipt), and F runs once.
- */
 export async function transcriptSyncDisplay(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored({
     seam: { name: "transcript: each fsync of the transcript and its directories fails" },
@@ -158,13 +139,6 @@ export async function transcriptSyncDisplay(ctx: RowContext): Promise<void> {
   );
 }
 
-/**
- * Rewrite-sync's display part, a merge gate: every fsync the bridge makes of the transcript fails
- * and the seam bridge rewrites the journal every 16 appends. F is taken by its echo; later Sends
- * drive rewrites. Across each rewrite and a restart, the journal keeps F's take, F's row keeps the
- * taken-but-not-saved text (else the not-yet-known text), Dispatch never holds a written receipt
- * of F, and F runs once.
- */
 export async function rewriteSyncDisplay(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored({
     seam: {
@@ -192,7 +166,6 @@ export async function rewriteSyncDisplay(ctx: RowContext): Promise<void> {
     );
     return journal.some((record) => record.kind === "take" && record.uuid === handover?.uuid);
   };
-  // Each rewrite replaces the journal's local file, so its inode changes.
   const inodeBefore = statSync(session.journalPath).ino;
   const kept: { inode: number; take: boolean; row: string | undefined }[] = [];
   for (let i = 1; i <= 6; i++) {

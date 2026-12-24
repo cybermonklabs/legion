@@ -25,13 +25,6 @@ import {
 } from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
 
-// The daemon's Claude Code bridge copies the inbox protocol into Go
-// (packages/daemon/internal/claudebridge: inbox.go, receipts.go, evidence.go, stop.go), and its
-// TestInboxProtocolReadsTheContractsFixture serves and writes every line of the same fixture:
-// a change of a word or member on either side that the other does not follow is red on the side
-// that did not move. `UPDATE_FIXTURES=1` writes the fixture's variables, lines and acks again from
-// what this plugin writes now.
-
 type Line = Record<string, unknown> & { readonly id: string }
 
 interface Protocol {
@@ -63,7 +56,6 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.close()
 })
 
-/** A stand-in for the bridge's inbox that records every line and answers it with `answer`. */
 async function inbox(answer: (line: Line) => object | undefined) {
   const socketPath = join(scratch(), "inbox.sock")
   const lines: Line[] = []
@@ -88,7 +80,6 @@ async function inbox(answer: (line: Line) => object | undefined) {
   return { socketPath, lines }
 }
 
-/** A notifier of a bridge that advertises every line this protocol holds. */
 function notifierAt(socketPath: string) {
   const lifetime = new AbortController()
   lifetimes.push(lifetime)
@@ -109,7 +100,6 @@ const delivery = fixture.lines["delivery"] as Line & {
 }
 const attempt = { messageId: delivery.message, attempt: 2 }
 
-/** The person's Send every delivery line and answer of the fixture is of. */
 const send: ChannelNotification = {
   content: delivery.content,
   blocks: delivery.blocks,
@@ -167,7 +157,6 @@ test("the variables, the lines and the acks are what this plugin writes", async 
       delivery: lines.find((line) => line["kind"] === undefined && line["row_seen"] === undefined),
       row_seen: lines.find((line) => line["row_seen"] === true),
       waiting: one("waiting"),
-      // Each of these lines names an id of its own the plugin draws at random.
       turns: { ...one("turns"), id: fixture.lines["turns"]?.id },
       stop: { ...one("stop"), id: fixture.lines["stop"]?.id },
       receipts: { ...one("receipts"), id: fixture.lines["receipts"]?.id },
@@ -203,8 +192,6 @@ for (const [kind, line] of Object.entries(fixture.receipt_lines)) {
   })
 }
 
-/** What the plugin makes of each answer of the fixture, on the line of the fixture's Send, or for
- *  frame_unrecorded, which the bridge holds of an agent's message alone, of that message. */
 const readings: Record<
   string,
   (outcome: Promise<ChannelNotificationOutcome>, answer: Line) => Promise<void>

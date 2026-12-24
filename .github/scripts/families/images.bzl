@@ -116,7 +116,6 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the Claude Code pin check.
     harness_test(
         name = "check_claude_code_pin_test",
         src = "check-claude-code-pin.test.sh",
@@ -126,8 +125,6 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the coverage run's script (capture_coverage_run, families/tree_checks.bzl),
-    # against stand-ins, and against the committed coverage list.
     harness_test(
         name = "capture_coverage_run_test",
         src = "capture-coverage-run.test.sh",

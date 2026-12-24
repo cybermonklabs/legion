@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// servedSeams is the bridge side of the served rows' seam rows (scripts/e2e/claude-served-rows.ts):
-// it wires five of Config's test seams to a control socket the driver drives, for the local
-// faults no release bridge can be given from outside: journalFile, whose syncs of the journal's
-// local file (and of a rewrite's new file, apart) it fails or holds; syncTranscript, whose fsyncs
-// of the native transcript it fails or holds; rewriteEvery, which makes the journal rewrite
-// itself every SERVED_ROWS_REWRITE_EVERY appends; journalReady, which gives it the journal, so
-// that holding the rewrite seam also starts a rewrite; and answeringStop, which it holds while the
-// answer seam is held, so a stop's answer waits until the driver lets it go or kills the bridge.
-// Each act goes to seams.jsonl in its directory.
 type servedSeams struct {
 	dir     string
 	mu      sync.Mutex
@@ -44,8 +35,6 @@ func (s *servedSeams) event(kind string, fields map[string]any) {
 	_ = json.NewEncoder(s.log).Encode(fields)
 }
 
-// wait is what a sync of the seam `seam` meets: nil to go on, an error to fail with, or a wait
-// until the driver sets the seam's mode back to pass.
 func (s *servedSeams) wait(seam, file string) error {
 	s.mu.Lock()
 	mode, free := s.mode[seam], s.free[seam]
@@ -62,8 +51,6 @@ func (s *servedSeams) wait(seam, file string) error {
 	return nil
 }
 
-// hold is what a stop's answer meets: while the driver holds the seam `seam`, a wait until it sets
-// the seam back to pass.
 func (s *servedSeams) hold(seam string) {
 	s.mu.Lock()
 	mode, free := s.mode[seam], s.free[seam]
@@ -76,8 +63,6 @@ func (s *servedSeams) hold(seam string) {
 	s.event("released", map[string]any{"seam": seam})
 }
 
-// control serves one request: {"seam": "journal"|"rewrite"|"transcript"|"answer", "mode": "pass"|"fail"|"hold"}.
-// A request that holds the rewrite seam also starts a rewrite of the journal (rewrite).
 func (s *servedSeams) control(conn net.Conn) {
 	defer conn.Close()
 	var req struct{ Seam, Mode string }
@@ -102,11 +87,6 @@ func (s *servedSeams) control(conn net.Conn) {
 	_ = json.NewEncoder(conn).Encode(map[string]any{"ok": true})
 }
 
-// rewrite starts a rewrite of the journal now, with the bridge's own holds, so a row that holds
-// the rewrite seam meets a rewrite in progress at a moment it chooses: the journal's own rewrites
-// wait for a count of appends no row can time against a press. Unlike those, it records no read
-// of the transcript first, a record only a later start of the bridge reads, and no row that holds
-// this seam starts the session's bridge again.
 func (s *servedSeams) rewrite(j *Journal) {
 	if j == nil {
 		s.event("rewrite_refused", map[string]any{"error": "the bridge has no open journal"})
@@ -126,8 +106,6 @@ type servedFile struct {
 }
 
 func (f *servedFile) Sync() error {
-	// A rewrite renames its new file over the journal and appends to that same handle from then
-	// on, so its syncs are the journal's once the rewrite's path no longer names this file.
 	if f.seam == "rewrite" {
 		mine, err := f.File.Stat()
 		named, nameErr := os.Stat(f.Name())
@@ -141,8 +119,6 @@ func (f *servedFile) Sync() error {
 	return f.seams.timed(f.seam, f.Name(), f.File.Sync)
 }
 
-// timed runs sync, a sync the seam let through, and records how long it took, which the Clock
-// row reports as a diagnosis.
 func (s *servedSeams) timed(seam, file string, sync func() error) error {
 	began := time.Now()
 	err := sync()
@@ -150,9 +126,6 @@ func (s *servedSeams) timed(seam, file string, sync func() error) error {
 	return err
 }
 
-// servedBearer presents the token DISPATCH_TOKEN_FILE names, read again for every request, as
-// `legion claude-bridge` does under tmux and in a pod with no broker (cmd/legion's
-// heldBearerTransport).
 type servedBearer struct{ file string }
 
 func (t servedBearer) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -195,8 +168,6 @@ func TestServedRowsSeamBridge(t *testing.T) {
 	}
 	defer record.Close()
 	s := &servedSeams{dir: dir, log: record, mode: map[string]string{}, free: map[string]chan struct{}{}}
-	// SERVED_ROWS_SEAM_MODES sets seams before the bridge starts ("transcript=fail,journal=hold"),
-	// so a fault a row set before a restart holds from the restarted bridge's first sync.
 	for _, pair := range strings.Split(os.Getenv("SERVED_ROWS_SEAM_MODES"), ",") {
 		seam, mode, ok := strings.Cut(pair, "=")
 		if !ok {
@@ -223,8 +194,6 @@ func TestServedRowsSeamBridge(t *testing.T) {
 			Log: log.New(os.Stderr, "[claude-bridge] ", 0), Clock: cfg.Clock,
 		})
 	}
-	// A bridge killed by a row (a crash restart) leaves its socket behind, which the next start of
-	// the same session would otherwise fail to listen on.
 	control := filepath.Join(dir, "control.sock")
 	if err := os.Remove(control); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)

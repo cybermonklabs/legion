@@ -1,7 +1,3 @@
-// The handed-save case of scripts/e2e/guest-power-loss.sh (scripts/e2e/docs/guest-power-loss.md):
-// the Claude Code plugin's save of a turn record moved from reserved to handed, run inside the
-// guest kernel on the device whose power the script cuts. The script compiles this file with
-// `bun build --compile`, so the guest runs the plugin's own save under the pinned Bun.
 import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import {
@@ -42,8 +38,6 @@ if (disk === undefined || disk === "") {
 const file = userTurnStateFile(join(disk, "plugin-data"), "ses_guest");
 
 if (phase === `${CASE} write`) {
-  // The state directory and the reserved record are made durable by the driver's own fsyncs, as a
-  // session's are long before it hands a Send over, so the case holds the save's own syncs alone.
   let directory = disk;
   for (const part of relative(disk, dirname(file)).split(sep)) {
     directory = join(directory, part);
@@ -67,7 +61,6 @@ if (phase === `${CASE} write`) {
   syncPath(dirname(file));
   await userTurnState(file, await readUserTurnState(file)).handOver(KEY);
   await requireHanded("before the loss");
-  // Straight to the descriptor: the script reads this line from a file while the process sleeps.
   writeSync(1, `GUEST-POWER-LOSS READY ${CASE}\n`);
   await Bun.sleep(24 * 60 * 60 * 1000);
   fail("the script never killed the write phase");

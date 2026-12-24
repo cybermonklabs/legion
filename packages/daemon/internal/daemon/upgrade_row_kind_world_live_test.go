@@ -29,48 +29,31 @@ import (
 	"time"
 )
 
-// rowKTokenPattern is every Send's token: URK, the Send's label, a dash and ten hex digits. Each
-// Send's body names its own token and no other, so a request or a transcript row is joined to a
-// Send by the tokens it holds.
 var rowKTokenPattern = regexp.MustCompile(`URK[A-Z][A-Z0-9]*-[0-9a-f]{10}`)
 
-// rowKHoldBound is the longest the stand-in holds an answer open: the turn the round's bound steps
-// over is held for under a minute before the replacement, and a hold that outlives the pod ends
-// with the client's own disconnect.
 const rowKHoldBound = 20 * time.Minute
 
-// rowKBlock is one text block of a user message, kept whole where it holds a token.
 type rowKBlock struct {
 	Text   string   `json:"text"`
 	Tokens []string `json:"tokens"`
 }
 
-// rowKRequest is one Messages request the stand-in took.
 type rowKRequest struct {
-	Seq    int       `json:"seq"`
-	At     time.Time `json:"at"`
-	Model  string    `json:"model"`
-	Stream bool      `json:"stream"`
-	// Main is whether the request carries tools: Claude Code's conversation, not one of its side
-	// requests (a title, a quota probe).
-	Main     bool `json:"main"`
-	Messages int  `json:"messages"`
-	// LastUser is each text block of the newest user message that holds a token: the input the
-	// request answers.
-	LastUser       []rowKBlock `json:"lastUser"`
-	LastUserTokens []string    `json:"lastUserTokens"`
-	// History is how many user messages of the request carry each token: two is one Send twice in
-	// one model context.
-	History map[string]int `json:"history"`
-	Held    bool           `json:"held"`
-	// End is "answered" once the stand-in wrote its whole answer, "aborted" where the client went
-	// first, and "" while the request is open.
-	End   string     `json:"end"`
-	EndAt *time.Time `json:"endAt,omitempty"`
-	File  string     `json:"file"`
+	Seq            int            `json:"seq"`
+	At             time.Time      `json:"at"`
+	Model          string         `json:"model"`
+	Stream         bool           `json:"stream"`
+	Main           bool           `json:"main"`
+	Messages       int            `json:"messages"`
+	LastUser       []rowKBlock    `json:"lastUser"`
+	LastUserTokens []string       `json:"lastUserTokens"`
+	History        map[string]int `json:"history"`
+	Held           bool           `json:"held"`
+	End            string         `json:"end"`
+	EndAt          *time.Time     `json:"endAt,omitempty"`
+	File           string         `json:"file"`
 }
 
-// rowKModel is the stand-in.
 type rowKModel struct {
 	t   *testing.T
 	url string
@@ -81,8 +64,7 @@ type rowKModel struct {
 	seq      int
 	requests []*rowKRequest
 	held     map[string]bool
-	// changed is closed and replaced at every change of held, which wakes each held request.
-	changed chan struct{}
+	changed  chan struct{}
 }
 
 func serveRowKModel(t *testing.T, bind, host, dir string) *rowKModel {
@@ -95,7 +77,6 @@ func serveRowKModel(t *testing.T, bind, host, dir string) *rowKModel {
 	return m
 }
 
-// rowKMessages is the part of a Messages request the stand-in reads.
 type rowKMessages struct {
 	Model    string            `json:"model"`
 	Stream   bool              `json:"stream"`
@@ -106,8 +87,6 @@ type rowKMessages struct {
 	} `json:"messages"`
 }
 
-// rowKTexts is each text block of content, a string or a list of blocks; a tool's result is no
-// person's input and is left out.
 func rowKTexts(content json.RawMessage) []string {
 	var text string
 	if json.Unmarshal(content, &text) == nil {
@@ -225,7 +204,6 @@ func (m *rowKModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 var rowKResponses atomic.Uint64
 
-// rowKAnswer answers one request with text, streamed where it asked for a stream.
 func rowKAnswer(w http.ResponseWriter, stream bool, model, text string) {
 	if stream {
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText(text))
@@ -239,8 +217,6 @@ func rowKAnswer(w http.ResponseWriter, stream bool, model, text string) {
 	})
 }
 
-// awaitRelease waits until no token of tokens is held, pinging every fifteen seconds, and answers
-// true; it answers false once the client is gone or rowKHoldBound has passed.
 func (m *rowKModel) awaitRelease(ctx context.Context, tokens []string, ping func()) bool {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -285,7 +261,6 @@ func (m *rowKModel) record(kind string, r *rowKRequest) {
 	_, _ = m.log.Write(append(line, '\n'))
 }
 
-// hold holds every later main request whose newest user message names a token of tokens.
 func (m *rowKModel) hold(tokens ...string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -296,7 +271,6 @@ func (m *rowKModel) hold(tokens ...string) {
 	m.changed = make(chan struct{})
 }
 
-// release lets go every request held for tokens alone, and holds no later one for them.
 func (m *rowKModel) release(tokens ...string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -315,7 +289,6 @@ func (m *rowKModel) releaseAll() {
 	m.changed = make(chan struct{})
 }
 
-// snapshot is a copy of every request taken so far.
 func (m *rowKModel) snapshot() []rowKRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -326,7 +299,6 @@ func (m *rowKModel) snapshot() []rowKRequest {
 	return out
 }
 
-// newestFor is the newest main request whose newest user message names token, and whether one is.
 func (m *rowKModel) newestFor(token string) (rowKRequest, bool) {
 	requests := m.snapshot()
 	for i := len(requests) - 1; i >= 0; i-- {
@@ -337,7 +309,6 @@ func (m *rowKModel) newestFor(token string) (rowKRequest, bool) {
 	return rowKRequest{}, false
 }
 
-// heldOpen is whether a held request for token is open now.
 func (m *rowKModel) heldOpen(token string) bool {
 	for _, r := range m.snapshot() {
 		if r.Main && r.Held && r.End == "" && slices.Contains(r.LastUserTokens, token) {
@@ -347,7 +318,6 @@ func (m *rowKModel) heldOpen(token string) bool {
 	return false
 }
 
-// answered is whether a main request whose newest user message names token was answered whole.
 func (m *rowKModel) answered(token string) bool {
 	for _, r := range m.snapshot() {
 		if r.Main && r.End == "answered" && slices.Contains(r.LastUserTokens, token) {
@@ -357,7 +327,6 @@ func (m *rowKModel) answered(token string) bool {
 	return false
 }
 
-// lastMainAt is when the newest main request came, the zero time for none.
 func (m *rowKModel) lastMainAt() time.Time {
 	requests := m.snapshot()
 	for i := len(requests) - 1; i >= 0; i-- {
@@ -368,13 +337,6 @@ func (m *rowKModel) lastMainAt() time.Time {
 	return time.Time{}
 }
 
-// ---- the Dispatch the daemon and the pods are told ---------------------------------------------------
-
-// rowKDispatchFront is the dispatch_url of both boots, and so every pod's DISPATCH_URL: the
-// daemon's own calls, which its client marks with its user agent (`legion-daemon/…`), reach the
-// run's board as the role-profile proofs' Dispatch answers them (roleProfileDispatch), and every
-// other call, each a pod's (claude-envoy's accept of a person's Send, its receipts, its replies),
-// reaches the run's real Dispatch unchanged, logged by method, path and status.
 type rowKDispatchFront struct {
 	url           string
 	board         *liveDispatch
@@ -428,21 +390,14 @@ func (f *rowKDispatchFront) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	_, _ = fmt.Fprintf(f.log, "%s %s %s %d (%s)\n", time.Now().UTC().Format(time.RFC3339Nano), req.Method, req.URL.Path, recorded.status, req.UserAgent())
 }
 
-// ---- a person's Send ---------------------------------------------------------------------------------
-
-// rowKPerson is the person every Send is from, by the trusted identity header the run's Dispatch
-// takes.
 const rowKPerson = "upgrade-row-k"
 
-// rowKSend is one person's Send and what Dispatch answered its post.
 type rowKSend struct {
-	Label   string `json:"label"`
-	Purpose string `json:"purpose"`
-	Token   string `json:"token"`
-	Body    string `json:"body"`
-	Session string `json:"session"`
-	// Outcome is "stored" (Dispatch answered 200 or 201 with an id), "refused" (an answer that is
-	// no reason to try again) or "failed" (the deadline passed on answers that said to try again).
+	Label      string    `json:"label"`
+	Purpose    string    `json:"purpose"`
+	Token      string    `json:"token"`
+	Body       string    `json:"body"`
+	Session    string    `json:"session"`
 	Outcome    string    `json:"outcome"`
 	ID         string    `json:"id,omitempty"`
 	Status     int       `json:"status,omitempty"`
@@ -452,11 +407,6 @@ type rowKSend struct {
 	Last       string    `json:"last,omitempty"`
 }
 
-// postRowKSend posts s to Dispatch as the person's message to the session, as a person's Send in
-// the dashboard is posted, under an Idempotency-Key of its own: Dispatch answers a repeat under the
-// key from the message the first post stored and writes no second one, so a post is tried again on
-// a timeout, a refused connection, or an answer that says Dispatch could not take it yet (no such
-// session, no listener, the key's first post still running), until deadline.
 func postRowKSend(base string, s *rowKSend, deadline time.Duration) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	body, _ := json.Marshal(map[string]string{"body": s.Body, "delivery": "steer"})
@@ -504,7 +454,6 @@ func postRowKSend(base string, s *rowKSend, deadline time.Duration) {
 	}
 }
 
-// rowKGet is one GET of the run's real Dispatch as the person, its status and body.
 func rowKGet(base, path string) (int, []byte) {
 	status, body, err := dispatchExchange(&http.Client{Timeout: 20 * time.Second}, base, http.MethodGet, path, nil, dispatchUser(rowKPerson))
 	if err != nil {
@@ -513,7 +462,6 @@ func rowKGet(base, path string) (int, []byte) {
 	return status, body
 }
 
-// rowKAgentListed is whether Dispatch lists session among the agents a person can send to.
 func rowKAgentListed(base, session string) bool {
 	status, body := rowKGet(base, "/api/v1/agents")
 	if status != http.StatusOK {
@@ -540,7 +488,6 @@ func rowKAgentListed(base, session string) bool {
 	})
 }
 
-// rowKDeliveries is the stored message id's attempts as Dispatch shows them, and each reply.
 type rowKDeliveries struct {
 	Status     int               `json:"status"`
 	Message    json.RawMessage   `json:"message"`
@@ -548,17 +495,12 @@ type rowKDeliveries struct {
 	Replies    []rowKReply       `json:"replies"`
 }
 
-// rowKReply is a reply an attempt names, with its own body. InThread is false where the
-// conversation Dispatch answers for the Send holds no reply of that id.
 type rowKReply struct {
 	ID       string `json:"id"`
 	Body     string `json:"body"`
 	InThread bool   `json:"inThread"`
 }
 
-// rowKReadDeliveries reads the conversation the Send roots. The route answers that whole
-// conversation by the id of any message in it, so a reply's own words are among its replies: a
-// read by the reply's id answers the Send as its message.
 func rowKReadDeliveries(base, id string) rowKDeliveries {
 	status, body := rowKGet(base, "/api/v1/messages/"+url.PathEscape(id))
 	read := rowKDeliveries{Status: status, Message: json.RawMessage(rowKJSON(body))}
@@ -594,7 +536,6 @@ func rowKReadDeliveries(base, id string) rowKDeliveries {
 	return read
 }
 
-// rowKJSON is body where it is JSON, and a JSON string of it otherwise.
 func rowKJSON(body []byte) []byte {
 	if json.Valid(body) {
 		return body
@@ -603,8 +544,6 @@ func rowKJSON(body []byte) []byte {
 	return quoted
 }
 
-// rowKSettled is whether Dispatch holds an outcome for the latest attempt of id: an accepted user
-// turn, a written receipt, a reply or a failure.
 func rowKSettled(base, id string) bool {
 	read := rowKReadDeliveries(base, id)
 	if len(read.Deliveries) == 0 {
@@ -620,9 +559,6 @@ func rowKSettled(base, id string) bool {
 	return latest.AcceptedAs != nil || latest.WriteReceipt == "written" || latest.ReplyID != "" || latest.State == "failed"
 }
 
-// ---- the resumed session's transcript ----------------------------------------------------------------
-
-// rowKTranscriptRow is one line of a Claude Code transcript that names a token.
 type rowKTranscriptRow struct {
 	Line      int      `json:"line"`
 	Type      string   `json:"type"`
@@ -633,8 +569,6 @@ type rowKTranscriptRow struct {
 	Tokens    []string `json:"tokens"`
 }
 
-// rowKTranscript is every line of a Claude Code transcript that names a token: a user row by its
-// text blocks, any other row by the tokens its raw line holds.
 func rowKTranscript(content []byte) []rowKTranscriptRow {
 	var rows []rowKTranscriptRow
 	for i, line := range bytes.Split(content, []byte("\n")) {
@@ -665,11 +599,6 @@ func rowKTranscript(content []byte) []rowKTranscriptRow {
 	return rows
 }
 
-// ---- the per-Send table ------------------------------------------------------------------------------
-
-// rowKClass is how a text block carries a Send: "own" where the block is the Send's body, the
-// person's own turn, and "card" where it holds the Send's token in anything else, the rendered
-// envelope claude-envoy hands a session for a frame it does not take as the person's turn.
 func rowKClass(text, body string) string {
 	if strings.TrimSpace(text) == strings.TrimSpace(body) {
 		return "own"
@@ -694,44 +623,33 @@ type rowKRowRef struct {
 	Excerpt   string `json:"excerpt,omitempty"`
 }
 
-// rowKRow is one Send's row of the table.
 type rowKRow struct {
-	Label        string `json:"label"`
-	Purpose      string `json:"purpose"`
-	Token        string `json:"token"`
-	DispatchID   string `json:"dispatchId"`
-	PostOutcome  string `json:"postOutcome"`
-	PostAttempts int    `json:"postAttempts"`
-	// ReachedModel is how many main requests' newest user message carries the Send: each is the
-	// Send handed to the model as new input.
-	ReachedModel int              `json:"reachedModel"`
-	Answered     int              `json:"answered"`
-	Aborted      int              `json:"aborted"`
-	Requests     []rowKRequestRef `json:"requests"`
-	SideRequests int              `json:"sideRequests"`
-	// MostTimesInOneContext is the most user messages of one main request that carry the Send.
-	MostTimesInOneContext int `json:"mostTimesInOneContext"`
-	// InResumedContext is whether a main request made after the old pod was gone carries the Send
-	// in any user message: the resumed session's model has it.
-	InResumedContext bool `json:"inResumedContext"`
-	// RestoredRows are the transcript rows that carry the Send in what the session store held once
-	// the old pod was gone, which is what the new pod's launcher restores; NewPodRows the same rows
-	// in the new pod's file once the resumed session registered; FinalRows in the store at the end.
-	RestoredRows []rowKRowRef   `json:"restoredRows"`
-	NewPodRows   []rowKRowRef   `json:"newPodRows"`
-	FinalRows    []rowKRowRef   `json:"finalRows"`
-	JournalLines int            `json:"journalLines"`
-	Dispatch     rowKDeliveries `json:"dispatch"`
-	Latest       map[string]any `json:"latestDelivery"`
-	Lost         bool           `json:"lost"`
-	Twice        bool           `json:"twiceToModel"`
-	Card         bool           `json:"cardReturn"`
-	Verdict      string         `json:"verdict"`
-	Send         *rowKSend      `json:"send"`
+	Label                 string           `json:"label"`
+	Purpose               string           `json:"purpose"`
+	Token                 string           `json:"token"`
+	DispatchID            string           `json:"dispatchId"`
+	PostOutcome           string           `json:"postOutcome"`
+	PostAttempts          int              `json:"postAttempts"`
+	ReachedModel          int              `json:"reachedModel"`
+	Answered              int              `json:"answered"`
+	Aborted               int              `json:"aborted"`
+	Requests              []rowKRequestRef `json:"requests"`
+	SideRequests          int              `json:"sideRequests"`
+	MostTimesInOneContext int              `json:"mostTimesInOneContext"`
+	InResumedContext      bool             `json:"inResumedContext"`
+	RestoredRows          []rowKRowRef     `json:"restoredRows"`
+	NewPodRows            []rowKRowRef     `json:"newPodRows"`
+	FinalRows             []rowKRowRef     `json:"finalRows"`
+	JournalLines          int              `json:"journalLines"`
+	Dispatch              rowKDeliveries   `json:"dispatch"`
+	Latest                map[string]any   `json:"latestDelivery"`
+	Lost                  bool             `json:"lost"`
+	Twice                 bool             `json:"twiceToModel"`
+	Card                  bool             `json:"cardReturn"`
+	Verdict               string           `json:"verdict"`
+	Send                  *rowKSend        `json:"send"`
 }
 
-// rowKRows joins each Send to the requests, the transcripts, the journal and Dispatch's record.
-// goneAt is when the old pod was gone, which tells a request of the old pod from the new pod's.
 func rowKRows(sends []*rowKSend, requests []rowKRequest, restored, newPod, final []rowKTranscriptRow, journal []byte, goneAt time.Time, dispatch string) []rowKRow {
 	rows := make([]rowKRow, 0, len(sends))
 	for _, s := range sends {
@@ -831,7 +749,6 @@ func rowKRows(sends []*rowKSend, requests []rowKRequest, restored, newPod, final
 	return rows
 }
 
-// rowKTable is the table as markdown, one line per Send.
 func rowKTable(rows []rowKRow) string {
 	lines := []string{
 		"| Send | purpose | reached-model count (answered/aborted), each request | most times in one context | in resumed context | restored transcript rows | new pod's rows | final transcript rows | Dispatch: latest attempt; attempts; replies | verdict |",

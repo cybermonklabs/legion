@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The fixture credentials are no credential: only these tests send them, to a stand-in provider.
 const (
 	captureFixtureToken = "fixture-only-token-c4f3a9d2"
 	captureFixtureKey   = "fixture-only-api-key-7be1"
@@ -59,8 +58,6 @@ func captureToolUse(index int) string {
 		captureBlockStop(index)
 }
 
-// captureStepped is a stand-in provider that streams each step it is given, and ends the stream
-// when steps closes.
 func captureStepped(steps <-chan string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -90,18 +87,16 @@ func captureWhole(body string) http.HandlerFunc {
 }
 
 type captureRig struct {
-	id      string
-	journal *Journal
-	gate    *CaptureGate
-	files   *journalFiles
-	store   *journalStore
-	hanging *captureHangingStore
-	path    string
-	url     string
-	log     *captureLog
-	stop    func() error
-	// The latest hand-over's record seq and stdin stamp, and the first write a record did not
-	// cover as it ended (checkWrite).
+	id        string
+	journal   *Journal
+	gate      *CaptureGate
+	files     *journalFiles
+	store     *journalStore
+	hanging   *captureHangingStore
+	path      string
+	url       string
+	log       *captureLog
+	stop      func() error
 	lastSeq   atomic.Uint64
 	lastStdin atomic.Int64
 	uncovered atomic.Pointer[string]
@@ -115,12 +110,9 @@ type captureRigOptions struct {
 	listener  func(net.Listener) net.Listener
 	clock     Clock
 	keepsBody func(method, path string) bool
-	// hang, with store, makes the store one that can hang (captureHangingStore) for that long.
-	hang time.Duration
+	hang      time.Duration
 }
 
-// captureHangingStore is a store that, while hang is set, answers an append only after after has
-// passed, with an error, as a store whose connection stalls answers at its call's timeout.
 type captureHangingStore struct {
 	*journalStore
 	after time.Duration
@@ -139,8 +131,6 @@ func (s *captureHangingStore) Append(ctx context.Context, batch []byte) error {
 	}
 }
 
-// newCaptureRig starts a stand-in provider and a capture in front of it, recording in a journal
-// whose syncs the test can hold.
 func newCaptureRig(t *testing.T, provider http.Handler, opts captureRigOptions) *captureRig {
 	t.Helper()
 	server := httptest.NewServer(provider)
@@ -191,10 +181,6 @@ func (rig *captureRig) storeCalls() int {
 	return len(rig.store.calls)
 }
 
-// handOver hands a frame over as the bridge does, while the capture's forwards wait: first runs
-// first (nil runs nothing), then the frame's record is appended, then its stdin write, which it
-// stamps on clock. It notes the hand-over as the latest, and answers its record's seq and the
-// stamp.
 func (rig *captureRig) handOver(id string, clock *atomic.Int64, first func()) (uint64, int64, error) {
 	var seq uint64
 	var stdin int64
@@ -220,9 +206,6 @@ func (rig *captureRig) handOver(id string, clock *atomic.Int64, first func()) (u
 	return seq, stdin, err
 }
 
-// checkWrite runs as each write to Claude Code ends, stamped on the hand-overs' clock. It notes a
-// write after the latest hand-over's stdin write that no durable response record after that
-// hand-over covers at that moment, when a crash would leave the journal certifying no release.
 func (rig *captureRig) checkWrite(stamp int64) {
 	seq, stdin := rig.lastSeq.Load(), rig.lastStdin.Load()
 	if stdin == 0 || stamp < stdin {
@@ -241,7 +224,6 @@ func (rig *captureRig) requireNoUncoveredWrite(t *testing.T) {
 	}
 }
 
-// captureFreeSyncs stops holding the journal's syncs and frees each one held.
 func captureFreeSyncs(files *journalFiles) {
 	files.mu.Lock()
 	files.hold = false
@@ -269,8 +251,6 @@ func (l *captureLog) String() string {
 	return l.buf.String()
 }
 
-// captureClient is Claude Code's side: a client on a transport of its own, which counts each byte
-// it reads from the capture.
 func captureClient(t *testing.T) (*http.Client, *atomic.Int64) {
 	received := &atomic.Int64{}
 	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -325,7 +305,6 @@ func captureCall(client *http.Client, req *http.Request) captureAnswer {
 	return captureAnswer{status: resp.StatusCode, body: string(body), err: err}
 }
 
-// captureBody reads a response body for as long as it goes on, as Claude Code does.
 type captureBody struct {
 	mu   sync.Mutex
 	got  []byte
@@ -388,7 +367,6 @@ func captureJoined(responses []JournalRecord) string {
 	return string(joined)
 }
 
-// captureEnding is the response record whose bytes end with event.
 func captureEnding(responses []JournalRecord, event string) (JournalRecord, bool) {
 	for _, r := range responses {
 		if strings.HasSuffix(string(r.Data), event) {
@@ -509,7 +487,6 @@ func TestCaptureRecordsAToolUseBatchBeforeTheClientSeesItsBlockStop(t *testing.T
 	}
 }
 
-// captureSyncFailures is the journal's file under a test that fails every sync while it says so.
 type captureSyncFailures struct {
 	failing atomic.Bool
 	failed  atomic.Int64
@@ -554,7 +531,6 @@ func TestCaptureHoldsTheResponseWhileTheJournalCannotRecordIt(t *testing.T) {
 				fail, heal, attempts = func() { rig.setStoreFailure(errors.New("the store is unreachable")) }, func() { rig.setStoreFailure(nil) }, rig.storeCalls
 			}
 			client, received := captureClient(t)
-			// The capture writes the answer's head with its first batch, so that comes first.
 			first := captureStart + captureText(0, "Recorded before the journal failed.")
 			steps <- first
 			resp, err := client.Do(captureRequest(t, context.Background(), rig.url, true))
@@ -624,7 +600,6 @@ func TestCaptureRetriesTheJournalOnlyOnItsClock(t *testing.T) {
 	}
 }
 
-// captureCountingTransport counts the bytes the capture reads from the provider.
 type captureCountingTransport struct {
 	base http.RoundTripper
 	read atomic.Int64
@@ -652,7 +627,6 @@ func (c *captureCountingTransport) RoundTrip(r *http.Request) (*http.Response, e
 
 func TestCaptureStopsReadingAtItsHoldAndAStopEndsTheProvidersRequest(t *testing.T) {
 	// Not parallel: it holds the two seconds in which a Stop must end the provider's request,
-	// which the parallel tests' load could make it miss.
 	const limit = 64 << 10
 	aborted := make(chan time.Time, 1)
 	delta := captureEvent("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"`+strings.Repeat("x", 1000)+`"}}`)
@@ -676,8 +650,6 @@ func TestCaptureStopsReadingAtItsHoldAndAStopEndsTheProvidersRequest(t *testing.
 	t.Cleanup(cancel)
 	req := captureRequest(t, ctx, rig.url, true)
 	done := make(chan error, 1)
-	// The provider's answer never ends, so the client reads at most twice the hold and keeps
-	// none of it: a capture with no hold fails below rather than fill the test's memory.
 	go func() {
 		resp, err := client.Do(req)
 		if err == nil {
@@ -766,7 +738,6 @@ func TestCapturePassesClaudeCodesCredentialAndAddsNone(t *testing.T) {
 	}
 }
 
-// captureOfRequest are the response records of request n.
 func captureOfRequest(responses []JournalRecord, n uint64) []JournalRecord {
 	var records []JournalRecord
 	for _, r := range responses {
@@ -777,8 +748,6 @@ func captureOfRequest(responses []JournalRecord, n uint64) []JournalRecord {
 	return records
 }
 
-// The credentials of a workload identity federation fixture: only these tests issue them, from a
-// stand-in token endpoint.
 const (
 	captureFixtureAssertion = "fixture-identity-assertion-5d1e"
 	captureFixtureAccess    = "fixture-federated-access-91c2"
@@ -798,12 +767,6 @@ var (
 	captureRefreshed = `{"access_token":"` + captureFixtureRefreshed + `","refresh_token":"` + captureFixtureRotated + `","token_type":"Bearer","expires_in":3600}`
 )
 
-// captureFederation runs, through a capture whose journal has a store, the calls Claude Code makes
-// at ANTHROPIC_BASE_URL under workload identity federation: an OAuth token exchange (request 1)
-// and a refresh (2), a hand-over, a model message (3), a second hand-over and a second refresh
-// (4). Each answer reaches the client whole. It fails t unless the model message's answer counts
-// as having reached Claude Code after its hand-over, and the second refresh's, which carries no
-// model output, does not.
 func captureFederation(t *testing.T, keepsBody func(method, path string) bool) *captureRig {
 	t.Helper()
 	provider := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -863,9 +826,6 @@ func captureFederation(t *testing.T, keepsBody func(method, path string) bool) *
 	return rig
 }
 
-// captureCredentialsHeld names each place that holds a credential of the federation fixture: the
-// journal file and its records' bytes, the store's appends and rows and their records' bytes,
-// and the log.
 func captureCredentialsHeld(t *testing.T, rig *captureRig) []string {
 	t.Helper()
 	file, err := os.ReadFile(rig.path)
@@ -1119,8 +1079,6 @@ func TestCaptureStartIsDurableBeforeItsURL(t *testing.T) {
 	}
 }
 
-// captureHeldWrites is the capture's listener under a test: it can hold each write to Claude
-// Code, and stamps each write's end on the test's clock.
 type captureHeldWrites struct {
 	net.Listener
 	clock   *atomic.Int64
@@ -1155,7 +1113,6 @@ func (w *captureHeldWrites) holdWrites() {
 	w.hold = true
 }
 
-// release stops holding writes and lets each held one through.
 func (w *captureHeldWrites) release() {
 	w.mu.Lock()
 	w.hold = false
@@ -1203,8 +1160,6 @@ func (c *captureHeldConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// watch has check run as each later write ends, with its stamp. Called once the capture runs, it
-// also lets every held write go before the capture's stop waits for its requests.
 func (w *captureHeldWrites) watch(t *testing.T, check func(stamp int64)) {
 	t.Cleanup(w.release)
 	w.mu.Lock()
@@ -1212,8 +1167,6 @@ func (w *captureHeldWrites) watch(t *testing.T, check func(stamp int64)) {
 	w.after = check
 }
 
-// captureCrossing is a capture whose writes to Claude Code the test can hold, with one answer
-// streaming and its first block at the client.
 type captureCrossing struct {
 	rig    *captureRig
 	clock  *atomic.Int64
@@ -1225,7 +1178,6 @@ type captureCrossing struct {
 	cancel context.CancelFunc
 }
 
-// captureCountTokens answers a side call: a call that is no turn's main request.
 const captureCountTokens = `{"input_tokens":12}`
 
 func newCaptureCrossing(t *testing.T, holdLimit int) *captureCrossing {
@@ -1263,8 +1215,6 @@ type captureHanded struct {
 	err   error
 }
 
-// cross holds the write of what step has the capture release, hands a frame over meanwhile,
-// runs during, then lets the write go and waits for it, and answers the hand-over.
 func (x *captureCrossing) cross(t *testing.T, step string, during func()) captureHanded {
 	t.Helper()
 	x.writes.holdWrites()
@@ -1287,8 +1237,6 @@ func (x *captureCrossing) cross(t *testing.T, step string, during func()) captur
 	return h
 }
 
-// requireCovered fails t where a byte went to Claude Code's connection after the hand-over's
-// stdin write and the journal holds no response record after the hand-over.
 func (x *captureCrossing) requireCovered(t *testing.T, h captureHanded) {
 	t.Helper()
 	x.rig.requireNoUncoveredWrite(t)
@@ -1399,8 +1347,6 @@ func TestCaptureRecordsAReleaseAfterAHandoverThatCameWhileTheStoreHeldItsBatch(t
 	}
 	body := captureReadAll(resp.Body)
 	testwait.Eventually(t, "the first block at the client", func() bool { return body.String() == first })
-	// The answer's next block is the first model answer's after this hand-over, so the capture
-	// holds it while the store refuses.
 	if _, _, err := rig.handOver("before-the-held-block", clock, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1410,8 +1356,6 @@ func TestCaptureRecordsAReleaseAfterAHandoverThatCameWhileTheStoreHeldItsBatch(t
 	held := captureText(1, "In the file, unconfirmed by the store, across the hand-over.")
 	steps <- held
 	testwait.Eventually(t, "the capture's refused store appends of the held block", func() bool { return rig.storeCalls() > tried+1 })
-	// The store comes back and the hand-over is appended while the capture's forwards wait, so
-	// the hand-over's record follows the held block's.
 	seq, stdin, err := rig.handOver("behind-the-store", clock, func() { rig.setStoreFailure(nil) })
 	if err != nil {
 		t.Fatal(err)
@@ -1531,9 +1475,6 @@ func TestCaptureAbandonedWhileHeldAppendsNothingMoreAndEndsTheProvidersRequest(t
 	}
 	body := captureReadAll(resp.Body)
 	testwait.Eventually(t, "the first block at the client", func() bool { return body.String() == first })
-	// After this hand-over the answer's next block is the first model answer's, which the capture
-	// holds; with no model answer recorded after the hand-over, the reissued answer is the first in
-	// turn.
 	if _, _, err := rig.handOver("before-the-held-block", &atomic.Int64{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1546,7 +1487,6 @@ func TestCaptureAbandonedWhileHeldAppendsNothingMoreAndEndsTheProvidersRequest(t
 	abandon()
 	testwait.ReceiveWithin(t, 2*time.Second, "the end of the abandoned call's request to the provider", "an abandoned call must end the model call", aborted)
 
-	// The journal stays unwritable: the reissued call is held the same way.
 	before := received.Load()
 	answer := make(chan captureAnswer, 1)
 	req := captureRequest(t, context.Background(), rig.url, true)
@@ -1575,19 +1515,13 @@ func TestCaptureAbandonedWhileHeldAppendsNothingMoreAndEndsTheProvidersRequest(t
 	}
 }
 
-// captureModelAnswer is a model message's whole answer, one text block and one tool_use block.
 var captureModelAnswer = captureStart + captureText(0, "A model answer.") + captureToolUse(1) + captureEnd
 
-// captureTurnCall is the body of a turn's streamed model call, and captureTitleCall a stand-in for
-// the call that names the session, a model message too, unstreamed.
 const (
 	captureTurnCall  = `{"model":"claude-standin","stream":true}`
 	captureTitleCall = `{"model":"claude-standin-small","max_tokens":512,"system":"Write a short title for this conversation.","messages":[{"role":"user","content":"Fix the failing test"}]}`
 )
 
-// captureAnswering is a stand-in provider that answers a model message's call with
-// captureModelAnswer streamed, or with captureFederatedMessage where the call asks for no stream,
-// and every other call with captureCountTokens.
 func captureAnswering() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -1605,8 +1539,6 @@ func captureAnswering() http.HandlerFunc {
 	}
 }
 
-// captureCallTo is Claude Code's call method path, with body where it is not empty, to rig's
-// capture.
 func captureCallTo(t *testing.T, rig *captureRig, method, path, body string) *http.Request {
 	t.Helper()
 	var reader io.Reader
@@ -1623,7 +1555,6 @@ func captureCallTo(t *testing.T, rig *captureRig, method, path, body string) *ht
 	return req
 }
 
-// captureTurn sends a turn's model call and fails t unless captureModelAnswer comes back whole.
 func captureTurn(t *testing.T, client *http.Client, rig *captureRig) {
 	t.Helper()
 	if got := captureCall(client, captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)); got.err != nil || got.body != captureModelAnswer {
@@ -1631,14 +1562,11 @@ func captureTurn(t *testing.T, client *http.Client, rig *captureRig) {
 	}
 }
 
-// captureThrough sends req from a goroutine of its own and answers what the client read once
-// that comes within 10 s, failing t where it does not: an answer the capture holds never comes.
 func captureThrough(t *testing.T, client *http.Client, req *http.Request, what string) captureAnswer {
 	t.Helper()
 	return captureThroughWithin(t, client, req, 10*time.Second, what)
 }
 
-// captureThroughWithin is captureThrough within bound.
 func captureThroughWithin(t *testing.T, client *http.Client, req *http.Request, bound time.Duration, what string) captureAnswer {
 	t.Helper()
 	answer := make(chan captureAnswer, 1)
@@ -1738,7 +1666,6 @@ func TestCaptureLetsALaterModelAnswerOfTheTurnThroughWhileTheJournalRefusesIt(t 
 	if rig.storeCalls() <= tried {
 		t.Fatal("the later answer reached Claude Code without a try of the store")
 	}
-	// The stop returns once the append of the records the capture did not wait for has answered.
 	if err := rig.stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -1768,8 +1695,6 @@ func TestCaptureLetsALaterAnswerThroughAStoreThatHangs(t *testing.T) {
 	}
 	captureTurn(t, client, rig)
 	rig.hanging.hang.Store(true)
-	// The capture learns of the outage when the store leaves the next answer's head unanswered for
-	// its call timeout; that answer goes on once the append fails.
 	captureTurn(t, client, rig)
 	later := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
 	if got := captureThroughWithin(t, client, later, callTimeout/3, "a later model answer while the store hangs"); got.err != nil || got.body != captureModelAnswer {
@@ -1916,7 +1841,6 @@ func TestCaptureHoldsTheRestOfALaterAnswerOnceAHandoverComes(t *testing.T) {
 	}
 	body := captureReadAll(got.resp.Body)
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the later answer's first block at the client while the store refuses", func() bool { return body.String() == passed })
-	// The store takes the hand-over's record and refuses again before the answer's next block.
 	seq, _, err := rig.handOver("during-the-later-answer", clock, func() { rig.setStoreFailure(nil) })
 	if err != nil {
 		t.Fatal(err)
@@ -1952,14 +1876,14 @@ func TestCaptureLogsEachOutageAndEachAnswerItLetThroughUnrecorded(t *testing.T) 
 	if _, _, err := rig.handOver("before-the-turn", &atomic.Int64{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	captureTurn(t, client, rig) // request 1, recorded
+	captureTurn(t, client, rig)
 	rig.setStoreFailure(errors.New("the store is unreachable"))
 	model := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
-	if got := captureThrough(t, client, model, "the later model answer"); got.body != captureModelAnswer { // request 2
+	if got := captureThrough(t, client, model, "the later model answer"); got.body != captureModelAnswer {
 		t.Fatalf("the later model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
 	}
 	count := captureCallTo(t, rig, http.MethodPost, "/v1/messages/count_tokens?beta=true", `{"model":"claude-standin"}`)
-	if got := captureThrough(t, client, count, "the token count"); got.body != captureCountTokens { // request 3
+	if got := captureThrough(t, client, count, "the token count"); got.body != captureCountTokens {
 		t.Fatalf("the token count got %q (%v), want %q", got.body, got.err, captureCountTokens)
 	}
 	id := regexp.QuoteMeta(rig.id)
@@ -1972,16 +1896,14 @@ func TestCaptureLogsEachOutageAndEachAnswerItLetThroughUnrecorded(t *testing.T) 
 	logged("the later model answer's line", fmt.Sprintf(`answer unrecorded: request=2 kind=model bytes=%d tool_use=1`, len(captureModelAnswer)))
 	logged("the token count's line", fmt.Sprintf(`answer unrecorded: request=3 kind=auxiliary bytes=%d tool_use=0`, len(captureCountTokens)))
 	rig.setStoreFailure(nil)
-	// After a hand-over the next model answer waits for its record, which ends the outage; an answer
-	// that is not the first would go on while the capture still counts the outage as running.
 	if _, _, err := rig.handOver("after-the-first-outage", &atomic.Int64{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	captureTurn(t, client, rig) // request 4, recorded
+	captureTurn(t, client, rig)
 	logged("the first outage's end", fmt.Sprintf(`journal outage ended: by=record duration_ms=\d+ answers_unrecorded=2 bytes_unrecorded=%d`, len(captureModelAnswer)+len(captureCountTokens)))
 	rig.setStoreFailure(errors.New("the store is unreachable again"))
 	again := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
-	if got := captureThrough(t, client, again, "the model answer in the second outage"); got.body != captureModelAnswer { // request 5
+	if got := captureThrough(t, client, again, "the model answer in the second outage"); got.body != captureModelAnswer {
 		t.Fatalf("the model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
 	}
 	logged("the second outage's start", `journal outage started: request=5: .*the store is unreachable again`)

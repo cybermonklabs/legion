@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
-// Refusing an earlier batch could leave the ack queued behind a fake-clock retry rather than
-// written locally, so only the ack's own append starts this store's outage.
 type unconfirmedSettledAckStore struct {
 	journalStore
 	refuseAck bool

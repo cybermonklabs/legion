@@ -1,24 +1,7 @@
 package claudebridge
 
-// A person's Send of claude-envoy 7.3.0 to 10.0.6 has no receipts and posts nothing to Dispatch
-// when its relay gives a frame up, so the bridge counts the Send's lasting drops and gives it up
-// itself. The Send's own line and that client's cards of it are one frame (heldAttempt). After
-// each lasting drop before the give-up, the bridge hands the line over once more itself, and a
-// line whose client still waits for its answer gets that answer only once the new offer is
-// decided (goesAgain). The client sends a Send it was answered not taken again only as a card, and
-// its relay gives the frame up at its third failed delivery, line and cards together. A stop's
-// cancel answered cancelled counts toward no give-up: it follows a person's Stop, and puts the
-// frame back in the queue (giveBack), never through decideNotTaken.
-
-// legacyRelayAttemptsBeforeFailed is the failed delivery at which the relay of claude-envoy 7.3.0
-// to 10.0.6 gives a frame up, its RELAY_ATTEMPTS_BEFORE_FAILED. Those releases are frozen, so this
-// count stays what they shipped whatever packages/contracts says now (relayAttemptsBeforeFailed,
-// the current plugin's count).
 const legacyRelayAttemptsBeforeFailed = 3
 
-// givenUpAt is the refusal of a frame at which its client gives the frame up, by its line's
-// take_receipts mark: a marked line is the current claude-envoy's (relayAttemptsBeforeFailed), and
-// an unmarked one is of claude-envoy 7.3.0 to 10.0.6 (legacyRelayAttemptsBeforeFailed).
 func givenUpAt(receipts bool) int {
 	if receipts {
 		return relayAttemptsBeforeFailed
@@ -26,16 +9,6 @@ func givenUpAt(receipts bool) int {
 	return legacyRelayAttemptsBeforeFailed
 }
 
-// countDrop counts drop, a lasting drop of the frame of found that evidence decided Claude Code
-// did not take, once toward the give-up of the Send of claude-envoy 7.3.0 to 10.0.6 that frame
-// stands for (legacySend). The count lives on the Send's own attempt, its message's line, and a
-// card's own attempt keeps it too, so a restart that holds either reads the Send given up
-// (answeredFromJournal, cardGivenUp, recoverAttempt). Each count is journaled with its drop and
-// the Send's message. At the third the Send is given up: nothing of it goes to Claude Code again,
-// and once that count is durable the bridge posts the drop's error reply to Dispatch
-// (replyGivenUp). A Send whose frame went past its pass bound undecided (untold) goes again no
-// more (goesAgain), so its first drop after that bound gives it up the same way, counted as the
-// third, so a restart reads it given up too.
 func (b *bridge) countDrop(found []delivery, drop string) {
 	for _, d := range found {
 		message, ok := legacySend(d)
@@ -63,8 +36,6 @@ func (b *bridge) countDrop(found []delivery, drop string) {
 	}
 }
 
-// givenUp is whether the Send of claude-envoy 7.3.0 to 10.0.6 that d is a frame of is given up
-// (countDrop).
 func (b *bridge) givenUp(d delivery) bool {
 	message, ok := legacySend(d)
 	if !ok {
@@ -74,12 +45,6 @@ func (b *bridge) givenUp(d delivery) bool {
 	return s != nil && s.refused >= legacyRelayAttemptsBeforeFailed
 }
 
-// replyGivenUp posts to Dispatch the error reply of message, a Send given up at drop, its third
-// lasting drop (HeldReporter.GivenUpReply), apart from the loop, and tries a read or a post that
-// fails again on the clock (readBackoff). A drop with no reply, or a pane with no Dispatch, posts
-// nothing. Nor does a Send whose cannot-tell reply the bridge posts (replyCannotTell): the
-// given-up text says Claude Code did not run it, which the bridge cannot tell, and Dispatch lets an
-// error reply replace the cannot-tell reply.
 func (b *bridge) replyGivenUp(message, drop string) {
 	_, untold := b.cannotTellReplies[message]
 	if _, replying := b.givingUp[message]; replying || untold || b.cfg.Held == nil || givenUpReplies[drop] == "" {
@@ -92,8 +57,6 @@ func (b *bridge) replyGivenUp(message, drop string) {
 	b.startGivenUpReply(message, drop)
 }
 
-// startGivenUpReply makes the reply of message's give-up at drop apart from the loop, which takes
-// its end from replied.
 func (b *bridge) startGivenUpReply(message, drop string) {
 	replying, ends, stop := b.cfg.Held.GivenUpReply(message, drop), b.replied, b.stop
 	go func() {
@@ -105,7 +68,6 @@ func (b *bridge) startGivenUpReply(message, drop string) {
 	}()
 }
 
-// givenUpReplyEnded takes the end of a reply of a give-up, or of the wait before it is made again.
 func (b *bridge) givenUpReplyEnded(end replyEnd) {
 	failed, replying := b.givingUp[end.message]
 	switch {
@@ -127,11 +89,6 @@ func (b *bridge) givenUpReplyEnded(end replyEnd) {
 	}
 }
 
-// replyGivenUps has Dispatch, for each Send of claude-envoy 7.3.0 to 10.0.6 the opened journal
-// holds given up, hear of the give-up where it has not: a bridge that died once the third count
-// was durable, before its reply reached Dispatch, left the Send there accepted with no word. The
-// reply goes only where Dispatch shows the attempt accepted and unsettled, so a reply that reached
-// it is not posted twice.
 func (b *bridge) replyGivenUps(records []JournalRecord) {
 	for _, r := range records {
 		if r.Kind == JournalRefused && r.Count == legacyRelayAttemptsBeforeFailed && r.DispatchMessageID != "" && r.ID == r.DispatchMessageID {

@@ -6,8 +6,6 @@ import { attemptOutcome, deliveryOutcome } from "./attempt-outcome";
 
 const withdrawnAt = "2026-10-12T01:00:06Z";
 
-/** An accepted Send's attempt as Dispatch serves it, mapped as every surface maps it
- *  (`deliveryOutcome`). */
 function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
   return {
     ...messageDeliveryFields(),
@@ -26,8 +24,6 @@ function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
   };
 }
 
-// Dispatch stores only the first of a Send's reply and a Stop's withdrawal, but a row an older
-// writer left can hold both. The reply means the Send reached the session, so it wins.
 test("a row holding both a stored reply and a withdrawal reads answered", () => {
   const combined = { reply_id: "reply-1", withdrawn_at: withdrawnAt };
   const rows: Partial<MessageDelivery>[] = [
@@ -92,10 +88,6 @@ test("a receipt-less acceptance survives a listener failure without an envelope"
   expect(attemptOutcome({ ...failed, withdrawnAt })).toBe("withdrawn");
 });
 
-// An older plugin's acceptance carries no write receipt. The session's reply that it cannot tell
-// whether it has the message ranks above that acceptance, live and once the session is gone,
-// held as the undecided input or not, so it never reads delivered. Control: without the reply the
-// acceptance reads accepted, or held while the undecided input's hold stands.
 test("a cannot-tell reply ranks above an older plugin's acceptance", () => {
   const undecided = { held_at: "2026-10-12T01:00:06Z", held_reason: "undecided_input" } as const;
   for (const sessionGone of [false, true]) {

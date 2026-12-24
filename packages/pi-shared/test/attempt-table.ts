@@ -1,4 +1,3 @@
-/** The attempt owner's states, including compound states that distinguish a race's outcome. */
 export const ATTEMPT_STATES = {
   reserved: "The handled marker and reservation are saved, with no accept open in this process.",
   "accept-open": "This process has an accept POST in flight.",
@@ -99,7 +98,6 @@ export const ATTEMPT_STATES = {
     "Dispatch holds the Stop's withdrawal of attempt 1, and the person's retry opened attempt 2.",
 } as const;
 
-/** Source events retain distinct keys even when several events have the same effect. */
 export const ATTEMPT_EVENTS = {
   "accept-200": "accept answers 200",
   "accept-final-refusal": "accept refused, final",
@@ -253,43 +251,30 @@ export const ATTEMPT_HANDOFF_MODES = [
   "not-applicable",
 ] as const;
 export type AttemptHandoffMode = (typeof ATTEMPT_HANDOFF_MODES)[number];
-/** Each host's production handoff paths: Claude has two, and the other hosts one native path.
- *  The first is a host's default, so no list is empty. */
 const HOST_HANDOFF_MODES = {
   claude: ["bridge", "mod-prompt"],
   codex: ["not-applicable"],
   pi: ["not-applicable"],
 } as const satisfies Record<AttemptHost, readonly [AttemptHandoffMode, ...AttemptHandoffMode[]]>;
-/** The handoff paths only named orders take (`labelledOrder`), which no cover enumerates: Claude
- *  Code's released bridge, which takes no receipts and writes each Send's row under an id of its
- *  own (`InboxRows` `message`), so only the row's words tie it to the Send; and the bridge that
- *  takes receipts, beside which the session keeps each reservation's receipt and no records. */
 const NAMED_HANDOFF_MODES = {
   claude: ["released", "receipts"],
   codex: [],
   pi: [],
 } as const satisfies Record<AttemptHost, readonly AttemptHandoffMode[]>;
-/** Claude Code's panes, whose bridge holds a Send's line until Claude Code takes it. */
 function inPane(variant: OrderVariant): boolean {
   return variant.mode === "bridge" || variant.mode === "released" || variant.mode === "receipts";
 }
-/** The handoffs that tie a Send's row to it by its words alone: the mod's, and the released
- *  bridge's. */
 function byWords(variant: OrderVariant): boolean {
   return variant.mode === "mod-prompt" || variant.mode === "released";
 }
-/** A host's production handoff paths (`HOST_HANDOFF_MODES`), its default first. */
 export function handoffModesFor(
   host: AttemptHost
 ): readonly [AttemptHandoffMode, ...AttemptHandoffMode[]] {
   return HOST_HANDOFF_MODES[host];
 }
-/** A variant a host runs, as `host/kind/mode`, its mode one of that host's own. */
 type AttemptVariantKey = {
   [Host in AttemptHost]: `${Host}/${AttemptKind}/${(typeof HOST_HANDOFF_MODES)[Host][number]}`;
 }[AttemptHost];
-/** The key of the variant `host`, `kind`, `mode`, `mode` being one of the host's own
- *  (`handoffModesFor`). */
 function attemptVariantKey(
   host: AttemptHost,
   kind: AttemptKind,
@@ -297,12 +282,6 @@ function attemptVariantKey(
 ): AttemptVariantKey {
   return `${host}/${kind}/${mode}` as AttemptVariantKey;
 }
-/**
- * A test that exercises a cell: its file, relative to the repository's root, and its title exactly
- * as that file writes it. A template keeps each `${…}` as written and a `test.each` title its
- * `%s`; a test a `for…of` declares is titled by the string the loop's literal list hands it. A Go
- * witness is its `Test…` function.
- */
 export interface AttemptWitness {
   readonly file: string;
   readonly title: string;
@@ -314,8 +293,6 @@ export interface AttemptCell {
   readonly hosts: readonly AttemptHost[];
   readonly outcome: string;
   readonly codePaths: readonly string[];
-  /** A source or recovery cell's witnesses. An `/order` cell names none: its witness is a
-   *  cell-cover order of each host it lists. */
   readonly tests: readonly AttemptWitness[];
 }
 type SourceRow = readonly [
@@ -331,7 +308,6 @@ const claude = ["claude"] as const;
 const codex = ["codex"] as const;
 const pi = ["pi"] as const;
 
-// The test files the witnesses below are in.
 const acceptTests = "packages/pi-shared/src/accept-user-turn.test.ts";
 const orderTests = "packages/pi-shared/test/attempt-orders.test.ts";
 const claudeRouterTests = "packages/claude-envoy/tests/user-turn-router.test.ts";
@@ -350,7 +326,6 @@ const piReceiptTests = "packages/pi-envoy/src/native-write-receipts.test.ts";
 const acceptGoTests = "packages/envoy/internal/dispatch/api/message_accept_test.go";
 const stopOrderGoTests = "packages/envoy/internal/dispatch/api/message_reply_stop_order_test.go";
 
-// One tuple per source row: its state, event, hosts, outcome, code paths and witnesses.
 const sourceRows = [
   [
     "accept-open",
@@ -1644,7 +1619,6 @@ const sourceRows = [
 ] as const satisfies readonly SourceRow[];
 
 const occurrences = new Map<string, number>();
-/** The seventy-nine source rows, with suffixes only for repeated state/event pairs. */
 export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
   ([state, event, hosts, outcome, codePaths, tests]) => {
     const pair = `${state}/${event}`;
@@ -1662,24 +1636,6 @@ export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
   }
 );
 
-/**
- * Occurrence bounds every host's orders share, not impossibility claims; each host's driver
- * declares the bounds of the events an order repeats (`ORDER_DRIVERS`). Outside-bound
- * schedules remain covered by the hosts' separate pair/repetition tests.
- * Settlement is a deterministic continuation, not another enumerated order.
- * The person's one retry opens a second attempt of the same message to the same session, as an
- * Aside: Dispatch keys a message's send by message and mode (the send's `key` in
- * `deliverMessageResuming`, `message_delivery.go`), so
- * a retry in the first attempt's mode repeats that frame's dedupe key and never reaches the
- * session inside the duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), while a mode change is a
- * frame of its own. Its
- * requests, and the agent's own reply, commit and answer at arrival, in arrival order, inside the
- * step that sent them, so only the first attempt's requests interleave with the other events:
- * the retry's own HTTP races are the first attempt's races on another key, and the rules across
- * attempts are judged at commit. Restart, passes and the native gates are shared and keep their
- * bounds, since Dispatch accepts one attempt of a message; the model counts Stops, which each
- * driver bounds (`OrderDriver.stops`).
- */
 export const ORDER_BOUNDS = {
   initialFrames: 1,
   restarts: 1,
@@ -1696,7 +1652,6 @@ export const ORDER_BOUNDS = {
   retryRequests: "answered-at-arrival",
   agentReplies: 1,
 } as const;
-/** Every event of an order. Each host's orders take only the events its driver declares. */
 export const ORDER_EVENTS = [
   "frame",
   "redeliver",
@@ -1732,34 +1687,13 @@ export const ORDER_EVENTS = [
   "taken-row-unsaved",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
-/**
- * What one host's order driver drives: the events the enumeration offers its orders, and the
- * bounds of the events an order repeats (`nextOrderSteps`). Each driver lists its own events, so
- * an event or a bound one driver gains leaves every other host's orders as they are, while the
- * transitions stay one reference model for every host. An event a driver lists whose host has no
- * entry point for it, as Codex's Stop, stays a causal exclusion (`IMPOSSIBLE_ORDERS`), which
- * counts each step it refuses.
- */
 export interface OrderDriver<Mode extends AttemptHandoffMode = AttemptHandoffMode> {
   readonly events: readonly OrderEvent[];
-  /**
-   * The events the driver drives in a named order (`labelledOrder`) that the enumeration never
-   * offers, so no cover, shard or seeded order takes them: each is a step of a head class the
-   * named orders pin, whose transitions the reference holds for those orders' paths.
-   */
   readonly namedEvents: readonly OrderEvent[];
-  /** How many Stops an order presses. */
   readonly stops: number;
   readonly redeliveriesPerGeneration: readonly [number, number];
   readonly recoveryPassesPerGeneration: readonly [number, number];
   readonly handoffCompletionsPerGeneration: readonly [number, number];
-  /**
-   * The modes whose orders take `unsaved-write`: a write the process's death interrupts before
-   * the plugin saves it, the generation's restart and its native write together. A mode takes it
-   * only where the restored process reads the write back from the host's own transcript, by the
-   * Send's own row, before any Stop. A bound, not an impossibility claim. A mode its driver does
-   * not list takes none, so a new mode takes none until its driver adds it here.
-   */
   readonly unsavedWriteModes: readonly Mode[];
 }
 export const ORDER_DRIVERS = {
@@ -1804,11 +1738,6 @@ export const ORDER_DRIVERS = {
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
     handoffCompletionsPerGeneration: [1, 1],
-    // The guarded bridge writes the Send's row under the attempt's exact UUID
-    // (`inboxAttemptUUID`), which proves that attempt's write alone. A terminal prompt's row
-    // carries Claude Code's own uuid and no tag, so nothing restored reads that write back from
-    // the transcript, only from the turn file's link of a row held before the mod's answer, which
-    // a death before its save loses too (`restartAttempt`).
     unsavedWriteModes: ["bridge"],
   },
   codex: {
@@ -1836,9 +1765,6 @@ export const ORDER_DRIVERS = {
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
     handoffCompletionsPerGeneration: [1, 1],
-    // Codex reads its marked row back by a rule of its own (`hostWrote`,
-    // `packages/claude-envoy/src/codex/`), not by the Send's own row before any Stop, so its
-    // events hold no `unsaved-write` either.
     unsavedWriteModes: [],
   },
   pi: {
@@ -1867,7 +1793,6 @@ export const ORDER_DRIVERS = {
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
     handoffCompletionsPerGeneration: [1, 1],
-    // Oh My Pi tags the message with its message id.
     unsavedWriteModes: ["not-applicable"],
   },
 } as const satisfies {
@@ -1875,7 +1800,6 @@ export const ORDER_DRIVERS = {
 };
 export type OrderGeneration = 0 | 1;
 export type OrderRequestRoute = "accept" | "recover" | "written" | "reply";
-/** A request identity names its sender and route ordinal, never the current process. */
 export interface OrderRequestID {
   readonly generation: OrderGeneration;
   readonly route: OrderRequestRoute;
@@ -1907,28 +1831,18 @@ type StoredOutcome =
 interface ModelRequest {
   id: OrderRequestID;
   committed: boolean;
-  /** `taken`: a write receipt that reports the Send taken while its row is not yet saved. */
   purpose: StoredOutcome | "written" | "taken";
   snapshotAccepted: boolean;
   snapshotSettled: boolean;
   afterNoAcceptance: boolean;
   entry: "frame" | "pass" | "receipt" | "command";
-  /** A request of the retry's attempt, which Dispatch answers at arrival (`ORDER_BOUNDS`). */
   retry?: true;
-  /**
-   * Dispatch refuses the request for good: another attempt holds the message's one acceptance
-   * (409 ACCEPT_ALREADY_ACCEPTED), or a later attempt supersedes this one (409
-   * ACCEPT_SUPERSEDED). A `/recover` is judged at its arrival and an accept at its commit.
-   */
   refused?: true;
 }
-/** One attempt's own facts: what Dispatch stored of it, and what this session holds of it. */
 export interface AttemptModel {
   accepted: boolean;
   written: boolean;
-  /** Dispatch committed a `/written`: a server fact the host learns only from an answer. */
   receipt: boolean;
-  /** The host knows Dispatch holds the write receipt or the attempt's outcome. */
   confirmed: boolean;
   unacceptedPathTaken: boolean;
   ready: boolean;
@@ -1939,65 +1853,17 @@ export interface AttemptModel {
   command: CommandState;
   restoredCommand: boolean;
   commandAnswered: boolean;
-  /** What Dispatch stored as the attempt's outcome, the Stop's answer's withdrawal among them: a
-   *  server fact the host learns only from an answer (`confirmed`). */
   stored: StoredOutcome;
   owner: boolean;
-  /**
-   * A pass that started its step at once still runs it, so the host's public recovery entry
-   * coalesces a later pass: Claude's and Codex's `recovering` promise, Oh My Pi's `sending`
-   * receipt. A step that waited queued started after its pass returned, and holds nothing.
-   */
   passHolds: boolean;
   queue: ("frame" | "pass" | "written")[];
-  /** Dispatch refused the attempt for good and the host retired its reservation: each later
-   *  frame of it is a card, unless a Stop withdrew it, and no pass asks about it again. Oh My Pi
-   *  retires no withdrawn reservation (`NativeWriteReceipts.retire`): while the withdrawal's
-   *  answer is owed, its frames and passes still recover it (`piWithdrawalOwed`). */
   refused: boolean;
-  /** Every host prepares one frame at a time, in arrival order (Claude Code's and Codex's
-   *  channel, `createChannelDelivery`'s `preparing`; Oh My Pi's relay, `createConsumerDelivery`):
-   *  a frame's preparation holds this attempt's owner. */
   frameOwns: boolean;
-  /** The attempt's first queued frame has begun its preparation, holding the channel, and waits
-   *  for the attempt's owner another action holds. */
   frameWaits: boolean;
-  /** Oh My Pi: the attempt's frame, accepted as a slash command, awaits the session file's flush
-   *  (`ensureOnDisk`) before its handler returns, so the relay hands over no later frame until
-   *  the command starts, a Stop withdraws the attempt or the process dies. Its preparation
-   *  (`frameOwns`) lasts as long, with the attempt's owner free. */
   frameFlushes: boolean;
-  /** The session showed a frame of the attempt as a card. */
   card: boolean;
-  /** Claude Code's mod-prompt: the Send's row came before the mod's answer to its write, and the
-   *  router holds it, linked in the turn file to the Send by its words, until that answer
-   *  (`takeByWords`), which posts the write receipt. */
   rowHeld: boolean;
-  /** A restart found the held row's link (`rowHeld`): whether Claude Code has the Send cannot be
-   *  told, so a frame of it posts the cannot-tell reply in place of the write receipt and hands
-   *  nothing over, and a pass confirms nothing. */
   cannotTell: boolean;
-  /**
-   * Claude Code: the Send was handed over to its host with no answer to its write, so the host may
-   * still hold it, and the plugin reads that write as unknown: a restart cut the write short, or
-   * the write ended unanswered (`write-unanswered`). Before the Send's bound
-   * (`OrderModelState.boundPassed`) a frame may hand it over again: beside the bridge, which keeps
-   * the line under the attempt's own id, any frame (`restored`); beside the mod, which writes an
-   * Envoy event once (`writeOnce`), only one under the event id of the frame that handed it over,
-   * the broker's redelivery of that frame (`covered`), while a new delivery of the attempt
-   * (`redeliver`), under an id of its own, asks nothing until the bound (`waitingDeliveries`). The
-   * first frame's answer decides it, and `none` follows. Beside the released bridge, which guards
-   * nothing, no frame hands it over again, and each asks nothing until the bound (`unguarded`).
-   * Past the bound no frame hands it over again (`pastBoundAfterUnseenWrite`): a frame of it asks
-   * nothing, beside the mod a frame under that event id first sets the wait for a row of the Send's
-   * words, and a pass posts its cannot-tell reply (`untold`); beside the mod a new delivery, and
-   * beside the released bridge any frame, posts that reply at its recovery's answer
-   * (`new-delivery`). A Stop before a frame decides it withdraws nothing: it leaves the Send
-   * unknown, and from then on a frame of it asks nothing and hands nothing over (`marked`). The
-   * mark's reply waits for the Send's bound, and where a row ties to the Send by its words also for
-   * the end of the wait for a row of them, which a pass ends as it starts, so there no action begun
-   * before that pass posts it; once it may post (`due`), a pass posts it.
-   */
   restoredHanding:
     | "none"
     | "covered"
@@ -2007,57 +1873,19 @@ export interface AttemptModel {
     | "new-delivery"
     | "marked"
     | "due";
-  /** Beside the mod, the frames of new deliveries queued while the Send is `covered`, each of which
-   *  asks nothing at its turn. */
   waitingDeliveries: number;
-  /** A Stop covered the Send while its host still held it unanswered, so its cancel withdrew
-   *  nothing (`coverHanded`): its write's answer decides it, and a restart before that answer
-   *  leaves it unknown (`marked`). */
   stopCovered: boolean;
-  /** The Send is handed over again after an earlier offer whose write may have run unseen, so an
-   *  answer that says only this offer wrote nothing does not say nothing was written. */
   earlierOfferUnknown: boolean;
-  /** A Stop's bridge removed the line of the Send while its cannot-tell reply was on its way to
-   *  Dispatch: the bridge's late withdrawal reply follows once that post's answer comes back. */
   withdrawnLateOwed: boolean;
-  /** The frame is handing the Send over, and its save of the handed record has not landed: no host
-   *  has the Send yet, so a Stop meanwhile withdraws it (`stopMayWithdraw`). */
   handSaving: boolean;
-  /** Dispatch holds the host's report that it took the Send, whose written receipt has not come. */
   takenReported: boolean;
 }
-/** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
-  /** Its frame has begun its preparation, so the session has handled the attempt. */
   asked: boolean;
-  /** Claude Code and Codex: the frames of attempt 1 whose preparation the retry's frame waits
-   *  behind. */
   behind: number;
-  /** Claude Code and Codex: the pass walks the retry's attempt once its step on attempt 1, which
-   *  started at once, ends (`recoverReservations` awaits such a step). */
   walkPending: boolean;
-  /**
-   * How many requests of each generation and route the retry's attempt has sent, as `ordinals`
-   * counts attempt 1's. Dispatch answers them at arrival, so no step names one and nothing after
-   * reads the count but the arrivals a runner compares: the graph's identity of a state leaves it
-   * out (`orderStateKey`).
-   */
   arrivals: number[];
 }
-/**
- * A finite reference state. Distinct prefixes may reach the same state, but the
- * iterator still emits BOTH prefixes and all of their suffixes. State sharing is
- * used only to count paths and check the complete finite graph without materializing
- * its potentially enormous path tree. Attempt 1's own facts are the state's own fields
- * (`AttemptModel`); the retry's are `retry`'s.
- *
- * The reference has no rule for Claude Code's pane whose released bridge names lines by their
- * message (the unguarded pane), for a group of Sends of the same words, for the bound of a lone
- * Send's wait for its row, which it keeps no clock for, or for a second Stop's withdrawal of a Send
- * whose first withdrawal's reply is owed (R19 of the record design). So the orders test none of
- * rulings 357, 360-363, 369, 370 and 376 (a): the attempt table's cells and the router's and the
- * pane's rows hold them.
- */
 export interface OrderModelState extends AttemptModel {
   generation: OrderGeneration;
   framed: boolean;
@@ -2066,35 +1894,21 @@ export interface OrderModelState extends AttemptModel {
   handoffs: [number, number];
   used: number;
   relayAckCommitted: boolean;
-  /** The generation of each Stop the person pressed, within the host driver's bound
-   *  (`OrderDriver.stops`). */
   stops: OrderGeneration[];
   stopGeneration: number;
   stopAnswerPending: boolean;
-  /** The bound of each Send handed over before now has passed: a restart moves the host's clock
-   *  past it unless it comes within it, and so does the clock step. */
   boundPassed: boolean;
-  /** The writes of attempt 1 that ended unanswered (`write-unanswered`). */
   unansweredWrites: number;
-  /** The disk refuses the turn file's saves (`stop-save-fails`): the Stop answers only once a save
-   *  of its records lands (`saves-land`). */
   savesRefused: boolean;
-  /** The disk holds the turn file's saves in flight (`handed-save-held`) until they land
-   *  (`handed-save-lands`). */
   savesHeld: boolean;
-  /** Claude Code's bridge: the restore's read of the transcript failed (`restart-read-fails`), so a
-   *  frame of a restored Send waits for a later read, which a recovery pass makes first. */
   restoreReadPending: boolean;
-  /** Claude Code's bridge: the line of attempt 1 is out of a Stop's reach (`line-unreached`). */
   lineUnreached: boolean;
-  /** The broker's redeliveries of attempt 1's frame in the live process (`broker-redeliver`). */
   brokerRedeliveries: number;
   commandRuns: 0 | 1;
   replyPosts: number;
   requests: ModelRequest[];
   ordinals: number[];
   retry: RetryModel | null;
-  /** The generation whose process the agent's reply came from, once it came. */
   agentReply: OrderGeneration | null;
 }
 const gateBits = { write: 2, "command-start": 4, "command-result": 8 } as const;
@@ -2162,7 +1976,6 @@ export function initialOrderState(): OrderModelState {
   };
 }
 const routes: readonly OrderRequestRoute[] = ["accept", "recover", "written", "reply"];
-/** The attempts the order has opened: the person's Send, then their retry. */
 function attemptsOf(state: OrderModelState): AttemptModel[] {
   return state.retry === null ? [state] : [state, state.retry];
 }
@@ -2171,8 +1984,6 @@ function attemptOf(state: OrderModelState, request: ModelRequest): AttemptModel 
   if (state.retry === null) throw new Error("A request of the retry's attempt came before it");
   return state.retry;
 }
-/** The attempt the native host holds or may take: the retry once it alone was handed over, else
- *  attempt 1. Dispatch accepts one attempt of a message, so only one is ever handed over. */
 function heldAttempt(state: OrderModelState): AttemptModel {
   return state.retry?.ready === true && !state.ready ? state.retry : state;
 }
@@ -2187,7 +1998,6 @@ function addRequest(
   const retry = attempt !== state;
   const counts = retry ? (attempt as RetryModel).arrivals : state.ordinals;
   const slot = state.generation * routes.length + routes.indexOf(route);
-  // Every slot starts at 0 (`initialOrderState`, `openRetry`).
   const ordinal = (counts[slot] ?? 0) + 1;
   counts[slot] = ordinal;
   const request: ModelRequest = {
@@ -2200,20 +2010,12 @@ function addRequest(
     snapshotSettled: attempt.stored !== "none" || attempt.receipt,
   };
   if (retry) request.retry = true;
-  // A `/recover` reads at arrival, and another accepted attempt refuses it.
   const otherAccepted = retry ? state.accepted : state.retry?.accepted === true;
   if (route === "recover" && !attempt.accepted && otherAccepted) request.refused = true;
   state.requests.push(request);
   if (route === "reply") state.replyPosts++;
   attempt.owner = true;
 }
-/**
- * What an Oh My Pi recovery pass walks, as its heartbeat and its startup recovery do
- * (`flushReceipts`, `recoverInterruptedCommands`): a withdrawal whose Stop answer is owed and not
- * yet finished, a saved native write not yet confirmed, and a restored command with no answer. A
- * clean accepted or reserved receipt, a withdrawal whose answer is not owed yet, and an attempt
- * Dispatch refused for good, but for an owed withdrawal (`piWithdrawalOwed`), are not walked.
- */
 function piPassWalks(attempt: AttemptModel): boolean {
   return (
     piWithdrawalOwed(attempt) ||
@@ -2226,28 +2028,9 @@ function piPassWalks(attempt: AttemptModel): boolean {
           !attempt.commandAnswered)))
   );
 }
-/**
- * Oh My Pi keeps a withdrawn receipt withdrawn when Dispatch refuses the attempt for good
- * (`NativeWriteReceipts.retire` retires no withdrawn reservation), so the withdrawal's answer
- * stays owed: a frame of the attempt recovers it (`frameAccept`'s `canRecover`, which
- * `NativeWriteReceipts.recoverable` grants an owed withdrawal), and so does a pass
- * (`NativeWriteReceipts.recoverWithdrawal`), whose own final refusal finishes the withdrawal.
- */
 function piWithdrawalOwed(attempt: AttemptModel): boolean {
   return attempt.refused && attempt.withdrawn && attempt.stopDue && !attempt.confirmed;
 }
-/**
- * The channel both hosts run ends a frame of an attempt whose command it recorded, and no Stop
- * withdrew, at its turn without the router or the attempt's owner (`createChannelDelivery`, "a
- * different event can name a live queued command"), and settles it after, so such a frame holds
- * the channel for no time. Codex records its refused slash Send's command too (`queueCommand`,
- * `packages/claude-envoy/src/codex/codex-user-turns.ts`). Claude Code's router sends back a frame
- * of a Send a Stop left unknown at once, before it takes the attempt's owner, until that Send's
- * cannot-tell reply is recorded (`prepare`'s `wait`). Oh My Pi's handler lets the relay's next
- * frame go without the attempt's owner where the attempt has a command record (a resumed command,
- * a Stop's withdrawal of one included) or a withdrawal whose answer is not owed: it goes straight
- * to the ordered handoff (`deliver`).
- */
 function returnedFrame(attempt: AttemptModel, variant: OrderVariant): boolean {
   if (variant.host === "pi")
     return attempt.command !== "none" || (attempt.withdrawn && !attempt.stopDue);
@@ -2258,14 +2041,6 @@ function returnedFrame(attempt: AttemptModel, variant: OrderVariant): boolean {
     attempt.restoredHanding === "due";
   return (attempt.command !== "none" && !attempt.withdrawn) || (unknown && !attempt.confirmed);
 }
-/**
- * Every host prepares one frame at a time, in the order the frames came: the retry's frame waits
- * for the frames of attempt 1 ahead of it, and attempt 1's later frames wait for it. A frame's
- * turn is decided when it reaches the channel's head: one the channel returns holds nothing
- * (`returnedFrame`), and any other prepares, holding the channel until it ends, also while it
- * waits for its attempt's owner (`frameWaits`), and on Oh My Pi while it awaits the flush of its
- * slash command (`frameFlushes`).
- */
 function waitsToPrepare(
   state: OrderModelState,
   retry: RetryModel | null,
@@ -2285,15 +2060,12 @@ function waitsToPrepare(
     waiting.queue[0] === "frame"
   );
 }
-/** A frame's preparation has ended: the retry's frame, where it waits, has one frame less ahead. */
 function frameEnded(state: OrderModelState, attempt: AttemptModel): void {
   attempt.frameOwns = false;
   const waiting = state.retry;
   if (attempt === state && waiting !== null && !waiting.asked && waiting.behind > 0)
     waiting.behind--;
 }
-/** One queued frame's or pass's action on `attempt`; true where it took the attempt's owner with
- *  a request, which ends the action only at that request's answer. */
 function act(
   state: OrderModelState,
   attempt: AttemptModel,
@@ -2301,9 +2073,6 @@ function act(
   fresh: boolean,
   variant: OrderVariant
 ): boolean {
-  // Dispatch refused the attempt for good and the host retired it: a frame of it is a card,
-  // unless a Stop withdrew it, and a pass asks nothing (`frameAccept`'s handled branch). Oh My Pi
-  // still recovers a withdrawal whose answer is owed (`piWithdrawalOwed`).
   if (attempt.refused && !(variant.host === "pi" && piWithdrawalOwed(attempt))) {
     if (entry === "frame" && !attempt.withdrawn) attempt.card = true;
     return false;
@@ -2318,12 +2087,7 @@ function act(
     addRequest(state, attempt, "reply", "command", attempt.command as StoredOutcome);
     return true;
   }
-  // Only an answer tells the host what Dispatch holds (`confirmed`): its record of a Stop's
-  // answer, which went out on the agent stream, is not host knowledge, so a frame or pass of a
-  // withdrawn attempt asks Dispatch.
   if (attempt.frameHolds || attempt.commandAnswered || attempt.confirmed) return false;
-  // A frame of a restored Send whose record its own row would decide hands nothing over and asks
-  // nothing until a read of the transcript succeeds (`decide`'s `restoreReadPending`).
   if (
     entry === "frame" &&
     state.restoreReadPending &&
@@ -2333,15 +2097,6 @@ function act(
     !attempt.refused
   )
     return false;
-  // Claude Code's pass refuses a retry a Stop withdrew before its frame's prepare, which it never
-  // handled and holds no reservation of, once the withdrawal's answer is owed: the window of the
-  // Stop's answer naming it has passed (`beginOrderSettlement`), which no restart shortens.
-  // Under the attempt's owner it reads the message's thread (`getMessageThread`), which shows the
-  // attempt as Dispatch holds it. An attempt Dispatch holds an outcome of, its record of that
-  // answer's withdrawal or any reply or error, confirms the refusal with no post; one it holds
-  // none of gets the Stop's error reply, then the record of the refusal. It asks Dispatch to
-  // recover or accept nothing of that attempt, so Dispatch never holds it accepted
-  // (`createUserTurnRouter`'s `recover`).
   if (
     variant.host === "claude" &&
     entry === "pass" &&
@@ -2357,17 +2112,10 @@ function act(
     addRequest(state, attempt, "reply", "receipt", "stop-error");
     return true;
   }
-  // A Codex pass asks nothing of a plain Send this process queued to Codex while Codex has not
-  // written it: its native row confirms it (`recoverReservations`' `hostHolds`). A written Send
-  // is asked of still, and a restarted process holds nothing it queued (`restartAttempt`).
   if (variant.host === "codex" && entry === "pass" && attempt.ready && !attempt.written)
     return false;
   if (variant.host === "pi") {
-    // Oh My Pi's frame reads its saved withdrawal before it asks anything: while the Stop's
-    // answer is not owed, the frame settles with no request.
     if (entry === "frame" && attempt.withdrawn && !attempt.stopDue) return false;
-    // Its pass reads the receipt when its turn comes: a saved write is confirmed directly, with
-    // no recovery read, and only a withdrawal whose answer is owed is asked of Dispatch.
     if (entry === "pass") {
       if (attempt.written) {
         addRequest(state, attempt, "written", "receipt", "written");
@@ -2390,13 +2138,10 @@ function act(
     }
     return false;
   }
-  // A new delivery of a Send the mod may write under the event id that handed it over asks nothing
-  // until the bound, since the mod would write it as an event it never saw.
   if (entry === "frame" && attempt.restoredHanding === "covered" && attempt.waitingDeliveries > 0) {
     attempt.waitingDeliveries--;
     return false;
   }
-  // Beside the released bridge no frame hands such a Send over again before its bound.
   if (entry === "frame" && attempt.restoredHanding === "unguarded") return false;
   if (
     entry === "frame" &&
@@ -2411,15 +2156,10 @@ function act(
   addRequest(state, attempt, fresh ? "accept" : "recover", entry);
   return true;
 }
-/** Drain owner work only to a real external boundary; queued passes remain separate entries.
- *  True where it took an entry off the queue. */
 function pump(state: OrderModelState, attempt: AttemptModel, variant: OrderVariant): boolean {
   const retry = attempt === state ? null : (attempt as RetryModel);
   let progress = false;
-  // No frame reaches the channel's head while an Oh My Pi frame awaits its command's flush.
   const flushing = attemptsOf(state).some((each) => each.frameFlushes);
-  // Attempt 1's first queued frame reaches the channel's head while another action holds its
-  // owner: unless the channel returns it, it begins its preparation and waits for the owner.
   if (
     retry === null &&
     !flushing &&
@@ -2436,24 +2176,18 @@ function pump(state: OrderModelState, attempt: AttemptModel, variant: OrderVaria
     attempt.queue.shift();
     progress = true;
     if (entry === undefined) break;
-    // Another queued action takes the owner, so the pass that held it has ended. A native
-    // receipt a write queued leaves the flag: a pass coalesced meanwhile would find it confirmed.
     if (entry !== "written") attempt.passHolds = false;
     if (entry === "written") {
-      // The host's own knowledge decides, never Dispatch's commit of a dead process's request.
       if (!attempt.confirmed) {
         addRequest(state, attempt, "written", "receipt", "written");
         return true;
       }
       continue;
     }
-    // A frame's first accept of its attempt: attempt 1's initial frame, or the retry's first. A
-    // pass asks Dispatch to recover first.
     const fresh =
       entry === "frame" &&
       (retry === null ? state.ordinals[0] === 0 && state.generation === 0 : !retry.asked);
     if (entry === "frame" && retry !== null) retry.asked = true;
-    // A frame the channel returns, decided at its turn, prepares nothing.
     const prepares = entry === "frame" && (attempt.frameWaits || !returnedFrame(attempt, variant));
     if (entry === "frame") attempt.frameWaits = false;
     if (act(state, attempt, entry, fresh, variant)) {
@@ -2465,9 +2199,6 @@ function pump(state: OrderModelState, attempt: AttemptModel, variant: OrderVaria
   if (!attempt.owner) attempt.passHolds = false;
   return progress;
 }
-/** Codex's frame ends its preparation once Dispatch answered its accept or recovery: a write
- *  receipt or command refusal it posts after goes out under the attempt's owner alone, so the
- *  retry's frame waiting behind it is prepared meanwhile. */
 function codexPreparationEnds(
   state: OrderModelState,
   attempt: AttemptModel,
@@ -2485,11 +2216,6 @@ function acceptAnswer(
 ): void {
   if (request.id.route === "accept" && request.afterNoAcceptance)
     attempt.unacceptedPathTaken = true;
-  // Dispatch's final refusal retires the reservation (`keptCard`, `retiredAfter`). A frame that
-  // was refused keeps its card, unless a Stop withdrew the attempt; a pass shows nothing. Oh My
-  // Pi's pass of a withdrawal whose answer is owed finishes it on that refusal
-  // (`NativeWriteReceipts.recoverWithdrawal` retires it as answered); a frame's refusal leaves
-  // the withdrawal as it was (`NativeWriteReceipts.retire`).
   if (request.refused) {
     attempt.refused = true;
     if (request.entry === "frame" && !attempt.withdrawn) attempt.card = true;
@@ -2502,9 +2228,6 @@ function acceptAnswer(
     return;
   }
   if (request.snapshotSettled) {
-    // A written Send that Dispatch holds an answer of still gets its write receipt
-    // (`settleReservation`): the agent's reply settles a turn the host wrote. One whose write
-    // cannot be told holds no write to confirm.
     if (attempt.written && !attempt.cannotTell && !attempt.receipt && attempt.stored !== "none") {
       addRequest(state, attempt, "written", "receipt", "written");
       codexPreparationEnds(state, attempt, request, variant);
@@ -2527,30 +2250,18 @@ function acceptAnswer(
     attempt.restoredHanding = "none";
     if (handing === "covered" || handing === "restored") attempt.earlierOfferUnknown = true;
   }
-  // Once a frame or a pass posts the cannot-tell reply of a Send no frame may hand over again, its
-  // record holds that answer, so a later frame of it waits for no answer and asks nothing.
   if (attempt.cannotTell && attempt.restoredHanding === "new-delivery")
     attempt.restoredHanding = "untold";
   if (attempt.cannotTell) {
-    // Claude Code's record of the attempt holds the held row's link, which `decide` answers
-    // cannot-tell for its frame and for a pass alike, since its frame may never come back: either
-    // posts the cannot-tell reply inside its own owned action and hands nothing over.
     addRequest(state, attempt, "reply", "receipt", "cannot-tell");
     return;
   }
   if (attempt.written) {
-    // The answer's snapshot shows the receipt pending, so the host confirms its saved write,
-    // even where a dead process's `/written` has committed since: no answer told this one.
-    // Recovery recreates that confirmation rather than wait for a second native row. The
-    // recovering frame or pass posts it inside its own owned action, ahead of anything queued.
     addRequest(state, attempt, "written", "receipt", "written");
     codexPreparationEnds(state, attempt, request, variant);
     return;
   }
   if (attempt.ready && attempt.hostHandoffComplete) {
-    // Claude Code and Codex claim a recovering frame's handoff inside its owned action
-    // (acceptUserTurn); recoveryStep then leaves the passes queued behind that frame alone.
-    // Oh My Pi's frame has its own shorter claim and its heartbeat walks no clean reservation.
     if (request.entry === "frame" && variant.host !== "pi") attempt.frameHolds = true;
     return;
   }
@@ -2567,7 +2278,6 @@ function acceptAnswer(
   } else if (request.entry === "frame" || variant.host === "codex") {
     attempt.ready = true;
     attempt.frameHolds = request.entry === "frame";
-    // A recovery handoff owns the attempt until its queue call returns.
     if (request.entry === "pass") attempt.owner = true;
     if (state.savesHeld && attempt === state && request.entry === "frame") {
       attempt.ready = false;
@@ -2575,11 +2285,6 @@ function acceptAnswer(
     }
   }
 }
-/** One attempt's step of a pass: none while an earlier pass's step waits queued on it
- *  (`recoverOnAttempt`'s `queuedRecoveries`). Claude Code and Codex take a frame onto its
- *  attempt's owner only when the channel prepares it (`createChannelDelivery`'s `preparing`), so
- *  the step goes ahead of the attempt's frames that still wait in the channel: behind a frame
- *  preparing, or behind the retry's frame. */
 function walkStep(state: OrderModelState, attempt: AttemptModel, variant: OrderVariant): void {
   if (attempt.queue.includes("pass")) return;
   const atOnce = !attempt.owner;
@@ -2587,7 +2292,6 @@ function walkStep(state: OrderModelState, attempt: AttemptModel, variant: OrderV
   const inChannel =
     attemptsOf(state).some((each) => each.frameOwns || each.frameWaits) ||
     waitsToPrepare(state, retry, variant);
-  // A frame that already prepares and waits for the owner is on it; the frames after it are not.
   const from = attempt.frameWaits ? attempt.queue.indexOf("frame") + 1 : 0;
   const frame = inChannel ? attempt.queue.indexOf("frame", from) : -1;
   if (frame >= 0) attempt.queue.splice(frame, 0, "pass");
@@ -2595,23 +2299,9 @@ function walkStep(state: OrderModelState, attempt: AttemptModel, variant: OrderV
   pump(state, attempt, variant);
   if (atOnce && attempt.owner) attempt.passHolds = true;
 }
-/**
- * One call of the host's public recovery entry. It is coalesced while an earlier pass still runs
- * the step it started at once, and `recoverOnAttempt` queues no second step while one waits for
- * the owner. A frame's recovery is the frame's own action and never coalesces with a pass. An
- * Oh My Pi pass adds nothing when its heartbeat would walk nothing (`piPassWalks`), and walks each
- * attempt's receipt on its own (`NativeWriteReceipts.flush`). Claude Code and Codex walk the
- * attempts in order and await a step that started at once (`recoverReservations`), so the retry's
- * attempt waits for that step on attempt 1. Claude Code's pass also walks a retry a Stop withdrew
- * before its frame's prepare once the withdrawal's answer is owed: it reads the message's thread
- * under that attempt's owner and refuses the attempt, with the Stop's error reply only where
- * Dispatch holds no outcome of it, and accepts nothing of it (`act`, `createUserTurnRouter`'s
- * `recover`).
- */
 function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
   const retry = state.retry;
   if (variant.host === "pi") {
-    // A receipt of the retry exists once its frame began its preparation (`handle`).
     for (const attempt of retry?.asked === true ? [state, retry] : [state]) {
       if (attempt.passHolds || attempt.queue.includes("pass") || !piPassWalks(attempt)) continue;
       walkStep(state, attempt, variant);
@@ -2623,12 +2313,7 @@ function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
     !retry.refused &&
     (retry.asked || (variant.host === "claude" && retry.withdrawn && retry.stopDue));
   if (state.passHolds || retry?.passHolds === true || retry?.walkPending === true) return;
-  // The pass reads the transcript again first where the restore's read failed; the read finds no
-  // row of the Send, since no order writes one before it.
   state.restoreReadPending = false;
-  // A pass that starts ends the wait for a row of the words of a Send left unknown, once its bound
-  // has passed, so the mark's reply is due, at this pass's step or at one an earlier pass left
-  // queued.
   for (const attempt of attemptsOf(state)) {
     if (attempt.restoredHanding === "marked" && state.boundPassed) attempt.restoredHanding = "due";
   }
@@ -2637,7 +2322,6 @@ function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
   if (state.passHolds) retry.walkPending = true;
   else walkStep(state, retry, variant);
 }
-/** The pass's step on attempt 1 that it awaited has ended: it walks the retry's attempt now. */
 function continueWalk(state: OrderModelState, variant: OrderVariant): boolean {
   const retry = state.retry;
   if (retry === null || !retry.walkPending || state.passHolds) return false;
@@ -2645,9 +2329,6 @@ function continueWalk(state: OrderModelState, variant: OrderVariant): boolean {
   walkStep(state, retry, variant);
   return true;
 }
-/** The commit of a held accept or of a reply or receipt: Dispatch's own decision, which no answer
- *  has told the host yet. Dispatch accepts one attempt of a message, and only its latest one
- *  (`acceptDeliveryAs`); a repeat of the accepted attempt's accept answers 200. */
 function commitRequest(state: OrderModelState, request: ModelRequest): void {
   const attempt = attemptOf(state, request);
   request.committed = true;
@@ -2667,7 +2348,6 @@ function commitRequest(state: OrderModelState, request: ModelRequest): void {
     else attempt.receipt = true;
   } else if (attempt.stored === "none") attempt.stored = request.purpose as StoredOutcome;
 }
-/** The release of a request's answer to its sender: inert for a dead process's request. */
 function answerRequest(
   state: OrderModelState,
   index: number,
@@ -2676,7 +2356,6 @@ function answerRequest(
 ): void {
   const [request] = state.requests.splice(index, 1);
   if (request === undefined) throw new Error(`No request at ${index}`);
-  // The server's commit survives death; its answer must never resume a dead owner.
   if (request.id.generation !== state.generation) return;
   const attempt = attemptOf(state, request);
   attempt.owner = false;
@@ -2687,9 +2366,6 @@ function answerRequest(
     attempt.hostHandoffComplete = true;
   }
   if (attempt.frameOwns && !attempt.owner) {
-    // Oh My Pi's frame of a slash Send it was handed as the turn awaits the session file's flush
-    // before its handler returns and the relay hands over the next frame (`deliver`'s
-    // `ensureOnDisk`).
     if (
       variant.host === "pi" &&
       request.entry === "frame" &&
@@ -2701,29 +2377,19 @@ function answerRequest(
     else frameEnded(state, attempt);
   }
   pump(state, attempt, variant);
-  // Oh My Pi does not await its typed input: a frame's claim on a plain Send's handoff ends when
-  // its handoff work returns, within this step, with the Send left in the host's queue. A frame
-  // that waited behind that work found the claim and asked nothing.
   if (variant.host === "pi" && variant.kind === "plain") attempt.frameHolds = false;
-  // Reclaiming an already completed handoff lasts only through this answer's owned work.
   if (variant.host !== "pi" && attempt.hostHandoffComplete) attempt.frameHolds = false;
   if (request.purpose === "cannot-tell" && attempt.withdrawnLateOwed) {
     attempt.withdrawnLateOwed = false;
     addRequest(state, attempt, "reply", "receipt", "stop-error");
   }
 }
-/** A request of the retry's attempt, which Dispatch answers inside the step that sent it. */
 export interface RetryArrival {
   readonly route: OrderRequestRoute;
   readonly generation: OrderGeneration;
   readonly purpose: StoredOutcome | "written" | "taken";
 }
 let retryArrivalObserver: ((arrival: RetryArrival) => void) | undefined;
-/**
- * Test seam: runs `run` with `observe` hearing each request of the retry's attempt as the
- * reference sends it. No step names such a request, so a stand-in host that does what the
- * reference does learns of it here, and posts it.
- */
 export function observeRetryArrivals<T>(observe: (arrival: RetryArrival) => void, run: () => T): T {
   const outer = retryArrivalObserver;
   retryArrivalObserver = observe;
@@ -2733,7 +2399,6 @@ export function observeRetryArrivals<T>(observe: (arrival: RetryArrival) => void
     retryArrivalObserver = outer;
   }
 }
-/** Dispatch answers the retry's requests as they arrive, in arrival order (`ORDER_BOUNDS`). */
 function settleAtArrival(state: OrderModelState, variant: OrderVariant): boolean {
   const request = state.requests.find((held) => held.retry === true);
   if (request === undefined) return false;
@@ -2752,7 +2417,6 @@ function settleAtArrival(state: OrderModelState, variant: OrderVariant): boolean
   answerRequest(state, state.requests.indexOf(request), event, variant);
   return true;
 }
-/** Every attempt's queued work to its next external boundary, the retry's requests answered. */
 function pumpAll(state: OrderModelState, variant: OrderVariant): void {
   for (let progress = true; progress; ) {
     progress = pump(state, state, variant);
@@ -2762,11 +2426,6 @@ function pumpAll(state: OrderModelState, variant: OrderVariant): void {
   }
 }
 
-/**
- * A causal exclusion of one next step. It reads the reference state the prefix
- * reached (`modelAfter(prefix)`), not the raw prefix: an order names individual
- * requests, so a rule over the state is the same rule over every prefix reaching it.
- */
 export interface ImpossibleOrder {
   readonly key: string;
   readonly hosts: readonly AttemptHost[];
@@ -2781,10 +2440,6 @@ const requestEvents: readonly OrderEvent[] = [
   "reply",
   "reply-answer",
 ];
-/**
- * These rules state external causality or a missing entry point, NEVER an occurrence
- * bound or a desired outcome. The first matching rule counts a rejected step.
- */
 export const IMPOSSIBLE_ORDERS: readonly ImpossibleOrder[] = [
   {
     key: "frame-first",
@@ -2895,11 +2550,6 @@ export interface OrderChoices {
   readonly steps: readonly OrderStep[];
   readonly excluded: readonly RejectedStep[];
 }
-/**
- * All in-bound next controls: the events the variant's host driver declares, within its bounds
- * (`ORDER_DRIVERS`), and for a named order (`named`) the events it drives in named orders alone
- * (`OrderDriver.namedEvents`). Bounds are separate from causal exclusions.
- */
 export function nextOrderSteps(
   state: OrderModelState,
   variant: OrderVariant,
@@ -2910,15 +2560,12 @@ export function nextOrderSteps(
   const driver: OrderDriver = ORDER_DRIVERS[variant.host];
   const generation = state.generation;
   const candidates: OrderStep[] = [];
-  // A process that dies while its disk refuses saves leaves no turn file to restore.
   if (generation === 0 && !state.savesRefused) {
     candidates.push({ event: "restart", generation, occurrence: 1 });
     candidates.push({ event: "restart-within-bound", generation, occurrence: 1 });
-    // Only the bridge's restore reads the transcript.
     if (variant.host === "claude" && variant.mode === "bridge" && state.retry === null)
       candidates.push({ event: "restart-read-fails", generation, occurrence: 1 });
   }
-  // Only a Send handed over has a bound to pass.
   if (!state.boundPassed && (state.ready || state.restoredHanding !== "none"))
     candidates.push({ event: "clock", generation, occurrence: 1 });
   if (
@@ -2948,7 +2595,6 @@ export function nextOrderSteps(
         occurrence: state.unansweredWrites + 1,
       });
   }
-  // A Stop's cover leaves the Send's write request open, so it may still go unsent.
   if (
     variant.mode === "mod-prompt" &&
     variant.kind === "plain" &&
@@ -2961,8 +2607,6 @@ export function nextOrderSteps(
     !state.relayAckCommitted
   )
     candidates.push({ event: "redeliver", generation, occurrence: 1 });
-  // A frame with no event id names no offer, as a new delivery does not; beside the mod after a
-  // restart it is the frame that cannot say it is the one that handed the Send over.
   if (
     variant.mode === "mod-prompt" &&
     variant.kind === "plain" &&
@@ -3028,9 +2672,6 @@ export function nextOrderSteps(
     !state.savesHeld
   )
     candidates.push({ event: "stop-answer", generation, occurrence: 1 });
-  // Dispatch takes the person's retry at any point after the first frame: `retryMessageDelivery`
-  // refuses only a deleted message. The agent's own reply is a bound: a plain Send's, once
-  // Dispatch holds attempt 1 withdrawn, where the reply naming it lands on the retry.
   if (state.retry === null) candidates.push({ event: "retry", generation, occurrence: 1 });
   if (
     variant.kind === "plain" &&
@@ -3074,10 +2715,7 @@ export function nextOrderSteps(
   return { steps, excluded };
 }
 
-/** One attempt's part of a restart: its dead owner and host gates are abandoned. */
 function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBound: boolean): void {
-  // A restart after the mod took the frame as a prompt, before any row, cannot tell whether
-  // Claude Code has it: the turn file saved that the mod took it, and no row of its own exists.
   const promptWithoutRow =
     variant.host === "claude" &&
     variant.mode === "mod-prompt" &&
@@ -3089,8 +2727,6 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
     !attempt.confirmed &&
     !attempt.refused &&
     attempt.stored === "none";
-  // A record a write that ended unanswered left handed stays so; beside the bridge that takes
-  // receipts, that bridge keeps the line queued, and its own Stop withdraws it.
   const handedUnanswered =
     variant.host === "claude" &&
     variant.kind === "plain" &&
@@ -3105,7 +2741,6 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
     !attempt.confirmed &&
     !attempt.refused &&
     attempt.stored === "none";
-  // A restart passes the bound unless it comes within it.
   attempt.restoredHanding = !handedUnanswered
     ? "none"
     : unknownHanding(attempt, variant, withinBound);
@@ -3123,19 +2758,9 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
   attempt.frameOwns = false;
   attempt.frameWaits = false;
   attempt.frameFlushes = false;
-  // Claude Code's turn file kept the held row's link in the attempt's record, which the restored
-  // process decides from (`decide`); the remaining window, a death before that link's save, is
-  // the terminal prompt's unsaved write that `nextOrderSteps` bounds.
   if (attempt.rowHeld || promptWithoutRow) attempt.cannotTell = true;
   attempt.rowHeld = false;
-  // A withdrawal's Stop answer is owed once Dispatch can no longer record that answer. Claude Code
-  // saves when it recorded each withdrawal its Stop's answer names (`withdrawn_recorded_at`), and
-  // each withdrawal a Stop makes here is named, so a restarted process waits out that same window
-  // (`beginOrderSettlement`): its restart leaves `stopDue` as it was. Oh My Pi owes the answer of a
-  // withdrawal it restores at once.
   if (attempt.withdrawn && variant.host !== "claude") attempt.stopDue = true;
-  // Claude Code saves that a command started, never its result: its restart answers the
-  // command as interrupted. The old process's result request can still commit first.
   if (
     attempt.command === "running" ||
     (variant.host === "claude" && attempt.command === "ran" && !attempt.commandAnswered)
@@ -3143,11 +2768,6 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
     attempt.command = "unknown";
   attempt.restoredCommand = attempt.command !== "none" && !attempt.commandAnswered;
 }
-/** How a Send handed over with its write unknown stands: a Stop's cover of it leaves it unknown
- *  (`marked`); within its bound a frame may hand it over again where the host guards a second
- *  write (`covered`, `restored`), and beside the released bridge none does (`unguarded`); past it
- *  it gets the cannot-tell, at its recovery's answer beside the released bridge (`new-delivery`).
- *  `withinBound` says whether its bound is still to pass. */
 function unknownHanding(
   attempt: AttemptModel,
   variant: OrderVariant,
@@ -3158,10 +2778,6 @@ function unknownHanding(
   if (!withinBound) return "untold";
   return variant.mode === "mod-prompt" ? "covered" : "restored";
 }
-/** The host's clock passes the bound of every Send handed over so far: a Send handed over with its
- *  write unknown that no frame has decided gets the cannot-tell (`untold`, or `new-delivery` where
- *  a new delivery's frame waits queued), and beside the bridge a Stop's mark of one may post its
- *  reply at once (`due`). */
 function passBound(state: OrderModelState, variant: OrderVariant): void {
   state.boundPassed = true;
   for (const attempt of attemptsOf(state)) {
@@ -3170,7 +2786,6 @@ function passBound(state: OrderModelState, variant: OrderVariant): void {
       attempt.restoredHanding === "restored" ||
       attempt.restoredHanding === "unguarded"
     ) {
-      // A new delivery's frame still queued asks Dispatch, and posts the reply at its answer.
       attempt.restoredHanding =
         attempt.waitingDeliveries > 0 || attempt.restoredHanding === "unguarded"
           ? "new-delivery"
@@ -3181,8 +2796,6 @@ function passBound(state: OrderModelState, variant: OrderVariant): void {
       attempt.restoredHanding = "due";
   }
 }
-/** The process dies and a new one restores the same directory: dead owners and host gates are
- *  abandoned, and arrived HTTP requests are retained. */
 function restartProcess(state: OrderModelState, variant: OrderVariant, withinBound = false): void {
   state.generation = 1;
   state.stopAnswerPending = false;
@@ -3194,17 +2807,8 @@ function restartProcess(state: OrderModelState, variant: OrderVariant, withinBou
     state.retry.behind = 0;
     state.retry.walkPending = false;
   }
-  // Oh My Pi's `session_start` restores, then at once runs the work its heartbeat runs: one
-  // pass's walk that is the restart's own effect, not one of the bounded passes.
   if (variant.host === "pi") recoveryPass(state, variant);
 }
-/**
- * The person's Stop: it withdraws each Send the session holds with no saved native write, started
- * command, known result or nonwithdrawable live host hold, attempt by attempt, and its answer
- * names each withdrawn attempt (`withdrawn_attempts`).
- */
-/** In a pane, a Stop left unknown a Send whose line its cancel could not reach, and its answer has
- *  gone: only named orders press a second Stop, whose cancel reaches that line. */
 function secondStopReaches(state: OrderModelState, variant: OrderVariant): boolean {
   return (
     variant.host === "claude" &&
@@ -3227,10 +2831,6 @@ function cannotTellPosting(state: OrderModelState, attempt: AttemptModel): boole
 function cannotTellStored(attempt: AttemptModel): boolean {
   return attempt.stored === "cannot-tell";
 }
-/** The bridge removes untaken the line of a Send a Stop left unknown, which withdraws it: the Stop's
- *  answer names it, or, once its cannot-tell reply is on its way or stands, which that naming would
- *  overwrite, the plugin posts the bridge's late withdrawal reply over it instead, after that post's
- *  answer. */
 function removedMarkWithdrawn(state: OrderModelState): void {
   state.hostHandoffComplete = true;
   state.frameHolds = false;
@@ -3249,8 +2849,6 @@ function removedMarkWithdrawn(state: OrderModelState): void {
 function stopSession(state: OrderModelState, variant: OrderVariant): void {
   state.stops.push(state.generation);
   state.stopGeneration = state.generation;
-  // Claude's Stop settles frames still waiting for an earlier frame's preparation. A frame already
-  // preparing behind a pass keeps its own recovery step.
   const preparing =
     variant.host === "claude" &&
     state.requests.some(
@@ -3262,19 +2860,13 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
     );
   for (const attempt of attemptsOf(state)) {
     const retry = attempt === state ? null : (attempt as RetryModel);
-    // The retry is the session's to withdraw once its frame came: prepared, or, in Claude Code's
-    // channel, waiting its turn there. Oh My Pi's Stop withdraws a Send only once its accept is
-    // open (`openUserTurnAccepts`), so a frame still waiting in its relay is not withdrawn.
     const held =
       retry === null || retry.asked || (variant.host !== "pi" && retry.queue.includes("frame"));
-    // The router hands a plain Send to the Claude mod as a prompt right after the frame's
-    // accept answer, and the mod's Stop withdraws no prompt in flight.
     const livePrompt =
       variant.host === "claude" &&
       variant.mode === "mod-prompt" &&
       variant.kind === "plain" &&
       attempt.ready;
-    // The bridge's line out of the cancel's reach is withdrawn by nothing either.
     const liveLine = inPane(variant) && attempt === state && state.lineUnreached;
     if (
       (livePrompt || liveLine) &&
@@ -3284,8 +2876,6 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       !attempt.hostHandoffComplete
     )
       attempt.stopCovered = true;
-    // A Send handed over before a restart within its bound that no frame has decided since may
-    // have been written: the Stop leaves it unknown (`coverHanded`) and withdraws nothing.
     if (
       attempt.restoredHanding === "covered" ||
       attempt.restoredHanding === "restored" ||
@@ -3300,7 +2890,6 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       held &&
       !attempt.refused &&
       !attempt.written &&
-      // A Send whose write cannot be told may be Claude Code's: no Stop withdraws it.
       !attempt.cannotTell &&
       unstarted &&
       attempt.stored === "none" &&
@@ -3312,8 +2901,6 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       attempt.frameHolds = false;
       if (retry === null ? preparing : !retry.asked)
         attempt.queue = attempt.queue.filter((entry) => entry !== "frame");
-      // Oh My Pi's Stop settles the claim of the input it withdrew (`withdrawUnhanded`), so the
-      // relay hands over the next frame while the withdrawn one still awaits its flush.
       if (attempt.frameFlushes) {
         attempt.frameFlushes = false;
         frameEnded(state, attempt);
@@ -3322,7 +2909,6 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
   }
   state.stopAnswerPending = true;
 }
-/** Dispatch opens attempt 2, an Aside to the same session, and the relay delivers its frame. */
 function openRetry(state: OrderModelState): void {
   state.retry = {
     ...initialAttempt(),
@@ -3333,13 +2919,6 @@ function openRetry(state: OrderModelState): void {
     arrivals: Array<number>(2 * routes.length).fill(0),
   };
 }
-/**
- * The agent's reply, which names attempt 1 (the CLI's own fallback, `messageCommand`). It comes
- * only once Dispatch holds attempt 1 withdrawn (`nextOrderSteps`), so Dispatch stores it on the
- * session's later attempt (`answerMessageDelivery`); a withdrawn retry stores nothing, and a
- * reply stores over an error report, the cannot-tell reply among them, of which Dispatch keeps
- * the reason alone and lets a later reply decide the attempt.
- */
 function agentReply(state: OrderModelState): void {
   state.agentReply = state.generation;
   state.replyPosts++;
@@ -3349,7 +2928,6 @@ function agentReply(state: OrderModelState): void {
     target.stored = "answered";
 }
 
-/** A pure transition; request snapshots are captured at arrival, not answer release. */
 export function advanceOrderState(
   previous: OrderModelState,
   step: OrderStep,
@@ -3386,8 +2964,6 @@ export function advanceOrderState(
       state.redeliveries[state.generation]++;
       state.queue.push("frame");
       if (state.restoredHanding === "covered") state.waitingDeliveries++;
-      // A new delivery of a Send whose cannot-tell reply was asked already finds that answer in
-      // its record, and waits for no answer as every frame of it does.
       if (
         state.restoredHanding === "untold" &&
         variant.mode === "mod-prompt" &&
@@ -3416,10 +2992,6 @@ export function advanceOrderState(
       state.lineUnreached = true;
       break;
     case "request-not-sent":
-      // A refusal that wrote nothing: the plugin clears the Send's handoff record and takes its
-      // hand-over back, and the frame that handed it over fails, so the next frame hands it over
-      // again. After an earlier offer whose write may have run unseen nothing says nothing was
-      // written, so the record stays handed with its write unknown, and its handoff record stays.
       state.ready = false;
       state.frameHolds = false;
       if (state.earlierOfferUnknown) {
@@ -3427,24 +2999,16 @@ export function advanceOrderState(
         if (state.restoredHanding !== "covered") state.cannotTell = true;
         state.stopCovered = false;
       } else if (state.stopCovered && state.savesRefused) {
-        // The disk refuses the save of the refusal, which leaves the record as the Stop's cover
-        // made it, unknown: no frame hands the Send over again, and it gets the cannot-tell reply
-        // at its bound, as a Stop's mark does.
         state.restoredHanding = "marked";
         state.cannotTell = true;
         state.stopCovered = false;
       } else if (state.stopCovered) {
-        // The Stop's answer has gone out and named nothing of the covered Send, so its refusal
-        // comes after that answer: the Send settles failed once and is handed over no more.
         state.stopCovered = false;
         addRequest(state, state, "reply", "frame", "stop-error");
       }
       break;
     case "taken-row-unsaved": {
       state.used |= gateBits.write;
-      // Claude Code took the line: the take stands though its row did not save, and the plugin
-      // reports it taken; the settled line saves the row within the same step, and the written
-      // receipt goes out beside that report.
       const held = heldAttempt(state);
       if (held.ready && !held.withdrawn && !held.written) {
         held.written = true;
@@ -3461,12 +3025,8 @@ export function advanceOrderState(
     case "clock":
       passBound(state, variant);
       break;
-    // The released bridge's not-taken answer, given after it may have written the line, tells as
-    // little as no answer.
     case "write-not-taken":
     case "write-unanswered":
-      // The plugin saves the record handed with its write unknown, and the frame that handed it
-      // over fails, so no ACK of it reaches the broker.
       state.unansweredWrites++;
       state.ready = false;
       state.frameHolds = false;
@@ -3475,7 +3035,6 @@ export function advanceOrderState(
         state.cannotTell = true;
       break;
     case "stop":
-      // By a second Stop the line the first one's cancel could not reach has come to the bridge.
       if (state.stops.length === 1 && secondStopReaches(state, variant)) {
         state.lineUnreached = false;
         removedMarkWithdrawn(state);
@@ -3483,8 +3042,6 @@ export function advanceOrderState(
       stopSession(state, variant);
       break;
     case "stop-save-fails":
-      // The records are in memory at once, where every frame and pass reads them; only the
-      // Stop's answer waits for their save.
       stopSession(state, variant);
       state.savesRefused = true;
       break;
@@ -3498,14 +3055,10 @@ export function advanceOrderState(
       state.savesHeld = false;
       if (state.handSaving) {
         state.handSaving = false;
-        // The frame reads the record again once its save lands, and hands over no Send a Stop
-        // withdrew meanwhile.
         if (!state.withdrawn) state.ready = true;
       }
       break;
     case "stop-answer":
-      // Dispatch withdraws each attempt the answer names, skipping one the session answered with a
-      // reply or a command outcome (`recordWithdrawals`).
       for (const attempt of attemptsOf(state)) {
         if (attempt.withdrawn && (attempt.stored === "none" || attempt.stored === "stop-error"))
           attempt.stored = "withdrawn";
@@ -3518,9 +3071,6 @@ export function advanceOrderState(
       if (held.ready && !held.withdrawn && !held.written) {
         held.written = true;
         held.stopCovered = false;
-        // Claude Code's router holds a prompt's row that comes before the mod answers the write,
-        // and its receipt posts only at the answer "prompt" (`handoff-complete`). A row of the words
-        // of a Send whose write cannot be told is no row of that Send alone, so it posts none.
         if (variant.host === "claude" && variant.mode === "mod-prompt" && !held.hostHandoffComplete)
           held.rowHeld = true;
         else if (!held.cannotTell) held.queue.push("written");
@@ -3529,9 +3079,6 @@ export function advanceOrderState(
     }
     case "unsaved-write": {
       state.used |= gateBits.write;
-      // The host wrote the Send's tagged row, and neither the plugin's record of the write nor its
-      // receipt outlived the process: no receipt is queued, and the restored process reads the
-      // row back from the host's own transcript before anything else reads its saved state.
       const held = heldAttempt(state);
       if (held.ready && !held.withdrawn && !held.written) held.written = true;
       restartProcess(state, variant);
@@ -3547,7 +3094,6 @@ export function advanceOrderState(
         held.rowHeld = false;
         held.queue.push("written");
       }
-      // A recovery handoff has no separate HTTP answer holding the owner.
       if (
         !state.requests.some(
           (request) =>
@@ -3566,7 +3112,6 @@ export function advanceOrderState(
         held.frameHolds = false;
         held.hostHandoffComplete = true;
       }
-      // The flush Oh My Pi's frame awaited ends, and its handler returns.
       for (const attempt of attemptsOf(state)) {
         if (!attempt.frameFlushes) continue;
         attempt.frameFlushes = false;
@@ -3599,19 +3144,12 @@ export function formatOrderStep(step: OrderStep): string {
     ? `${step.event}@${step.generation}.${step.occurrence}`
     : `${step.event}(${request.generation}/${request.route}/${request.ordinal})`;
 }
-/** The graph's identity of a state: all of it but the retry's arrival counts, which nothing after
- *  reads but a runner's comparison of arrivals (`RetryModel.arrivals`). */
 export function orderStateKey(state: OrderModelState): string {
   const retry = state.retry;
   if (retry === null) return JSON.stringify(state);
   const { arrivals: _arrivals, ...rest } = retry;
   return JSON.stringify({ ...state, retry: rest });
 }
-/**
- * Each operation the reference has made arrive at Dispatch, as generation/route/ordinal: every
- * request either attempt has sent (the retry's routes marked `#2`), the agent's reply, and the
- * Stop's answer, which goes out on the agent stream at the Stop.
- */
 export function orderArrivals(state: OrderModelState): string[] {
   const arrived: string[] = [];
   const counted = [
@@ -3629,7 +3167,6 @@ export function orderArrivals(state: OrderModelState): string[] {
   if (state.agentReply !== null) arrived.push(`${state.agentReply}/agent-reply/1`);
   for (const generation of [0, 1] as const) {
     const pressed = state.stops.filter((stop) => stop === generation).length;
-    // The latest Stop answers only once a save of its records lands.
     const answered =
       (state.savesRefused || state.savesHeld) && generation === state.stopGeneration
         ? pressed - 1
@@ -3651,7 +3188,6 @@ export function modelAfter(
     initialOrderState()
   );
 }
-/** Settlement's start: an unsent Stop answer is lost, and its answer window has passed. */
 export function beginOrderSettlement(
   previous: OrderModelState,
   variant: OrderVariant
@@ -3659,30 +3195,19 @@ export function beginOrderSettlement(
   const state = structuredClone(previous);
   state.stopAnswerPending = false;
   for (const attempt of attemptsOf(state)) attempt.stopDue = attempt.withdrawn;
-  // The window a withdrawal's answer waits out is longer than a Send's bound, so its end passes
-  // every bound too.
   if (attemptsOf(state).some((attempt) => attempt.withdrawn)) passBound(state, variant);
   return state;
 }
 export interface OrderSettlementStep {
   readonly state: OrderModelState;
-  /** `state` is settlement's fixed point: nothing more reaches Dispatch or the host. */
   readonly settled: boolean;
 }
-/** Whether settlement has nothing left to do for `attempt`: Dispatch refused it for good, holds
- *  the write receipt of a plain Send the host wrote and can tell it wrote, or holds the outcome of
- *  any other. */
 function attemptSettled(attempt: AttemptModel, variant: OrderVariant): boolean {
   if (attempt.refused) return true;
   return variant.kind === "plain" && attempt.written && !attempt.cannotTell
     ? attempt.receipt
     : attempt.stored !== "none";
 }
-/** Whether settlement leaves nothing for `attempt` (`attemptSettled`), and the host's heartbeat
- *  nothing either. Claude Code's walks a retry a Stop withdrew before its frame's prepare, whose
- *  answer is owed, until it confirms its refusal: by the answer to its error reply, or by the
- *  thread that shows Dispatch holds an outcome of the attempt (`recoveryPass`). Oh My Pi's walks
- *  a refused attempt's owed withdrawal until its own refusal finishes it (`piWithdrawalOwed`). */
 function settledFor(state: OrderModelState, attempt: AttemptModel, variant: OrderVariant): boolean {
   const retry = state.retry;
   const walked =
@@ -3694,18 +3219,11 @@ function settledFor(state: OrderModelState, attempt: AttemptModel, variant: Orde
       !retry.confirmed &&
       !retry.refused) ||
     (variant.host === "pi" && piWithdrawalOwed(attempt));
-  // A Stop's mark whose bound no step passes waits for it past the order's end, with nothing more
-  // for the host to do.
   const waitsForBound =
     (attempt.restoredHanding === "marked" || attempt.restoredHanding === "unguarded") &&
     !state.boundPassed;
   return !walked && (waitsForBound || attemptSettled(attempt, variant));
 }
-/**
- * One step of settlement: the commit or answer of the first held HTTP request, in arrival
- * order; with none held, a restored command's reply, the host handoff's return, the next
- * host effect, or another relay frame or recovery pass of the first unsettled attempt.
- */
 export function settleOrderStep(
   previous: OrderModelState,
   variant: OrderVariant
@@ -3759,8 +3277,6 @@ export function settleOrderStep(
     const state = structuredClone(previous);
     for (const attempt of attemptsOf(state)) {
       attempt.hostHandoffComplete = true;
-      // The relay sends a frame again that no live ACK reached, and the session shows each frame
-      // of an attempt Dispatch refused, and no Stop withdrew, as a card.
       if (attempt.refused && !attempt.withdrawn) attempt.card = true;
     }
     state.relayAckCommitted = true;
@@ -3780,15 +3296,11 @@ export function settleOrderStep(
     const step: OrderStep = { event, generation: previous.generation, occurrence: 1 };
     return { state: advanceOrderState(previous, step, variant), settled: false };
   }
-  // An unsettled relay frame and recovery continue during settling, outside the
-  // enumerated prefix. Neither re-executes a saved command or native write.
   const state = structuredClone(previous);
   const attempt = attemptsOf(state).find((open) => !settledFor(state, open, variant));
   if (attempt === undefined) throw new Error("Settlement found no unsettled attempt");
   attempt.owner = false;
   attempt.frameHolds = false;
-  // A Send left unknown asks nothing at a frame of it, and settlement's heartbeat pass posts its
-  // reply.
   const unknown =
     attempt.restoredHanding === "unguarded" ||
     attempt.restoredHanding === "untold" ||
@@ -3803,7 +3315,6 @@ export function settleOrderStep(
   pumpAll(state, variant);
   return { state, settled: false };
 }
-/** Finish held HTTP in arrival order, lose an unsent Stop answer, and expire its answer window. */
 export function settleOrderState(
   previous: OrderModelState,
   variant: OrderVariant
@@ -3857,20 +3368,11 @@ export function modelStateName(state: OrderModelState): AttemptState {
   if (state.command === "unknown") return "command-interrupted";
   if (state.command === "not-sent") return "command-not-started-at-restart";
   if (state.command === "ran") return "command-result-held";
-  // A live Send whose refusal the disk refused to save stays accepted and undecided.
   if (state.ready || (state.generation === 0 && state.restoredHanding === "marked"))
     return "accepted";
   return state.generation === 1 ? "restored-unwritten-no-live-hold" : "accept-open";
 }
 
-/**
- * State/event pairs reached by the bounded order machine, not an impossible Cartesian table.
- * `retried-turn/agent-reply` and `retried-card/agent-reply` are outside the bound: a reply naming
- * attempt 1 that no Stop withdrew stays on it, even with a same-session retry. The Go reply-route
- * test `TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry` in
- * `packages/envoy/internal/dispatch/api/message_reply_stop_order_test.go` holds that rule for
- * both API versions. The orders take the withdrawn branch (`retried-after-withdrawal/agent-reply`).
- */
 const modelStateEvents = {
   absent: ["frame"],
   "accept-open": [
@@ -4146,14 +3648,9 @@ const effects: Record<OrderEvent, string> = {
   "taken-row-unsaved":
     "Keep the take of a Send whose row save failed, so no Stop withdraws it, and report it taken with its row unsaved; the settled line then saves the row, and its written receipt follows.",
 };
-/** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {
   [State in keyof typeof modelStateEvents]: `${State}/${(typeof modelStateEvents)[State][number]}`;
 }[keyof typeof modelStateEvents];
-/** The outcomes of the cells where a retried or withdrawn attempt meets another attempt of its
- *  message, in place of their event's own effect. A key names an `/order` cell, so a misspelt one
- *  is a type error, and the check below `ORDER_ATTEMPT_CELLS` throws for one that reaches it
- *  anyway. */
 const orderCellOutcomes: Readonly<Partial<Record<OrderCellKey, string>>> = {
   "retried-restored-older/stop":
     "Withdraw the restored attempt 1 and name it with its attempt (`withdrawn_attempts`), attempt 2 too only where this process withdrew it: Dispatch withdraws exactly the named attempts (`recordWithdrawals`), so attempt 1 reads Not run and attempt 2 keeps its turn, its write or its card.",
@@ -4162,15 +3659,6 @@ const orderCellOutcomes: Readonly<Partial<Record<OrderCellKey, string>>> = {
   "withdrawn-during-accept/stop-answer":
     "Record the withdrawal of an attempt Dispatch holds no acceptance of: the answers list reads a slash Send not_sent at once (`itemRows`' taken attempt), and still does once the late accept commits.",
 };
-/**
- * The `/order` cells fewer hosts' variants reach than the rule below lists: a Codex refusal
- * reply before the Send is ready, the Stop answer of a Claude mod's live prompt, which the Stop
- * does not withdraw, a write the process's death interrupts before the plugin saves it, which
- * the orders hold only for Claude Code's bridge and Oh My Pi (`nextOrderSteps`), and the Stop's
- * error reply of a withdrawal a process before the restart made, which only Oh My Pi owes at once:
- * Claude Code's saved window keeps it out of every step of an order (`restartAttempt`), and only
- * settlement posts it, which the Claude Code model suite checks of its cell cover instead.
- */
 const orderCellHosts: Readonly<Partial<Record<OrderCellKey, readonly AttemptHost[]>>> = {
   "accept-open/reply": codex,
   "accepted/stop-answer": claude,
@@ -4198,7 +3686,6 @@ export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelS
         event === "stop-answer" ||
         event === "command-start" ||
         event === "command-result";
-      // Built from the pair `modelStateEvents` holds, which is what `OrderCellKey` spells.
       const cell = `${state}/${event}` as OrderCellKey;
       return {
         key: `${state}/${event}/order`,
@@ -4211,7 +3698,6 @@ export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelS
       };
     })
 );
-// An outcome whose key names no `/order` cell would check nothing.
 for (const key of Object.keys(orderCellOutcomes)) {
   if (!ORDER_ATTEMPT_CELLS.some((cell) => cell.key === `${key}/order`))
     throw new Error(`orderCellOutcomes names ${key}, which is no /order cell`);
@@ -4697,7 +4183,6 @@ export const ATTEMPT_CELLS: readonly AttemptCell[] = [
   ...ORDER_ATTEMPT_CELLS,
   ...RECOVERY_ATTEMPT_CELLS,
 ];
-/** The native command fixture's output, fixed before any host posts or saves its reply. */
 export const ORDER_COMMAND_OUTPUT = "the command's output";
 export type AttemptSees =
   | "delivered"
@@ -4707,7 +4192,6 @@ export type AttemptSees =
   | "refused"
   | "result-unknown"
   | "answered";
-/** The command outcome a session's answers list reads for a slash Send (`itemRows`). */
 export type SessionAnswerCommand = "ran" | "refused" | "not_sent" | "not_known";
 export interface AttemptDispatchExpectation {
   readonly accepted: boolean;
@@ -4716,20 +4200,16 @@ export interface AttemptDispatchExpectation {
   readonly commandOutcome: "ran" | "refused" | "not_sent" | null;
   readonly commandResult: string | null;
 }
-/** What the person sees of one attempt, and what Dispatch holds of it. */
 export interface AttemptOutcomeExpectation {
   readonly sees: AttemptSees;
   readonly dispatch: AttemptDispatchExpectation;
 }
 export interface AttemptExpectation extends AttemptOutcomeExpectation {
   readonly written: 0 | 1;
-  /** The attempts of the message the session showed a frame of as a card. */
   readonly cards: number;
   readonly replyPosts: number;
   readonly commandRuns: 0 | 1;
-  /** The person's retry, attempt 2, where the order holds one. */
   readonly retry: AttemptOutcomeExpectation | null;
-  /** What the session's answers list reads of a slash Send; null for a plain one. */
   readonly answers: SessionAnswerCommand | null;
 }
 export interface OrderOutcome {
@@ -4745,8 +4225,6 @@ function attemptOutcome(attempt: AttemptModel): AttemptOutcomeExpectation {
   const stored = attempt.stored;
   let sees: AttemptSees = "delivered";
   if (stored === "withdrawn") sees = "not-run";
-  // Dispatch keeps the cannot-tell reply as the attempt's error, as it keeps the Stop's, and the
-  // runner reads every error it holds alike (`runOrder`'s `seen`).
   else if (stored === "stop-error" || stored === "cannot-tell") sees = "stop-failed";
   else if (stored === "refused") sees = "refused";
   else if (stored === "unknown") sees = "result-unknown";
@@ -4777,13 +4255,6 @@ function attemptOutcome(attempt: AttemptModel): AttemptOutcomeExpectation {
     },
   };
 }
-/**
- * The command outcome a session's answers list reads for a slash Send (`itemRows` in
- * `sessionanswers.go`): the accepted attempt's recorded outcome, else not sent where a Stop
- * withdrew it before any reply, else what its reply's words show, which no host reply of the
- * orders classifies (`legacyReplyOutcome`), so not known. With no accepted attempt, the latest
- * attempt the session took reads not sent where a Stop withdrew it, else not known.
- */
 export function answersOutcome(
   state: OrderModelState,
   kind: AttemptKind
@@ -4832,17 +4303,12 @@ const outcomeCells: Record<StoredOutcome, readonly string[]> = {
   answered: ["retried-after-withdrawal/agent-reply/order"],
   "cannot-tell": ["written/restart/order"],
 };
-/** One settled attempt of a retried order: what Dispatch stored, whether it accepted it, and
- *  `cannot-tell` where its write cannot be told (`cannotTell`) and another answer settled it. */
 type SettledAttempt = readonly [StoredOutcome, boolean, "cannot-tell"?];
-/** A retried order's settled outcomes: attempt 1, attempt 2, and each pair of the number of
- *  attempts shown as a card and of reply posts the orders settle with beside them. */
 type RetryOutcomes = readonly [
   SettledAttempt,
   SettledAttempt,
   readonly (readonly [number, number])[],
 ];
-/** Each variant's settled outcomes of the orders that hold a retry (`ORDER_OUTCOMES`). */
 const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[]>> = {
   "claude/plain/bridge": [
     [
@@ -4959,9 +4425,6 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     [
       ["withdrawn", false],
       ["answered", true, "cannot-tell"],
-      // Two posts: attempt 2's one cannot-tell reply, from its frame or a pass, and then the
-      // agent's reply, which `nextOrderSteps` allows once attempt 1 is withdrawn and which
-      // Dispatch stores over that reply (`agentReply`).
       [
         [0, 1],
         [0, 2],
@@ -5221,9 +4684,6 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     [["withdrawn", true], ["none", false], [[1, 0]]],
   ],
 };
-/** A settled sample of `stored`, `accepted` for a variant's attempt, for an outcome row's
- *  expectation: an accepted plain attempt with no withdrawal or error is written, and so is one
- *  whose write cannot be told, whose write receipt never posts. */
 function settledSample(
   attempt: AttemptModel,
   kind: AttemptKind,
@@ -5238,11 +4698,6 @@ function settledSample(
     (stored === "none" || stored === "answered" || stored === "cannot-tell");
   attempt.receipt = attempt.written && !attempt.cannotTell;
 }
-/** What an outcome row reads of a settled attempt. The model keeps no reply reason, so it cannot
- *  tell a cannot-tell reply, which Dispatch holds open with reason `transcript_unread`, from a
- *  Stop's error, which fails the attempt: a cannot-tell of which no row was ever written is read in
- *  the stop-error rows, whose cells for Claude Code's mod-prompt variant hold the cannot-tell cells
- *  too, and a cannot-tell with a write keeps its own row. */
 function settledOutcome(attempt: Pick<AttemptModel, "stored" | "written" | "cannotTell">): {
   readonly stored: StoredOutcome;
   readonly cannotTell: boolean;
@@ -5251,7 +4706,6 @@ function settledOutcome(attempt: Pick<AttemptModel, "stored" | "written" | "cann
     ? { stored: "stop-error", cannotTell: false }
     : { stored: attempt.stored, cannotTell: attempt.cannotTell };
 }
-/** One stored outcome and exact post count per row; no first-match/default escape hatch. */
 export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((host) =>
   ATTEMPT_KINDS.flatMap((kind) =>
     [...handoffModesFor(host), ...NAMED_HANDOFF_MODES[host]].flatMap((mode) => [
@@ -5321,7 +4775,6 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
             arrivals: [],
           };
           settledSample(sample.retry, kind, second);
-          // Only the count is the outcome's, so the sample shows its cards in attempt order.
           sample.card = cards > 0;
           sample.retry.card = cards > 1;
           sample.replyPosts = replyPosts;

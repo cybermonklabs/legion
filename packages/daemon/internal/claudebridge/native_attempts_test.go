@@ -18,22 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The person's message has one legacy UUID, dispatchUUID, which a client that predates attempt
-// rows gives its line, and an exact UUID for each attempt, which a newer client's line carries
-// with the legacy UUID beside it (legacy_uuid). An attempt's UUID is the legacy UUID with its low
-// 31 bits XORed with the attempt's number, every other bit kept. dispatchUUID's low 31 bits are
-// 0x33333333, so attempt 1 gives 0x33333332, attempt 2 gives 0x33333331, and attempt 2147483647,
-// the highest a delivery's attempt column holds, gives 0x4ccccccc.
 const (
 	exactUUID       = "33333333-3333-4333-8333-333333333332"
 	exactRetryUUID  = "33333333-3333-4333-8333-333333333331"
 	lastAttemptUUID = "33333333-3333-4333-8333-33334ccccccc"
 )
 
-// attemptLine writes one delivery line of the person's message: uuid is the line's own native
-// UUID, and legacy, where not empty, the legacy UUID an exact line names beside it. The line is
-// written as a map, the bytes a client writes, so that a bridge that predates the field reads it
-// as it reads any line with a field it does not know.
 func (c *inboxClient) attemptLine(id, uuid, legacy, content string) {
 	c.t.Helper()
 	line := map[string]string{"id": id, "uuid": uuid, "message": "dispatch-person", "content": content}
@@ -43,12 +33,10 @@ func (c *inboxClient) attemptLine(id, uuid, legacy, content string) {
 	c.writeLine(line)
 }
 
-// refuses is whether a refuses delivery id with code and a reason.
 func (a stopWireAnswer) refuses(id, code string) bool {
 	return a.ID == id && !a.OK && a.Code == code && a.Error != "" && a.Outcome == "" && a.Withdrawn == nil
 }
 
-// refusedAs reads the inbox's next answer, which must refuse delivery id with code and a reason.
 func (c *inboxClient) refusedAs(id, code string) {
 	c.t.Helper()
 	var got stopWireAnswer
@@ -58,7 +46,6 @@ func (c *inboxClient) refusedAs(id, code string) {
 	}
 }
 
-// refusedWithin is refusedAs for a refusal that is due, waiting dueWait for it.
 func (c *inboxClient) refusedWithin(id, code string) {
 	c.t.Helper()
 	got, answered := c.answerWithin(dueWait)
@@ -67,10 +54,6 @@ func (c *inboxClient) refusedWithin(id, code string) {
 	}
 }
 
-// cannotTellByWords writes line, a card or a person's Send, on a new inbox connection of r, and
-// fails r's test unless the bridge answers it transcript_unread and journals that refusal naming a
-// row of the first-start rule, row where row is set (JournalWordsMatched), and no take of it, which
-// would bring its settled line and the written receipt that follows.
 func (r *rig) cannotTellByWords(line map[string]any, row string) {
 	r.t.Helper()
 	inbox := r.dialInbox()
@@ -85,8 +68,6 @@ func (r *rig) cannotTellByWords(line map[string]any, row string) {
 	}
 }
 
-// transcriptHolds writes rows as this session's native transcript, in the project directory the
-// fake Claude Code appends to, before the bridge reads it: a resumed session's transcript.
 func (r *rig) transcriptHolds(rows string) {
 	r.t.Helper()
 	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
@@ -98,9 +79,6 @@ func (r *rig) transcriptHolds(rows string) {
 	}
 }
 
-// messageWrites fails t unless the bridge wrote the message's legacy line to Claude Code legacy
-// times and its first attempt's exact line exact times, and answers the one read of the fake
-// Claude Code's record it judged, for a caller that counts another line in it.
 func (r *rig) messageWrites(legacy, exact int) string {
 	r.t.Helper()
 	recorded := r.recorded()
@@ -166,7 +144,6 @@ func TestAnExactLineIsNotWrittenBesideAnOlderClientsQueuedLine(t *testing.T) {
 	}
 	exact := r.dialInbox()
 	exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
-	// The bridge logs what it does with each delivery under that delivery's id.
 	r.logged("Envoy delivery exact ")
 	r.release("r1")
 	exact.refusedAs("exact", "legacy_unknown")
@@ -428,16 +405,12 @@ func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *t
 		old.noAnswer()
 		finishTranscript(t, reading, "")
 		old.neverWritten("old")
-		// That refusal starts a read too, which frees nothing the line is refused for.
 		r.readSucceeds(held, "", 2)
 		r.quiet()
 		r.messageWrites(0, 0)
 	})
 }
 
-// waitsForTheSnapshot waits for the bridge to take delivery id, which must wait in the queue for
-// the first read of the transcript to load the snapshot and not be answered before it. The bridge
-// logs what it does with each delivery under that delivery's id, and nothing under it before.
 func (r *rig) waitsForTheSnapshot(id string) {
 	r.t.Helper()
 	r.logged("Envoy delivery " + id + " ")
@@ -541,7 +514,6 @@ func TestAnOlderClientsLineAfterARestartIsSupersededByAnAttemptsRow(t *testing.T
 				old.attemptLine("old", dispatchUUID, "", "say the message")
 				finishTranscript(t, r.transcriptRead(held), "")
 			} else {
-				// Another message's line loads the snapshot first.
 				other := r.dialInbox()
 				other.attemptLine("other", "44444444-4444-4444-8444-444444444444", "", "say another message")
 				r.expect("agent_start", nil)
@@ -628,14 +600,8 @@ func TestAnotherAttemptsExactLineAfterARestartIsWrittenBesideTheFirstAttemptsRow
 	}
 }
 
-// legacyRowWords is the words of a person's Send, S1 as they name it: an earlier bridge handed
-// claude-envoy 7.3.0's line of it to Claude Code, which took it and wrote its row, and the pane was
-// relaunched onto this bridge and the current plugin before the model answered it.
 const legacyRowWords = "Upgrade row case A, Send S1: reply with URAS1."
 
-// relaunchedRig is the bridge an upgrade relaunches a pane onto, from the journal the bridge
-// before it left holding seed, none where seed is empty, and a restored transcript of rows; fsync,
-// where set, is its fsync of the transcript.
 func relaunchedRig(t *testing.T, seed []JournalRecord, rows string, fsync func(*os.File) error) *rig {
 	t.Helper()
 	files := &journalFiles{}
@@ -651,9 +617,6 @@ func relaunchedRig(t *testing.T, seed []JournalRecord, rows string, fsync func(*
 	return r
 }
 
-// sawLegacyRowOnce fails r's test unless the relaunched bridge handed Claude Code nothing of S1:
-// neither 7.3.0's line nor the current plugin's exact line or card of it, no handover of the exact
-// line, and none of S1's words, which the restored row already gave the model once.
 func (r *rig) sawLegacyRowOnce() {
 	r.t.Helper()
 	if recorded := r.messageWrites(0, 0); strings.Contains(recorded, legacyRowWords) {
@@ -730,10 +693,6 @@ func TestAnExactLineWhoseLegacyRowTheRestoredTranscriptHoldsIsTaken(t *testing.T
 	})
 }
 
-// upgradeCard is the current plugin's card of attempt 1 of message, sent as Envoy event event and
-// issued at issued: a line that names the attempt's row ids and no message, its content the
-// message's envelope, whose at is issued floored to the second, as the plugin's renderer writes it
-// (inboundTimestamp in packages/envoy-client).
 func upgradeCard(t *testing.T, event, message, words string, issued time.Time) map[string]any {
 	t.Helper()
 	content := strings.Replace(releasedCard(event, message, words), `at: "2026-12-14T07:47:17Z"`,
@@ -743,9 +702,6 @@ func upgradeCard(t *testing.T, event, message, words string, issued time.Time) m
 	return line
 }
 
-// mintedRow is the row Claude Code wrote at at under a UUID of its own, uuid, of a line an earlier
-// bridge passed it with no UUID: a user row of content, or, where source is set, the queued_command
-// attachment of an input of that UUID that came mid-turn, its words in Claude Code's reminder.
 func mintedRow(t *testing.T, uuid, source string, at time.Time, content []map[string]any) string {
 	t.Helper()
 	row := map[string]any{"type": "user", "uuid": uuid, "timestamp": at.UTC().Format(time.RFC3339Nano),
@@ -861,16 +817,10 @@ func TestAtAnUnjournaledStartACardIsRefusedByTheRestoredRowOfItsWords(t *testing
 	})
 }
 
-// refusedStart is the journal a start refused before Claude Code started leaves: its capture's
-// start, and no transcript_read record, since it never read the transcript.
 func refusedStart() []JournalRecord {
 	return []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 }
 
-// upgradeSend is the current plugin's line of attempt 1 of message's person's Send of words, as it
-// hands it to this bridge: the attempt's row ids, the message, take_receipts and rehand_uuid, and,
-// where issued is set, published_at, the time of the frame's envelope floored to the second, as the
-// plugin writes it (inboundTimestamp in packages/envoy-client).
 func upgradeSend(t *testing.T, message, words string, issued time.Time) map[string]any {
 	t.Helper()
 	line, _ := guardedSend(t, message, message, 1, words)
@@ -1020,8 +970,6 @@ func TestASendTheFirstStartRuleRefusesWhileTheJournalCannotRecordIsHeldUntilTheR
 	}
 }
 
-// countX1Message and countX2Message are the Dispatch messages of two Sends of the same words, X1
-// and X2, that a bridge which kept no journal had in flight when its pod went.
 const (
 	countX1Message = "5c1a0d7e-2b3f-4a6c-8d9e-0f1a2b3c4d5e"
 	countX2Message = "9e8d7c6b-5a49-4382-a716-151413121110"
@@ -1082,9 +1030,6 @@ func TestAtAnUnjournaledStartEverySendOfARestoredRowsWordsIsRefusedWhateverTheCo
 	})
 }
 
-// refusedStartJournal runs a bridge of the session on a Claude configuration directory that
-// prepare readies, whose Claude Code cannot start, as a first start refused before Claude Code
-// starts is, and answers the journal file that start left.
 func refusedStartJournal(t *testing.T, prepare func(config string)) []byte {
 	t.Helper()
 	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
@@ -1110,7 +1055,6 @@ func refusedStartJournal(t *testing.T, prepare func(config string)) []byte {
 	return data
 }
 
-// withJournal readies config with the journal file data and the restored transcript rows.
 func withJournal(t *testing.T, data []byte, rows string) func(config string) {
 	return func(config string) {
 		path := claudelaunch.JournalPath(config, sessionID)
@@ -1146,8 +1090,6 @@ func TestTheFirstStartRuleOutlivesAStartRefusedBeforeClaudeCodeStarts(t *testing
 	}
 }
 
-// appendRows appends rows to r's transcript, as text typed into its pane, or a run that kept no
-// journal, writes them.
 func appendRows(r *rig, rows string) {
 	r.t.Helper()
 	file, err := os.OpenFile(rigTranscript(r), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -1162,10 +1104,6 @@ func appendRows(r *rig, rows string) {
 	}
 }
 
-// rolledForward ends r, cleanly or as a crash does, and runs the next bridge of the session on the
-// journal r left and on r's transcript followed by rows, the rows a run that kept no journal wrote
-// in between; held, where set, is that bridge's reader of Dispatch. A crash leaves the journal as
-// it was before r was told to stop.
 func rolledForward(r *rig, clean bool, rows string, held HeldReporter) *rig {
 	r.t.Helper()
 	path := claudelaunch.JournalPath(filepath.Dir(r.record), sessionID)
@@ -1337,8 +1275,6 @@ func TestAJournalLessBridgesRowStaysTheFirstStartRulesPastACompaction(t *testing
 	}
 }
 
-// handedOverOnce writes line, a person's Send, on a new inbox connection of r, and fails r's test
-// unless the bridge handed it to Claude Code and Claude Code was written it once.
 func handedOverOnce(t *testing.T, r *rig, line map[string]any) {
 	t.Helper()
 	inbox := r.dialInbox()

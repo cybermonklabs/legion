@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `capture-coverage-run.sh`: a release passes only when both the capture and the
-# resumed-request tests emit their own pass events and go test exits successfully.
-#
-# Each case builds a miniature git repository under a temporary directory, with bun and go
-# stand-ins on PATH, and symlinks the real script into it, so the script under test is the file
-# CI runs.
-#
-# Run from anywhere: .github/scripts/capture-coverage-run.test.sh
-# CI runs it as //.github/scripts:capture_coverage_run_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -21,8 +12,6 @@ source "$script_dir/test-lib.sh"
 
 list=packages/daemon/internal/claudebridge/coverage-versions.json
 
-# The stand-ins. bun installs a binary for each platform; go records its environment and answers
-# with the outcome FAKE_GO_OUTCOME names, then exits FAKE_GO_STATUS.
 mkdir -p "$work/bin"
 cat >"$work/bin/bun" <<'SH'
 #!/usr/bin/env bash

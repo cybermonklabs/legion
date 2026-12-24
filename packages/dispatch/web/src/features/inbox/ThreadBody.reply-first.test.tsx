@@ -11,13 +11,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -27,8 +24,6 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-/** A row whose body ends by unmounting the card inside act, as `ThreadBody.test.tsx`'s rows do:
- *  the card's composer holds a real timer that would otherwise fire outside act. */
 const test = (name: string, body: () => Promise<void>): void =>
   bunTest(name, async () => {
     try {
@@ -74,8 +69,6 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-/** Alice's follow-up to the planner, accepted as a turn, with a withdrawal and optional reply or
- *  failure facts an older writer can leave beside it. Drawn in the Inbox's Agent row card. */
 function readWithdrawnSend(answered: boolean, overrides: Partial<MessageDelivery> = {}): void {
   spy("listAgents", [session]);
   spy("listAgentMessages", [
@@ -127,8 +120,6 @@ function readWithdrawnSend(answered: boolean, overrides: Partial<MessageDelivery
   );
 }
 
-// A reply means the Send reached the session, so a withdrawal beside it is no Stop's withdrawal of
-// that Send: the turn says nothing of a stop.
 test("a Send the session answered draws no withdrawal, though its attempt holds one", async () => {
   readWithdrawnSend(true);
   const body = await screen.findByTestId("inbox-thread-agent");

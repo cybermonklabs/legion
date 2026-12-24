@@ -17,7 +17,6 @@ import { waitFor } from "./channel-session-harness"
 import { codexHomes, codexHostExecutable, startCodexServer } from "./codex-server-process"
 import { FakeNatsServer } from "./fake-nats-server"
 
-// Each row's waits end by the file's guard (`useRowGuard`), naming what they waited for.
 setDefaultTimeout(HANG_GUARD_MS)
 beforeEach(() => useRowGuard(HANG_GUARD_MS))
 const scratch = temporaryDirectories("codex-server-ingress")
@@ -250,7 +249,6 @@ test("unreadable Codex transcript readiness defers a frame without accepting or 
         (frame) => frame.subject === "_INBOX.unreadable" && frame.payload === "done",
       ),
     ).toBe(false)
-    // Once the follower catches up, redelivery must still be able to accept and hand off the Send.
     rig.broker.deliver(agentStreamControlSubject(SESSION), JSON.stringify({ type: "watch" }))
     writeFileSync(
       rig.transcript,

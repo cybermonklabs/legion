@@ -14,42 +14,31 @@ import (
 	"github.com/google/uuid"
 )
 
-// The later Send after a turn a failed write lost: laterSend is Claude Code's user row of it, which
-// names as its parent neverPrinted, the turn's closing row, which Claude Code never shows on its
-// stdout and whose write failed while the later row's landed. Their first 24 characters differ from
-// every observed row's, so neither reads as a block of an answer Claude Code showed (blockRow).
 const (
 	laterSend    = "f7000000-0000-4000-8000-000000000001"
 	neverPrinted = "f8000000-0000-4000-8000-000000000001"
 )
 
-// The times of a later Send 4.8s and 30s after the answer of observed-rows-turn.jsonl, written at
-// 10:00:03, and of the gap row before the later one.
 const (
 	laterWithinStep = "2026-12-16T10:00:07.800Z"
 	laterPastStep   = "2026-12-16T10:00:33.000Z"
 	gapBeforeLater  = "2026-12-16T10:00:32.999Z"
 )
 
-// gapRowID is the uuid of the gap row a repair writes before row: the name-based UUID of row's uuid.
 func gapRowID(row string) string {
 	return uuid.NewSHA1(uuid.MustParse("ac30e1cd-f0c8-4d4b-b17e-33c77f2ee981"), []byte(row)).String()
 }
 
-// laterSendRow is Claude Code's user row of the later Send at time at, after neverPrinted.
 func laterSendRow(at string) string {
 	return `{"parentUuid":"` + neverPrinted + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
 		`","timestamp":"` + at + `"}` + "\n"
 }
 
-// claudeLastPrompt is a last-prompt row as Claude Code writes one with the session's metadata,
-// naming leaf.
 func claudeLastPrompt(leaf string) string {
 	return `{"type":"last-prompt","lastPrompt":"the later Send","leafUuid":"` + leaf + `","sessionId":"` + sessionID + `"}` + "\n"
 }
 
-// transcriptLine is what a test reads of a line of a transcript, a last-prompt row's among them.
 type transcriptLine struct {
 	Type        string            `json:"type"`
 	Subtype     string            `json:"subtype"`
@@ -68,7 +57,6 @@ type transcriptLine struct {
 	Legion      map[string]string `json:"legion"`
 }
 
-// linesAt is each whole line of the transcript file path that holds a row, in order.
 func linesAt(t *testing.T, path string) []transcriptLine {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -85,7 +73,6 @@ func linesAt(t *testing.T, path string) []transcriptLine {
 	return lines
 }
 
-// leafLines is each last-prompt row of lines labelled as Legion's.
 func leafLines(lines []transcriptLine) []transcriptLine {
 	var rows []transcriptLine
 	for _, l := range lines {
@@ -96,7 +83,6 @@ func leafLines(lines []transcriptLine) []transcriptLine {
 	return rows
 }
 
-// gapLines is each row of lines labelled as a repair's gap row.
 func gapLines(lines []transcriptLine) []transcriptLine {
 	var rows []transcriptLine
 	for _, l := range lines {
@@ -107,11 +93,6 @@ func gapLines(lines []transcriptLine) []transcriptLine {
 	return rows
 }
 
-// requireGapRow fails t unless lines hold one gap row, before laterSend and after the rows the
-// repair wrote back: a system row of subtype informational and level info that is no meta row,
-// under the uuid gapRowID(laterSend), of the session and of its parent's working directory and
-// branch, after parent and 1ms before the later Send, with string content and labelled
-// as Legion's gap row for neverPrinted.
 func requireGapRow(t *testing.T, lines []transcriptLine, parent, log string) {
 	t.Helper()
 	gaps := gapLines(lines)
@@ -137,8 +118,6 @@ func requireGapRow(t *testing.T, lines []transcriptLine, parent, log string) {
 	}
 }
 
-// requireLeafRow fails t unless lines end with one last-prompt row labelled as Legion's, naming
-// leaf, of the session, written as Claude Code writes one with no prompt, explicit where explicit.
 func requireLeafRow(t *testing.T, lines []transcriptLine, leaf string, explicit bool, log string) {
 	t.Helper()
 	rows := leafLines(lines)
@@ -152,8 +131,6 @@ func requireLeafRow(t *testing.T, lines []transcriptLine, leaf string, explicit 
 	}
 }
 
-// requireDone fails t unless the journal of r holds one done repair, naming rows among the rows it
-// wrote.
 func requireDone(t *testing.T, r *rig, rows ...string) {
 	t.Helper()
 	done := r.journalOf(repairDoneKind)
@@ -259,12 +236,8 @@ func TestTheStartWritesALastPromptRowOnlyWhereClaudeCodeWouldResumeBeforeTheLate
 	}
 }
 
-// claudeWithdrawn is the last-prompt row Claude Code writes that names no row, explicitly: where it
-// ends the file, Claude Code takes the next Send in a fresh conversation, as after a person's clear.
 const claudeWithdrawn = `{"type":"last-prompt","leafUuid":null,"explicit":true,"sessionId":"` + sessionID + `"}` + "\n"
 
-// timelessSendRow is Claude Code's user row of the later Send with no parent and no time that
-// parses.
 const timelessSendRow = `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 	`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend + `","timestamp":""}` + "\n"
 
@@ -408,8 +381,6 @@ func TestTheStartJudgesAnExitWithTheTurnItWritesBack(t *testing.T) {
 	}
 }
 
-// A newer conversation of Claude Code's own after a lost turn: a question with no parent and its
-// answer, the file's last rows. Their first 24 characters differ from every observed row's.
 const (
 	newerQuestion = "f9000000-0000-4000-8000-000000000004"
 	newerAnswer   = "f9000000-0000-4000-8000-000000000002"
@@ -421,8 +392,6 @@ const (
 		`","timestamp":"2026-12-16T10:00:33.100Z"}` + "\n"
 )
 
-// cutAfterAnswer is the transcript the start r left, cut after the line of the answer it wrote
-// back, as a crash before the write's sync or a full disk cuts a repair's write short.
 func cutAfterAnswer(t *testing.T, r *rig) string {
 	t.Helper()
 	written, err := os.ReadFile(rigTranscript(r))
@@ -437,11 +406,8 @@ func cutAfterAnswer(t *testing.T, r *rig) string {
 	return string(written[:at+end+1])
 }
 
-// turnRows is the uuid of each row of the turn the repair writes back, in order.
 var turnRows = []string{dispatchUUID, observedCall, observedResult, observedAnswer}
 
-// finishingStart runs the next start on restored, the transcript a cut write left, from the journal
-// of the turn with the repair of rows owed, and waits for Claude Code to start.
 func finishingStart(t *testing.T, restored string, rows ...string) *rig {
 	t.Helper()
 	owed := rawRecord{"kind": repairOwedKind, "rows": rows}
@@ -511,9 +477,6 @@ func TestTheStartResumesWhatTheFileWouldHoldHadNoRowBeenLost(t *testing.T) {
 	}
 }
 
-// An older conversation of Claude Code's own after the lost turn's parent: a question with no
-// parent and its answer, older than the turn. Their first 24 characters differ from every observed
-// row's.
 const (
 	olderQuestion = "f9000000-0000-4000-8000-000000000005"
 	olderAnswer   = "f9000000-0000-4000-8000-000000000006"
@@ -813,11 +776,6 @@ func TestTheGapRowAndTheLastPromptRowAreWrittenOnceAcrossARepeat(t *testing.T) {
 	}
 }
 
-// Claude Code's resume rules as the bridge reads them (claudeResume), against transcripts in the
-// shape a lost-row repair leaves: a first question and its answer, then a later Send whose parent no
-// row holds, then a turn written back after them, LOST and REPAIRED, which the first answer is the
-// parent of. Each is checked against the conversation Claude Code 2.1.310 and 2.1.311 resumed from
-// the same file, which both resumed alike.
 const (
 	probeSession  = "0c3b6f6e-0000-4000-8000-000000000001"
 	probeQuestion = "11111111-0000-4000-8000-000000000001"
@@ -829,11 +787,8 @@ const (
 	probeGap      = "6a6a6a6a-0000-4000-8000-0000000000aa"
 )
 
-// probeNames names each row of the probe transcripts.
 var probeNames = map[string]string{probeQuestion: "Q", probeAnswer: "A", probeLost: "LOST", probeRepaired: "REPAIRED", probeLater: "LATER"}
 
-// probeLine is a row of the probe transcripts: of kind, uuid, after parent ("" for none), ms
-// milliseconds after the first, with extra fields.
 func probeLine(t *testing.T, kind, uuid, parent string, ms int, extra map[string]any) string {
 	t.Helper()
 	row := map[string]any{"type": kind, "uuid": uuid, "parentUuid": nil, "isSidechain": false, "sessionId": probeSession, "userType": "external", "cwd": "/work/repo",
@@ -852,8 +807,6 @@ func probeLine(t *testing.T, kind, uuid, parent string, ms int, extra map[string
 	return string(data) + "\n"
 }
 
-// probeHead is the first question and its answer; probeLostTurn the turn a repair wrote back, LOST at
-// 5000ms and REPAIRED at 5100ms; probeLaterAt the later Send at ms, after the absent row.
 func probeHead(t *testing.T) string {
 	return probeLine(t, "user", probeQuestion, "", 0, nil) + probeLine(t, "assistant", probeAnswer, probeQuestion, 100, nil)
 }
@@ -869,8 +822,6 @@ func probeLaterAt(t *testing.T, ms int) string {
 	return probeLine(t, "user", probeLater, probeAbsent, ms, nil)
 }
 
-// probeLastPrompt is a last-prompt row naming leaf, explicit where set, labelled as Legion's leaf
-// row where ours is set.
 func probeLastPrompt(leaf string, explicit, ours bool) string {
 	row := map[string]any{"type": "last-prompt", "lastPrompt": "words", "leafUuid": leaf, "sessionId": probeSession}
 	if explicit {
@@ -883,7 +834,6 @@ func probeLastPrompt(leaf string, explicit, ours bool) string {
 	return string(data) + "\n"
 }
 
-// probeGapRow is a gap row of kind before the later Send at ms, after REPAIRED.
 func probeGapRow(t *testing.T, kind string, ms int) string {
 	label := map[string]any{"legion": map[string]string{"repair": "gap_row", "missing": probeAbsent}}
 	switch kind {
@@ -901,7 +851,6 @@ func probeGapRow(t *testing.T, kind string, ms int) string {
 	return probeLine(t, "legion-gap", probeGap, probeRepaired, ms-1, label)
 }
 
-// resumeOf is the transcript of lines as the bridge reads Claude Code's resume of it.
 func resumeOf(t *testing.T, lines string) *claudeResume {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "session.jsonl")
@@ -915,8 +864,6 @@ func resumeOf(t *testing.T, lines string) *claudeResume {
 	return newClaudeResume(f, nil)
 }
 
-// resumedConversation is the user and assistant rows of c's resume, by names, in conversation
-// order: the walk from Claude Code's leaf, reversed.
 func resumedConversation(c *claudeResume, names map[string]string) []string {
 	leaf, _ := c.leaf()
 	held := c.walk(leaf)

@@ -16,53 +16,17 @@ import (
 	"github.com/google/uuid"
 )
 
-// A frame Claude Code took and a stop targeted, whose rows a crash lost with no model answer,
-// output or failed write of its turn recorded after its hand-over, is a stopped take: a replay
-// would run again what the person stopped, and with no repair the resumed session lacks the
-// frame. The next start writes the frame's stopped turn into the restored transcript before Claude
-// Code starts: the frame's own row and the interrupt row a stop leaves, as Claude Code writes a turn
-// a stop ended before any model answer, each labelled as Legion's (repairLabel). Recovery then
-// finds the frame's row and takes it, and hands nothing over again (recoverTake).
-//
-// The frame's row follows the parent Claude Code gave it, which the bridge read from the transcript
-// after Claude Code took the frame while a stop of its turn was pending and its next result came
-// (JournalRecoveryRow). The repair writes only where that parent is the last row of its transcript
-// file: so it names no parent that no evidence shows, and never makes its rows the leaf over a row a
-// later Claude Code wrote. It writes nothing while a Claude Code process a hand-over names may still
-// live. It is done once a read of the synced file holds both rows (JournalRecoveryRepaired); a crash
-// before that leaves the next start to finish it, which tells the rows already written by their row
-// ids and their label, and writes only the rest.
-
 const (
-	// interruptedText is the user row Claude Code writes when a stop ends a turn before a model
-	// answers (testdata/interrupt-at-init.jsonl, line 4).
 	interruptedText = "[Request interrupted by user]"
-	// takenRowTail is how far back from a transcript file's end that row is looked for: it is among
-	// the turn's first rows, and the turn has run no further than the stop.
-	takenRowTail = 4 << 20
+	takenRowTail    = 4 << 20
 )
 
-// repairSpace is the namespace of the interrupt row's id, a name-based UUID of the frame's row id
-// (interruptRow): every start derives the same one, and it is no random id of the kind Claude Code
-// gives its rows.
 var repairSpace = uuid.MustParse("5f0c2b8e-3d61-4a9e-b7c4-1e8d9a2f6c30")
 
 func interruptRow(frameRow string) string {
 	return uuid.NewSHA1(repairSpace, []byte(frameRow)).String()
 }
 
-// repairLabel marks a row a repair wrote as Legion's, not Claude Code's: Repair is the repair,
-// "stopped_turn" or "lost_row", or the row a lost-row repair writes so a resume holds its rows,
-// "gap_row" (labelGapRow) or "leaf" (labelLeaf); Row the row's part, "frame" or "interrupt" of a
-// stopped turn, or what the line Claude Code showed of a lost row shows (observedAssistant and its
-// kin), or "interrupted_tool", the result row of a call a kill cut (labelCutCall); Parent, for a
-// lost row, where its parentUuid comes from: "tool_use", the answer that holds the call a tool
-// result answers, as Claude Code links one, "observed", the newest row that chains from the row
-// Claude Code showed before it through rows it never shows (chainEnd), or "chain_end", the
-// transcript's own chain end where the row shown before it is in no source (ownChainEnd), neither
-// of which is a claim of the native parent; DisplayID, for an answer whose line names no message
-// id, the stable identity a reader shows it by in place of one; and Missing, for a gap row, the
-// parent no source keeps of the row it stands before.
 type repairLabel struct {
 	Repair    string `json:"repair"`
 	Row       string `json:"row,omitempty"`
@@ -77,9 +41,6 @@ const (
 	labelInterrupt   = "interrupt"
 )
 
-// repairedRow is a row the repair writes, in the layout of Claude Code's user rows. CWD and
-// GitBranch are the parent row's, the session's own; no field claims a version or an id of Claude
-// Code's.
 type repairedRow struct {
 	ParentUUID  string          `json:"parentUuid"`
 	IsSidechain bool            `json:"isSidechain"`
@@ -94,17 +55,11 @@ type repairedRow struct {
 	Legion      repairLabel     `json:"legion"`
 }
 
-// stoppedTake is a frame Claude Code took while a stop of its turn was pending (takenDuringStop):
-// its attempt, and the row id of its own transcript row.
 type stoppedTake struct {
 	attempt JournalAttempt
 	row     string
 }
 
-// takenDuringStop keeps d, a frame Claude Code took while a stop of its turn is pending, for the
-// read of its row after Claude Code's next result (observeTakenRows). Only such a frame can become
-// a stopped take with its turn's records in the journal: one taken before a stop has already
-// reached a model.
 func (b *bridge) takenDuringStop(d delivery) {
 	if b.pendingStop == nil || d.id == "" || d.uuid == "" {
 		return
@@ -113,10 +68,6 @@ func (b *bridge) takenDuringStop(d delivery) {
 	b.stoppedTakes = append(b.stoppedTakes, stoppedTake{attempt: a, row: cmp.Or(b.rowUUIDs[a], d.uuid)})
 }
 
-// observeTakenRows records, apart from the loop, the parent the transcript row of each frame
-// takenDuringStop kept names (JournalRecoveryRow), in a read that starts once a result of Claude
-// Code's is read: as for a frame it answered without an echo (result), the rows of a turn are in
-// the transcript by its result.
 func (b *bridge) observeTakenRows() {
 	if len(b.stoppedTakes) == 0 {
 		return
@@ -150,8 +101,6 @@ func (b *bridge) observeTakenRows() {
 
 var errRowFound = errors.New("the row is found")
 
-// findTakenRow looks for row's user row in the last takenRowTail bytes of each of the session's
-// main transcript files, and answers the parent it names, "" where it names none.
 func (cfg Config) findTakenRow(row string) (parent string, found bool, err error) {
 	err = cfg.eachTranscriptFile(openRegular, func(_, _ string, file *os.File) error {
 		info, err := file.Stat()
@@ -164,7 +113,6 @@ func (cfg Config) findTakenRow(row string) (parent string, found bool, err error
 			return err
 		}
 		if from > 0 {
-			// The first line read may be the end of a longer one.
 			if cut := bytes.IndexByte(data, '\n'); cut >= 0 {
 				data = data[cut+1:]
 			}
@@ -186,8 +134,6 @@ func (cfg Config) findTakenRow(row string) (parent string, found bool, err error
 	return parent, found, err
 }
 
-// openRegular opens path to read where it is a regular file, waiting for no writer, and answers no
-// file and no error for anything else (eachTranscriptFile passes over such a path).
 func openRegular(path string) (*os.File, error) {
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 		return nil, err
@@ -195,9 +141,6 @@ func openRegular(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
-// repairRow is what the repair reads of a transcript row; Timestamp is nil where the line holds no
-// string there; LeafUUID and Explicit are a last-prompt row's, its leafUuid as the line holds it
-// (nil where it has none) and whether it is explicit.
 type repairRow struct {
 	Type        string          `json:"type"`
 	UUID        string          `json:"uuid"`
@@ -226,7 +169,6 @@ func (r repairRow) parent() string {
 	return *r.ParentUUID
 }
 
-// timestamp is r's timestamp, "" where its line holds none.
 func (r repairRow) timestamp() string {
 	if r.Timestamp == nil {
 		return ""
@@ -234,14 +176,10 @@ func (r repairRow) timestamp() string {
 	return *r.Timestamp
 }
 
-// ours is whether the repair wrote r as the row kind of the stopped turn.
 func (r repairRow) ours(kind string) bool {
 	return r.Legion != nil && r.Legion.Repair == labelStoppedTurn && r.Legion.Row == kind
 }
 
-// chained is whether r is a row of the conversation's chain, which a resume follows from the last
-// one back by parent. A gap row is not: a resume walks through it to its parent, and Claude Code
-// continues the conversation from the resumed leaf, never from it.
 func (r repairRow) chained() bool {
 	switch r.Type {
 	case "user", "assistant", "system", "attachment":
@@ -250,13 +188,10 @@ func (r repairRow) chained() bool {
 	return false
 }
 
-// gap is whether r is a gap row a lost-row repair wrote (gapRows).
 func (r repairRow) gap() bool {
 	return r.Legion != nil && r.Legion.Repair == labelGapRow
 }
 
-// parseRepairRow reads line's row: the object that ends it, past any fragment a killed append left
-// before it (rowStart).
 func parseRepairRow(line []byte) (repairRow, bool) {
 	var r repairRow
 	start, ok := rowStart(line)
@@ -266,10 +201,6 @@ func parseRepairRow(line []byte) (repairRow, bool) {
 	return r, true
 }
 
-// transcriptFileRows is one main transcript file as the repair reads it: its rows with a uuid, in
-// file order; its last-prompt rows, each with the count of rows before it; whether it ends a line,
-// so a write starts on a line of its own; and unread, for each complete line that is neither blank
-// nor a row, the count of rows before it.
 type transcriptFileRows struct {
 	path     string
 	rows     []repairRow
@@ -279,17 +210,12 @@ type transcriptFileRows struct {
 	unread   []int
 }
 
-// lastPrompt is a last-prompt row as Claude Code's loader reads it: leaf, the row its leafUuid
-// names, "" where it names none; named, whether it has a leafUuid at all, a row's uuid or null;
-// withdrawn, whether that leafUuid is null; explicit; ours, whether a lost-row repair wrote it
-// (labelLeaf); and at, the count of rows before it.
 type lastPrompt struct {
 	leaf                             string
 	named, withdrawn, explicit, ours bool
 	at                               int
 }
 
-// leaf is the uuid of the file's last chain row, "" where it has none.
 func (f transcriptFileRows) leaf() string {
 	for i := len(f.rows) - 1; i >= 0; i-- {
 		if f.rows[i].chained() {
@@ -299,14 +225,6 @@ func (f transcriptFileRows) leaf() string {
 	return ""
 }
 
-// chainEnd is the newest row of f that chains from row from through rows Claude Code never showed
-// on its stdout: from from it follows the one chain row of f that names each row as its parent, and
-// stops at a row no chain row names. Claude Code writes rows it never shows, an attachment of a
-// turn's end or a local system row among them, and continues the conversation from the newest, so
-// a row written after from rests there and forks nothing. It is "", with why, where a row on the
-// way is named by more than one row (the conversation forks there), the row naming it is one
-// Claude Code showed (shown), or a complete line of f after from cannot be read. The stopped-turn
-// repair's parent, the file's last chain row, is always its own chain end.
 func (f transcriptFileRows) chainEnd(from string, shown func(string) bool) (string, string) {
 	at := slices.IndexFunc(f.rows, func(r repairRow) bool { return r.UUID == from })
 	if at < 0 {
@@ -338,7 +256,6 @@ func (f transcriptFileRows) chainEnd(from string, shown func(string) bool) (stri
 	}
 }
 
-// row is the file's row of uuid written as kind, Claude Code's own where kind is "".
 func (f transcriptFileRows) row(uuid, kind string) (repairRow, bool) {
 	for _, r := range f.rows {
 		if r.UUID == uuid && (kind == "" && r.Legion == nil || kind != "" && r.ours(kind)) {
@@ -357,7 +274,6 @@ func (f transcriptFileRows) holds(uuid string) bool {
 	return false
 }
 
-// childOf is whether a row of Claude Code's own names uuid as its parent.
 func (f transcriptFileRows) childOf(uuid string) bool {
 	for _, r := range f.rows {
 		if r.Legion == nil && r.parent() == uuid {
@@ -392,7 +308,6 @@ func readTranscriptFileRows(path string, file *os.File) (transcriptFileRows, err
 	return f, nil
 }
 
-// lastPrompt is r, a last-prompt row, after the count of rows at.
 func (r repairRow) lastPrompt(at int) lastPrompt {
 	p := lastPrompt{named: r.LeafUUID != nil, explicit: r.Explicit, ours: r.Legion != nil && r.Legion.Repair == labelLeaf, at: at}
 	if p.withdrawn = bytes.Equal(r.LeafUUID, []byte("null")); p.named && !p.withdrawn {
@@ -401,7 +316,6 @@ func (r repairRow) lastPrompt(at int) lastPrompt {
 	return p
 }
 
-// mainTranscriptRows reads every main transcript file of the session (eachTranscriptFile).
 func (cfg Config) mainTranscriptRows() ([]transcriptFileRows, error) {
 	var files []transcriptFileRows
 	err := cfg.eachTranscriptFile(openRegular, func(path, _ string, file *os.File) error {
@@ -426,16 +340,8 @@ func readTranscriptFileAt(path string) (transcriptFileRows, error) {
 	return readTranscriptFileRows(path, file)
 }
 
-// claudeResumeStep is how far back in time, in milliseconds, Claude Code 2.1.310 and 2.1.311 look
-// for the row a resume goes on from past a row whose parent the transcript lacks (vpo and ylo).
 const claudeResumeStep = 5000
 
-// claudeResume is a main transcript file as Claude Code 2.1.310 and 2.1.311 read it to resume a
-// session (their loaders, GMt and RAt): the message rows, user, assistant, attachment and system
-// rows with a uuid, sidechain rows among them, in file order, each with its timestamp as the line
-// holds it; the row of each uuid the loader's map holds, its last; the map's order, each uuid where
-// its first row came; each row's time in milliseconds where it parses; the rows naming each uuid as
-// their parent; and the last-prompt rows, each after the count of message rows before it.
 type claudeResume struct {
 	rows     []*repairRow
 	at       map[string]int
@@ -446,7 +352,6 @@ type claudeResume struct {
 	prompts  []lastPrompt
 }
 
-// newClaudeResume is f as Claude Code reads it, with extra, rows written after it, at its end.
 func newClaudeResume(f transcriptFileRows, extra []repairRow) *claudeResume {
 	c := &claudeResume{at: make(map[string]int, len(f.rows)+len(extra)), children: make(map[string][]int)}
 	next := 0
@@ -490,7 +395,6 @@ func (c *claudeResume) add(r *repairRow) {
 	}
 }
 
-// held is the index of the row of uuid the loader's map holds.
 func (c *claudeResume) held(uuid string) (int, bool) {
 	if uuid == "" {
 		return 0, false
@@ -499,43 +403,14 @@ func (c *claudeResume) held(uuid string) (int, bool) {
 	return i, ok
 }
 
-// resumeOutcome is what Claude Code 2.1.310 and 2.1.311 do with a transcript they resume.
 type resumeOutcome int
 
 const (
-	// resumesRows is a resume of the conversation that ends at the leaf.
 	resumesRows resumeOutcome = iota
-	// resumesEmpty is a resume of no earlier row: Claude Code takes the next Send in a fresh
-	// conversation, as after a person's own clear.
 	resumesEmpty
-	// resumeExits is no resume at all: Claude Code finds no conversation and exits before it takes
-	// the next Send.
 	resumeExits
 )
 
-// leaf is the row Claude Code resumes from, as its loader chooses it (kr in 2.1.310, es in 2.1.311),
-// and what it does with the transcript. A main row here is one that is neither a sidechain row nor
-// a fork_briefing attachment (the coverage cases "fork briefing …" measured that). The last
-// last-prompt row's leafUuid is moved on to the file's last main row where that row's parents
-// reach it, unless the last-prompt row is explicit and no main row follows it. With no last-prompt
-// row, the file's last main row is moved on to the row newestReaching finds, where the newest main
-// row is another one: of the main rows, each as read, so each line a uuid was written on, the one
-// whose timestamp, a string other than "", ranks highest, the first in the file of two that rank
-// alike. Then the leaf is the nearest user or assistant row at or above that. Where the last
-// last-prompt row is explicit and names no row, and no main row follows it, Claude Code resumes no
-// earlier row (resumesEmpty); where the row it would resume from has no time that parses, it exits
-// (resumeExits). The leaf is "" in both, and where the climb finds no user or assistant row, which
-// leaves a repair to name the leaf itself.
-//
-// Both passes for the newest row rank timestamps as Claude Code does, as strings, and not as times:
-// a row takes part only where its timestamp is a JSON string, and string order ranks it, so "…05Z"
-// ranks above "…05.100Z", a time that does not parse can rank newest, and "" ranks below every
-// other. That is on purpose, not a parse to restore: the coverage cases "string order against time
-// order", "only empty-time descendants", "empty descendant time" and "unreadable descendant time"
-// (capture_coverage_test.go) measured it on 2.1.310 and 2.1.311. The exit and the step back
-// (stepBack) parse the time as RFC 3339, where Claude Code parses it with JavaScript's Date, which
-// takes more forms, such as a time with no zone; the two read alike each time Claude Code writes
-// (new Date().toISOString()) and the repair writes (transcriptTime).
 func (c *claudeResume) leaf() (string, resumeOutcome) {
 	var last, newest, newestAt, checkpoint string
 	var named, explicit, withdrawn bool
@@ -595,14 +470,12 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 	return "", resumesRows
 }
 
-// leafWith is leaf with prompts as the file's last-prompt rows.
 func (c *claudeResume) leafWith(prompts []lastPrompt) (string, resumeOutcome) {
 	d := *c
 	d.prompts = prompts
 	return d.leaf()
 }
 
-// reaches is whether the parents of from, from itself first, reach to.
 func (c *claudeResume) reaches(from, to string) bool {
 	seen := make(map[string]bool)
 	for u := from; u != "" && !seen[u]; {
@@ -619,11 +492,6 @@ func (c *claudeResume) reaches(from, to string) bool {
 	return false
 }
 
-// newestReaching is the row Claude Code resumes from in place of to, the file's last main row,
-// where the newest main row is another (Pr in 2.1.311's es): of the rows other than to whose
-// parents reach to, sidechain rows apart, the one whose timestamp, a string, "" included, ranks
-// highest (leaf), the later in the map of two that rank alike; to where no such row is. A
-// fork_briefing attachment takes part, as in Claude Code.
 func (c *claudeResume) newestReaching(to string) string {
 	known := map[string]bool{to: true}
 	reach := func(u string) bool {
@@ -657,11 +525,6 @@ func (c *claudeResume) newestReaching(to string) string {
 	return best
 }
 
-// walk is the rows a resume from leaf holds, leaf first, as Claude Code's chain walk takes them
-// (w$t in 2.1.310, dBt in 2.1.311): each row's parent, or, where the map lacks the parent or the
-// walk has taken it already, the row stepBack finds within claudeResumeStep; the walk ends at a
-// row with no parent, a row it took already, or where no row is found, as from a row with no time
-// that parses.
 func (c *claudeResume) walk(leaf string) []string {
 	var held []string
 	walked := make(map[string]bool)
@@ -685,10 +548,6 @@ func (c *claudeResume) walk(leaf string) []string {
 	return held
 }
 
-// stepBack is the row Claude Code's resume goes on from past the row at child (Epo in 2.1.310, _lo
-// in 2.1.311): of the rows of the map not in skip, on the child's side of the sidechain line, with
-// a time that parses, the one closest at or before the child's time, at most limit milliseconds
-// before it where limit is not negative, the first in the map of two as close.
 func (c *claudeResume) stepBack(child int, skip map[string]bool, limit int64) (int, bool) {
 	if !c.timed[child] {
 		return 0, false
@@ -707,7 +566,6 @@ func (c *claudeResume) stepBack(child int, skip map[string]bool, limit int64) (i
 	return found, found >= 0
 }
 
-// below is uuid and every row whose parents reach it.
 func (c *claudeResume) below(uuid string) map[string]bool {
 	rows := map[string]bool{uuid: true}
 	for stack := []string{uuid}; len(stack) > 0; {
@@ -723,8 +581,6 @@ func (c *claudeResume) below(uuid string) map[string]bool {
 	return rows
 }
 
-// newer is whether the row of uuid a is newer than that of b: of a later time, or later in the file
-// at the same time; a row whose time does not parse is older than any that does.
 func (c *claudeResume) newer(a, b string) bool {
 	i, j := c.at[a], c.at[b]
 	if c.timed[i] != c.timed[j] {
@@ -736,11 +592,6 @@ func (c *claudeResume) newer(a, b string) bool {
 	return i > j
 }
 
-// rightLeaf is the newest main user or assistant row whose walk holds every row of need, "" where
-// none does. Each row's count of rows of need on its walk is found once, following the step each
-// row's walk takes from it; that skips only the row itself in a step back, not the rows before it
-// on the walk, which tells a different row only where two rows share a millisecond, so the row it
-// answers is walked again whole.
 func (c *claudeResume) rightLeaf(need map[string]bool) string {
 	var candidates []int
 	for i, r := range c.rows {
@@ -799,10 +650,6 @@ func (c *claudeResume) rightLeaf(need map[string]bool) string {
 	return ""
 }
 
-// stoppedTurn is a stopped take that a start may write the stopped turn of
-// (owedStoppedTurns): its newest hand-over, the row id of the frame's own row, the parent that row
-// named, the time of the stop's interrupt, the later of the stop's record and the take's, and
-// whether the journal holds a repair of it made durable (JournalRecoveryRepaired).
 type stoppedTurn struct {
 	attempt  JournalAttempt
 	handover *JournalRecord
@@ -812,15 +659,6 @@ type stoppedTurn struct {
 	repaired bool
 }
 
-// owedStoppedTurns is each attempt of records, the journal j holds, whose newest hand-over has a
-// take and the record of a stop that targeted it (JournalStopTarget) that no released record of
-// that stop undid, a recovery record of the frame's own row under that hand-over's row id, no
-// output or failed write that names it, and no model answer's response of its capture after it: a
-// stopped take wherever the transcript lacks the frame's rows. A repair made durable marks that its
-// rows were written once, not that the transcript still holds them: the launcher may restore a
-// transcript saved before the repair, as where the store kept the repair's record while it lost or
-// never got the save after it. So the start reads the transcript for those rows again
-// (repairStoppedTurn).
 func owedStoppedTurns(records []JournalRecord, j *Journal) []stoppedTurn {
 	type held struct {
 		handover, stop, observed *JournalRecord
@@ -890,9 +728,6 @@ func owedStoppedTurns(records []JournalRecord, j *Journal) []stoppedTurn {
 	return owed
 }
 
-// claudeMayRun is why a Claude Code process a hand-over of records names may still live, "" where
-// none may. One whose start the hand-over does not name is taken as gone, as the restart takes it
-// (recoverJournal).
 func (cfg Config) claudeMayRun(records []JournalRecord) string {
 	type process struct {
 		pid   int
@@ -915,8 +750,6 @@ func (cfg Config) claudeMayRun(records []JournalRecord) string {
 	return ""
 }
 
-// repairStoppedTurns writes, before Claude Code starts, the stopped turn of each stopped take of j
-// whose rows the restored transcript lacks (repairStoppedTurn).
 func (b *bridge) repairStoppedTurns(j *Journal) {
 	if j == nil {
 		return
@@ -936,7 +769,6 @@ func (b *bridge) repairStoppedTurns(j *Journal) {
 		return
 	}
 	for _, turn := range owed {
-		// Read again for each, so a repair is judged on the rows an earlier one wrote.
 		files, err := b.cfg.mainTranscriptRows()
 		if err != nil {
 			b.log.Printf("the start writes no stopped turn: the transcript cannot be read: %v", err)
@@ -946,14 +778,6 @@ func (b *bridge) repairStoppedTurns(j *Journal) {
 	}
 }
 
-// repairStoppedTurn writes turn's stopped turn into the main transcript file that holds the parent
-// its frame's row named, where that parent is still the file's last row, or finishes a repair a
-// crash cut short: the frame's row written and the interrupt row not, or both written and the
-// repair's record not. A turn whose repair is durable (stoppedTurn.repaired) is written again only
-// where the restored transcript lacks its rows, and left as it is where the transcript holds both.
-// It writes nothing where a row of the frame's turn of Claude Code's own survives, in any
-// transcript file or a sidechain file written since the hand-over and before the first capture
-// start after it: then recovery decides the frame by that row.
 func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRead, files []transcriptFileRows) {
 	skip := func(why string) {
 		b.log.Printf("the start writes no stopped turn of attempt %s: %s", turn.attempt.UUID, why)
@@ -1032,8 +856,6 @@ func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRe
 	b.log.Printf("the stopped turn of attempt %s is repaired: a read of %s holds its rows", turn.attempt.UUID, target.path)
 }
 
-// frameRepairRow is the frame's own row: the exact message its hand-over holds, under its row id,
-// after parent, at the hand-over's time.
 func (b *bridge) frameRepairRow(turn stoppedTurn, parent repairRow) (repairedRow, error) {
 	var frame struct {
 		Message json.RawMessage `json:"message"`
@@ -1046,7 +868,6 @@ func (b *bridge) frameRepairRow(turn stoppedTurn, parent repairRow) (repairedRow
 		Legion: repairLabel{Repair: labelStoppedTurn, Row: labelFrame}}, nil
 }
 
-// interruptRepairRow is the interrupt row after frame, the frame's row, at the stop's time.
 func (b *bridge) interruptRepairRow(turn stoppedTurn, frame repairRow, id string) repairedRow {
 	message, _ := json.Marshal(map[string]any{"role": "user", "content": []map[string]string{{"type": "text", "text": interruptedText}}})
 	return repairedRow{ParentUUID: turn.row, UserType: "external", CWD: frame.CWD, SessionID: b.cfg.SessionID, GitBranch: frame.GitBranch,
@@ -1054,20 +875,16 @@ func (b *bridge) interruptRepairRow(turn stoppedTurn, frame repairRow, id string
 		Legion: repairLabel{Repair: labelStoppedTurn, Row: labelInterrupt}}
 }
 
-// repairRow is r as a read of it gives it.
 func (r repairedRow) repairRow() repairRow {
 	parent := r.ParentUUID
 	label := r.Legion
 	return repairRow{Type: r.Type, UUID: r.UUID, ParentUUID: &parent, CWD: r.CWD, GitBranch: r.GitBranch, Legion: &label}
 }
 
-// transcriptTime is at as Claude Code writes a row's time.
 func transcriptTime(at time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
-// appendRepairRows appends rows to the regular file at path, each a line of its own, after a
-// newline where newline is set, the file's last line being cut short, and syncs the file.
 func appendRepairRows[Row any](path string, newline bool, rows []Row) error {
 	var data []byte
 	if newline {

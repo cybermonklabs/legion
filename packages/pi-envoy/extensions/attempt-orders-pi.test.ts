@@ -1,4 +1,3 @@
-/** Every selected order drives the real extension and stores; the shared table is the oracle. */
 import { describe, expect, test } from "bun:test";
 import { messageFor } from "@legion/envoy-client/errors";
 import {

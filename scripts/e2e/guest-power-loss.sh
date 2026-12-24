@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Live proof that the Claude Code bridge's delivery journal, and the Claude Code plugin's save of a
-# handed turn record, survive a power loss. Needs Linux on x86-64, go, curl, sha256sum, dpkg-deb,
-# dpkg-query, ldd, xz, gzip, getent, timeout and an absolute, writable TMPDIR; the launcher-restore
-# case also needs LEGION_TEST_PG_DSN naming a PostgreSQL server over TCP, and the handed-save case
-# python3 with PyYAML, tar, HTTPS to registry.npmjs.org and the checkout's node_modules. It boots a
-# pinned Debian kernel under QEMU without KVM, so it needs no privilege, and it runs the daemon's
-# test binary and the plugin's compiled save inside that kernel.
 set +x
 set -euo pipefail
 umask 077
@@ -30,15 +23,11 @@ done
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || refuse 'Linux on x86-64 is required'
 [[ ${TMPDIR:-} == /* && -d $TMPDIR && -w $TMPDIR ]] || refuse 'set TMPDIR to a writable absolute scratch directory'
 tools=(go curl sha256sum dpkg-deb dpkg-query ldd xz gzip getent timeout)
-# .github/scripts/ci-tools.sh, which fetches the handed-save case's Bun, reads its manifest with
-# python3 and its package with tar.
 if [[ ,$cases, == *,handed-save,* ]]; then tools+=(python3 tar); fi
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required"
 done
 
-# The guest reaches the server only through QEMU's forward of 10.0.2.100:5432, so the DSN it gets
-# names that address; the password stays out of every log line.
 guest_dsn=
 if [[ ,$cases, == *,launcher-restore,* ]]; then
   dsn_form='^(postgres(ql)?://[^@/]*@)([^:/?@]+)(:([0-9]+))?(/.*)?$'
@@ -79,7 +68,6 @@ while read -r name version path sha _; do
   dpkg-deb -x "$work/debs/$name.deb" "$x"
 done <"$pins"
 
-# pinned is the path of a pinned package's file: the fetched copy, else the image's own.
 pinned() {
   local p
   for p in "$x$1" "$1"; do
@@ -116,8 +104,6 @@ for m in drivers/block/virtio_blk drivers/md/dm-mod drivers/md/dm-flakey net/cor
 done
 loaded=("$r/sbin/dmsetup" "$r/sbin/e2fsck")
 if [[ ,$cases, == *,handed-save,* ]]; then
-  # bun build --compile puts the Bun that runs it into the binary it writes, so the guest runs the
-  # bun-linux-x64 row's binary, which ci-tools.sh holds to that row's digest.
   (
     # shellcheck source=/dev/null # the checkout's own copy
     . "$root/.github/scripts/ci-tools.sh"
@@ -138,8 +124,6 @@ LD_LIBRARY_PATH=$libs ldd "${loaded[@]}" | awk '/=> \// {print $3} /^\t\/lib64\/
   esac
 done
 (cd "$root/packages/daemon" && CGO_ENABLED=0 go test -c -o "$r/claudebridge.test" ./internal/claudebridge)
-# go test runs a test binary in its package's directory, and the bridge's fake Claude Code reads
-# the package's testdata from there.
 mkdir -p "$r/claudebridge"
 cp -r "$root/packages/daemon/internal/claudebridge/testdata" "$r/claudebridge/"
 printf 'test binary sha256 %s, built at %s\n' "$(sha256sum "$r/claudebridge.test" | cut -d' ' -f1)" "$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -253,7 +237,6 @@ LD_LIBRARY_PATH=$libs "$mke2fs" -q -t ext4 -O ^has_journal -F "$work/disk.img"
 
 network=()
 if [[ -n $guest_dsn ]]; then
-  # restrict=on leaves the guest no route but this forward, which spawns one nc per connection.
   # shellcheck disable=SC2054 # the commas separate QEMU's suboptions of one -netdev or -device argument
   network=(-netdev "user,id=net0,restrict=on,guestfwd=tcp:10.0.2.100:5432-cmd:$busybox nc $pg_host $pg_port"
     -device virtio-net-pci,netdev=net0,romfile=)

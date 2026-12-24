@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// olderSendLines are the inbox line every claude-envoy from 7.3.0 to 10.0.6 writes for a person's
-// Send of Dispatch message message: {id, content, message}, with no uuid, no take_receipts and no
-// rehand_uuid; the row named 9.0.x carries a picture's blocks as well.
 var olderSendLines = []struct {
 	name string
 	line func(message, content string) map[string]any
@@ -27,8 +24,6 @@ var olderSendLines = []struct {
 	}},
 }
 
-// givenUpOnce fails t unless held takes reply, the bridge's post of the error reply of a Send it
-// gave up, within five seconds, and no other post of that Send's give-up after it.
 func givenUpOnce(t *testing.T, held *fakeHeld, reply heldCall) {
 	t.Helper()
 	replies := func() []heldCall {
@@ -42,7 +37,6 @@ func givenUpOnce(t *testing.T, held *fakeHeld, reply heldCall) {
 	}
 }
 
-// noGiveUp fails t where held takes a post of a give-up within 300 ms.
 func noGiveUp(t *testing.T, held *fakeHeld, why string) {
 	t.Helper()
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool {
@@ -52,16 +46,11 @@ func noGiveUp(t *testing.T, held *fakeHeld, why string) {
 	}
 }
 
-// olderSendDrops are the drops of a person's Send's line that Claude Code shows at the line's own
-// step, which decide it while that line still waits for its answer: a prompt_check result naming
-// it, and a hook's block of it at its turn's start. Each is the steps of a cancel script.
 var olderSendDrops = []struct{ name, steps, drop string }{
 	{name: "a prompt_check result", steps: "queued,started,init,result:self:0:pc,cancelled", drop: droppedAtPromptCheck},
 	{name: "a hook's block at its turn's start", steps: "queued,started,init:self,blocked,result:self:0,completed", drop: droppedByHook},
 }
 
-// sameMessageUnder fails t unless the bridge wrote Claude Code the user line under row with the
-// message it wrote under uuid: the frame handed over again is the person's own line, not a card.
 func sameMessageUnder(t *testing.T, r *rig, uuid, row string) {
 	t.Helper()
 	messages := make(map[string][]json.RawMessage)
@@ -329,7 +318,6 @@ func TestACardWaitingOnAnOlderSendsLineWaitsForTheLinesNextOfferAndLeavesItsHold
 	})
 	r.release("card")
 	row := unannouncedRow(t, r, releasedLaterMessage)
-	// The card's answer and G's hold are checked apart, so a bridge that fails both shows each.
 	if got := cards.lineFor("the card's answer"); got.ID != releasedCardEvent || !got.OK {
 		t.Errorf("G's card got %+v, want taken once G's line ran under row %s; the bridge logged:\n%s", got, row, r.log)
 	}
@@ -363,7 +351,6 @@ func TestAStopsCancelOfAnOlderPluginsSendCountsTowardNoGiveUp(t *testing.T) {
 	stopGivesBack(t, r, clock, turn, []string{"no-result"})
 	unannouncedRow(t, r, cancelF)
 	got := fc.lineFor("F's answer")
-	// E, the bridge's own turn, is the one other line Claude Code read.
 	if offers := userWritesIn(r.recorded()) - 1; got.OK || got.Error != errNotTaken.Error() || got.Drop != droppedAtPromptCheck || offers != 4 {
 		t.Fatalf("F got %+v after %d offers, want not taken at its prompt check after four; the bridge logged:\n%s\nClaude Code read:\n%s", got, offers, r.log, claudeRead(r.recorded()))
 	}
@@ -491,7 +478,6 @@ func TestARestartClearsAnOlderCardsHoldUnderItsMessage(t *testing.T) {
 				if !row.failFirst {
 					return
 				}
-				// A directory where the transcript file goes fails every read of it.
 				unreadable = filepath.Join(config, "projects", "unreadable")
 				if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
 					t.Fatal(err)

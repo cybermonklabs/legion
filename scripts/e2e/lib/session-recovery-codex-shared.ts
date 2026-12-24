@@ -32,8 +32,6 @@ import {
   sendRowSelector,
 } from "./session-recovery-host";
 
-/** What the fixture's ready and resumed records name of the thread: `pid` and `start` name the
- *  app server that runs it, and `appServer` that app server's arguments. */
 interface SharedCodexThread extends OwnedProcess {
   appServer: string[];
   pluginServer: OwnedProcess & { parent: number; standby: boolean };
@@ -42,38 +40,28 @@ interface SharedCodexThread extends OwnedProcess {
   hookReview: number;
 }
 
-/** The ready record of `packages/claude-envoy/tests/codex-shared-admission.ts`: a plain `codex`
- *  client's thread in the shared app server of the published Codex 0.173.0. */
 export interface ServedSharedCodex extends ServedCodexSession, SharedCodexThread {
   kind: "served-codex-shared-ready";
   capability: "trusted" | "untrusted" | "control";
   readyForced: boolean;
   version: string;
   installed: string;
-  // The plugin's own texts: its reply to a `/` Send, and its refusal of a Send its admission hook
-  // cannot admit.
   commandRefusal: string;
   admissionRefusal: string;
 }
 
-/** The fixture's answer to `end`: each process of the shared app server it ended. */
 export interface SharedCodexEnded {
   kind: "served-codex-app-server-ended";
   processes: (OwnedProcess & { role: string })[];
 }
 
-/** The fixture's answer to `resume`. `pid` and `start` name the new app server, which runs the
- *  thread now. */
 export interface SharedCodexResumed extends SharedCodexThread {
   kind: "served-codex-resumed";
   admission: "trusted" | "untrusted";
   transcriptPaths: string[];
 }
 
-/** What a case asks of the shared fixture. */
 export interface SharedCodexHost {
-  // Runs `codex queue` for the fixture's thread with `text`, as Dispatch message `id`'s marked
-  // prompt when `id` is given, and resolves once Codex has stored it.
   queue: (text: string, id?: string) => Promise<void>;
   end: () => Promise<SharedCodexEnded>;
   resume: (admission: "trusted" | "untrusted") => Promise<SharedCodexResumed>;
@@ -82,10 +70,7 @@ export interface SharedCodexHost {
 export interface SharedCodexRecoverySetup extends RecoverySurface {
   listener: string;
   heartbeatMs: number;
-  // How long after the app server's end (or the resume, for a reply the resumed plugin owes) the
-  // Send's outcome must be stored and shown.
   boundMs: number;
-  // `drop` defaults to true for a reply and to false for an accept.
   arm: (kind: Gate["kind"], drop?: boolean) => Gate;
   holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
 }
@@ -99,26 +84,12 @@ export const SHARED_CODEX_RECOVERY_CASES = [
 ] as const;
 export type SharedCodexRecoveryCase = (typeof SHARED_CODEX_RECOVERY_CASES)[number];
 
-/** One `UserPromptSubmit` decision the fixture's hook wrapper recorded. */
 interface Decision {
   marked: boolean;
   message: string | null;
   blocked: boolean;
 }
 
-/**
- * `shared-trusted`: a person's plain Send from the live view of a thread of the shared app server,
- * whose plugin hooks are trusted, arrives once as the thread's user turn, Dispatch records it
- * written and sent, and the live view shows it with no Waiting, Not delivered or Failed notice.
- * Then the Send's marked prompt is queued a second time (`codex queue`), and the thread's rollout
- * must still hold one user row of it: the admission hook admitted the first prompt and blocked the
- * second.
- *
- * On a `control` fixture, whose `UserPromptSubmit` hook is taken out and whose admission readiness
- * answers ready, it runs as the negative control `codex-shared-control-a`: it must fail on the
- * one-row assertion, and when it finds one row it fails anyway, saying the control did not take
- * the hook's deduplication away.
- */
 export async function codexSharedDelivered(
   surface: RecoverySurface,
   fixture: ServedSharedCodex,
@@ -163,15 +134,12 @@ export async function codexSharedDelivered(
   );
   await page.screenshot({ path: writtenScreenshot });
 
-  // The same Send's marked prompt, offered again as a second `codex queue` of it.
   const { body } = (await surface.getThread(id)).message;
   await host.queue(body, id);
   await waitFor("Codex to take the second copy from its queue", () => {
     requireCondition(surface.alive(fixture), "the shared app server exited during the second copy");
     return codexNativeQueue(fixture.codexHome, session).items === 0;
   });
-  // Codex runs one turn of a thread at a time and takes queued prompts in order: once the turn of
-  // a prompt queued after the copy has ended, Codex has run or refused the copy.
   const after = `codex-shared-after-${crypto.randomUUID()}`;
   await host.queue(`${after}. Reply ok.`);
   await waitFor("the turn of the prompt queued after the copy to end", () => {
@@ -234,13 +202,6 @@ export async function codexSharedDelivered(
   });
 }
 
-/**
- * `shared-untrusted`: with the plugin's `UserPromptSubmit` hook not trusted, a person's plain Send
- * to a thread of the shared app server is refused at once while the app server lives
- * (`refusedSend`). The negative control `codex-shared-control-b` runs it on a fixture whose
- * admission readiness answers ready, where the plugin queues the Send and the case fails on its
- * first assertion.
- */
 export async function codexSharedRefused(
   surface: RecoverySurface,
   fixture: ServedSharedCodex,
@@ -257,29 +218,6 @@ export async function codexSharedRefused(
   );
 }
 
-/**
- * The five cases that end the app server: the shared app server that runs the thread ends while a
- * person's Send is in flight, with the driver's proxy holding the Send's accept or its refusal
- * reply (`endInFlight`), and the plugin's recovery must leave the person told what became of it.
- * Each case copies the assertions of the case its name names:
- *
- * - `accept-never`: nothing resumes the app server. Within the bound Dispatch stores the Send
- *   unconfirmed, and the live view says it did not reach the agent and may still arrive.
- * - `before-bound`: the app server is resumed at once. The Send arrives once as the thread's
- *   user turn, written, and the live view never shows it not delivered.
- * - `slash-never`: a `/` Send, whose accept's answer the proxy holds until the plugin server's
- *   recovery pass meets it (the open-accept-recovery step, `openAcceptRecovery`) and whose
- *   refusal reply is held and dropped, and nothing resumes the app server. The person is told
- *   within the bound, as in `accept-never`.
- * - `recovery-slash`: `slash-never`, then the app server is resumed. The resumed plugin posts the
- *   refusal once, and Dispatch stores it as the thread's answer.
- * - `recovery-untrusted`: `accept-never`, but the app server is resumed with the plugin's
- *   `UserPromptSubmit` hook no longer trusted. Dispatch stores the plugin's admission refusal,
- *   posted once, and the live view shows it with the `/hooks` step.
- *
- * Every outcome the person waits for must come within the bound (`withinBound`): past it, the case
- * records what the Send shows and fails.
- */
 export async function codexSharedRecovery(
   scenario: SharedCodexRecoveryCase,
   setup: SharedCodexRecoverySetup,
@@ -337,8 +275,6 @@ export async function codexSharedRecovery(
   }
 
   if (scenario === "before-bound") {
-    // Any Not delivered notice the Send's row shows from now on fails the case. The next page
-    // load drops the observer.
     await page.evaluate((selector) => {
       const state = window as Window & { recoveryExpired?: boolean };
       state.recoveryExpired = false;
@@ -404,8 +340,6 @@ export async function codexSharedRecovery(
   }
 
   if (scenario === "recovery-slash") {
-    // Before the resume, the Send's only reply post is the original thread frame's refusal, which
-    // the proxy held and dropped (`endInFlight`).
     requireOneRefusedReply(wire, id, "the original thread frame's refusal of the slash Send");
     const expiry = await requireExpiry(setup, fixture, sinceEnd);
     const resumeFrom = wire.length;
@@ -447,7 +381,6 @@ export async function codexSharedRecovery(
     await requireStoredCommandRefusal(setup, session, id);
     const rows = userRows([fixture.transcriptPath, ...resumed.transcriptPaths], id);
     requireCondition(rows === 0, `the refused slash Send became ${rows} user rows`);
-    // As a person coming back to the thread's live view.
     await page.goto(`${setup.dispatch}/agents/${session}/live`);
     await page.getByText(fixture.commandRefusal).first().waitFor();
     const screenshot = join(
@@ -482,7 +415,6 @@ export async function codexSharedRecovery(
     }
   );
   const refusedAfterMs = Date.now() - sent.endedAt;
-  // The fixture took the hook's trust away before the resume, and checked Codex resolved it so.
   const admissionHook = resumed.hooks.filter((hook) => hook.event === "userPromptSubmit");
   requireCondition(
     admissionHook.length === 1 && admissionHook[0]?.trust === "untrusted",
@@ -527,24 +459,14 @@ export async function codexSharedRecovery(
   });
 }
 
-// A Send in flight when the shared app server ended, once its held request was let go.
 interface InFlight {
   id: string;
   token: string;
   ended: SharedCodexEnded;
   endedAt: number;
-  // Dispatch's attempt once the held request was let go.
   accepted: Attempt;
 }
 
-// Sends from the thread's live view while the proxy holds the Send's `held` request: its accept,
-// or the refusal reply of a `/` Send, which the thread refuses. A `/` Send runs the
-// open-accept-recovery step first (`openAcceptRecovery`): the plugin server's heartbeat pass meets
-// the held answer of its accept. With the request held, the shared app server ends; then the
-// request goes on. An accept is forwarded, so Dispatch commits it after the end; a reply is
-// answered 503 unforwarded, so Dispatch never stores it. Before the end (a held reply's accept has
-// committed) and after it, Dispatch must hold the Send accepted as a user turn, with no native
-// write or reply, and the thread's rollout no user row of it.
 async function endInFlight(
   setup: SharedCodexRecoverySetup,
   fixture: ServedSharedCodex,
@@ -569,7 +491,6 @@ async function endInFlight(
       id,
       hold: accept,
       lines: (key) => pluginStderrLines(fixture.evidence, key),
-      // A card of the Send is a user row of the thread that names its body, not its id.
       reached: () => {
         const rows = codexUserRows(fixture.transcriptPath, id);
         return { users: rows, cards: codexUserRows(fixture.transcriptPath, token) - rows };
@@ -631,7 +552,6 @@ async function requireUnanswered(
   return attempt;
 }
 
-// A bounded wait of a case: its Send, and when its bound started and from what.
 interface Bound {
   scenario: string;
   session: string;
@@ -640,9 +560,6 @@ interface Bound {
   from: string;
 }
 
-// Waits for `probe` to answer while `boundMs` since `bound.since` has not passed. Past it, the
-// case records what the person is shown, Dispatch's stored attempt and the Send's row in the open
-// live view with a screenshot (`send-after-bound`), and fails.
 async function withinBound<T>(
   setup: SharedCodexRecoverySetup,
   bound: Bound,
@@ -683,10 +600,6 @@ async function withinBound<T>(
   return value.answer;
 }
 
-// Dispatch's own expiry of a Send nothing resumed, within the bound: the attempt unconfirmed with
-// `write_receipt_expired_at`, and the open live view's notice that the Send did not reach the
-// agent and may still arrive if the session resumes, with its composer still usable. The thread is
-// then gone at the listener: nothing started its app server again.
 async function requireExpiry(
   setup: SharedCodexRecoverySetup,
   fixture: ServedSharedCodex,
@@ -763,10 +676,6 @@ function resumedProcesses(resumed: SharedCodexResumed) {
   };
 }
 
-// The resumed plugin's requests about the Send since `from`, once five heartbeats' recovery passes
-// have run after its outcome: it may have asked `/recover` at most twice, once from its recovery
-// pass and once from the redelivered frame, posted at most one reply, and must ask and post
-// nothing more in those heartbeats.
 async function settledRequests(
   setup: SharedCodexRecoverySetup,
   wire: readonly HttpObservation[],
@@ -807,10 +716,6 @@ async function settledRequests(
   return total;
 }
 
-/**
- * `shared-before-bound`'s verdict once the resumed plugin's requests have settled: Dispatch holds
- * the Send written and sent, with no reply POST and no stored reply.
- */
 export function requireWrittenWithoutReply(
   wire: readonly HttpObservation[],
   id: string,
@@ -841,7 +746,6 @@ function complete(
     scenario,
     session: fixture.sessionId,
     id: sent.id,
-    // The app server that ended.
     pid: fixture.pid,
     start: fixture.start,
     ended: sent.ended.processes,
@@ -851,24 +755,18 @@ function complete(
   });
 }
 
-// The Send's user rows across the thread's rollouts.
 function userRows(paths: readonly string[], id: string): number {
   let rows = 0;
   for (const path of new Set(paths)) rows += codexUserRows(path, id);
   return rows;
 }
 
-// Whether the rollout holds a user row with `token` and, after it, the end of a turn.
 function turnEnded(transcriptPath: string, token: string): boolean {
   const rows = completeLines(readFileSync(transcriptPath, "utf8")).map((line) => JSON.parse(line));
   const asked = rows.findIndex((row) => isCodexUserRow(row, token));
   return asked >= 0 && rows.slice(asked + 1).some((row) => row.payload?.type === "task_complete");
 }
 
-// What the plugin servers' stderr says of the recovery steps of the attempt `key`: the fixture
-// copies each plugin process's stderr lines to `plugin-stderr/<pid>.log` under its evidence, as
-// they are written. Codex's own log database (`logs_2.sqlite` in the Codex home) keeps them too,
-// but commits its rows in batches, too late to read while an accept is held.
 function pluginStderrLines(evidence: string, key: string): RecoveryLines {
   const directory = join(evidence, "plugin-stderr");
   const said: RecoveryLines = {};

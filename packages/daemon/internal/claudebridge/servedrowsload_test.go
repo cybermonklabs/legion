@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// servedLoadSink is a bridge's journal store, timed: each Append and Replace it passes on is one
-// transaction of the store, and its time is the store's commit time for that batch.
 type servedLoadSink struct {
 	store  *ompsessions.JournalStore
 	copyID int
@@ -71,15 +69,11 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// servedLoadStep is one Append call of the template turn: the records a bridge appended together
-// (one `at`), and when after the turn's handover.
 type servedLoadStep struct {
 	after   time.Duration
 	records []JournalRecord
 }
 
-// servedLoadTemplate reads one turn of a real session's journal and groups its records into the
-// Append calls that made them: the journal stamps each record of one call with that call's time.
 func servedLoadTemplate(t *testing.T, path string) []servedLoadStep {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -105,7 +99,6 @@ func servedLoadTemplate(t *testing.T, path string) []servedLoadStep {
 	return steps
 }
 
-// servedLoadIDs is the identities of one copy's turn, in place of the template's.
 type servedLoadIDs struct {
 	id, uuid, row, message, capture string
 	request                         uint64
@@ -127,8 +120,6 @@ func servedLoadTurnIDs(copyID, turn int) servedLoadIDs {
 	}
 }
 
-// substitute gives the template's records the turn's identities, in every field and line that
-// names them, so each turn is an attempt of its own, as a person's next Send is.
 func (ids servedLoadIDs) substitute(records []JournalRecord, from servedLoadIDs) []JournalRecord {
 	swap := func(s string) string {
 		switch s {
@@ -168,8 +159,6 @@ func (ids servedLoadIDs) substitute(records []JournalRecord, from servedLoadIDs)
 	return out
 }
 
-// templateIDs are the identities the template's turn carries, read from its handover and its
-// observed row.
 func templateIDs(steps []servedLoadStep) servedLoadIDs {
 	var ids servedLoadIDs
 	for _, step := range steps {
@@ -229,8 +218,6 @@ func TestServedRowsLoad(t *testing.T) {
 	}()
 	env := os.Environ()
 	ctx := t.Context()
-	// Oh My Pi's tables exist before any bridge writes, as the launcher's keeper makes them first:
-	// PostgreSQL refuses CREATE TABLE IF NOT EXISTS racing on one name from several connections.
 	prepare, err := ompsessions.OpenJournalStore(env, filepath.Join(dir, "prepare.jsonl"))
 	if err != nil || prepare == nil {
 		t.Fatalf("open the store: %v (store %v)", err, prepare != nil)
@@ -263,7 +250,6 @@ func TestServedRowsLoad(t *testing.T) {
 				out.write(map[string]any{"event": "copy_failed", "copy": copyID, "error": "capture_start: " + err.Error()})
 				return
 			}
-			// Copies start spread over one period, as sessions do not turn in step.
 			time.Sleep(time.Duration(rand.Int64N(int64(period))))
 			for turn := range turns {
 				ids := servedLoadTurnIDs(copyID, turn)

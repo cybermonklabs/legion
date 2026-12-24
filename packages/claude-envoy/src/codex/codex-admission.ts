@@ -21,18 +21,13 @@ const NativeClaimantSchema = z.object({
 })
 export type NativeClaimant = z.infer<typeof NativeClaimantSchema>
 const CapabilitySchema = NativeClaimantSchema.extend({ fingerprint: z.string().min(1) })
-/** A `PostToolUse` hook's claim also names the hook process and the inbox line it takes. */
 const HookTakeSchema = NativeClaimantSchema.extend({ line: z.string().min(1) })
 
-/** A row of `claims`: the native host that owns the claim, as JSON the hook's take, and whether
- *  that hook wrote its completion record (`recordHanded`). */
 interface ClaimRow extends NativeClaimant {
   readonly take: string | null
   readonly handed: number | null
 }
 
-/** Where the `PostToolUse` hook a claim names stands: it wrote its completion record (`handed`),
- *  still runs (`running`), or died before it wrote that record (`dropped`). */
 export type HookTakeState = "handed" | "running" | "dropped"
 
 export interface CodexAdmission {
@@ -41,10 +36,8 @@ export interface CodexAdmission {
   readonly transcriptPath: string
 }
 
-/** What names a session's claim store: no read of it needs the session's rollout. */
 export type AdmissionStore = Pick<CodexAdmission, "stateDirectory" | "sessionId">
 
-/** Never replace a claim because a process lookup failed. ESRCH or a different start proves death. */
 export function claimantAlive(claim: NativeClaimant): boolean {
   NativeClaimantSchema.parse(claim)
   try {
@@ -58,8 +51,6 @@ export function claimantAlive(claim: NativeClaimant): boolean {
   return started === claim.started
 }
 
-/** The same host proof for readiness and both native hooks. The program name comes from the
- * executable where /proc exposes it, else the existing ps-backed argument lookup. */
 function nativeHost(pid: number): NativeClaimant | undefined {
   const executable = codexExecutable(pid) ?? codexArguments(pid)?.[0]
   const started = processStarted(pid)
@@ -74,7 +65,6 @@ export function hookHost(): NativeClaimant {
   return host
 }
 
-/** Opens the session's claim store for `run`, and closes it after. */
 function openAdmission<T>(options: AdmissionStore, run: (db: Database) => T): T {
   const directory = join(options.stateDirectory, "codex-admission")
   mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -88,7 +78,6 @@ function openAdmission<T>(options: AdmissionStore, run: (db: Database) => T): T 
   }
 }
 
-/** Makes the claim store's tables as this release reads them. */
 function makeTables(db: Database): void {
   db.exec(
     "CREATE TABLE IF NOT EXISTS claims (message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL, take TEXT, handed INTEGER)",
@@ -108,13 +97,8 @@ function withAdmission<T>(options: AdmissionStore, run: (db: Database) => T): T 
   })
 }
 
-/** The claim store could not be read: another connection held it past the read's 5 s
- *  `busy_timeout`, or it could not be opened or read at all. What it holds is not yet known, so
- *  no caller may take the read for an absent claim or record: it reads again later. */
 export class AdmissionUnknownError extends Error {}
 
-/** A server reader's read of the claim store, any open or read error of which is
- *  `AdmissionUnknownError`. */
 function readAdmission<T>(options: AdmissionStore, read: (db: Database) => T): T {
   try {
     return withAdmission(options, read)
@@ -125,8 +109,6 @@ function readAdmission<T>(options: AdmissionStore, read: (db: Database) => T): T
   }
 }
 
-/** Adds the column `definition` names to a `claims` table an earlier release made without it.
- *  That release's processes never write it, and a claim one of them makes leaves it NULL. */
 function addClaimColumn(db: Database, definition: string): void {
   const [column] = definition.split(" ")
   const has = (): boolean =>
@@ -138,46 +120,31 @@ function addClaimColumn(db: Database, definition: string): void {
   try {
     db.exec(`ALTER TABLE claims ADD COLUMN ${definition}`)
   } catch (error) {
-    // Another process added it first.
     if (!has()) throw error
   }
 }
 
-/** The take this process, a `PostToolUse` hook, writes into its claim of the inbox line `line`. */
 function ownTake(line: string): string {
   const started = processStarted(process.pid)
   if (started === undefined) throw new Error("cannot read the start of the hook process")
   return JSON.stringify({ pid: process.pid, started, line })
 }
 
-/** Where the hook that made `claim` stands, `hook` being the hook process its take names. */
 function hookTake(claim: ClaimRow, hook: NativeClaimant): HookTakeState {
   if (claim.handed !== null) return "handed"
   return claimantAlive(hook) ? "running" : "dropped"
 }
 
-/**
- * Whether `claim` still holds its Send: its native host lives, and, where a `PostToolUse` hook
- * made it, that hook wrote its completion record or still runs. The hook writes that record only
- * once its output flushed, and Codex throws away the output of a hook it killed at its timeout, so
- * a hook that died before it, even after it moved its line to `taken/`, handed Codex nothing, and
- * its claim holds nothing while the host lives on.
- */
 function claimHeld(claim: ClaimRow): boolean {
   if (!claimantAlive(claim)) return false
   if (claim.take === null) return true
   return hookTake(claim, HookTakeSchema.parse(JSON.parse(claim.take))) !== "dropped"
 }
 
-/** Reads actual rollout writes, including a user response_item persisted before item_completed.
- *  A malformed complete line is skipped, as Codex's own loader skips it (`load_rollout_items`,
- *  0.154.0): it holds no item Codex reads back, as the torn line a killed host leaves, which the
- *  host that resumes the rollout ends with a newline before it appends. */
 export function nativeMessageRows(transcriptPath: string): ReadonlyMap<string, string> {
   const rows = new Map<string, string>()
   const raw = readFileSync(transcriptPath, "utf8")
   const lines = raw.split("\n")
-  // A live writer may still be appending its last line.
   lines.pop()
   for (const line of lines) {
     if (!line.trim()) continue
@@ -201,12 +168,6 @@ function claimOf(db: Database, messageId: string): ClaimRow | null {
     .get(messageId)
 }
 
-/** A claim's read of the Send `messageId`: the claim `read` answers, whether that claim holds its
- *  Send, and then whether the rollout holds the Send's row. The holder's liveness is read before
- *  the rollout, so a holder found dead wrote each of its rows before that read, and one whose claim
- *  the read found held holds the Send. A holder that cannot be judged throws, unless the rollout
- *  holds the Send's row, which settles the Send whatever its holder is. Both hooks' claims read
- *  through it, each with its own lock and wait. */
 function readClaim<C extends ClaimRow | null | undefined>(
   transcriptPath: string,
   messageId: string,
@@ -225,20 +186,12 @@ function readClaim<C extends ClaimRow | null | undefined>(
   return { claim, held, written }
 }
 
-/** SQLite's immediate transaction publishes the whole claim and serializes competing hook processes.
- * The native host owns it, not the short-lived hook. A claim never counts as a transcript receipt.
- * With `line`, the claim is this process's, a `PostToolUse` hook taking the inbox line `line`, and
- * holds only while it runs or once it wrote its completion record (`claimHeld`). It reads the
- * store's claim under that transaction's lock, waiting for it as each statement does, so it judges
- * a claim another hook wrote meanwhile. The prompt hook's claim (`seeClaim`, `writeClaim`) is
- * another policy: it reads with no wait, to keep its one wait, and stops on such a claim. */
 export function claimAdmission(
   options: CodexAdmission,
   messageId: string,
   host: NativeClaimant,
   line?: string,
 ): boolean {
-  // `claimantAlive` validates the identity before it reads the process.
   if (!claimantAlive(host)) {
     throw new Error("the native admission claimant is not live")
   }
@@ -259,10 +212,6 @@ export function claimAdmission(
   )
 }
 
-/** What the admission hook's claim of the Send `messageId` reads before the store's lock, or the
- *  error that stopped that read: the claim the store held then, undefined where another
- *  connection's write kept it from being read without a wait, whether that claim held its Send,
- *  and whether the rollout holds the Send's row. */
 type ClaimSight =
   | {
       readonly messageId: string
@@ -272,10 +221,6 @@ type ClaimSight =
     }
   | { readonly error: unknown }
 
-/** The prompt hook's read of its claim, before the store's lock and with no wait, so that its
- *  transaction's BEGIN is its one wait (`admitPrompt`); `writeClaim` then answers a claim that came
- *  since with an error. `claimAdmission`, the `PostToolUse` hook's claim, is another policy: it
- *  reads under its write lock and judges such a claim. */
 function seeClaim(
   db: Database,
   transcriptPath: string,
@@ -283,7 +228,6 @@ function seeClaim(
   host: NativeClaimant,
 ): ClaimSight {
   try {
-    // `claimantAlive` validates the identity before it reads the process.
     if (!claimantAlive(host)) throw new Error("the native admission claimant is not live")
     return { messageId, ...readClaim(transcriptPath, messageId, () => peekClaim(db, messageId)) }
   } catch (error) {
@@ -291,9 +235,6 @@ function seeClaim(
   }
 }
 
-/** The claim of `messageId` the store holds, null for none, and undefined where another
- *  connection's write keeps it from being read now; the connection's `busy_timeout` is 0. A
- *  store an earlier release made may lack the `take` and `handed` columns, which read as NULL. */
 function peekClaim(db: Database, messageId: string): ClaimRow | null | undefined {
   try {
     const table = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='claims'").get()
@@ -317,10 +258,6 @@ function peekClaim(db: Database, messageId: string): ClaimRow | null | undefined
   }
 }
 
-/** Writes the hook's claim where `sight` admits the Send, only if the claim it read is still the
- *  store's. Throws where the store holds another claim: one that came since, or one the read could
- *  not judge because the store was busy then. Whether it holds the Send, and whether a row of it
- *  was written after the rollout was read, is not known. */
 function writeClaim(
   db: Database,
   sight: Exclude<ClaimSight, { readonly error: unknown }>,
@@ -363,9 +300,6 @@ export function admissionHeld(options: CodexAdmission, messageId: string): boole
   return claim !== null && claimHeld(claim)
 }
 
-/** Writes the completion record of this process, a `PostToolUse` hook, on each claim it made of a
- *  Send in `takes`, by the Send and the inbox line it took. The hook writes it once its output
- *  flushed, as the last thing it does. */
 export function recordHanded(
   options: AdmissionStore,
   takes: readonly { readonly messageId: string; readonly line: string }[],
@@ -378,9 +312,6 @@ export function recordHanded(
   })
 }
 
-/** Where the `PostToolUse` hook stands whose claim of the Send `messageId` names the inbox line
- *  `line`. Undefined where no claim names it: the hook skipped that line because the Send was
- *  already Codex's, or a later claim replaced the hook's. */
 export function hookTakeState(
   options: AdmissionStore,
   messageId: string,
@@ -389,25 +320,16 @@ export function hookTakeState(
   const claim = readAdmission(options, (db) => claimOf(db, messageId))
   if (claim === null || claim.take === null) return undefined
   const hook = HookTakeSchema.parse(JSON.parse(claim.take))
-  // Another hook's take says nothing of `line`: that hook's liveness, a lookup that can fail, is
-  // read only for its own line.
   if (hook.line !== line) return undefined
   return hookTake(claim, hook)
 }
 
-/** The admission hook's bundle under the plugin's root, which the UserPromptSubmit hook of the
- *  shipped manifest (`codex/hooks/hooks.json`) runs. */
 const ADMISSION_HOOK_SCRIPT = "dist/codex-admission-hook.js"
 
-/** The admission hook's command as Codex runs it for the plugin installed at `pluginRoot`: the
- *  manifest's command with its `${PLUGIN_ROOT}` expanded, as `hooks/list` returns it. */
 export function admissionHookCommand(pluginRoot: string): string {
   return `bun "${pluginRoot}/${ADMISSION_HOOK_SCRIPT}"`
 }
 
-/** Native execution is the capability proof, not hooks.json's declaration. Bind that observation
- * to this host/start/session and invalidate it when any local hook/config/trust input changes.
- * Codex 0.154.0 reloads hooks on configuration changes; unknown/unreadable inputs fail closed. */
 function configurationFingerprint(cwd: string, pluginRoot: string, env: NodeJS.ProcessEnv): string {
   const files = new Set([
     join(pluginRoot, "hooks", "hooks.json"),
@@ -439,18 +361,6 @@ function configurationFingerprint(cwd: string, pluginRoot: string, env: NodeJS.P
   return hash.digest("hex")
 }
 
-/**
- * What the admission hook writes for a prompt: the observation of its native run, bound to `host`
- * and the configuration it ran under, and for a marked prompt the claim of its Send `messageId`.
- * Codex gives the hook 10 s (`codex/hooks/hooks.json`) and lets a prompt whose hook it killed at
- * that timeout go on unclaimed, and SQLite's `busy_timeout` bounds the waits of each statement
- * apart. So every read comes first, the store's with no wait (`seeClaim`), and one exclusive
- * transaction then holds the writes alone: its BEGIN, which takes every lock the transaction
- * needs, is the hook's one wait on a busy store, and no read of a file the session grows holds
- * the lock. The hook's worst case is that one wait of up to 5 s, plus Bun's start-up and its read
- * of the session's rollout, which grows with the session. The observation commits whatever the
- * claim does, since the hook ran natively all the same. False where the marked prompt must stop.
- */
 export function admitPrompt(
   options: CodexAdmission,
   host: NativeClaimant,
@@ -495,10 +405,6 @@ export function admitPrompt(
       db.exec("PRAGMA busy_timeout=5000;")
       return db
         .transaction(() => {
-          // The hook reads `synchronous` and never sets it: SQLite refuses to change it inside a
-          // transaction (pragma.c), and a change before BEGIN reads the schema, a second wait on a
-          // busy store. So the hook commits under the setting its connection opens with, which
-          // must sync each commit in full.
           const sync = db.query<{ synchronous: number }, []>("PRAGMA synchronous").get()
           if (sync?.synchronous !== 2) throw new Error("the claim store does not sync in full")
           makeTables(db)
@@ -524,12 +430,6 @@ export function admitPrompt(
   return outcome.admitted
 }
 
-/**
- * Whether this host already ran the admission hook for this session: the observation the hook
- * itself wrote, bound to the host's pid and start and to the hook, configuration and trust files
- * it ran under. A host that has run no prompt yet has none, so a resumed session reads
- * `admissionHookResolved` instead.
- */
 export function admissionHookReady(
   options: CodexAdmission,
   host: NativeClaimant,
@@ -554,11 +454,6 @@ export function admissionHookReady(
   )
 }
 
-/**
- * The host's own arguments as Codex parses them: options before the `--` that ends them, with
- * each option's values. A prompt's text can hold an option's spelling, and this tells the two
- * apart the way Codex does (`codex --help`, 0.154.0).
- */
 export function hostOptions(
   argv: readonly string[],
 ): readonly (readonly [string, string | undefined])[] {
@@ -578,13 +473,11 @@ export function hostOptions(
       argument.length > 2 &&
       VALUE_OPTIONS.has(argument.slice(0, 2))
     ) {
-      // A short option carries its value attached, with or without an `=` (`-pwork`, `-c=k=v`).
       const attached = argument.slice(2)
       options.push([argument.slice(0, 2), attached.startsWith("=") ? attached.slice(1) : attached])
       continue
     }
     if (MULTI_VALUE_OPTIONS[argument] === true) {
-      // `-i file...` takes every following argument that is not an option of its own.
       while (index + 1 < args.length && !(args[index + 1] ?? "").startsWith("-")) {
         options.push([argument, args[index + 1]])
         index++
@@ -603,17 +496,10 @@ export function hostOptions(
 
 const MULTI_VALUE_OPTIONS: Record<string, true | undefined> = { "-i": true, "--image": true }
 
-/** Whether the host runs its enabled hooks without their persisted trust
- *  (`--dangerously-bypass-hook-trust`), as Codex reads its own arguments. */
 export function hostBypassesTrust(argv: readonly string[]): boolean {
   return hostOptions(argv).some(([name]) => name === "--dangerously-bypass-hook-trust")
 }
 
-/**
- * Replay the host's overrides and its profile's features into the hooks query. Only Codex's
- * loaded layers decide whether a project or session setting outranks a profile: discovering
- * a `.codex/config.toml` ourselves cannot establish that Codex trusts or loads it.
- */
 export async function hookResolutionArguments(
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
@@ -646,8 +532,6 @@ export async function hookResolutionArguments(
   if (features.length === 0) return overrides
   const layers = await readLayers(overrides)
   for (const [name, value] of features) {
-    // These are the native layers above User+profile (21). Disabled layers are diagnostic
-    // entries only, not settings the host applies. Unknown layer kinds fail schema validation.
     if (
       layers.some(
         (layer) =>
@@ -665,9 +549,6 @@ export async function hookResolutionArguments(
   return overrides
 }
 
-/** The features of a profile file. Project discovery and trust are deliberately left to
- *  `config/read`. A missing profile layers nothing in Codex 0.154.0; other read/parse failures
- *  leave admission unknown. */
 function profileFeatures(file: string): [string, string][] | undefined {
   let text: string
   try {
@@ -687,15 +568,6 @@ function profileFeatures(file: string): [string, string][] | undefined {
   ])
 }
 
-/**
- * Whether the hooks Codex resolved for `cwd` hold this plugin's synchronous admission hook,
- * enabled and trusted, so the running host will execute it at the next prompt. This is Codex's
- * own resolution of the installed hook, its per-hook enablement and its trust state, not the
- * plugin manifest's declaration.
- *
- * A host running with `--dangerously-bypass-hook-trust` runs its enabled hooks without their
- * persisted trust, as the native hook engine does, so `bypassesTrust` admits an untrusted one.
- */
 export function admissionHookResolved(
   hooks: readonly NativeHook[],
   pluginRoot: string,
@@ -713,8 +585,6 @@ export function admissionHookResolved(
   )
 }
 
-// Each directory of a shared host keeps its current answer. A replaced start drops all of the
-// old host's entries. A failed lookup is evicted; native execution is always checked first.
 const readiness = new Map<
   number,
   {
@@ -723,13 +593,6 @@ const readiness = new Map<
   }
 >()
 
-/**
- * Whether the host will admit this session's next marked prompt: it has already run the
- * admission hook for this session, or Codex resolves that hook, enabled and trusted (or running
- * without trust by the host's own `--dangerously-bypass-hook-trust`), for `cwd`. False for every
- * other answer, among them a host whose arguments cannot be replayed, so an unknown capability
- * queues nothing. A lookup that fails, such as an app server that cannot list hooks, rejects.
- */
 export async function nativeAdmissionReady(
   options: CodexAdmission,
   host: NativeClaimant,
@@ -758,7 +621,6 @@ export async function nativeAdmissionReady(
     const overrides = await hookResolutionArguments(argv, env, readLayers)
     if (overrides === undefined) return false
     const hooks = await listHooks(overrides)
-    // Configuration can change while the host resolves it. Never use that old answer.
     if (
       nativeHost(host.pid)?.started !== host.started ||
       !claimantAlive(host) ||

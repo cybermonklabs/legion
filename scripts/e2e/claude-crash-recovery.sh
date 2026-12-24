@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Live proof that a restart of the Claude Code bridge decides a Send lost in a kill only from what
-# survives it, on real Claude Code 2.1.310 and 2.1.311. Needs Linux on x86-64, go, git, bun,
-# sha256sum, curl, HTTPS to registry.npmjs.org, an absolute, writable TMPDIR of 36
-# characters at most, and the PostgreSQL and NATS servers a build Job's sidecars serve
-# (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL); run it from a checkout, as a legion-remote-test --sh
-# command runs at the repository root. It builds `legion`, the daemon's internal/claudebridge test
-# binary with the fixture's bridge helper and the internal/launcher test binary with its keeper
-# helper, each built under the e2e tag that compiles its helper in, the Envoy listener and the
-# claude-envoy plugin; fetches both Claude Code builds and holds each to its SHA-256; starts the
-# listener on the NATS server; and runs the fixture's rows under each Claude Code. It starts no
-# daemon and no Dispatch.
 set +x
 set -euo pipefail
 umask 077
@@ -37,13 +26,9 @@ IFS=, read -r -a wanted <<<"$rows"
 for row in "${wanted[@]}"; do
   [[ ,$all_rows, == *",$row,"* ]] || refuse "no row $row; the rows are $all_rows"
 done
-# Each line is a control a row given starts and the bridge it is a change of: `<name> seam` for the
-# test binary with the helper, `<name> release` for `legion`.
 controls=$(bun "$fixture/fixture.ts" --controls-for "$rows") || refuse "the controls of $rows are unknown"
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || refuse 'Linux on x86-64 is required'
-# The bridge's inbox socket lies up to 71 bytes below TMPDIR (the work, case, generation and inbox
-# directories), and a Unix socket path holds 107 bytes at most.
 [[ ${TMPDIR:-} == /* && -d $TMPDIR && -w $TMPDIR ]] || refuse 'set TMPDIR to a writable absolute scratch directory'
 ((${#TMPDIR} <= 36)) || refuse "TMPDIR $TMPDIR is longer than 36 characters, too long for the bridge's inbox socket below it"
 for tool in go git bun sha256sum curl; do
@@ -71,7 +56,6 @@ cleanup() {
     git -C "$root" apply -R -- "$applied" || printf 'claude-crash-recovery: could not revert %s; the package keeps the control\n' "$applied" >&2
   fi
   if [[ -n $listener_pid ]]; then
-    # The listener writes its log in the evidence directory until it exits, which is packed next.
     kill "$listener_pid" 2>/dev/null || true
     wait "$listener_pid" 2>/dev/null || true
   fi
@@ -85,9 +69,6 @@ printf '== build: legion, the bridge test binary with its helper, the launcher t
 (cd "$root/packages/daemon" && go test -c -tags e2e -vet=off -o "$tools/keeper.test" ./internal/launcher) ||
   refuse 'the launcher test binary did not build'
 
-# Each control is a change of the bridge that removes one rule a row tests, built only where a row
-# given starts it, as the bridge that row runs on; the package's files are checked to be as they
-# were once it is reverted.
 control_args=()
 while read -r name mode; do
   [[ -n $name ]] || continue
@@ -116,7 +97,6 @@ printf '== build: the Envoy listener and the claude-envoy plugin\n'
   go build -o "$tools/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) || refuse 'the Envoy listener did not build'
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts >"$work/bun-install.log" 2>&1) ||
   refuse "bun install failed; see $work/bun-install.log"
-# A checkout carries no built dist/ or legion/ of the plugin (packages/claude-envoy/scripts/build.ts --out).
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >"$work/claude-envoy-build.log" 2>&1 ||
   refuse "the claude-envoy build failed; see $work/claude-envoy-build.log"
 
@@ -124,7 +104,6 @@ printf '== services: the session table and the Envoy listener\n'
 printf '%s\n' "$LEGION_TEST_PG_DSN" >"$work/session-dsn"
 head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/envoy-token"
 printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header"
-# The listener copies buckets it never creates, so the server holds them before it starts.
 FIXTUREBUCKETS_URL=$LEGION_TEST_NATS_URL "$tools/fixturebuckets" >"$work/fixturebuckets.log" 2>&1 ||
   refuse "fixturebuckets could not provision the NATS server; see $work/fixturebuckets.log"
 port=$(bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true)')

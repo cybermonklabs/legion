@@ -1,8 +1,6 @@
 import type { DispatchExchange } from "./served-rows-dispatch-proxy";
 import type { OwnedProcess } from "./session-recovery-host";
 
-/** What a post to a write-receipts route reports: the written receipt (no `taken`), the taken
- *  receipt of a take its row did not prove (`taken: {reason: "row_unsaved"}`), or neither. */
 function receiptOf(post: DispatchExchange): "written" | "taken" | undefined {
   let body: unknown;
   try {
@@ -17,14 +15,6 @@ function receiptOf(post: DispatchExchange): "written" | "taken" | undefined {
   return reason === "row_unsaved" ? "taken" : undefined;
 }
 
-/**
- * Whether the process `by` posted each outcome of a Send once in `posts`, and Dispatch took each:
- * its written receipt, after at most one taken receipt where `takenOffRow`, the bridge having
- * proved the take by its echo or a result before a read found its row. The bridge then owes the
- * client a taken line, whose receipt the written one replaces (claude-envoy ARCHITECTURE.md), so
- * such a Send may read taken before it reads written; a Send that only its row proved taken has
- * no such line.
- */
 export function postedEachOutcomeOnceBy(
   posts: DispatchExchange[],
   by: OwnedProcess | undefined,

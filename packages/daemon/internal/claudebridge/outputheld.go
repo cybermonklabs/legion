@@ -2,8 +2,6 @@ package claudebridge
 
 import "time"
 
-// A normal short group commit produces no hold report. A longer pending sync announces the hold
-// after 15 seconds, leaving another report-timeout interval (heldReportTimeout) inside 30 seconds.
 const outputHeldDelay = 15 * time.Second
 
 type sessionHeldIdentity struct {
@@ -22,8 +20,6 @@ func heldIdentity(a JournalAttempt, message string) sessionHeldIdentity {
 	return sessionHeldIdentity{id: a.ID}
 }
 
-// trackOutput reports only display metadata. It neither changes the journal operation's result
-// nor releases a line, and it clears no attempt hold when the operation becomes durable.
 func (b *bridge) trackOutput(op *journalOp, naming []JournalAttempt) {
 	if b.cfg.Held == nil || len(naming) == 0 {
 		return
@@ -52,10 +48,6 @@ func (b *bridge) trackOutput(op *journalOp, naming []JournalAttempt) {
 	}
 }
 
-// captureChanged takes the capture's newest counts (captureHolds). An answer it holds back is
-// output of the turn that runs, so it holds each unsealed hand-over's output as a pending output
-// record does (trackOutput): shown after outputHeldDelay, at once where its append failed, and
-// cleared once the capture holds none.
 func (b *bridge) captureChanged() {
 	if b.cfg.Held == nil {
 		return
@@ -74,8 +66,6 @@ func (b *bridge) captureChanged() {
 	}
 }
 
-// outputHeld is whether output of f's turn waits for its record: a line whose output record names
-// f, or an answer the capture holds back, which cannot tell the turn it is for.
 func (b *bridge) outputHeld(f unsealedFrame) bool {
 	return b.captureHeld || b.outputBlocks[f.attempt] > 0
 }
@@ -109,9 +99,6 @@ func (b *bridge) refreshOutputHold() {
 	}
 }
 
-// heldReasonRank orders the reasons of held deliveries for the session's one reason: a record
-// that cannot be saved before a wait behind undecided input, and that wait before the undecided
-// input alone, which is the session's reason only where nothing waits behind it.
 func heldReasonRank(reason HeldReason) int {
 	switch reason {
 	case HeldRecordUnsaved:
@@ -124,13 +111,6 @@ func heldReasonRank(reason HeldReason) int {
 	return 0
 }
 
-// sessionHolds is the session's held count and reason. Held deliveries alone count their distinct
-// identities under their strongest reason (heldReasonRank), and visibly blocked unsealed output
-// alone counts its hand-overs under HeldOutputUnsaved. Both at once are HeldOutputAndMessages with
-// the count of held deliveries only, so the count a person reads beside it is of messages. A
-// message contributes once; agent frames without a message use their UUID. A frame that waits only
-// behind a running turn (HeldAwaitingTake) waits behind no unconfirmed input or unsaved record,
-// so it counts for nothing.
 func (b *bridge) sessionHolds() (int, HeldReason) {
 	deliveries := make(map[sessionHeldIdentity]struct{}, len(b.heldSends))
 	reason := HeldNone

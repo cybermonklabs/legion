@@ -20,48 +20,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// guestPowerLossVariable names the case and phase of
-// TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore, "<case> write" or
-// "<case> check", which only scripts/e2e/guest-power-loss.sh sets, inside the guest kernel it
-// boots. guestEvidenceVariable names a directory of the guest's memory, which the simulated power
-// loss leaves as it is: what a phase saw, as Dispatch and the plugin would have. guestDiskVariable
-// names a directory on the device the loss cuts, where a case that runs no bridge keeps its
-// journal; a case that runs one keeps it under TMPDIR, which the script points at the device.
 const (
 	guestPowerLossVariable = "LEGION_GUEST_POWER_LOSS"
 	guestEvidenceVariable  = "LEGION_GUEST_EVIDENCE"
 	guestDiskVariable      = "LEGION_GUEST_DISK"
 )
 
-// guestReadyLine is what a write phase prints once it has reached the point its case is cut at,
-// and the script kills the test binary when it reads it.
 const guestReadyLine = "GUEST-POWER-LOSS READY"
 
-// guestEvidence is what a write phase saw before the cut, which its check phase holds the
-// journal to after the loss.
 type guestEvidence struct {
-	// Journal is the journal's absolute path.
-	Journal string `json:"journal"`
-	// Line is the exact line the bridge handed to Claude Code.
-	Line []byte `json:"line,omitempty"`
-	// Answered is whether the inbox client read the bridge's answer to the frame.
-	Answered bool `json:"answered"`
-	// Output is whether the bridge forwarded the turn's tool start.
-	Output bool `json:"output"`
-	// Transcript is the absolute path of Claude Code's transcript, where the case holds the
-	// bridge to the row of the Send it answered taken.
-	Transcript string `json:"transcript,omitempty"`
-	// Durable are the ids of the frames Append answered durable.
-	Durable []string `json:"durable,omitempty"`
-	// Taken are the ids of the frames whose take Append answered durable.
-	Taken []string `json:"taken,omitempty"`
-	// Older is a copy, in the guest's memory, of the journal's file as it was when half of its
-	// frames were durable: the older local file the launcher-restore check puts back.
-	Older string `json:"older,omitempty"`
-	// Database and DSNFile are the store's database, which the check phase drops, and the file
-	// naming its URL.
-	Database string `json:"database,omitempty"`
-	DSNFile  string `json:"dsn_file,omitempty"`
+	Journal    string   `json:"journal"`
+	Line       []byte   `json:"line,omitempty"`
+	Answered   bool     `json:"answered"`
+	Output     bool     `json:"output"`
+	Transcript string   `json:"transcript,omitempty"`
+	Durable    []string `json:"durable,omitempty"`
+	Taken      []string `json:"taken,omitempty"`
+	Older      string   `json:"older,omitempty"`
+	Database   string   `json:"database,omitempty"`
+	DSNFile    string   `json:"dsn_file,omitempty"`
 }
 
 // TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore is the named test `the
@@ -123,9 +100,6 @@ func TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore(t *tes
 	}
 }
 
-// guestTakeBoundary sends one frame through the real bridge, frees the syncs up to the take's, and
-// holds that one: the take's record is written and not durable, and the bridge holds its answer
-// back until that sync.
 func guestTakeBoundary(t *testing.T, evidence string) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -144,14 +118,6 @@ func guestTakeBoundary(t *testing.T, evidence string) {
 	guestReady(t, "take-boundary")
 }
 
-// guestAnswerObserved sends one frame through the real bridge and waits for what an observer
-// sees of it: the take answer, the settled line, then the turn's tool start. The fake Claude Code
-// writes the frame's row with no fsync of its own, and every fsync the bridge makes of the
-// transcript is held while the inbox client waits 10 s for the answer. A bridge may answer then
-// only take_unrecorded, which claims no saved row, and must send no settled line while the syncs
-// are held; the settled line comes once they are freed and a sync covers the row. A bridge that
-// answers a take or settles it before a sync covers its row fails here, before the cut. One that
-// holds its answer until a sync answers taken once the syncs are freed.
 func guestAnswerObserved(t *testing.T, evidence string) {
 	const script = "script queued,started,init,echo,tool:toolu_1,result:self:1,completed"
 	release := make(chan struct{})
@@ -163,8 +129,6 @@ func guestAnswerObserved(t *testing.T, evidence string) {
 			return file.Sync()
 		}
 	}, "-p", "--resume", sessionID)
-	// A write phase that fails frees the syncs, so that its bridge ends before the rig's cleanup
-	// waits for it.
 	t.Cleanup(free)
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, script))
@@ -201,9 +165,6 @@ func guestAnswerObserved(t *testing.T, evidence string) {
 	guestReady(t, "answer-observed")
 }
 
-// guestCreateOrReplace creates a journal in a new directory, appends to it, closes it, opens it
-// again, which replaces the file with a rewrite, and appends again, the second journal left open
-// as a bridge that dies leaves it.
 func guestCreateOrReplace(t *testing.T, evidence string) {
 	path := guestJournalPath(t)
 	var durable []string
@@ -229,10 +190,6 @@ func guestCreateOrReplace(t *testing.T, evidence string) {
 	guestReady(t, "create-or-replace")
 }
 
-// guestLauncherRestore keeps a journal whose store is a database of its own on the server
-// LEGION_TEST_PG_DSN names, and appends twenty frames and a take of the last to it, keeping a copy
-// of the journal's file, in the guest's memory, from when ten frames were durable. The database
-// outlives this process, which the script kills, and the check phase drops it.
 func guestLauncherRestore(t *testing.T, evidence string) {
 	ctx := context.Background()
 	database, url := guestDatabase(t)
@@ -275,8 +232,6 @@ func guestLauncherRestore(t *testing.T, evidence string) {
 	guestReady(t, "launcher-restore")
 }
 
-// guestCheckFrame holds the journal left after the loss, and the transcript where the case names
-// it, to what the bridge's observer saw.
 func guestCheckFrame(t *testing.T, name string, seen guestEvidence) {
 	records := guestRecords(t, seen.Journal, JournalOptions{})
 	position := func(kind JournalKind, match func(JournalRecord) bool) int {
@@ -322,8 +277,6 @@ func guestCheckFrame(t *testing.T, name string, seen guestEvidence) {
 	}
 }
 
-// guestTranscriptRows answers the uuid of each line of the transcript at path, "" for a line that
-// names none, and none where the loss left no file there.
 func guestTranscriptRows(t *testing.T, path string) []string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -344,8 +297,6 @@ func guestTranscriptRows(t *testing.T, path string) []string {
 	return rows
 }
 
-// guestCheckDurable holds the journal at seen.Journal, opened with opts, to every frame and take
-// its write phase saw answered durable; where says when the journal was opened.
 func guestCheckDurable(t *testing.T, seen guestEvidence, opts JournalOptions, where string) {
 	records := guestRecords(t, seen.Journal, opts)
 	held, taken := map[string]bool{}, map[string]bool{}
@@ -378,11 +329,6 @@ func guestCheckDurable(t *testing.T, seen guestEvidence, opts JournalOptions, wh
 	t.Logf("the journal %s holds %d records; %d frames and %d takes were answered durable", where, len(records), len(seen.Durable), len(seen.Taken))
 }
 
-// guestCheckRestore restores the journal from its store into a fresh workspace, as the launcher
-// restores the journal's row before the bridge starts (claudeKeeper.open in internal/launcher),
-// and holds the journal its store then opens to every frame and take answered durable. It then
-// puts back the older copy of the journal's file the write phase kept, as a bridge finds a disk
-// that came back older than its row, and holds the journal opened on its store again to the same.
 func guestCheckRestore(t *testing.T, seen guestEvidence) {
 	ctx := context.Background()
 	defer guestDropDatabase(t, seen.Database)
@@ -420,8 +366,6 @@ func guestCheckRestore(t *testing.T, seen guestEvidence) {
 	guestCheckDurable(t, seen, JournalOptions{Sink: guestStore(t, seen.DSNFile, seen.Journal)}, "opened on its store beside an older local file")
 }
 
-// guestRecords opens the journal at path with opts, as a restarted bridge does, and answers what
-// it holds.
 func guestRecords(t *testing.T, path string, opts JournalOptions) []JournalRecord {
 	t.Helper()
 	opts.Path = path
@@ -437,10 +381,6 @@ func guestRecords(t *testing.T, path string, opts JournalOptions) []JournalRecor
 	return j.Records()
 }
 
-// guestJournalPath is a journal's path in a new directory on the device the loss cuts. The
-// directory is made durable first, as a session's configuration directory is long before its
-// bridge starts, so the case holds the journal's own syncs alone: this is the test's own fsync of
-// each directory, never the journal's (syncJournalDir), so a journal that skips that sync fails.
 func guestJournalPath(t *testing.T) string {
 	t.Helper()
 	disk := os.Getenv(guestDiskVariable)
@@ -469,7 +409,6 @@ func guestJournalPath(t *testing.T) string {
 	return path
 }
 
-// guestStore is the journal's store, opened as the bridge opens it from its environment.
 func guestStore(t *testing.T, dsnFile, path string) *ompsessions.JournalStore {
 	t.Helper()
 	store, err := ompsessions.OpenJournalStore([]string{
@@ -482,9 +421,6 @@ func guestStore(t *testing.T, dsnFile, path string) *ompsessions.JournalStore {
 	return store
 }
 
-// guestDatabase makes an empty database on the server LEGION_TEST_PG_DSN names, with JIT off,
-// and answers its name and URL. Nothing drops it here: the write phase ends killed, and the
-// check phase drops it (guestDropDatabase).
 func guestDatabase(t *testing.T) (string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -511,7 +447,6 @@ func guestDatabase(t *testing.T) (string, string) {
 	return name, url
 }
 
-// guestDropDatabase drops the store's database the write phase made.
 func guestDropDatabase(t *testing.T, name string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -523,7 +458,6 @@ func guestDropDatabase(t *testing.T, name string) {
 	}
 }
 
-// guestAdmin is a connection to the postgres database of the server LEGION_TEST_PG_DSN names.
 func guestAdmin(t *testing.T) *pgx.Conn {
 	t.Helper()
 	url, err := testdb.DatabaseURL(os.Getenv("LEGION_TEST_PG_DSN"), "postgres")
@@ -537,18 +471,14 @@ func guestAdmin(t *testing.T) *pgx.Conn {
 	return conn
 }
 
-// journalPath is the absolute path of the journal of the rig's bridge.
 func (r *rig) journalPath() string {
 	return claudelaunch.JournalPath(filepath.Dir(r.record), sessionID)
 }
 
-// transcriptPath is the absolute path of the transcript the rig's fake Claude Code writes
-// (fakeTranscript).
 func (r *rig) transcriptPath() string {
 	return filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
 }
 
-// writeGuestEvidence writes seen where the check phase reads it, whole or not at all.
 func writeGuestEvidence(t *testing.T, path string, seen guestEvidence) {
 	t.Helper()
 	data, err := json.Marshal(seen)
@@ -576,7 +506,6 @@ func readGuestEvidence(t *testing.T, path string) guestEvidence {
 	return seen
 }
 
-// guestReady prints the line the script kills the test binary at, and waits for that kill.
 func guestReady(t *testing.T, name string) {
 	t.Helper()
 	fmt.Printf("%s %s\n", guestReadyLine, name)

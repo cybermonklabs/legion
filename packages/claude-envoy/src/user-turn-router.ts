@@ -492,8 +492,6 @@ export interface UserTurnRouterOptions {
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
 
-/** What a host's refusal of a Send's write came to: whether nothing of the Send was written
- *  (`nothingWritten`), and whether a Stop that took covers the write (`coveredByStop`). */
 interface WriteRefusal {
   readonly nothing: boolean
   readonly covered: boolean
@@ -556,9 +554,6 @@ export interface UserTurnRouter {
   ): Promise<PreparedUserTurn | undefined>
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
   lateWatched?(messageId: string): readonly string[]
-  /** Whether the attempt's cannot-tell reply is on its way to Dispatch, which a Stop treats as
-   *  posted: Dispatch may already hold it, and a withdrawal recorded over it would say Not run of
-   *  a Send that may have run. */
   cannotTellPosting?(key: string): boolean
   withdrawnLate?(messageId: string, reason: string): boolean
   answerGivenUp?(delivery: DispatchDelivery, drop: InboxDrop): Promise<boolean>
@@ -722,8 +717,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     handoffRouteAbsentAt === undefined ||
     state.now() - handoffRouteAbsentAt >= HANDOFF_ROUTE_RECHECK_MS
   const retryAfter = options.retryAfter ?? retryWithTimer
-  /** The waits of one write Dispatch has not taken yet. Past shutdown no wait is armed, and one
-   *  armed before it never ends, so nothing asks Dispatch again once the plugin stops. */
   const retrySchedule = (): (() => Promise<void>) => {
     let wait = DISPATCH_RETRY_MS
     return () => {
@@ -736,8 +729,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return waited.promise
     }
   }
-  /** Dispatch takes an attempt's receipts, handoff record and clear only from the session that
-   *  accepted it, which this one is no longer after a /clear. */
   const receiptActor = (key: string): string =>
     acceptedBy.get(key) ??
     [...lateWrites.values()].find((late) => late.key === key)?.actor ??
@@ -912,8 +903,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return undefined
     }
     const id = handledAttemptKey(attempt.messageId, attempt.attempt)
-    // The bridge keeps no record of a handoff_refused ack, so it asks again after a dropped
-    // connection or a restart, when no reservation is left to show the Send was given up.
     if (receipts.handoffRefused(id)) return "refused"
     const record = owedHandoffRecord(
       attempt,
@@ -1011,9 +1000,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             delivery: { id: attempt.messageId, attempt: attempt.attempt },
           })
         } catch (error) {
-          // A newer replica, or Dispatch rolled forward, takes the report this router has no
-          // route for, so the line waits for it; Dispatch's own 400 refuses its form, which
-          // every later post of the same report repeats.
           if (routeAbsent(error)) {
             if (!held) {
               held = true
@@ -2036,7 +2022,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           () => recordAnswerPosted(records, key, { state: "refused" }),
         )
       })
-    // Read before the write's row is forgotten, so a Stop still to answer finds the Send held.
     const refusalOf = async (
       records: RecordTurnState,
       wrote: WriteClass,
@@ -2425,8 +2410,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           } else {
             state.uncover(key)
             if (!receiptBridge && !(error instanceof InboxLegacyConflictError)) await unhand(state)
-            // A Send given up at its handoff record settles here, so the relay neither offers it
-            // again, to be accepted anew, nor shows a failure notice of it.
             if (state.kind === "receipt" && state.handoffRefused(key)) return "refused"
           }
           throw error
@@ -2650,10 +2633,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
   }
 
-  // The kind of the reply that posted to each attempt whose record of it did not save: the
-  // cannot-tell reply, or an answer that settles the Send. That reply is recorded again with no
-  // second post, also where a pass owes the same answer in other words, as an owed refusal; only an
-  // answer that replaces an unrecorded cannot-tell reply posts.
   const unrecordedReplies = new Map<string, "cannot-tell" | "answer">()
   const cannotTellPosts = new Map<string, Promise<void>>()
 
@@ -2790,7 +2769,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     cause: CannotTellCause,
   ): Promise<void> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    // On its way from before its owed answer saves, so no Stop names the Send during that save.
     const posting = (async () => {
       await records.oweCannotTell(key, cause)
       await errorReplyRecorded(
@@ -3769,7 +3747,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (state.kind !== "record") return false
       const keys = state.attemptsOf(messageId)
       const posted = keys.filter((key) => postedUnknownMark(state.record(key)))
-      // A mark whose cannot-tell reply is on its way is answered late once that post lands.
       const marked =
         posted.length > 0
           ? posted

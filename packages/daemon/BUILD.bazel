@@ -193,8 +193,6 @@ filegroup(
     ],
 )
 
-# The image's Claude Code lock, which //.github/scripts:check_claude_code_pin holds to the
-# bridge's coverage list.
 # keep
 exports_files(
     ["docker/claude-code/package-lock.json"],

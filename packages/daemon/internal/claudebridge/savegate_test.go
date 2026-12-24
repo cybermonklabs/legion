@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
-// saveCovers writes, as the launcher does after a committed save, the saved length beside r's
-// transcript: its file and its whole size, once it holds a row of uuid.
 func saveCovers(t *testing.T, r *rig, uuid string) {
 	t.Helper()
 	path := rigTranscript(r)

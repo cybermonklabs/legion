@@ -49,8 +49,6 @@ func TestNoClaudeCodePaneSetsASettingTheBridgesCoverageCheckLists(t *testing.T) 
 	}
 }
 
-// claudeCommandOf is Claude Code's command line in command, a pane's command: the words of the
-// command the shim runs that follow claude-bridge's "--", as the pane's shell reads them.
 func claudeCommandOf(t *testing.T, command string) []string {
 	t.Helper()
 	_, shim, ok := strings.Cut(command, " worker-shim ")

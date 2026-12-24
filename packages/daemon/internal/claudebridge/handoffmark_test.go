@@ -12,16 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// handoffRecorded is a person's Send of a claude-envoy that records each handoff in Dispatch: its
-// line is marked handoff_record.
 func handoffRecorded(id, uuid, content string) map[string]any {
 	line := marked(id, uuid, content)
 	line["handoff_record"] = true
 	return line
 }
 
-// handoffReceipts opens the receipts connection such a claude-envoy opens, whose opening line
-// lists the handoff lines among those it reads.
 func (r *rig) handoffReceipts(id string) *inboxClient {
 	r.t.Helper()
 	c := r.dialInbox()
@@ -29,8 +25,6 @@ func (r *rig) handoffReceipts(id string) *inboxClient {
 	return c
 }
 
-// handoffLine reads c's receipts lines, past every other one, until the handoff line of the Send
-// id, uuid.
 func (c *inboxClient) handoffLine(id, uuid string) {
 	c.t.Helper()
 	for {
@@ -45,16 +39,10 @@ func (c *inboxClient) handoffLine(id, uuid string) {
 	}
 }
 
-// handoffRefusedAck is the ack such a claude-envoy writes in place of the handoff line's where
-// Dispatch refuses the Send's handoff record for good.
 func handoffRefusedAck(id, uuid string) map[string]any {
 	return map[string]any{"kind": "ack", "id": id, "uuid": uuid, "of": "handoff_refused"}
 }
 
-// handoffRefusedLine reads c's next receipts line, which must be the refused line of the Send id,
-// uuid, its refusal number count, as the bridge sends it once its client reports that Dispatch
-// refused the Send's handoff record: with words of its own as its error, and with no withdrawal
-// and no drop, since no Stop withdrew the Send and Claude Code never had it.
 func (c *inboxClient) handoffRefusedLine(id, uuid string, count int) {
 	c.t.Helper()
 	if err := c.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -73,8 +61,6 @@ func (c *inboxClient) handoffRefusedLine(id, uuid string, count int) {
 	}
 }
 
-// plainRefusal is whether answer refuses the Send id with words of its own and no code, drop or
-// row: no take, and no hold.
 func plainRefusal(answer wireLine, id string) bool {
 	return answer == (wireLine{ID: id, Error: answer.Error}) && answer.Error != ""
 }
@@ -229,8 +215,6 @@ func TestARefusedHandoffRecordOfASavedSendHoldsAcrossARestart(t *testing.T) {
 	writtenInOrder(t, again, otherUUID)
 }
 
-// siblingUUID is another attempt of the message of dispatchUUID: its family (uuidFamily) is that
-// UUID's.
 const siblingUUID = "33333333-3333-4333-8333-333333333334"
 
 // An ack of handoff_refused retires only the attempt whose handoff record the bridge asked for,

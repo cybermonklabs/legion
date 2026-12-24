@@ -35,9 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldStandInClaude is the Claude Code `legion claude-bridge` runs here: it answers the bridge's
-// initialize, as cmd/legion's startClaudeBridge stand-in does, and then waits, so the bridge runs
-// as it does beside an idle session.
 const heldStandInClaude = `#!/bin/sh
 IFS= read -r initialize || exit 3
 case "$initialize" in
@@ -51,28 +48,20 @@ esac
 exec sleep 86400
 `
 
-// heldRefusalLine opens the line the bridge prints on its pane when Dispatch refuses its session's
-// held count (claudebridge's heldReports.post).
 const heldRefusalLine = "Dispatch refused this session's held count: "
 
-// heldCountBody is the body the bridge posts for its session's held count (claudebridge's
-// heldSessionBody).
 type heldCountBody struct {
 	Actor  map[string]string `json:"actor"`
 	Count  int               `json:"count"`
 	Reason string            `json:"reason,omitempty"`
 }
 
-// heldAttemptBody is the body the bridge posts for one attempt's hold (claudebridge's
-// heldAttemptBody).
 type heldAttemptBody struct {
 	Actor  map[string]string `json:"actor"`
 	Held   bool              `json:"held"`
 	Reason string            `json:"reason,omitempty"`
 }
 
-// heldNone is how the table writes a held state Dispatch does not hold, and a line the live view
-// does not draw.
 const heldNone = "none"
 
 // TestAPaneBearerProvesNoBridgeSessionToHeldReports answers whether a held report that `legion
@@ -183,8 +172,6 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 		return *reason
 	}
 
-	// sessionLine reads the session's state as the live view does, and answers what its session
-	// line shows, with listed false where the read lists no such session.
 	sessionLine := func() (line string, listed bool) {
 		t.Helper()
 		var states struct {
@@ -257,7 +244,6 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 		}
 		return line, attemptLine()
 	}
-	// Dispatch's copy of the listener's list is at most 5 s old, and may predate the listing.
 	testwait.Until(t, "the live view's states read listing "+role.session, func() (string, bool) { return sessionLine() })
 
 	columns := []string{"step", "credential", "proven_sessions", "request", "Authorization", "token's session", "status", "code",
@@ -378,16 +364,14 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 	holdClear := heldAttemptBody{Actor: actor, Held: false}
 	sessionHeld := "4 " + sessionReason
 	steps := []struct {
-		step, credential string
-		on               bool
-		transport        http.RoundTripper
-		route            string
-		body             any
-		scheme           string
-		status           int
-		code             string
-		// count and attempt are session_holds and the attempt's held_reason after the step; line
-		// and held what the live view's session line and attempt's held line show then.
+		step, credential           string
+		on                         bool
+		transport                  http.RoundTripper
+		route                      string
+		body                       any
+		scheme                     string
+		status                     int
+		code                       string
 		count, attempt, line, held string
 	}{
 		{"pane bearer, session count 4", paneCredential, true, paneTransport, sessionRoute, count, "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN", "no row", heldNone, heldNone, heldNone},
@@ -429,12 +413,9 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 	p.say("What the pane bridge printed with the proof rule off:")
 	p.quote(paneTaken)
 	p.write("held-proof")
-	// A remote or CI run keeps go test's output and not TMPDIR, and this table is the row's answer.
 	t.Log(p.text.String())
 }
 
-// heldListener stands in for the Envoy listener as rigListener does, but its session list holds
-// the session listed names, once set, as live, as the listener lists a running session.
 func heldListener(listed *atomic.Pointer[string]) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		session := listed.Load()
@@ -452,9 +433,6 @@ func heldListener(listed *atomic.Pointer[string]) http.Handler {
 	})
 }
 
-// heldPersonRead is GET path at Dispatch as the person every token of the rig acts for, as the web
-// app reads it with that person's sign-in, outside the proxy. It answers the status, and decodes a
-// 200's body into into.
 func (r *dispatchBrokerRig) heldPersonRead(path string, into any) int {
 	r.t.Helper()
 	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+path, nil)
@@ -476,7 +454,6 @@ func (r *dispatchBrokerRig) heldPersonRead(path string, into any) int {
 	return response.StatusCode
 }
 
-// heldReportsTo is every record of records that posts to route.
 func heldReportsTo(records []proxyRecord, route string) []proxyRecord {
 	var reports []proxyRecord
 	for _, record := range records {
@@ -487,8 +464,6 @@ func heldReportsTo(records []proxyRecord, route string) []proxyRecord {
 	return reports
 }
 
-// heldBearerFile presents the token in file as a bearer, as the bridge does under tmux with the
-// pane's DISPATCH_TOKEN_FILE (cmd/legion's heldBearerTransport).
 type heldBearerFile struct{ file string }
 
 func (b heldBearerFile) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -504,9 +479,6 @@ func (b heldBearerFile) RoundTrip(request *http.Request) (*http.Response, error)
 	return http.DefaultTransport.RoundTrip(presented)
 }
 
-// heldBrokerTransport presents a token the broker issues for role's session, traded with role's
-// pod identity and key, as the bridge does in a pod under DISPATCH_TOKEN_BROKER=1 (cmd/legion's
-// claudeBridgeHeldTransport).
 func (r *dispatchBrokerRig) heldBrokerTransport(role *rigRole) http.RoundTripper {
 	r.t.Helper()
 	getenv := getenvOf(map[string]string{
@@ -531,8 +503,6 @@ func (r *dispatchBrokerRig) heldBrokerTransport(role *rigRole) http.RoundTripper
 	return cipherclient.NewTokenTransport(client, http.DefaultTransport)
 }
 
-// heldBridge is one run of `legion claude-bridge`: its process, the file its stderr, the pane's
-// text, goes to, the TMPDIR its inbox's socket is made under, and a channel closed once it exits.
 type heldBridge struct {
 	t       *testing.T
 	command *exec.Cmd
@@ -541,18 +511,11 @@ type heldBridge struct {
 	exited  chan struct{}
 }
 
-// startHeldBridge starts legion's claude-bridge for session in env, behind heldStandInClaude, under
-// a TMPDIR with room for its inbox's socket and a Claude configuration directory of its own. env
-// is the whole of the pane's environment besides those two, so no variable of the test's own, and
-// no session table it names, reaches the bridge.
 func startHeldBridge(t *testing.T, legion, session, dir string, env []string) *heldBridge {
 	t.Helper()
 	return startHeldBridgeWith(t, legion, session, dir, env, nil)
 }
 
-// startHeldBridgeWith is startHeldBridge with journal appended first to the delivery journal the
-// bridge opens in its configuration directory (claudelaunch.JournalPath), as an earlier bridge of
-// the session left it.
 func startHeldBridgeWith(t *testing.T, legion, session, dir string, env []string, journal []claudebridge.JournalRecord) *heldBridge {
 	t.Helper()
 	scratch := t.TempDir()
@@ -591,7 +554,6 @@ func startHeldBridgeWith(t *testing.T, legion, session, dir string, env []string
 	b.command.Dir = dir
 	b.command.Env = append(append([]string(nil), env...), "TMPDIR="+b.tmp, "CLAUDE_CONFIG_DIR="+config)
 	b.command.Stdout, b.command.Stderr = stdout, stderr
-	// Its own process group, so the cleanup kills Claude Code with it whatever the bridge did.
 	b.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := b.command.StdinPipe()
 	if err != nil {
@@ -617,7 +579,6 @@ func (b *heldBridge) logged() string {
 	return string(raw)
 }
 
-// alive fails the test where the bridge has exited before what it was awaited for.
 func (b *heldBridge) alive(what string) {
 	b.t.Helper()
 	select {
@@ -627,8 +588,6 @@ func (b *heldBridge) alive(what string) {
 	}
 }
 
-// hangUp gives the bridge SIGHUP, as a tmux pane's processes get when the pane goes, and waits for
-// it to exit.
 func (b *heldBridge) hangUp() {
 	b.t.Helper()
 	if err := b.command.Process.Signal(syscall.SIGHUP); err != nil {

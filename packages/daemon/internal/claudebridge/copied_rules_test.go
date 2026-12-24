@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// readContractsFixture decodes the fixture name of packages/contracts/fixtures into fixture, read
-// by relative path as the other shared fixtures of this repository are.
 func readContractsFixture(t *testing.T, name string, fixture any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", name))
@@ -267,9 +265,6 @@ func TestFailureNoticesReadTheContractsFixture(t *testing.T) {
 	}
 }
 
-// inboxProtocol is fixtures/legion-inbox-protocol.json: the inbox protocol of claude-envoy's
-// src/legion-inbox.ts, whose tests/legion-inbox-protocol.test.ts writes its variables, lines and
-// acks from the plugin's own code and reads each answer and receipts line as the plugin does.
 type inboxProtocol struct {
 	Variables    map[string]string          `json:"variables"`
 	Lines        map[string]json.RawMessage `json:"lines"`
@@ -280,9 +275,6 @@ type inboxProtocol struct {
 	Acks         map[string]json.RawMessage `json:"acks"`
 }
 
-// decodeEvery decodes raw, a line of the fixture, into v, one of the bridge's types, and fails
-// where v declares no member raw holds, or where v encoded again gives a member of raw another
-// value: a member the plugin writes that the bridge does not read, or reads under another name.
 func decodeEvery(t *testing.T, what string, raw json.RawMessage, v any) {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -308,7 +300,6 @@ func decodeEvery(t *testing.T, what string, raw json.RawMessage, v any) {
 	}
 }
 
-// sameLine fails unless got, a line the bridge wrote, is want, the fixture's, member for member.
 func sameLine(t *testing.T, what string, got []byte, want json.RawMessage) {
 	t.Helper()
 	var g, w any
@@ -323,8 +314,6 @@ func sameLine(t *testing.T, what string, got []byte, want json.RawMessage) {
 	}
 }
 
-// servedConn is one inbox connection the bridge serves: the event its first line handed the
-// bridge's loop, the events its later lines hand it, and the connection's client end.
 type servedConn struct {
 	first  event
 	events <-chan event
@@ -332,7 +321,6 @@ type servedConn struct {
 	reader *bufio.Reader
 }
 
-// servedLine serves one inbox connection on which a client writes line.
 func servedLine(t *testing.T, line json.RawMessage) servedConn {
 	t.Helper()
 	client, server := net.Pipe()
@@ -354,8 +342,6 @@ func servedLine(t *testing.T, line json.RawMessage) servedConn {
 	return c
 }
 
-// write writes line as a client does, on one line of its own, and apart, since a pipe's write
-// waits for its read.
 func (c servedConn) write(t *testing.T, line json.RawMessage) {
 	t.Helper()
 	var compact bytes.Buffer
@@ -366,14 +352,11 @@ func (c servedConn) write(t *testing.T, line json.RawMessage) {
 	go func() { _, _ = c.conn.Write(compact.Bytes()) }()
 }
 
-// next is the next event a line of the connection hands the bridge's loop. serveInbox hands it as
-// it reads the line, so a line it reads as no event, as one it refuses, fails here at once.
 func (c servedConn) next(t *testing.T, what string) event {
 	t.Helper()
 	return testwait.ReceiveWithin(t, 10*time.Second, what, "serveInbox hands a line's event to the loop as soon as it reads the line", c.events)
 }
 
-// read reads the next line the bridge writes on the connection.
 func (c servedConn) read(t *testing.T) []byte {
 	t.Helper()
 	if err := c.conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {

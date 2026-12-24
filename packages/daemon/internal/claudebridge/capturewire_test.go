@@ -23,11 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
-// settledUUID is the attempt of a delivery no other UUID of a test is a family of (uuidFamily).
 const settledUUID = "77777777-7777-4777-8777-777777777777"
 
-// end stops the bridge as its pane's end does and waits for Run to return, leaving its exit
-// status for the rig's own cleanup.
 func (r *rig) end() {
 	r.t.Helper()
 	r.stopped()
@@ -40,8 +37,6 @@ func (r *rig) end() {
 	}
 }
 
-// recordedEnv is the value of name in Claude Code's environment, as the fake recorded it. The fake
-// writes it after the inbox line dialInbox waits for, so this waits for its whole line.
 func (r *rig) recordedEnv(name string) string {
 	r.t.Helper()
 	var value string
@@ -138,9 +133,6 @@ func TestClaudeCodesModelCallsGoThroughTheCapture(t *testing.T) {
 	}
 }
 
-// toolModelArg is the first argument of this test binary run as a process a tool of the fake
-// Claude Code started (startToolModel). The init runs it before TestMain, which would run the
-// binary as the fake Claude Code its inherited environment names.
 const toolModelArg = "fake-claude-tool-model"
 
 func init() {
@@ -149,9 +141,6 @@ func init() {
 	}
 }
 
-// startToolModel starts a tool's process as Claude Code starts one, with Claude Code's own
-// environment, and returns once that process has recorded its first model call. Claude Code's
-// end does not end it, as it does not end a process a tool left running.
 func startToolModel(gate string) bool {
 	cmd := exec.Command(os.Args[0], toolModelArg, gate)
 	first, err := cmd.StdoutPipe()
@@ -162,9 +151,6 @@ func startToolModel(gate string) bool {
 	return err == nil && cmd.Process.Release() == nil
 }
 
-// toolModelCalls records the ANTHROPIC_BASE_URL it inherited and calls the model through it,
-// records the answer and closes its stdout, which startToolModel waits for; then, once the test
-// releases gate, it calls again and records the answer or the call's failure.
 func toolModelCalls(gate string) int {
 	call := func(when string) {
 		resp, err := http.Post(os.Getenv("ANTHROPIC_BASE_URL")+"/v1/messages", "application/json", strings.NewReader(`{"model":"fake"}`))
@@ -212,7 +198,6 @@ func TestAToolsModelCallGoesThroughTheCaptureAndFailsOnceTheBridgeEnds(t *testin
 	defer upstream.Close()
 	r := journalRig(t, &journalFiles{}, nil, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), nil,
 		"-p", "--resume", sessionID)
-	// A row that fails before it releases the tool's gate still lets the tool's process end.
 	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "tool-after-end"), nil, 0o600) })
 	inbox := r.dialInbox()
 	base := r.recordedEnv("ANTHROPIC_BASE_URL")
@@ -261,11 +246,6 @@ func TestAToolsModelCallGoesThroughTheCaptureAndFailsOnceTheBridgeEnds(t *testin
 // another Dispatch message, whose UUID is of no family of the first's (uuidFamily): the row of the
 // first does not supersede it.
 func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T) {
-	// The capture records an answer that is not an event stream in batches of its hold, 8 MiB,
-	// writes each before it records the next, and holds no more than that hold that Claude Code
-	// has not received. Claude Code reads none of it here, so the capture's journal stops growing
-	// once a batch's write fills the connection's buffers: from then the capture writes a batch
-	// Claude Code does not read, holding the gate.
 	const answerBytes = 48 << 20
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -279,8 +259,6 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 	defer upstream.Close()
 	r := journalRig(t, &journalFiles{}, nil, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), nil,
 		"-p", "--resume", sessionID)
-	// A failure while Claude Code waits at its reread gate leaves the model answer unread, which
-	// the upstream's Close waits for: the gate opens first.
 	defer func() {
 		if t.Failed() {
 			_ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "reread"), nil, 0o600)
@@ -302,7 +280,6 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 			size, grew = info.Size(), time.Now()
 			return false
 		}
-		// One batch takes more than 8 MiB of the journal, which holds its bytes base64-encoded.
 		return size > 8<<20 && time.Since(grew) > time.Second
 	})
 	const laterUUID = settledUUID
@@ -316,8 +293,6 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 	later.noAnswer()
 	r.release("reread")
 	r.waitFor("the later frame to reach Claude Code", func() bool { return r.writes(laterUUID) == 1 })
-	// Claude Code reads the answer only once its 400 KiB of output, past any pipe's buffer, is
-	// written: the frame reaches it after that, once the capture's write ends.
 	recorded := r.recorded()
 	flooded, written := strings.Index(recorded, "flooded 400"), strings.Index(recorded, `"uuid":"`+laterUUID+`"`)
 	if flooded < 0 || written < flooded {
@@ -447,7 +422,6 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer provider.Close()
-	// Each URL a row names is a path of the one provider, so the path a call reached tells which.
 	envURL, named := provider.URL+"/env", provider.URL+"/named"
 	lower := func(tier string) string { return provider.URL + "/lower-" + tier }
 	type layout struct{ config, project string }
@@ -458,11 +432,9 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 		name    string
 		extra   []string
 		prepare func(t *testing.T, at layout) []string
-		// via is the URL the model call reaches through the capture, "" where no capture starts.
-		via string
-		// keeps is text of the bridge's own --settings that the one Claude Code gets holds too.
-		keeps []string
-		why   string
+		via     string
+		keeps   []string
+		why     string
 	}{
 		{name: "a switch in the environment", extra: []string{"CLAUDE_CODE_USE_FOUNDRY=1"}, why: "CLAUDE_CODE_USE_FOUNDRY"},
 		{name: "a Unix socket in the environment", extra: []string{"ANTHROPIC_UNIX_SOCKET=/run/coverage/anthropic.sock"}, why: "ANTHROPIC_UNIX_SOCKET"},
@@ -546,7 +518,6 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 			}},
 		{name: "an unreadable settings file", why: "cannot be read",
 			prepare: func(t *testing.T, at layout) []string {
-				// A directory where the file goes fails every read of it.
 				if err := os.MkdirAll(user(at), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -649,10 +620,6 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 	}
 }
 
-// passedSettings is the --settings Claude Code got on its command line, as the fake recorded it:
-// the settings, decoded and as written, and their file, which must be one beside the session's
-// journal in config that only its owner can read. It fails t unless that command line holds
-// exactly one --settings argument, and it names a file rather than holds JSON.
 func passedSettings(t *testing.T, recorded, config string) (settings struct{ Env map[string]any }, raw, path string) {
 	t.Helper()
 	for _, line := range strings.Split(recorded, "\n") {
@@ -740,7 +707,6 @@ func TestAUserPromptSubmitHookOfAnySettingsSourceIsForeign(t *testing.T) {
 			}},
 		{name: "a settings file that cannot be read", why: "cannot be read",
 			prepare: func(t *testing.T, config, project string) []string {
-				// A directory where the file goes fails every read of it.
 				if err := os.MkdirAll(filepath.Join(config, "settings.json"), 0o700); err != nil {
 					t.Fatal(err)
 				}

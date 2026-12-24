@@ -1,10 +1,3 @@
-/**
- * The shared attempt-order cell cover (`cellCover`, `@legion/pi-shared/test/attempt-orders`) on
- * Claude Code's real router, turn-state file, channel queue, mod session and Stop, for each of
- * its four variants (`./attempt-orders-claude-driver`). Each order of a cover is a row: a row
- * fails at the first step where what reached Dispatch, the native host or the outcome differs
- * from the shared table, and names the order and the call that replays it.
- */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
@@ -32,7 +25,6 @@ import {
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { CLAUDE_ORDER_VARIANTS, ClaudeOrderDriver } from "./attempt-orders-claude-driver"
 
-// The attempt owner's records are this process's, and `bun test` runs every row in one process.
 afterEach(resetUserTurnAcceptsForTests)
 
 const directory = join(temporaryDirectory("claude-attempt-orders-"), "order")
@@ -58,11 +50,6 @@ describe("Claude Code attempt-order cell cover", () => {
   }
 })
 
-// The shortest order in which Claude Code writes a prompt's row while a frame's /recover holds
-// the attempt: the mod took the first frame's prompt, and a redelivered frame recovers the attempt.
-// The receipt of that native write is an action on the attempt, so none reaches Dispatch while the
-// recovery holds it; the recovering frame confirms the write itself once its answer shows it
-// pending, and the observer's own turn then finds it confirmed.
 test("a native write Claude Code makes while a redelivered frame's recovery holds the attempt posts its receipt only through the attempt's owner", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -78,11 +65,6 @@ test("a native write Claude Code makes while a redelivered frame's recovery hold
     throw new Error(`${formatOrder(order)} settled as ${result.key}`)
 })
 
-// Attempt 1 is withdrawn and the retry takes the turn; the mod's row of the retry is held when the
-// process dies, so a pass of the restarted process answers the retry cannot-tell. The agent's
-// reply then lands on the retry: Dispatch keeps only the reason of the cannot-tell reply, so it
-// stores the agent's reply over it, and the retry settles answered with its write untold, after
-// two reply posts.
 test("an agent's reply after a pass answered the retry cannot-tell is stored over that reply", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -106,12 +88,6 @@ test("an agent's reply after a pass answered the retry cannot-tell is stored ove
     throw new Error(`${formatOrder(order)} settled as ${result.key}`)
 })
 
-// Beside the mod, a Send handed over before a restart that the mod never answered may still be
-// written by the mod, which writes an Envoy event once. Within the Send's bound, the broker's
-// redelivery of the frame that handed it over keeps that frame's event id, so the restarted
-// process hands the Send over again, and the mod's record of the event keeps it from running
-// twice: one write and one receipt. Control: a broker redelivery under a new event id, which hands
-// nothing over.
 test("beside the mod, the broker's redelivery of the frame that handed a Send over before a restart within its bound, which the mod never answered, hands it over again", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -128,10 +104,6 @@ test("beside the mod, the broker's redelivery of the frame that handed a Send ov
   })
 })
 
-// The same Send, and in a pane a Send the bridge held untaken, with the restart past the Send's
-// bound: the plugin reads the write the restart cut short as unknown, and past the bound no frame
-// hands the Send over again, the broker's redelivery of its frame included: a pass posts its
-// cannot-tell reply. Control: a reference that hands such a Send over again past its bound.
 for (const mode of ["mod-prompt", "bridge"] as const) {
   test(`a Send handed over before a restart past its bound, which its host never answered, gets the cannot-tell reply and is handed over no second time (${mode})`, async () => {
     const variant = { kind: "plain", mode } as const
@@ -150,11 +122,6 @@ for (const mode of ["mod-prompt", "bridge"] as const) {
   })
 }
 
-// The same Send beside the mod, of which a new delivery comes after the restart past its bound,
-// under an Envoy event id of its own: the mod would write it as an event it never saw, so its frame
-// hands nothing over and posts the cannot-tell reply at its recovery's answer, where a frame under
-// the event id it saved would wait for a pass. Control: a reference whose new delivery waits for a
-// pass as that frame does.
 test("beside the mod, a new delivery of a Send handed over before a restart, which the mod never answered, gets the cannot-tell reply and is handed over no second time", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -169,11 +136,6 @@ test("beside the mod, a new delivery of a Send handed over before a restart, whi
   expect(result.observed).toMatchObject({ written: 0, replyPosts: 1 })
 })
 
-// The same Send beside the mod, of which a frame with no Envoy event id comes after a plugin-only
-// restart, within the bound or past it: that frame cannot say it is the one the mod's write-once
-// record covers, and the mod writes a frame with none unguarded, so it hands nothing over, and the
-// Send gets the cannot-tell reply at its bound, or at that frame's recovery once the bound has
-// passed. Control: a frame with no event id read as the one that handed the Send over.
 for (const [name, labels] of [
   ["within its bound", ["restart-within-bound@0.1", "redeliver-unnamed@1.1", "clock@1.1"]],
   ["past its bound", ["restart@0.1", "redeliver-unnamed@1.1", "recover(1/recover/1)"]],
@@ -202,13 +164,6 @@ for (const [name, labels] of [
   })
 }
 
-// The same Send beside the mod, and a Stop after a restart within its bound before any frame
-// decides it: the mod may have written it, so the Stop withdraws nothing and names nothing, and
-// leaves it unknown. A frame of it then asks nothing, and once the bound has passed, the first pass
-// that starts after it posts the cannot-tell reply: the reply waits for the wait for a row of the
-// Send's words, which a pass ends as it starts. Each order stops it at another point: before any
-// frame, with a pass after the bound, and while a pass that began before the Stop still asks
-// Dispatch, whose answer posts nothing. Control: a reference whose Stop withdraws such a Send.
 for (const [name, labels] of [
   ["before any frame of it", ["stop@1.1", "stop-answer@1.1", "clock@1.1"]],
   [
@@ -250,14 +205,6 @@ for (const [name, labels] of [
   })
 }
 
-// In a pane, a Send the bridge holds untaken when the process restarts within its bound may still
-// be taken: the bridge keeps its line under the attempt's own id. A Stop before any frame decides
-// it withdraws and names nothing, and leaves it unknown, resting on that line's own row. A frame of
-// it then asks nothing, and once the bound has passed a pass posts its cannot-tell reply, a pass
-// that began before the Stop too, since no wait for a row of its words holds it. The row never
-// comes, so the transcript's row sync finds nothing to supersede the reply with. Controls: a
-// reference whose Stop withdraws such a Send, and a driver whose turn state syncs no row, which
-// takes the unread row as written.
 for (const [name, labels] of [
   ["before any frame of it", ["stop@1.1", "stop-answer@1.1", "clock@1.1"]],
   [
@@ -290,13 +237,6 @@ for (const [name, labels] of [
   })
 }
 
-// A write that ends unanswered may have run: the host may still hold the Send. Within the Send's
-// bound a frame may hand it over again: in a pane any frame, since the bridge keeps the line under
-// the attempt's own id, so the redelivery hands it over and that write ends unanswered too; beside
-// the mod only one under the event id that handed it over, so a new delivery asks nothing. Once the
-// bound has passed nothing hands it over again, and the Send gets the cannot-tell reply at the next
-// pass. Controls: a plugin whose bound never passes (no `pastBoundAfterUnseenWrite`), and one whose
-// mod write-once record covers a frame under any event id.
 for (const [mode, labels] of [
   [
     "bridge",
@@ -327,10 +267,6 @@ for (const [mode, labels] of [
   })
 }
 
-// A Stop after a restart withdraws a restored reservation no frame has answered by its record, and
-// that record's save fails: the withdrawal stays in memory while the save goes again, so the frame
-// that comes back reads it and hands nothing over, and the Stop names the Send once a save lands.
-// Control: a save that fails takes the withdrawal back (`UserTurnState.withdraw`).
 for (const mode of ["bridge", "mod-prompt"] as const) {
   test(`a Stop whose save fails keeps the withdrawal of a restored Send, which its returning frame reads, and names it once a save lands (${mode})`, async () => {
     const variant = { kind: "plain", mode } as const
@@ -353,10 +289,6 @@ for (const mode of ["bridge", "mod-prompt"] as const) {
   })
 }
 
-// Beside the mod, a Stop covers a prompt the mod still writes, and that cover's save fails: the
-// Stop answers only once a save lands, naming nothing. A restart then leaves the Send unknown, a
-// redelivery hands nothing over, and the cannot-tell reply posts once the bound has passed.
-// Control: a Stop that answers while its cover is unsaved.
 test("beside the mod, a Stop whose save fails covers a prompt in flight, answers once a save lands, and after a restart the Send gets the cannot-tell reply at its bound", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -378,10 +310,6 @@ test("beside the mod, a Stop whose save fails covers a prompt in flight, answers
   })
 })
 
-// In a pane, a restart whose read of the transcript fails leaves each restored Send's write unread.
-// A frame of a restored reservation then hands nothing over and asks nothing, since the Send's own
-// row could decide it, until a recovery pass reads the transcript again, finds no row, and its
-// frame then hands the Send over. Control: a frame that does not wait for that read.
 test("in a pane, a frame of a restored Send before the restore's failed read is made again hands nothing over and asks nothing", async () => {
   const variant = { kind: "plain", mode: "bridge" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -400,13 +328,6 @@ test("in a pane, a frame of a restored Send before the restore's failed read is 
   })
 })
 
-// The same failed read, and a Stop before any frame. A reservation never handed over, whose record
-// shows no write that may have run, is withdrawn by its record and named at once: no host holds a
-// Send never written, so no read can find its row. Its frame then refuses, and nothing is written.
-// A Send handed over before the restart is left unknown: its host may hold it, so the Stop withdraws
-// nothing, a redelivery hands nothing over, and the cannot-tell reply posts once the bound has
-// passed. Controls: a Stop that withdraws nothing by record while the read is pending, and one
-// that leaves a handed Send alone while it is.
 for (const [name, handed, labels, observed] of [
   [
     "withdraws a reservation never handed over by its record, and names it at once",
@@ -439,13 +360,6 @@ for (const [name, handed, labels, observed] of [
   })
 }
 
-// In a pane, a Stop whose cancel cannot reach the Send's line, on its way to the bridge or being
-// taken by Claude Code, withdraws and names nothing of it, and covers it: the line's answer decides
-// it. Where Claude Code takes the line, the Send is written and gets its receipt. Where its save
-// fails, the Stop answers once a save lands; a restart then cuts the line short, which leaves the
-// Send unknown, so a redelivery hands nothing over and the cannot-tell reply posts once the bound
-// has passed. Controls: a Stop that leaves such a Send uncovered, and a restart that drops its
-// cover.
 for (const [name, labels, observed] of [
   [
     "and Claude Code takes the line: the Send is written",
@@ -479,12 +393,6 @@ for (const [name, labels, observed] of [
   })
 }
 
-// In a pane, a write whose connection ended unanswered leaves the Send unknown, and the bridge
-// keeps its line queued. A Stop whose cancel cannot reach that line leaves the Send unknown and
-// names nothing; a second Stop's cancel then reaches the line and removes it untaken, which
-// withdraws the Send, and the second Stop's answer names it Not run. Its bound passing between the
-// two Stops changes nothing while no pass has asked for its cannot-tell reply. Control: a Send a
-// Stop left unknown, which the bridge's removal does not withdraw.
 for (const [name, labels] of [
   ["", []],
   [" after its bound, before any pass", ["clock@0.1"]],
@@ -519,13 +427,6 @@ for (const [name, labels] of [
   })
 }
 
-// The same Send, whose cannot-tell reply a pass posts once its bound has passed, before the second
-// Stop: that reply answers it, and Dispatch would record the Stop's naming over it, so the second
-// Stop names nothing, and the bridge's removal of the line posts its late withdrawal reply, with
-// the Stop's turn, over the cannot-tell reply. The same holds while that reply is on its way:
-// Dispatch may already hold it, so the Stop names nothing, and the late reply follows once the
-// post's answer comes back. Controls: a Stop that names such a Send while its reply is on its way,
-// and a removal that finds no mark to answer late.
 for (const [name, labels] of [
   [
     "has posted",
@@ -576,11 +477,6 @@ for (const [name, labels] of [
   })
 }
 
-// A frame hands a Send over only once its save of the handed record lands, and no host has the
-// Send before then, so a Stop while that save is held withdraws it by its record and names it. The
-// frame reads the record again once the save lands, finds the withdrawal, and writes nothing; with
-// no Stop, it hands the Send over then, which is written once. Control: a frame that does not
-// read the record again after its handed save.
 for (const mode of ["bridge", "mod-prompt"] as const) {
   for (const [name, labels, observed, inputs] of [
     [
@@ -613,10 +509,6 @@ for (const mode of ["bridge", "mod-prompt"] as const) {
   }
 }
 
-// Beside the mod, a Send handed over with its handoff record written whose write request never
-// reaches the mod was written by nothing, so the plugin clears that record before it saves the
-// refusal, and the next frame records the hand-over again and hands the Send over, which the mod
-// writes once. Control: a refusal that clears no record, which stays.
 test("beside the mod, a write request that is not sent clears the Send's handoff record, and the next offer records it again and is written once", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -640,14 +532,6 @@ test("beside the mod, a write request that is not sent clears the Send's handoff
   expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1", "record 1"])
 })
 
-// Beside the mod, a Send handed over before a restart within its bound, which the mod never
-// answered, is handed over again by the broker's redelivery of that frame, and the mod, unbound
-// after the plugin's restart, never gets that second write request. That says only that the second
-// offer wrote nothing; the first may have, so the record stays handed with its write unknown, no
-// refusal reply posts, its handoff record is not cleared, nothing writes the Send again, and the
-// cannot-tell reply posts once the bound has passed. With a Stop that covers the second offer
-// before that refusal, the Stop names nothing and the same holds. Control: a refusal read by what
-// its own answer says alone, which takes the hand-over back and clears the record.
 for (const [name, labels] of [
   ["", ["request-not-sent@1.1"]],
   [" under a Stop's cover", ["stop@1.1", "request-not-sent@1.1", "stop-answer@1.1"]],
@@ -675,10 +559,6 @@ for (const [name, labels] of [
   })
 }
 
-// Beside the mod, a refusal that wrote nothing of a Send a Stop covers comes after the Stop's
-// answer, which names nothing of it: the Send settles failed once with the refusal's text, and a
-// redelivered frame hands it over no more. The same holds where the refusal comes after Dispatch
-// answered the Stop. Control: a refusal of a covered Send that uncovers and unhands it.
 for (const [name, labels] of [
   ["before Dispatch answers the Stop", ["request-not-sent@0.1", "stop-answer@0.1"]],
   ["after Dispatch answers the Stop", ["stop-answer@0.1", "request-not-sent@0.1"]],
@@ -705,10 +585,6 @@ for (const [name, labels] of [
   })
 }
 
-// Beside the mod, while the disk refuses saves, the mod refuses a covered Send's write request
-// having written nothing. The failed save posts nothing and leaves the record as the Stop's cover
-// made it, so no frame hands the Send over again, and it gets the cover's cannot-tell reply once
-// its bound has passed. Control: a refusal whose save fails, posted all the same.
 for (const [name, labels] of [
   ["", []],
   [", after a redelivered frame", ["redeliver@0.1"]],
@@ -742,10 +618,6 @@ for (const [name, labels] of [
   })
 }
 
-// In a pane, a write that ended unanswered leaves the record handed with its write unknown, and a
-// restart keeps it so: a Stop after the restart withdraws nothing and leaves the Send unknown, and
-// the cannot-tell reply posts once the bound has passed. Control: a restart that reads such a
-// record as one never handed over, which a Stop withdraws.
 test("in a pane, a Stop after a restart within the bound leaves a Send whose write ended unanswered unknown, and it gets the cannot-tell reply at its bound", async () => {
   const variant = { kind: "plain", mode: "bridge" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -766,13 +638,6 @@ test("in a pane, a Stop after a restart within the bound leaves a Send whose wri
   })
 })
 
-// Beside the bridge that takes receipts, which the plugin reaches through its own inbox notifier,
-// the session keeps each reservation's receipt and no records. A Send the bridge answers taken
-// gets its write receipt at the bridge's settled line. The bridge keeps a line queued whatever
-// becomes of the connection it came on, and outlives the plugin, so a line whose connection ended
-// unanswered is still the bridge's after a restart, and a Stop then withdraws it untaken and names
-// it. Control: a restart that leaves that line's Send unknown, as beside a bridge that keeps no
-// queue.
 for (const [name, labels, observed] of [
   [
     "a Send the bridge answers taken gets its write receipt at the settled line",
@@ -798,11 +663,6 @@ for (const [name, labels, observed] of [
   })
 }
 
-// Beside the bridge that takes receipts, Claude Code takes the line under a row id of its own,
-// whose save in this session fails. Claude Code has the Send, so its take stands: the plugin
-// reports it taken with its row unsaved, and once the bridge's settled line saves the row its
-// written receipt replaces that report. A Stop after the take withdraws nothing of it, names
-// nothing, and posts no error reply. Control: the failed row save recording no take, as before.
 for (const [name, labels, stops] of [
   ["", [], 0],
   [", and a Stop after it names nothing", ["stop@0.1", "stop-answer@0.1"], 1],
@@ -837,13 +697,6 @@ for (const [name, labels, stops] of [
   })
 }
 
-// In a pane whose released bridge writes each row under an id of its own, only the row's words tie
-// it to the Send. A Send the bridge answers taken takes the row of its words, and gets its write
-// receipt. A Send whose write may have run unseen, its line left unanswered or a restart cutting
-// it short, is handed over again by no frame, since that bridge guards no second write: within
-// the bound a frame of it asks nothing, and once the bound has passed a frame posts the
-// cannot-tell reply at its recovery's answer. Controls: a plugin that hands such a Send over again
-// within its bound beside the released bridge, and one whose bound never passes.
 for (const [name, labels, observed] of [
   [
     "a Send the bridge answered taken takes the row of its words",
@@ -879,11 +732,6 @@ for (const [name, labels, observed] of [
   })
 }
 
-// In a pane whose released bridge writes each row under an id of its own, the bridge's answer that
-// Claude Code did not take a line it may already have written tells as little as no answer: the
-// record stays handed with its write unknown, a redelivered frame hands the Send over no second
-// time, and it gets the cannot-tell reply once the bound has passed. Control: the plugin's match
-// of the bridge's not-taken text one character off, so the answer reads as a plain refusal.
 test("in a pane whose released bridge writes each row under an id of its own, a Send whose line the bridge answered not taken after its write is handed over no second time, and gets the cannot-tell reply at its bound", async () => {
   const variant = { kind: "plain", mode: "released" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -1068,8 +916,6 @@ describe("Claude Code saved attempt outcomes", () => {
   }
 })
 
-/** The sequence number of the `ordinal`th request of `route` that process `generation` sent for
- *  the message's first attempt, as an order names it (`accept(0/accept/1)`, `runOrder`). */
 function requestOf(
   dispatch: ClaudeOrderDriver["dispatch"],
   generation: number,
@@ -1086,15 +932,6 @@ function requestOf(
   return request.sequence
 }
 
-// A Stop withdrew a Send while its accept was open, and the Stop's answer never reached Dispatch.
-// Once that answer's window has ended, the first recovery pass finds the attempt accepted and
-// unsettled and posts the Stop's error reply, which Dispatch stores. The process dies before
-// Dispatch's answer to that reply reaches it: the dead process's request is never answered, so
-// it never saves the record that Dispatch holds the attempt's outcome, and the turn file keeps
-// the attempt reserved. The restarted process starts from exactly the bytes that death left. Its
-// recovery pass reads Dispatch's answer that the attempt is settled, saves that record and posts
-// no second error reply. The outcome is the one the shared table gives the same order without
-// the death: Dispatch stores the Stop's error once, and the person sees the Send failed.
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop error reply Dispatch stored after the answer window, whose receipt the process died before saving, is not posted again after the restart (${variant.kind}/${variant.mode})`, async () => {
     const expected = expectedOutcome(
@@ -1117,8 +954,6 @@ for (const variant of CLAUDE_ORDER_VARIANTS) {
     const driver = await ClaudeOrderDriver.start(variant, directory)
     const { dispatch } = driver
     try {
-      // The Send's frame, the person's Stop while its accept is open, then the accept's commit
-      // and answer: the session holds the attempt reserved and withdrawn.
       await driver.frame()
       await driver.flush()
       dispatch.pressStop()
@@ -1130,13 +965,11 @@ for (const variant of CLAUDE_ORDER_VARIANTS) {
       await driver.flush()
       expect(driver.withdrawnAttempts).toEqual([1])
 
-      // The Stop's answer never reaches Dispatch, and its window ends with no reply posted.
       dispatch.loseStopAnswers()
       await driver.expireStopAnswerWindow()
       await driver.flush()
       expect(dispatch.replyPosts).toBe(0)
 
-      // The first heartbeat after the window posts the owed Stop error, and Dispatch stores it.
       await driver.recoverPass(1)
       await driver.flush()
       expect(dispatch.answerRecover(requestOf(dispatch, 0, "recover"))).toBe(true)
@@ -1146,8 +979,6 @@ for (const variant of CLAUDE_ORDER_VARIANTS) {
       await driver.flush()
       expect(dispatch.observation().stored).toBe("stop-error")
 
-      // The process dies before Dispatch's answer to that reply reaches it: the turn file holds
-      // the attempt reserved, with its withdrawal, and no record that Dispatch holds its outcome.
       const atDeath = readFileSync(stateFile, "utf8")
       const saved = await readUserTurnState(stateFile)
       expect(saved.receipt_states).toEqual([[key, "reserved"]])
@@ -1155,14 +986,10 @@ for (const variant of CLAUDE_ORDER_VARIANTS) {
       dispatch.restartProcess()
       await driver.restart()
       await driver.flush()
-      // Dispatch's answer to the dead process's reply reaches no process, and the restarted one
-      // has written nothing over the bytes the death left.
       expect(dispatch.answerReply(reply)).toBe(true)
       await driver.flush()
       expect(readFileSync(stateFile, "utf8")).toBe(atDeath)
 
-      // The restarted process's first heartbeat reads Dispatch's answer that the attempt is
-      // settled and saves that record; a later heartbeat asks Dispatch nothing more.
       await driver.recoverPass(1)
       await driver.flush()
       expect(dispatch.answerRecover(requestOf(dispatch, 1, "recover"))).toBe(true)

@@ -1,62 +1,3 @@
-/**
- * Claude Code behind the shared attempt-order runner (`@legion/pi-shared/test/attempt-orders`):
- * the real router (`createUserTurnRouter`), the real turn-state file (`userTurnState`), the real
- * channel queue and its Stop marks (`createChannelDelivery`), the real mod session
- * (`modSession`), the real tmux Stop (`createClaudeStop`) and the real Dispatch client, which
- * reaches the runner's Dispatch through one fetch per process (`FakeDispatch.fetch`).
- *
- * What stands in for the native host, outside this package's code, and how each order event
- * reaches it:
- *
- *   - The Legion bridge (bridge variants). Its inbox holds each person's line it was handed until
- *     Claude Code takes it into a step: `write` answers the line taken, which is the native write,
- *     its row written into the transcript under the line's own id first. Its Stop stops the
- *     running turn and withdraws every line it holds untaken, answering each line withdrawn and
- *     naming it in its stopped answer. The router's handoff returns once the line is taken and its
- *     write receipt answered, so `handoff-complete` has no gate of its own to release in a pane.
- *     The released bridge (`released`, named orders only) takes no receipts and writes the row
- *     under an id of its own (rows `message`), holding the line's words, which the live view
- *     hands the router: only those words tie the row to the Send.
- *   - Claude Code and its mod (mod-prompt variants). A person's Send reaches the mod as a prompt
- *     (`session.message`), which the mod holds while the person's own turn at the terminal runs:
- *     `handoff-complete` is the mod's `{ as: "prompt" }` answer, and `write` is the prompt's row
- *     Claude Code writes into its transcript, which the live view then hands to the session and
- *     the router. The Stop is the real tmux Stop: Esc ends the running turn, and the mod's
- *     withdrawal names the waiting messages the Stop armed it with and no prompt, as
- *     `commitWithdrawal` in `../hooks/mod-writer.ts` withdraws only rows and the armed ids.
- *   - Commands. The mod's `command.run` is the command's execution: it counts as the run when the
- *     mod is asked, and its answer is held until `command-result`. A slash Send waits in the
- *     channel's ordered queue behind a notice of Envoy's own that Claude Code is still taking;
- *     `command-start` lets Claude Code take that notice, and only when a queued command waits
- *     behind it, so the queue reaches the command, whose start the state file records.
- *   - A restart. The process dies with every host gate it held: no held inbox line, prompt,
- *     command or notice of a dead process is ever answered, its fetch is dead, and its timers are
- *     held on the fake clock until the order ends. The new process reads the same state file.
- *   - The relay. Each frame is one `enqueue`. A new delivery of an attempt, the initial frame, a
- *     `redeliver` and the retry's, comes under an Envoy event id of its own; the broker's
- *     redelivery of a frame keeps that frame's id, as a JetStream redelivery does. A frame's ACK
- *     (its enqueue settled) is held at the broker through the prefix; a dead process's ACKs never
- *     arrive. At settlement the live process's ACK arrives, or the broker sends again the oldest
- *     frame of an attempt that no ACK reached.
- *   - The person's retry and the agent's reply. The retry is a frame of the message's next
- *     attempt, an Aside (`personSend`), which Claude Code takes the way it takes a Send: the
- *     bridge's inbox line carries no mode (`INBOX_CAPABILITIES`, ../src/legion-inbox.ts), and
- *     the router and the mod treat only a BTW apart. The agent's reply is the session's own
- *     `dispatch message --in-reply-to`, and the answers list its `dispatch answers` read.
- *
- * Every timer the host arms runs on Bun's fake clock, which no order moves: a deadline of the
- * Dispatch client, the command's still-running reply, the tmux Stop's bounds. The time of day is
- * one clock apart from those timers, read both as the turn state's clock and as Bun's fake `Date`,
- * from which the channel takes a frame's wait start, and so the Send's bound. It moves only where
- * the reference's own steps pass a stretch of time: `expireStopAnswerWindow` moves it past the
- * Stop's answer window, and a restart past the bound of each Send the dead process handed over.
- *
- * The pieces another host's driver of this package runs the same way are exported for it
- * (`./attempt-orders-codex-driver`): the relay's frames (`personSend`, `enqueueRelayFrame`), a
- * held native call (`HeldCall`), the replies on one process's client (`postReplyThrough`), and
- * the flush's and settlement's rules (`turnsUntilQuiet`, `WriteChainWatch`, `Continuations`).
- */
-
 import { jest, mock, setSystemTime } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -142,8 +83,6 @@ export interface ClaudeOrderVariant {
   readonly mode: Extract<AttemptHandoffMode, "bridge" | "mod-prompt" | "released" | "receipts">
 }
 
-/** Claude Code's four variants the covers enumerate: each kind of Send through the bridge and
- *  through the mod. */
 export const CLAUDE_ORDER_VARIANTS: readonly (ClaudeOrderVariant & {
   readonly mode: "bridge" | "mod-prompt"
 })[] = [
@@ -155,26 +94,17 @@ export const CLAUDE_ORDER_VARIANTS: readonly (ClaudeOrderVariant & {
 
 const SESSION = ATTEMPT_SESSION_ID
 const MESSAGE = ATTEMPT_MESSAGE_ID
-/** The session's key of `attempt` of the message (`handledAttemptKey`). */
 const keyOf = (attempt: number): string => handledAttemptKey(MESSAGE, attempt)
 const DIRECT = `notifications.agent.${SESSION}`
 export const DISPATCH_URL = "http://dispatch.test"
-/** The fixture's token, never a credential; the real client builds its header. */
 export const fixtureToken = fixtureSecret("ord")
-/** The turn Claude Code runs when the person's Stop comes. */
 const TURN = "turn-running"
-/** The reason the bridge gives for a line its Stop withdrew. */
 const BRIDGE_WITHDREW = `withdrawn by a stop of turn ${TURN}`
-/** The released bridge's answer to a line Claude Code did not take (v30 `bridge.go:76`). */
 const RELEASED_BRIDGE_NOT_TAKEN = "Claude Code ended the step without taking the delivery"
-/** The notice Claude Code is still taking while a slash Send waits behind it in the queue. */
 const QUEUE_NOTICE = "Envoy: an earlier notice this session is still taking"
 
 const nativeSessionState = { ...sessionState }
-/** The turn file whose saves the disk holds in flight, and when they land (`handedSaveHeld`). */
 let heldSaves: { readonly file: string; readonly landed: Promise<void> } | undefined
-// Holds a save of the turn file in flight where an order asks; outside such an order, and outside
-// this driver, it is the real write.
 mock.module("../src/session-state", () => ({
   ...nativeSessionState,
   writeDurableStateFile: async (file: string, contents: string) => {
@@ -183,10 +113,6 @@ mock.module("../src/session-state", () => ({
   },
 }))
 
-/** A frame of `attempt` of the person's Send, as the relay hands it to the channel. The person's
- *  Send steers, and their retry is an Aside: Dispatch keys a send by message and mode, so only a
- *  mode change is a frame the stream and the host do not drop as a repeat
- *  (`DELIVERY_DUPLICATE_WINDOW_MS`). */
 export function personSend(body: string, eventId: string | null, attempt = 1): string {
   const mode = attempt === 1 ? "steer" : "aside"
   return JSON.stringify({
@@ -219,7 +145,6 @@ export function personSend(body: string, eventId: string | null, attempt = 1): s
   })
 }
 
-/** A call into the native host that the driver answers, once. */
 export class HeldCall<T> {
   readonly promise: Promise<T>
   readonly #resolve: (value: T) => void
@@ -244,8 +169,6 @@ export class HeldCall<T> {
   }
 }
 
-/** A person's message the mod took to submit as a prompt, whether its row is written, and
- *  whether the mod's answer to it is late and never comes (`lost`), so the mod writes it never. */
 interface Prompt {
   readonly call: HeldCall<ModCallResults["session.message"]>
   readonly eventId: string
@@ -254,25 +177,17 @@ interface Prompt {
   lost: boolean
 }
 
-/** A person's line the bridge's inbox holds until Claude Code takes it into a step. */
 interface InboxLine {
   readonly call: HeldCall<ChannelNotificationOutcome>
   readonly messageId: string
-  /** The row id the bridge writes the line under, as the server's inbox names it (`uuid`). */
   readonly uuid: string
-  /** The words the line carries, which the released bridge's row holds. */
   readonly content: string
-  /** The line is out of a Stop's reach (`lineUnreached`), so the bridge's cancel withdraws nothing
-   *  of it. */
   unreached: boolean
-  /** The line's connection ended unanswered, and the bridge still holds it queued, so a Stop's
-   *  cancel that reaches it removes it and names it in the bridge's stopped answer. */
   queued?: boolean
 }
 
 type ModAnswer<N extends ModCallName> = (args: ModCallArguments[N]) => Promise<ModCallResults[N]>
 
-/** Claude Code with the mod loaded, as the mod link reaches it. */
 class NativeMod {
   readonly prompts: Prompt[] = []
   readonly commands: HeldCall<ModCallResults["command.run"]>[] = []
@@ -285,7 +200,6 @@ class NativeMod {
       "session.message": async ({ eventId, message }) => {
         if (message.kind !== "person") return { as: "prompt" }
         promptAsked(message.text)
-        // The mod writes one Envoy event once (`writeOnce`, ../hooks/mod-writer.ts).
         const again = this.prompts.find((prompt) => prompt.eventId === eventId)
         if (again !== undefined) return await again.call.promise
         const call = new HeldCall<ModCallResults["session.message"]>()
@@ -336,8 +250,6 @@ class NativeMod {
     },
   }
 
-  /** Esc ends the running turn as aborted: the mod commits the withdrawal armed for it, which
-   *  names the waiting messages it was armed with, and reports the turn's end. */
   escape(session: ModSession): void {
     const armed = this.#armed?.turnId === TURN ? this.#armed : undefined
     this.#armed = undefined
@@ -352,7 +264,6 @@ class NativeMod {
   }
 }
 
-/** One channel-server process: what a restart replaces, on the same state directory. */
 interface ClaudeProcess {
   readonly generation: number
   readonly state: UserTurnState
@@ -362,39 +273,26 @@ interface ClaudeProcess {
   readonly channel: ChannelDeliveryPath
   readonly lines: InboxLine[]
   readonly warnings: string[]
-  /** The tmux Stop of a terminal session; a pane's Stop goes through the bridge. */
   readonly tmuxStop: ClaudeStop | undefined
-  /** The notice a queued slash Send waits behind (`QUEUE_NOTICE`). */
   readonly notice: HeldCall<ChannelNotificationOutcome> | undefined
-  /** Ends the inbox notifier's receipts connection and its reconnects when the process dies. */
   readonly lifetime: AbortController
-  /** The turn state's sync of a Send's transcript row (`countedRowSync`). */
   readonly transcriptSync: CountedRowSync
   dead: boolean
 }
 
-/** A frame the relay handed the channel, the attempt it names, and whether its ACK would reach
- *  the broker. */
 export interface RelayFrame {
   readonly generation: number
   readonly attempt: number
-  /** Null for a frame that carries no Envoy event id. */
   readonly eventId: string | null
   outcome: "in flight" | "acknowledged" | "unanswered"
 }
 
-/** One process's channel as the relay reaches it: open until the process dies. */
 interface RelayProcess {
   readonly generation: number
   readonly channel: ChannelDelivery
   readonly dead: boolean
 }
 
-/** The relay hands `process`'s channel one frame of `attempt` of the person's Send with `body`,
- *  under the Envoy event id `eventId`: a new one for a new delivery, and for the broker's
- *  redelivery the id of the frame it sends again (`unacknowledgedAttempts`). `frames` records
- *  whether its ACK would reach the broker: the frame's enqueue settled (`acknowledged`), or failed
- *  or was left for a redelivery. */
 export function enqueueRelayFrame(
   frames: RelayFrame[],
   process: RelayProcess,
@@ -427,10 +325,6 @@ export function enqueueRelayFrame(
     )
 }
 
-/** The frames the broker sends again at settlement, one for each attempt of the message whose
- *  frames in `generation` no ACK has reached the broker for yet and none is in flight: the oldest
- *  frame of that attempt no ACK reached, which the broker still holds, and where every frame of it
- *  was acknowledged in an earlier process, its first. A redelivery keeps that frame's event id. */
 export function unacknowledgedAttempts(
   frames: readonly RelayFrame[],
   attempts: readonly number[],
@@ -458,9 +352,6 @@ export function unacknowledgedAttempts(
   return { waiting, acknowledged }
 }
 
-/** `postDispatchReply` and `postDeliveryReply` (../src/envoy-channel-server.ts) on `client`,
- *  one process's own: only the accepting session reports a command's outcome, and a follow-up
- *  rides the route's query. */
 export async function postReplyThrough(
   client: DispatchClient,
   target: DeliveryReplyTarget,
@@ -485,8 +376,6 @@ export async function postReplyThrough(
   return undefined
 }
 
-/** Whether a turn state's write chain (`UserTurnState.idle`) has settled: a chain seen for the
- *  first time is watched, and reads as settled from the turn after it settles. */
 export class WriteChainWatch {
   readonly #watched = new WeakSet<Promise<void>>()
   readonly #settled = new WeakSet<Promise<void>>()
@@ -501,18 +390,11 @@ export class WriteChainWatch {
   }
 }
 
-/** A row sync and the count of its calls in flight (`countedRowSync`). */
 interface CountedRowSync {
   readonly rowSync: NativeRowSync
   readonly inFlight: () => number
 }
 
-/** The turn state's sync of a Send's transcript row as the server makes it (`nativeRowSync`,
- *  ../src/envoy-channel-server.ts), on the transcript at `transcript`, with the count of its calls
- *  in flight, each a read of the file, which a flush waits for. A row comes into the transcript
- *  only at a driver step, never while the host runs between steps, so each wait for a row moves
- *  the sync's own clock to its bound: a sync whose row is not there reads once more and gives up,
- *  as one does at its bound. */
 function countedRowSync(transcript: string): CountedRowSync {
   let waited = 0
   const synced = claudeTranscriptRowSync(async () => transcript, undefined, {
@@ -539,11 +421,6 @@ function countedRowSync(transcript: string): CountedRowSync {
   }
 }
 
-/**
- * Turns of the real event loop until one passes with `progress` unchanged and `settled` true: a
- * host's work between gates is promise continuations, which drain within a turn, and file writes,
- * which `settled` tracks, while every timer is held. No count of turns and no sleep.
- */
 export async function turnsUntilQuiet(
   progress: () => string,
   settled: () => boolean,
@@ -563,21 +440,16 @@ export async function turnsUntilQuiet(
   )
 }
 
-/** Settlement's fixed point: each continuation (a frame sent again, a heartbeat) runs once from
- *  each saved state of Dispatch, the native host and the session's file. One whose requests, once
- *  answered, left that state as it was would only repeat itself. */
 export class Continuations<Kind extends string> {
   #from: string | undefined
   readonly #run = new Set<Kind>()
 
-  /** The saved state settlement stands in now; a new one runs every continuation again. */
   from(saved: string): void {
     if (saved === this.#from) return
     this.#from = saved
     this.#run.clear()
   }
 
-  /** Whether `kind` has not run from this saved state yet; it counts as run from here on. */
   take(kind: Kind): boolean {
     if (this.#run.has(kind)) return false
     this.#run.add(kind)
@@ -587,9 +459,6 @@ export class Continuations<Kind extends string> {
 
 type StoppedAnswer = Extract<AgentStreamInterruptAnswer, { readonly outcome: "stopped" }>
 
-/** The stream's stopped answer, as the live view builds it (`answerInterrupt`,
- *  ../src/agent-stream-runner.ts), through the contract's own parser: an entry of `attempts` is
- *  null where the session does not know that withdrawal's attempt. */
 function stoppedAnswer(
   withdrawn: readonly string[],
   attempts?: readonly (number | null)[],
@@ -617,28 +486,18 @@ export class ClaudeOrderDriver implements HostDriver {
   readonly #processes: ClaudeProcess[] = []
   readonly #frames: RelayFrame[] = []
   #written = 0
-  /** The attempts of the message the session showed a frame of as a card. */
   readonly #carded = new Set<number>()
   #commandRuns = 0
-  /** The time of day the host reads, the turn state's clock and the fake `Date` alike
-   *  (`#moveClock`). */
   #now = 1_760_000_000_000
   #stopping: Promise<void> | undefined
   #stopsPressed = 0
   #stopFailure: unknown
-  /** A directory takes the turn file's path, so no save renames a file over it
-   *  (`stopSaveFails`). */
   #savesRefused = false
   #saveLanding: (() => void) | undefined
-  /** The next process's restore read of the transcript fails (`restartReadFails`). */
   #readFails = false
-  /** The reads of the transcript a restore or a recovery pass has under way, whose file I/O takes
-   *  turns of the event loop. */
   #readsInFlight = 0
-  /** The receipts host's bridge, which outlives every process of the session. */
   #bridge: ReceiptsBridge | undefined
   #acknowledged = false
-  /** The continuations settlement already ran from the state it stands in. */
   readonly #continuations = new Continuations<`frame#${number}` | "heartbeat">()
   readonly #writes = new WriteChainWatch()
 
@@ -650,15 +509,12 @@ export class ClaudeOrderDriver implements HostDriver {
     this.dispatch = new FakeDispatch({ body: ATTEMPT_BODY[variant.kind] })
   }
 
-  /** A fresh session on `directory`: process-wide owner state reset, and every timer on the
-   *  fake clock until `close`. */
   static async start(variant: ClaudeOrderVariant, directory: string): Promise<ClaudeOrderDriver> {
     jest.useFakeTimers()
     try {
       resetUserTurnAcceptsForTests()
       const driver = new ClaudeOrderDriver(variant, directory)
       setSystemTime(driver.#now)
-      // A live Claude session already has a native transcript, even before this Send arrives.
       mkdirSync(dirname(driver.#transcript), { recursive: true })
       appendFileSync(driver.#transcript, "")
       if (variant.mode === "receipts") {
@@ -675,8 +531,6 @@ export class ClaudeOrderDriver implements HostDriver {
     }
   }
 
-  /** The plugin's own inbox notifier on `bridge`, telling the bridge of each line it writes, so a
-   *  flush waits for the bridge to read it. */
   #receiptsInbox(bridge: ReceiptsBridge, signal: AbortSignal, warnings: string[]): InboxNotifier {
     const notifier = createInboxNotifier(this.#bridgePath, this.#bridgePath, this.#bridgePath, {
       signal,
@@ -692,17 +546,14 @@ export class ClaudeOrderDriver implements HostDriver {
     }
   }
 
-  /** The socket of the receipts host's bridge. */
   get #bridgePath(): string {
     return join(this.#directory, "inbox.sock")
   }
 
-  /** Whether the session is a pane, whose bridge's inbox holds each person's line. */
   get #inPane(): boolean {
     return this.mode !== "mod-prompt"
   }
 
-  /** The row ids the pane's bridge writes a line under (`InboxRows`). */
   get #rows(): InboxRows {
     return this.mode === "released" ? "message" : "attempt"
   }
@@ -713,7 +564,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return process
   }
 
-  /** Claude Code's transcript of the session. */
   get #transcript(): string {
     return join(this.#directory, "claude-config", "projects", "project", `${SESSION}.jsonl`)
   }
@@ -749,7 +599,6 @@ export class ClaudeOrderDriver implements HostDriver {
         },
       )
     }
-    // As the server keeps a failed restore read to make again (`restoreTurns`).
     const readFails = this.#readFails
     this.#readFails = false
     const nativeRows =
@@ -770,7 +619,6 @@ export class ClaudeOrderDriver implements HostDriver {
       this.mode === "receipts" ? { receiptBridge: true } : undefined,
     )
     const lifetime = new AbortController()
-    // This process's own fetch: a request it sent before a restart never wakes the next one.
     const processFetch = this.dispatch.fetch
     const warnings: string[] = []
     const lines: InboxLine[] = []
@@ -782,14 +630,11 @@ export class ClaudeOrderDriver implements HostDriver {
       (body) => this.nativeInputs.push(body),
     )
     const session = modSession({ link: mod.link, warn: (text) => warnings.push(text) })
-    /** As `userTurnDispatchClient` builds it (../src/envoy-channel-server.ts), and
-     *  `postDeliveryReply` with no deadline of its own. */
     const client = (deadlineMs?: number): DispatchClient =>
       new DispatchClient(DISPATCH_URL, bearerCredential(fixtureToken), processFetch, {
         ...(deadlineMs === undefined ? {} : { deadlineMs }),
         userAgent: CLAUDE_ENVOY_USER_AGENT,
       })
-    /** `postDispatchReply` and `postDeliveryReply` on this process's fetch. */
     const postReply = (
       target: DeliveryReplyTarget,
       result: DeliveryReplyArgs,
@@ -809,10 +654,6 @@ export class ClaudeOrderDriver implements HostDriver {
       taken: async () => undefined,
       warn: (text) => warnings.push(text),
       log: (text) => warnings.push(text),
-      // The driver's guarded bridge writes the line under the attempt's own row id, which its fake
-      // transcript holds beside no row an earlier release wrote, so its guard never holds a line
-      // back; the released bridge writes it under an id of its own (rows `message`). The receipts
-      // host's bridge is reached through the plugin's own inbox notifier.
       ...(this.#bridge !== undefined
         ? { inbox: this.#receiptsInbox(this.#bridge, lifetime.signal, warnings) }
         : this.#inPane
@@ -835,8 +676,6 @@ export class ClaudeOrderDriver implements HostDriver {
             }
           : {}),
     })
-    // A slash Send of this process waits in the queue behind a notice Claude Code is taking. A
-    // command a dead process already queued or started has its record, and never starts again.
     const notice =
       this.kind === "command" &&
       this.dispatch.attempts.every((attempt) => state.command(keyOf(attempt)) === undefined)
@@ -848,8 +687,6 @@ export class ClaudeOrderDriver implements HostDriver {
         notification: (line): Promise<ChannelNotificationOutcome> => {
           if (notice !== undefined && line.content === QUEUE_NOTICE && line.eventId === undefined)
             return notice.promise
-          // A card of a frame shows the attempt the frame names; one that replays the accepted
-          // Send shows that attempt.
           const frame = this.#frames.find((sent) => sent.eventId === line.eventId)
           if (frame !== undefined) this.#carded.add(frame.attempt)
           else if (line.nativeAttempt?.messageId === MESSAGE)
@@ -915,13 +752,11 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The relay hands the session a frame of attempt 1 that carries no Envoy event id. */
   redeliverUnnamed(): Promise<void> {
     enqueueRelayFrame(this.#frames, this.#live, this.#body, 1, null)
     return Promise.resolve()
   }
 
-  /** The broker sends again attempt 1's oldest frame no ACK reached it for, under its event id. */
   brokerRedeliver(): Promise<void> {
     const frame = this.#frames.find((sent) => sent.attempt === 1 && sent.outcome !== "acknowledged")
     if (frame === undefined) throw new Error("No frame of attempt 1 waits for an ACK")
@@ -929,7 +764,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The person's retry, an Aside of the message's next attempt, under a frame of its own. */
   retry(): Promise<void> {
     this.#enqueue(this.dispatch.attempts.at(-1))
     return Promise.resolve()
@@ -943,10 +777,8 @@ export class ClaudeOrderDriver implements HostDriver {
     return answersThrough(this.dispatch)
   }
 
-  /** The person's Stop of the running turn, answered on the agent stream once it settles. */
   stop(): Promise<void> {
     const process = this.#live
-    // By a second Stop a line the first one's cancel could not reach has come to the bridge.
     if (this.#stopsPressed++ > 0) for (const line of process.lines) line.unreached = false
     const answering = this.#inPane ? this.#bridgeStop(process) : this.#tmuxStop(process)
     const stopping = answering
@@ -965,8 +797,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The disk refuses every save of the turn file, and the person presses Stop: the save of its
-   *  records fails, and goes again after `STOP_SAVE_RETRY_MS`, a timer the fake clock holds. */
   stopSaveFails(): Promise<void> {
     const file = userTurnStateFile(this.#directory, SESSION)
     rmSync(file, { force: true })
@@ -975,8 +805,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return this.stop()
   }
 
-  /** The disk holds every save of the turn file in flight, the hand-over's save of the handed
-   *  record first, until `handedSaveLands`. */
   handedSaveHeld(): Promise<void> {
     const landed = Promise.withResolvers<void>()
     this.#saveLanding = landed.resolve
@@ -984,7 +812,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The saves the disk held land. */
   handedSaveLands(): Promise<void> {
     heldSaves = undefined
     this.#saveLanding?.()
@@ -992,7 +819,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The disk takes the turn file's saves again, and the clock runs to the Stop's next save. */
   savesLand(): Promise<void> {
     rmSync(userTurnStateFile(this.#directory, SESSION), { recursive: true })
     this.#savesRefused = false
@@ -1002,9 +828,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** As the bridge path of `createClaudeStop` (../src/claude-stop.ts): the channel's marks, the
-   *  bridge's stopped answer, and the answer naming each withdrawal the channel recorded, the
-   *  bridge's and the waiting messages'. */
   async #bridgeStop(process: ClaudeProcess): Promise<StoppedAnswer> {
     const marked = process.channel.markWaitingPersonMessages(TURN)
     const byBridge: string[] = []
@@ -1037,7 +860,6 @@ export class ClaudeOrderDriver implements HostDriver {
     )
   }
 
-  /** The real tmux Stop, as the live view calls it (`answerInterrupt`). */
   async #tmuxStop(process: ClaudeProcess): Promise<StoppedAnswer> {
     if (process.tmuxStop === undefined) throw new Error("a terminal session has no tmux Stop")
     const result = await process.tmuxStop.stopTurn(TURN)
@@ -1047,7 +869,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return stoppedAnswer(result.withdrawn, result.withdrawn_attempts)
   }
 
-  /** Claude Code takes the bridge's line into a step, or writes the prompt's row. */
   write(): Promise<void> {
     const process = this.#live
     if (this.#bridge !== undefined) {
@@ -1066,9 +887,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The write of the Send ends with no answer: the inbox's connection ends before the bridge
-   *  answers the line, which the bridge then never takes, or the mod's answer to the prompt is
-   *  late, and the mod never writes it; each later request for the same Envoy event is late too. */
   writeUnanswered(): Promise<void> {
     const process = this.#live
     if (this.#bridge !== undefined) {
@@ -1091,9 +909,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The released bridge writes the Send's line, and the step ends before Claude Code takes it:
-   *  the bridge answers with its own text that Claude Code did not take the delivery, and writes
-   *  no row of it. The inbox reads that answer as the plugin does, by the text alone. */
   writeNotTaken(): Promise<void> {
     const line = this.#live.lines.find((held) => !held.call.answered)
     if (line === undefined) throw new Error("The bridge holds no line to answer not taken")
@@ -1103,8 +918,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** Claude Code takes the receipts bridge's line under a row id of its own, whose first save in
-   *  this session fails, and the bridge answers it taken and then sends its settled line. */
   takenRowUnsaved(): Promise<void> {
     const held = this.#bridge?.unanswered()[0]
     if (held === undefined) throw new Error("The bridge holds no line to take")
@@ -1122,8 +935,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The bridge's line of the Send is out of a Stop's reach: on its way to the bridge, or being
-   *  taken by Claude Code as the cancel comes. */
   lineUnreached(): Promise<void> {
     const held = this.#bridge?.unanswered()[0]
     if (held !== undefined) {
@@ -1136,8 +947,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The mod's write request of the prompt never leaves the plugin's link, as where the mod is
-   *  unbound past the request's timeout: the mod never saw it. */
   requestNotSent(): Promise<void> {
     if (this.mode !== "mod-prompt") throw new Error("Only the mod's write request goes unsent")
     const { mod } = this.#live
@@ -1148,7 +957,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The host's row outlives the process, but its taken answer never reaches the plugin. */
   async unsavedWrite(): Promise<void> {
     if (this.mode !== "bridge") throw new Error("A terminal prompt has no tagged native row")
     const line = this.#live.lines.find((held) => !held.call.answered)
@@ -1157,17 +965,12 @@ export class ClaudeOrderDriver implements HostDriver {
     await this.restart()
   }
 
-  /** Claude Code writes a person's row under `uuid` into its transcript, holding `words` where
-   *  given: the native write. */
   #writeRow(uuid: string, words?: string): void {
     const message = words === undefined ? { role: "user" } : { role: "user", content: words }
     appendFileSync(this.#transcript, `${JSON.stringify({ type: "user", uuid, message })}\n`)
     this.#written += 1
   }
 
-  /** Claude Code takes the bridge's line, writing its row, and the bridge answers it taken. The
-   *  released bridge's row is under an id of its own and holds the line's words, which the live
-   *  view hands the router, as the mod's row is. */
   #take(line: InboxLine): void {
     if (this.mode === "released") {
       const uuid = `row-released-${this.#written + 1}`
@@ -1183,8 +986,6 @@ export class ClaudeOrderDriver implements HostDriver {
     line.call.answer("taken")
   }
 
-  /** Claude Code writes the prompt's row into its transcript, and the live view then hands it the
-   *  session, then the router (`startAgentStream`). */
   #writePromptRow(process: ClaudeProcess, prompt: Prompt): void {
     prompt.rowWritten = true
     const row: ModEvent = {
@@ -1199,8 +1000,6 @@ export class ClaudeOrderDriver implements HostDriver {
     process.router.observe(row)
   }
 
-  /** The mod's answer to the prompt it took. A pane's handoff returns with the bridge's taken
-   *  answer and the write receipt's, so it has no gate of its own here. */
   hostHandoffComplete(): Promise<void> {
     if (this.mode === "mod-prompt") {
       this.#live.mod.prompts.find((prompt) => !prompt.call.answered)?.call.answer({ as: "prompt" })
@@ -1208,7 +1007,6 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** Claude Code takes the notice, so the queue reaches the slash Send waiting behind it. */
   commandStart(): Promise<void> {
     const { notice, state } = this.#live
     const queued = this.dispatch.attempts.some(
@@ -1225,24 +1023,14 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** The process dies, and a new one starts on the same state file once the bound of each Send the
-   *  dead one handed over has passed. The reference keeps no clock, and answers a restored Send whose
-   *  write cannot be told at the new process's first frame or pass, where the plugin posts that
-   *  answer at the Send's bound; every wait start the dead process saved is at most this clock, so
-   *  the bound past it covers them all. It stays inside the Stop's answer window, which the
-   *  reference keeps across a restart. */
   restart(): Promise<void> {
     return this.#restart(UNKNOWN_SEND_BOUND_MS)
   }
 
-  /** The process dies, and a new one starts on the same state file before any Send's bound has
-   *  passed. */
   restartWithinBound(): Promise<void> {
     return this.#restart(0)
   }
 
-  /** As `restartWithinBound`, where the new process's restore read of the transcript fails, and
-   *  the next read succeeds. */
   restartReadFails(): Promise<void> {
     this.#readFails = true
     return this.#restart(0)
@@ -1258,14 +1046,11 @@ export class ClaudeOrderDriver implements HostDriver {
     this.#processes.push(await this.#startProcess())
   }
 
-  /** The host's clock moves past the bound of every Send handed over so far: every wait start is
-   *  at most this clock. */
   passBound(): Promise<void> {
     this.#moveClock(UNKNOWN_SEND_BOUND_MS)
     return Promise.resolve()
   }
 
-  /** One heartbeat's call of the router's public recovery entry. */
   recoverPass(_occurrence: number): Promise<void> {
     this.#heartbeat()
     return Promise.resolve()
@@ -1283,28 +1068,19 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
-  /** Moves the time of day `ms` on, the fake `Date` with it, and runs no timer. */
   #moveClock(ms: number): void {
     this.#now += ms
     setSystemTime(this.#now)
   }
 
-  /**
-   * Turns of the real event loop until one passes with nothing new and no write of the turn
-   * state, read of the transcript or Stop in flight. The host's work between gates is promise
-   * continuations, which drain within a turn, file writes, which the state's write chain (`idle`)
-   * tracks, and the row sync's reads (`countedRowSync`); every timer is held.
-   */
   async flush(): Promise<void> {
     await turnsUntilQuiet(
       () => this.#progress(),
       () =>
-        // A save the disk holds waits for an order's step, as the Stop's does after it.
         (this.#writes.settled(this.#live.state.idle()) || this.#saveLanding !== undefined) &&
         this.#live.transcriptSync.inFlight() === 0 &&
         this.#readsInFlight === 0 &&
         (this.#bridge?.settled() ?? true) &&
-        // A Stop whose save failed waits for its retry on a timer the fake clock holds.
         (this.#stopping === undefined || this.#savesRefused || this.#saveLanding !== undefined),
       "the Claude Code session to reach its next external gate",
       () => this.#describe(),
@@ -1324,13 +1100,10 @@ export class ClaudeOrderDriver implements HostDriver {
     ])
   }
 
-  /** What reached Dispatch, the native host or the disk. */
   #external(): string {
     return JSON.stringify([this.dispatch.posts.length, this.#saved()])
   }
 
-  /** What Dispatch records, what the native host did and what the session's file holds: not the
-   *  requests themselves, so a request answered the way the one before it was changes nothing. */
   #saved(): string {
     const process = this.#live
     let file: string
@@ -1368,13 +1141,6 @@ export class ClaudeOrderDriver implements HostDriver {
     })
   }
 
-  /**
-   * One step of settlement, outside the enumerated prefix: the next native host effect a live
-   * gate holds, then the broker's redelivery of a frame no ACK reached it for, then a heartbeat.
-   * Each returns at the next external gate. A continuation runs once from each saved state: one
-   * whose requests, once answered, left Dispatch's record, the native host and the session's file
-   * as they were would only repeat itself, so the host has reached its fixed point.
-   */
   async settle(): Promise<boolean> {
     const process = this.#live
     const held = this.#bridge?.unanswered()[0]

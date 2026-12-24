@@ -10,8 +10,6 @@ import {
 
 const scratch = temporaryDirectories("inbox-holds-state")
 
-/** The state of a session whose Legion bridge takes receipts, the one session that holds a
- *  receipts connection's held deliveries. */
 const receiptState = (file: string, restored: UserTurnStateFile): ReceiptTurnState =>
   userTurnState(file, restored, undefined, undefined, undefined, { receiptBridge: true })
 
@@ -27,9 +25,6 @@ test("the held deliveries a receipts connection waits on are saved in the turn s
   expect(receiptState(file, await readUserTurnState(file)).inboxHolds()).toEqual([])
 })
 
-// The lines the bridge holds unanswered, and since when one has been, go to the file with the
-// holds, so a restarted plugin's late accept of a frame that waited that whole span still says so.
-// They clear with the holds, and a file with no holds keeps no such time.
 test("the lines the bridge holds unanswered are saved with since when, survive a restart, and clear with the holds", async () => {
   const file = userTurnStateFile(scratch(), "ses-own")
   const state = receiptState(file, { handled: [], commands: [], rows: [] })

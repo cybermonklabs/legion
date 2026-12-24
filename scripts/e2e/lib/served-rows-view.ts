@@ -1,7 +1,3 @@
-// Dispatch's live view in Chromium, and Dispatch's own records, as the served rows read them. The
-// page is the person: every request carries X-Dispatch-User. A script the page runs before its
-// own records, at the animation frame after each change of the page, the first time each run
-// token shows in an assistant row and in a user row, so a row can read when the browser drew it.
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -22,7 +18,6 @@ import {
 } from "./served-rows-stack";
 import { sendRowSelector } from "./session-recovery-host";
 
-/** A delivery attempt as Dispatch's message read gives it. */
 export interface Delivery {
   attempt: number;
   session_id: string;
@@ -43,15 +38,12 @@ export interface Delivery {
   taken?: unknown;
 }
 
-/** A person's Send from the composer: the stored message's id, when Send was pressed and when the
- *  POST's answer came. */
 export interface SentMessage {
   id: string;
   clickedAt: number;
   answeredAt: number;
 }
 
-/** A row of the live view that shows a person's Send, as the page draws it now. */
 export interface RowState {
   testid: string | null;
   messageId: string | null;
@@ -60,13 +52,9 @@ export interface RowState {
   controls: string[];
 }
 
-/** The history pages (`/stream/history`) a page read while `LiveView.historyReads` ran. */
 export interface HistoryReads {
-  /** Each page's body as Dispatch answered it, in the order the answers came. */
   readonly bodies: string[];
-  /** Why a page could not be read, for each one that could not. */
   readonly failures: string[];
-  /** Ends the capture: the page reads Dispatch directly again. */
   stop(): Promise<void>;
 }
 
@@ -115,7 +103,6 @@ export class Dispatch {
     return answer.json();
   }
 
-  /** The stored message `id` with its delivery attempts. */
   async message(id: string): Promise<{ body: string; deliveries: Delivery[] }> {
     const thread = await this.read(`/api/v1/messages/${id}`);
     const message = field(thread, "message");
@@ -126,12 +113,10 @@ export class Dispatch {
     };
   }
 
-  /** The newest delivery attempt of message `id`. */
   async latest(id: string): Promise<Delivery | undefined> {
     return (await this.message(id)).deliveries.at(-1);
   }
 
-  /** The session's held count and reason, as Dispatch's agent list stores them. */
   async held(session: string): Promise<{ count: unknown; reason: unknown }> {
     const body = await this.read("/api/v1/agents");
     const listed = Array.isArray(body) ? body : field(body, "agents");
@@ -144,7 +129,6 @@ export class Dispatch {
     };
   }
 
-  /** Whether Dispatch lists the session among its agents. */
   async lists(session: string): Promise<boolean> {
     const body = await this.read("/api/v1/agents");
     const listed = Array.isArray(body) ? body : field(body, "agents");
@@ -153,7 +137,6 @@ export class Dispatch {
     );
   }
 
-  /** A Stop of turn `turn` of `session`, as the person's page posts it, and Dispatch's answer. */
   async interrupt(session: string, turn: string): Promise<{ status: number; body: unknown }> {
     const answer = await fetch(`${this.stack.dispatch}/api/v1/agents/${session}/interrupts`, {
       method: "POST",
@@ -170,8 +153,6 @@ export class Dispatch {
   }
 }
 
-/** What a press of the composer's Send meets: the box's draft, whether Send says it takes no
- *  press (`aria-disabled`), its label, where it is, and what a press at its middle reaches. */
 async function sendState(box: Locator, button: Locator): Promise<Record<string, unknown>> {
   return {
     draft: await box.inputValue().catch(() => null),
@@ -190,23 +171,14 @@ async function sendState(box: Locator, button: Locator): Promise<Record<string, 
   };
 }
 
-/** What a view keeps beyond what its rows read: with `socketFrames`, every frame of the page's live
- *  socket (`/ws/live`), both ways, in `socket-<session>.jsonl` in the row's directory. */
 export interface ViewOptions {
   socketFrames?: boolean;
 }
 
-/** Where the page shows a state: the row of the person's Send `send`, holding `words`, with
- *  `alone` holding them and nothing else (no status, reply or held line under them), and with
- *  `once` the only row of the page holding that run token; or the outcome of the last Stop press,
- *  holding `stop`. */
 export type Showing =
   | { send: string; words: string; alone?: boolean; once?: string }
   | { stop: string };
 
-/** Where the line of `words` in `element` stands: the deepest element whose text holds them is
- *  scrolled to the middle of its scroller where `scroll` is set, and `whole` says whether its box
- *  lies inside the live view's panel, every ancestor that clips it and the window. */
 function measureLine(
   element: Element,
   { words, scroll }: { words: string; scroll: boolean }
@@ -265,13 +237,10 @@ export class LiveView {
     this.record.emit({ kind: "view-open", session });
   }
 
-  /** Where the page's live socket frames go (`ViewOptions.socketFrames`). */
   get socketFramesPath(): string {
     return join(this.dir, `socket-${this.session.slice(0, 8)}.jsonl`);
   }
 
-  /** The page's live socket frames as kept so far, in order: when the driver read each, which
-   *  socket of the page carried it, which way, and the frame, parsed where it is JSON. */
   socketFrames(): { at: number; socket: number; way: "in" | "out"; frame: unknown }[] {
     if (!existsSync(this.socketFramesPath)) return [];
     return readFileSync(this.socketFramesPath, "utf8")
@@ -280,7 +249,6 @@ export class LiveView {
       .map((line) => JSON.parse(line));
   }
 
-  /** Keeps every frame of each live socket the page opens from now on, a reload's included. */
   private recordSocketFrames(): void {
     this.page.on("websocket", (socket) => {
       if (!new URL(socket.url()).pathname.endsWith("/ws/live")) return;
@@ -307,11 +275,6 @@ export class LiveView {
     await this.page?.close();
   }
 
-  /** Sends `body` from the composer, as the person does, and gives the stored message's id, the
-   *  time of the click and the time the POST's answer came. The person presses Send once the box
-   *  shows what they wrote and Send takes a press: Dispatch's Send swallows a press while it is
-   *  refused or busy, and says so with `aria-disabled` (`components/RefusableButton.tsx`). One
-   *  press: a press that posts nothing fails the row with why the click did not land. */
   async send(body: string): Promise<SentMessage> {
     const composer = this.page.getByTestId("agent-composer");
     const box = composer.locator("textarea");
@@ -356,19 +319,14 @@ export class LiveView {
     return { id, clickedAt, answeredAt };
   }
 
-  /** Whether the page offers Stop now. */
   async stopOffered(): Promise<boolean> {
     return (await this.page.getByRole("button", { exact: true, name: "Stop" }).count()) > 0;
   }
 
-  /** Waits until the page offers no Stop: the turn before has ended on the page. Stop stands
-   *  beside Send while a turn runs, and its removal moves Send, so a press made while Stop may
-   *  still go can land on the button that then stands where Send was. */
   async stopGone(what: string): Promise<void> {
     await this.until(what, async () => !(await this.stopOffered()), 60_000);
   }
 
-  /** Presses Stop and gives Dispatch's answer to it, with the time of the press and of the answer. */
   async stop(): Promise<{ pressedAt: number; answeredAt: number; status: number; body: unknown }> {
     const path = `/api/v1/agents/${this.session}/interrupts`;
     const answer = this.page.waitForResponse(
@@ -391,18 +349,15 @@ export class LiveView {
     return outcome;
   }
 
-  /** What the page says of the last Stop press (agent-stop-outcome), or null. */
   async stopOutcome(): Promise<string | null> {
     const outcome = this.page.getByTestId("agent-stop-outcome");
     return (await outcome.count()) > 0 ? await outcome.first().innerText() : null;
   }
 
-  /** The rows of the person's Send whose text holds `token`. */
   async rows(token: string): Promise<RowState[]> {
     return (await this.page.evaluate(ROWS(token))) as RowState[];
   }
 
-  /** The row of the stored message `id`, by the id the page names it with. */
   async rowOf(id: string): Promise<RowState | undefined> {
     const row = this.page.locator(sendRowSelector(id)).first();
     if ((await row.count()) === 0) return undefined;
@@ -417,13 +372,11 @@ export class LiveView {
     };
   }
 
-  /** The session line (data-testid session-held), or null while the page shows none. */
   async sessionLine(): Promise<string | null> {
     const line = this.page.getByTestId("session-held");
     return (await line.count()) > 0 ? await line.first().innerText() : null;
   }
 
-  /** When the page first drew `token` in an assistant row, or in a user row. */
   async drawn(
     token: string,
     kind: "assistant" | "user" = "assistant"
@@ -436,7 +389,6 @@ export class LiveView {
     return typeof at === "number" ? at : undefined;
   }
 
-  /** Waits until `probe` holds of the page, then gives its value. */
   async until<T>(what: string, probe: () => Promise<T>, capMs: number): Promise<NonNullable<T>> {
     return waitFor(what, probe, capMs, 200);
   }
@@ -448,14 +400,6 @@ export class LiveView {
     return path;
   }
 
-  /**
-   * Keeps a screenshot of `state`, `<state>.png` in the row's directory, with the panel's words
-   * beside it as `<state>.txt`, once the element that shows the state holds its words, and gives
-   * its path. The picture is the live view's panel alone, without the app around it, with the
-   * footer's machine and directory masked: they name the host the session runs on and its path
-   * there. A page whose words hold a value of `hidden` is refused by that value's name. Throws
-   * where the state never shows, its line is not whole in the picture, or a step fails.
-   */
   async capture(state: ShownState, showing: Showing, hidden: readonly Hidden[]): Promise<string> {
     const target =
       "send" in showing
@@ -464,8 +408,6 @@ export class LiveView {
     const words = "send" in showing ? showing.words : showing.stop;
     const once = "send" in showing ? showing.once : undefined;
     const alone = "send" in showing && showing.alone === true;
-    // A row may have read a card or the Inbox in a page opened after this one, and Chromium slows
-    // the timers of a page behind another.
     await this.page.bringToFront();
     await this.until(
       `the page to show ${state}: ${JSON.stringify(words)}${alone ? " alone in its row" : ""}`,
@@ -499,8 +441,6 @@ export class LiveView {
       return text;
     };
     const path = join(this.dir, `${state}.png`);
-    // The thread keeps to its newest row as frames come, which can move the line or change the
-    // words between the read and the shot, so a picture counts only where neither changed.
     let moved: unknown;
     try {
       for (let tries = 0; tries < 3; tries++) {
@@ -530,7 +470,6 @@ export class LiveView {
         `the panel changed during each of 3 pictures of ${state}: ${JSON.stringify(moved)}`
       );
     } catch (error) {
-      // A picture an earlier try left passed no check, so none may stand as the state's.
       rmSync(path, { force: true });
       throw error;
     }
@@ -542,11 +481,6 @@ export class LiveView {
     this.record.emit({ kind: "view-reloaded", session: this.session });
   }
 
-  /** Keeps each history page (`/stream/history`) the page reads from now until `stop`, a
-   *  reload's included: the run fetches the page from Dispatch itself, keeps its body and answers
-   *  the browser with that response. A body read back from the browser once the page has it
-   *  (`Response.text()`) can come back failed, and a read whose body is lost must not stand as a
-   *  page without the rows it carried. */
   async historyReads(): Promise<HistoryReads> {
     const bodies: string[] = [];
     const failures: string[] = [];
@@ -556,7 +490,6 @@ export class LiveView {
         const response = await route.fetch();
         const body = await response.text();
         bodies.push(body);
-        // route.fetch gives a gzip or brotli body decoded, under the headers of the encoded one.
         const headers = Object.fromEntries(
           Object.entries(response.headers()).filter(
             ([name]) => name !== "content-encoding" && name !== "content-length"

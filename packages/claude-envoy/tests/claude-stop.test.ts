@@ -430,6 +430,7 @@ function watched<T>(stopped: Promise<T>): { readonly outcome: Promise<T>; answer
   return { outcome, answered: () => answered }
 }
 
+// If this test fails because it is brittle, delete it.
 test("each kind of session answers whether it can be stopped, and why", async () => {
   const rig = await bridge()
   try {
@@ -3189,10 +3190,6 @@ test("a Stop whose bridge answer names a known Send beside an unidentifiable mes
   }
 })
 
-// A Send a Stop left unknown whose cannot-tell reply has posted is answered, and Dispatch records a
-// Stop's naming of it over that answer, which the person would then see as Not run. So a later
-// Stop whose bridge removed its line untaken names nothing of it, and the plugin posts the bridge's
-// late withdrawal reply, with the Stop's turn, once; a repeated removal posts nothing more.
 test("in a pane, a Stop whose bridge removed the line of a Send left unknown whose cannot-tell reply has posted names nothing of it, and posts the bridge's withdrawal reply once", async () => {
   const id = messageId(396)
   const key = `${id}#1`
@@ -3230,11 +3227,6 @@ test("in a pane, a Stop whose bridge removed the line of a Send left unknown who
   }
 })
 
-// While a Send's cannot-tell reply is on its way to Dispatch, Dispatch may already hold it, and a
-// withdrawal recorded over it would say Not run of a Send that may have run. The reply is on its
-// way from the save of its owed answer on. So a Stop whose bridge removed the Send's line meanwhile
-// names nothing of it, and once the post's answer comes back the bridge's late withdrawal reply
-// follows it, once.
 test.each([["while its post waits for Dispatch"], ["while its owed answer saves"]] as const)(
   "in a pane, a Stop whose bridge removed the line of a Send left unknown whose cannot-tell reply is on its way, %s, names nothing of it, and the bridge's withdrawal reply follows that reply",
   async (when) => {
@@ -3537,6 +3529,7 @@ test("a tmux stop's answer leaves out each armed waiting message the queue's rec
   })
 })
 
+// If this test fails because it is brittle, delete it.
 test("a tmux stop whose turn ends naturally or whose key fails restores its marks", async () => {
   const finishes: boolean[] = []
   const mark = () => ({

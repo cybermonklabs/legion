@@ -25,8 +25,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds and so holds to
-// the 107 bytes a socket path holds on Linux (`socketPathRefusal`).
 const prefix = "inbox-pipeline"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("inbox-pipeline.test.ts's inbox", (root) =>
@@ -54,12 +52,6 @@ interface Line {
   readonly content?: string
 }
 
-/** `legion claude-bridge`'s inbox as the pane's plugin writes to it. It answers no line of a
- *  person's Send until the test takes it (`take`), as a bridge does while Claude Code holds a frame
- *  it reports nothing of, and a line queued behind such a frame; it takes at once each line that
- *  names no message, the relay's notice of a frame it gave up among them. `cut` ends each
- *  connection that carried a delivery line, as the bridge's end does, before it answered. Each
- *  answer goes on the line's own connection, in the order that connection wrote its lines. */
 async function bridge(path: string) {
   const lines: { readonly line: Line; readonly socket: Socket }[] = []
   const takes = new Map<string, number>()
@@ -86,22 +78,17 @@ async function bridge(path: string) {
   await once(server, "listening")
   const delivered = () => lines.filter(({ line }) => line.kind === undefined)
   return {
-    /** The messages of the person's Send lines the bridge read, in the order it read them. */
     sends: () =>
       delivered().flatMap(({ line }) => (line.message === undefined ? [] : [line.message])),
-    /** The relay's notices of frames it gave up, which name no message. */
     notices: () =>
       delivered().filter(({ line }) => line.content?.includes("message not shown") === true),
-    /** How many lines of `message` the bridge took. */
     takes: (message: string) => takes.get(message) ?? 0,
-    /** Takes the newest line of `message`, on the connection that wrote it. */
     take: (message: string) => {
       const newest = delivered().findLast(({ line }) => line.message === message)
       if (newest === undefined) throw new Error(`the bridge read no line of ${message}`)
       takes.set(message, (takes.get(message) ?? 0) + 1)
       newest.socket.write(`${JSON.stringify({ id: newest.line.id, ok: true })}\n`)
     },
-    /** Whether every line of a person's Send since the last cut came on one connection. */
     oneConnection: () => {
       const since = delivered().filter(({ socket }) => deliveries.has(socket))
       return new Set(since.map(({ socket }) => socket)).size <= 1
@@ -113,8 +100,6 @@ async function bridge(path: string) {
   }
 }
 
-/** A pane session behind the bridge's inbox at `directory`, with a Dispatch that accepts each Send
- *  with a required write receipt and records each reply the router posts. */
 async function pane(directory: string) {
   const lifetime = new AbortController()
   const path = join(directory, "inbox.sock")
@@ -195,7 +180,6 @@ async function pane(directory: string) {
     nats,
     replies,
     reply,
-    /** The relay hands the frame of the Send `message` over for the `delivered`th time. */
     offer: (message: string, seq: number, delivered: number) =>
       nats.emitRelay(SESSION, {
         ...personSend(message, 1),
@@ -210,10 +194,6 @@ async function pane(directory: string) {
   }
 }
 
-// The bridge holds the line of F, a frame Claude Code has not taken, and keeps the lines behind it
-// in its own queue, so the pane's plugin hands it each later Send once the line before it is
-// written, on the same connection and in order, not once that line is answered: the bridge then
-// holds G and H and reports them held. Each frame settles once the bridge takes its line.
 test("the pane hands the bridge each queued Send while the line before it waits for its answer, in order", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"))
@@ -235,10 +215,6 @@ test("the pane hands the bridge each queued Send while the line before it waits 
   }
 })
 
-// The bridge answers each line by its own id. With F's and G's lines both waiting on one
-// connection, an answer to G that comes first is G's: G's frame settles at it while F's still waits,
-// and F's settles at its own answer after it. Pairing answers with lines by their order would take
-// G's answer for F's, and fail both.
 test("an answer to a later line that comes before the answer to the line ahead of it settles the later line's frame alone, by its id", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"))
@@ -259,12 +235,6 @@ test("an answer to a later line that comes before the answer to the line ahead o
   }
 })
 
-// While G waits at the bridge behind F, a frame Claude Code reports nothing of, the bridge's
-// connection ends three times before it answers either line, as the bridge's end does. The bridge
-// read both lines and may still hand them to Claude Code, so each frame is offered again with no
-// failure counted toward the relay's give-up: no failure notice names either, no error reply is
-// posted, and each offer hands the bridge F's line and then G's. Once F settles, the bridge takes G
-// once, after F, and both frames settle.
 test("three ends of the bridge's connection before it answers G, queued behind a frozen F, count nothing toward G's give-up: G is never given up and is taken once, after F", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"))

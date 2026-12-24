@@ -57,8 +57,6 @@ func TestTheDuplicateWindowIsTheContractsOwn(t *testing.T) {
 	}
 }
 
-// generatedMilliseconds is the duration expr denotes, in the form gen-go.ts writes a window: an
-// integer literal times time.Millisecond.
 func generatedMilliseconds(t *testing.T, path, name string, expr ast.Expr) time.Duration {
 	t.Helper()
 	product, ok := expr.(*ast.BinaryExpr)

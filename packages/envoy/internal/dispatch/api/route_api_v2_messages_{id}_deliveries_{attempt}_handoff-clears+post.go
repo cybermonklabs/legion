@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The row is served at /api/v2 alone, where the plugin calls it: no released client calls a /api/v1
-// path of it, and /api/v1 is deprecated.
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/handoff-clears", Auth: authBearer, Versions: onlyV2,

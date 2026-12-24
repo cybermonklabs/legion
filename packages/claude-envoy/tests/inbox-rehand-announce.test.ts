@@ -39,16 +39,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-// Before the Legion bridge writes a person's Send again under a row id of its own (Claude Code
-// drops a line at a Stop's cancel and skips one whose uuid it has read), it announces that id on a
-// `rehand` receipts line and waits for the plugin's ack. These rows hold the plugin's side: the id
-// saved before the ack, a receipts connection open while a marked line waits for its answer, the
-// row tagged with its message at the live view's first frame, also after a restart, and a
-// malformed announcement read as any malformed receipts line is.
-//
-// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds and so holds to
-// the 107 bytes a socket path holds on Linux (`socketPathRefusal`). The maker names a directory
-// <prefix>-XXXXXX, which also holds the session's state.
 const prefix = "inbox-rehand-announce"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("inbox-rehand-announce.test.ts's inbox", (root) =>
@@ -74,7 +64,6 @@ afterEach(resetUserTurnAcceptsForTests)
 const SESSION = "ses_claude"
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const KEY = `${MESSAGE}#1`
-/** The row id the bridge hands the Send's line over again under. */
 const ROW = "44444444-4444-4444-8444-444444444444"
 
 interface Line {
@@ -85,10 +74,6 @@ interface Line {
   readonly of?: string
 }
 
-/** `legion claude-bridge`'s inbox. It answers a line of a person's Send with `code` (`ok` for a
- *  take) once `answered` settles where it is given, and every other line taken; a taken answer
- *  names `row` as its `row_uuid` where it is given. It keeps each receipts connection, and writes
- *  each receipts line it owes again on each later one until it is acknowledged. */
 async function bridge(
   path: string,
   code: string,
@@ -135,8 +120,6 @@ async function bridge(
   server.listen(path)
   await once(server, "listening")
   const send = () => lines.find((line) => line.message === MESSAGE && line.kind === undefined)
-  /** Writes `fields` about the Send's line on the latest receipts connection, owed until it is
-   *  acknowledged where `owe` says so. */
   const receipt = async (fields: Record<string, unknown>, owe = true) => {
     const socket = await until("the receipts connection", () => receipts.at(-1))
     const about = send()
@@ -150,11 +133,8 @@ async function bridge(
     receipts,
     send,
     acks: (of: string) => lines.filter((line) => line.kind === "ack" && line.of === of),
-    /** Announces that the Send's line is handed over again under `rowUuid`. */
     announce: (rowUuid: string) => receipt({ kind: "rehand", row_uuid: rowUuid }),
-    /** Writes `fields` once, owing nothing. */
     writeOnce: (fields: Record<string, unknown>) => receipt(fields, false),
-    /** A settled line of the Send's line, naming `rowUuid` where it is given. */
     settle: (rowUuid?: string) =>
       receipt({ kind: "settled", ...(rowUuid === undefined ? {} : { row_uuid: rowUuid }) }),
   }
@@ -162,7 +142,6 @@ async function bridge(
 
 type Bridge = Awaited<ReturnType<typeof bridge>>
 
-/** Every receipts connection the bridge took has closed. */
 const receiptsClosed = (inbox: Bridge) =>
   until("every receipts connection closed", () =>
     inbox.receipts.every((socket) => socket.destroyed),
@@ -200,7 +179,6 @@ test("a rehand line of a person's Send whose line waits for its answer is acknow
   }
   notifier.receipts?.bind(host)
   const sending = notifier.notification(SEND)
-  // Observed at once: a row that fails before its last line leaves no rejection to a later one.
   void sending.catch(() => undefined)
   await until("the receipts connection of the waiting line", () => inbox.receipts[0])
   await inbox.announce(ROW)
@@ -219,10 +197,6 @@ test("a rehand line of a person's Send whose line waits for its answer is acknow
   expect(await settled("the Send's take", sending)).toBe("taken")
 })
 
-// The plugin writes each line once the one before it is written, so the lines of several person's
-// Sends wait for their answers at the bridge at once. The bridge announces that it hands the middle
-// one over again under a row id of its own: the plugin saves that row id for that line alone, before
-// it acknowledges the announcement, and each line is then taken.
 test("a rehand line of one of several person's Sends whose lines wait at the bridge is acknowledged once the host saved its row id for that line alone, and each line is taken", async () => {
   const path = join(scratch(), "inbox.sock")
   const answer = Promise.withResolvers<void>()
@@ -277,9 +251,6 @@ test("a rehand line of one of several person's Sends whose lines wait at the bri
   ])
 })
 
-/** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
- *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
- *  Code's transcript finds. */
 async function pane(directory: string, nativeRows?: ReadonlySet<string>) {
   const lifetime = new AbortController()
   const path = join(directory, "inbox.sock")
@@ -356,19 +327,13 @@ async function pane(directory: string, nativeRows?: ReadonlySet<string>) {
       if (router === undefined) throw new Error("the session built no router")
       return router
     },
-    /** The turn file, once every write the state queued has ended. */
     saved: async () => {
       await turns?.idle()
       return await readUserTurnState(userTurnStateFile(directory, SESSION))
     },
-    /** Hands the relay's frame of the Send over. */
     emit: () =>
       nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" }),
-    /** How the session settled the Send's frame, once it did. */
     frame: () => nats.settled("_INBOX.send"),
-    /** The live view of the session's events, armed, wired as the channel wires it
-     *  (`./envoy-channel-server`): each event reaches the router before the stream records it,
-     *  and a user row is tagged by the turn state's record of it (`messageOf`). */
     stream: async () => {
       const live = running(undefined, STREAM, {
         isPane: true,
@@ -386,12 +351,9 @@ async function pane(directory: string, nativeRows?: ReadonlySet<string>) {
   }
 }
 
-/** Every frame the live view published of a user row: here, Claude Code's row of the Send. */
 const userFrames = (live: Running) =>
   conversationFrames(live.frames(STREAM)).filter((frame) => frame.message.role === "user")
 
-/** Claude Code writes its row of the Send under `ROW`, and the live view records it: each frame it
- *  published of the row, from the first, carries the Send's message. */
 async function rowDrawnTagged(live: Running): Promise<void> {
   live.mod.push(liveRow(ROW))
   await settle()

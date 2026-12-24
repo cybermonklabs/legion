@@ -1,11 +1,8 @@
-// This hook must remain synchronous: Codex 0.154.0 runs it before recording or sampling a prompt.
 import { z } from "zod"
 import { admitPrompt, hookHost } from "../src/codex/codex-admission"
 import { DISPATCH_MARKER, dispatchMessageId } from "../src/codex/codex-message-id"
 
 const stdin = await Bun.stdin.text()
-// Decided before parsing: an error may block only a prompt that can bear a Send's marker. Every
-// other prompt, including one of a fork or ephemeral session with no transcript, continues.
 let marked = stdin.includes(DISPATCH_MARKER)
 try {
   const input = z
@@ -32,14 +29,11 @@ try {
     sessionId: input.session_id,
     transcriptPath: input.transcript_path,
   }
-  // Every prompt records native execution, not a declaration: the server queues nothing without it.
   if (!admitPrompt(options, hookHost(), input.cwd, pluginRoot, messageId)) {
     process.stdout.write(JSON.stringify({ continue: false, suppressOutput: true }))
   }
 } catch (error) {
   process.stderr.write(`envoy: Codex admission unavailable: ${String(error)}\n`)
-  // An error is not proof that the Send is new. Codex treats nonzero hook errors as nonblocking,
-  // so explicitly stop the marked prompt and return valid control output with exit status zero.
   if (marked) process.stdout.write(JSON.stringify({ continue: false, suppressOutput: true }))
 }
 process.exit(0)

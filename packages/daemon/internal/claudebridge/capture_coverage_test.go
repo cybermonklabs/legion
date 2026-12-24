@@ -41,20 +41,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
-// coverageClaudeEnv names the Claude Code binary the coverage run drives: the platform package's
-// own `claude`, the file a pod runs (runtime/sandbox's claudeCodeBinary). CI's capture-coverage
-// job sets it for each version a change adds to coverage-versions.json; with it unset the run is
-// skipped, as it needs that binary and several minutes.
 const coverageClaudeEnv = "LEGION_CAPTURE_COVERAGE_CLAUDE"
 
-// clientFactoryHead is the start of Claude Code's model-client factory as 2.1.310 and 2.1.311
-// build it (m$ and $$ on linux-x64, m$ and UU on linux-arm64): the one async function whose first
-// statement takes apiKey, maxRetries, model and fetchOverride from its argument.
 var clientFactoryHead = regexp.MustCompile(`async function ([\w$]+)\(e\)\{let\{apiKey:[\w$]+,maxRetries:[\w$]+,model:[\w$]+,fetchOverride`)
 
-// clientFactoryCalls is the name of the one model-client factory in binary and the number of its
-// direct calls: the name followed by `({`, after a byte that ends no identifier and no member
-// access. A binary with no such factory, or with two, is refused: its callers cannot be counted.
 func clientFactoryCalls(binary []byte) (string, int, error) {
 	heads := clientFactoryHead.FindAllSubmatch(binary, 2)
 	if len(heads) != 1 {
@@ -76,15 +66,10 @@ func clientFactoryCalls(binary []byte) (string, int, error) {
 	}
 }
 
-// identifierPart is whether b, before a name, makes the name part of a longer identifier or a
-// member access.
 func identifierPart(b byte) bool {
 	return b == '_' || b == '$' || b == '.' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
-// callSitesBar is why the scan's count of direct client-factory calls of a binary of version is
-// not what the coverage list says, or "". The scan cannot judge a new call; a changed count is a
-// caller to read before the version is listed.
 func callSitesBar(version string, calls int) string {
 	read, ok := coveredVersions[version]
 	switch {
@@ -173,8 +158,6 @@ func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed
 	}
 }
 
-// A case whose want is nil is a transcript Claude Code cannot resume at all: its loader finds no
-// conversation, so no resumed request exists to compare.
 type coverageResumeCase struct {
 	name string
 	want []string
@@ -360,56 +343,26 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		repaired["timestamp"] = ""
 		rows = []map[string]any{q, lost, repaired, a}
 	case "only missing-time descendants":
-		// TIE, newer than A and not below it, makes the pass for the newest row below A run. LOST,
-		// the only row below A, has no time, so that pass leaves it out and Claude Code resumes from A.
 		delete(lost, "timestamp")
 		rows = []map[string]any{q, row("TIE", "Q", "assistant", 5000), lost, a}
 	case "only empty-time descendants":
-		// Claude Code's loader starts the pass for the newest row below A from an empty time and
-		// takes each row whose time, compared as a string, is not below the newest so far: LOST, at
-		// "", is that row, and the resume goes from it, which has no time, and exits. A loader that
-		// left an empty time out of that pass would resume Q, A from A.
 		lost["timestamp"] = ""
 		rows = []map[string]any{q, row("TIE", "Q", "assistant", 5000), lost, a}
 	case "string order against time order":
-		// LOST, at 5 s written with no milliseconds, and TIE, 100 ms later, both rest on A, and both
-		// are newer than A, so the pass for the newest row below A runs. Claude Code's loader compares
-		// the times as strings, where "…05Z" sorts after "…05.100Z", so it takes LOST. A loader that
-		// compared parsed times would take TIE and resume Q, A, TIE.
 		lost["timestamp"] = time.Date(2026, 12, 1, 0, 0, 5, 0, time.UTC).Format(time.RFC3339)
 		rows = []map[string]any{q, lost, row("TIE", "A", "assistant", 5100), a}
 	case "fork briefing below the last row":
-		// Claude Code's loader leaves a fork_briefing attachment out of its pass for the newest row,
-		// so A, the newest row left, is the last row and the resume goes from A. A loader that counted
-		// FORK in that pass would find FORK the newest row, the pass below A would take it, and the
-		// resume would go from LOST, which has no time, and exit.
 		delete(lost, "timestamp")
 		rows = []map[string]any{q, lost, fork("LOST", 5000), a}
 	case "fork briefing newest off the chain":
-		// As above, the loader's pass for the newest row leaves FORK out, A is the newest row left
-		// and the last, and the resume goes from A. A loader that counted FORK there would find FORK
-		// the newest row, the pass below A would run and take LOST, and the resume would hold Q, A,
-		// LOST.
 		lost["timestamp"] = stamp(50)
 		rows = []map[string]any{q, lost, fork("Q", 9000), a}
 	case "fork briefing last in the file":
-		// Claude Code's loader takes a fork_briefing attachment for neither the file's last row nor
-		// its newest, so A is both and the resume goes from A. A loader that took FORK for the last
-		// row would go from FORK, find no row below it, and resume Q alone, FORK's parent.
 		rows = []map[string]any{q, a, fork("Q", 9000)}
 	case "fork briefing after an explicit checkpoint":
-		// Claude Code's loader lets no fork_briefing attachment end an explicit last-prompt row's
-		// hold, so the checkpoint naming A holds past FORK and the resume goes from A. A loader that
-		// let FORK end the hold would go from the file's last row, as it reaches A: from REPAIRED, with
-		// Q, A, LOST, REPAIRED.
 		checkpoint["leafUuid"], checkpoint["explicit"] = ids["A"], true
 		rows = []map[string]any{q, a, lost, repaired, checkpoint, fork("REPAIRED", 9000)}
 	case "uuid written again":
-		// A is written twice, at 9 s and then at 100 ms as the file's last line, with LOST, at 5 s,
-		// below it between them. Claude Code's loader ranks each line it reads, so A's first line is
-		// the newest row, A is the last row too, and the resume goes from A. A loader that ranked only
-		// the last line of each uuid would find LOST the newest row, take it in the pass below A, and
-		// resume Q, A, LOST.
 		a["timestamp"] = stamp(9000)
 		rows = []map[string]any{q, a, lost, row("A", "Q", "assistant", 100)}
 	case "unreadable time off the chain":
@@ -434,12 +387,6 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 			"cwd": run.cwd, "sessionId": run.session, "content": gapRowText,
 			"legion": map[string]string{"repair": labelGapRow, "missing": ids["MISSING"]}})
 	default:
-		// The turn LOST, REPAIRED lost, a later Send resting on its answer, and a newer conversation of
-		// Claude Code's own, NEWQ and NEWA, after them, with or without Claude Code's last-prompt row
-		// naming A written before the turn, stale once the newer conversation ends the file off A's
-		// chain: the file as restored, without the turn; as it would stand had no row been lost, the
-		// turn in its place; and as a repair leaves it, the turn written after the newer conversation,
-		// with no last-prompt row or with Legion's naming A, the turn's answer or the newer answer.
 		var at, file string
 		stale := false
 		if shape, ok := strings.CutPrefix(name, "newer conversation, later Send with "); ok {
@@ -513,7 +460,6 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 	return path
 }
 
-// coverageResume is the case that resumes the named transcript, its rows marked with prefix.
 func coverageResume(name, prefix string) coverageCase {
 	return coverageCase{name: name, resume: true, prepare: func(run *coverageRun) ([]string, []string) {
 		path := coverageResumeTranscript(run, name, prefix)
@@ -521,9 +467,6 @@ func coverageResume(name, prefix string) coverageCase {
 	}}
 }
 
-// coverageUnresumable resumes the named transcript and delivers one Send, which Claude Code must
-// exit before taking, with no request carrying it reaching the provider. Where Claude Code takes
-// the Send instead, the failure names the markers of the conversation it resumed.
 func coverageUnresumable(t *testing.T, binary string, ca *coverageCA, name string) {
 	t.Helper()
 	prefix := coverageMarker(t, "RESUME") + "_"
@@ -571,8 +514,6 @@ func coverageResumedRequest(t *testing.T, binary string, ca *coverageCA, name st
 	return coverageMarkers(t, run, prefix, name)
 }
 
-// coverageMarkers is the markers, less prefix, of the resumed request that carries the Send of
-// run, which has ended, in the order its messages hold them.
 func coverageMarkers(t *testing.T, run *coverageRun, prefix, name string) []string {
 	t.Helper()
 	run.mu.Lock()
@@ -673,60 +614,31 @@ for line in sys.stdin:
         print(json.dumps({"type":"result", "subtype":"success", "is_error":False, "num_turns":1, "user_message_uuid":msg["uuid"], "user_message_uuids":[msg["uuid"]]}), flush=True)
 `
 
-// coverageCase is one known caller of the model, or a setting that keeps recovery closed.
 type coverageCase struct {
 	name     string
 	resume   bool
 	env      []string
 	settings map[string]any
-	// version, where set, is what the wrapper prints for a lone --version in the binary's place.
-	version string
-	// ownGroup is whether the wrapper puts Claude Code in a process group of its own, as a case that
-	// stops Claude Code needs: where the test's group has no parent outside it, as a container's
-	// first process's has none, a member's exit while another is stopped sends the whole group
-	// SIGHUP, the test among it.
+	version  string
 	ownGroup bool
-	// store is the store behind the case's journal.
-	store coverageStore
-	// signIn is whether prepare signs Claude Code in in place of the launch's API key: the
-	// bridge's environment then holds no ANTHROPIC_API_KEY, and each model request carries a token
-	// a stand-in issued (coverageRun.issue).
-	signIn bool
-	// prepare writes the case's settings files once the stand-ins listen, and returns what Claude
-	// Code's command line and the bridge's environment gain.
-	prepare func(run *coverageRun) (args, env []string)
-	// respond answers a model request; nil answers each with plain text.
-	respond func(run *coverageRun, req *coverageRequest, w http.ResponseWriter)
-	// token answers a POST /v1/oauth/token at ANTHROPIC_BASE_URL; nil answers it as any other
-	// request that is no model message.
-	token func(run *coverageRun, req *coverageRequest, w http.ResponseWriter)
-	// egress is what the egress witness answers a request it reads, in place of its refusal, where
-	// it answers ok.
-	egress func(run *coverageRun, method, url string, body []byte) (answer string, ok bool)
-	drive  func(run *coverageRun)
-	// callers name the requests the stand-in must see, each found by its own test of a request.
-	callers map[string]func(run *coverageRun, req *coverageRequest) bool
-	// closed is what recovery must find in the capture's start: "" for a capture that opens it,
-	// "no capture" where none must start, or words of the bar it must read.
-	closed string
-	// probe is whether a case where no capture starts still hands Claude Code Sends.
-	probe bool
-	// verify holds the case to rules of its own once the bridge has ended, version being what the
-	// binary printed for --version.
-	verify func(run *coverageRun, version string, records []JournalRecord, start *JournalRecord)
+	store    coverageStore
+	signIn   bool
+	prepare  func(run *coverageRun) (args, env []string)
+	respond  func(run *coverageRun, req *coverageRequest, w http.ResponseWriter)
+	token    func(run *coverageRun, req *coverageRequest, w http.ResponseWriter)
+	egress   func(run *coverageRun, method, url string, body []byte) (answer string, ok bool)
+	drive    func(run *coverageRun)
+	callers  map[string]func(run *coverageRun, req *coverageRequest) bool
+	closed   string
+	probe    bool
+	verify   func(run *coverageRun, version string, records []JournalRecord, start *JournalRecord)
 }
 
-// coverageStore is the store behind a case's journal.
 type coverageStore int
 
 const (
-	// coverageMemory is journalStore, which keeps every batch the journal sent it, so a case reads
-	// what reached the store as well as what it holds.
 	coverageMemory coverageStore = iota
-	// coveragePostgres is Oh My Pi's session table on a PostgreSQL database of the case's own, as a
-	// pod's journal keeps it beside its file (ompsessions.JournalStore).
 	coveragePostgres
-	// coverageLocalFile is the journal's file alone, as a tmux pane's journal is.
 	coverageLocalFile
 )
 
@@ -741,11 +653,6 @@ func (s coverageStore) String() string {
 	return "the in-memory store"
 }
 
-// coverageRequest is one request the stand-in provider received. special marks the one request
-// a case answered its own way (coverageRun.once); changed, one that carries the header of the
-// settings a case changed while Claude Code ran; flagged, one that carries the header of the
-// bridge's --settings file as a case rewrote it. done closes once the request's connection ends,
-// and abandoned is when a case that never answered it saw that, zero for any other.
 type coverageRequest struct {
 	path, model string
 	stream      bool
@@ -758,8 +665,6 @@ type coverageRequest struct {
 	abandoned   time.Time
 }
 
-// coverageMarker is a word no Claude Code prompt holds, so a request that carries it carries what
-// the case sent.
 func coverageMarker(t *testing.T, what string) string {
 	t.Helper()
 	b := make([]byte, 8)
@@ -769,8 +674,6 @@ func coverageMarker(t *testing.T, what string) string {
 	return "COVERAGE_" + what + "_" + hex.EncodeToString(b)
 }
 
-// coverageAnswer writes a streamed or whole answer of blocks with reason, as the Messages API
-// does, its usage reporting inputTokens.
 func coverageAnswer(w http.ResponseWriter, req *coverageRequest, blocks []map[string]any, reason string, inputTokens int) {
 	id, model := fmt.Sprintf("msg_coverage_%d", time.Now().UnixNano()), req.model
 	if !req.stream {
@@ -787,7 +690,6 @@ func coverageAnswer(w http.ResponseWriter, req *coverageRequest, blocks []map[st
 	w.(http.Flusher).Flush()
 }
 
-// coverageEvents are the server-sent events of one streamed answer.
 func coverageEvents(id, model string, blocks []map[string]any, reason string, inputTokens int) []string {
 	event := func(kind string, fields map[string]any) string {
 		fields["type"] = kind
@@ -814,7 +716,6 @@ func textBlock(text string) []map[string]any {
 	return []map[string]any{{"type": "text", "text": text}}
 }
 
-// lastUser is the JSON of the content of a request's last message.
 func lastUser(req *coverageRequest) string {
 	var body struct {
 		Messages []struct {
@@ -827,7 +728,6 @@ func lastUser(req *coverageRequest) string {
 	return string(body.Messages[len(body.Messages)-1].Content)
 }
 
-// toolNames are the tools a request offers.
 func toolNames(req *coverageRequest) []string {
 	var body struct {
 		Tools []struct {
@@ -842,12 +742,9 @@ func toolNames(req *coverageRequest) []string {
 	return names
 }
 
-// compactionAsk is in the request Claude Code 2.1.310 and 2.1.311 send to summarize a
-// conversation, whether by /compact, at its window, or after a refusal of its length.
 const compactionAsk = "Respond with TEXT ONLY"
 
 func coverageCases() []coverageCase {
-	// active is a request that carries the case's first Send and no tool result, answered once.
 	active := func(run *coverageRun, req *coverageRequest) bool {
 		last := lastUser(req)
 		return strings.Contains(last, run.marker) && !strings.Contains(last, "tool_result")
@@ -855,9 +752,6 @@ func coverageCases() []coverageCase {
 	summary := func(w http.ResponseWriter, req *coverageRequest) {
 		coverageAnswer(w, req, textBlock("<summary>COVERAGE_SUMMARY</summary>"), "end_turn", 100)
 	}
-	// toolStarts answers the first Send with a Bash tool that marks its start and then waits for the
-	// case to end the bridge, so the case cuts the bridge at the tool's start and nothing the tool
-	// leads to reaches the provider after the cut.
 	toolStarts := func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
 		if !run.once(req, active) {
 			coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
@@ -1030,8 +924,6 @@ func coverageCases() []coverageCase {
 					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
 				}
 			},
-			// Claude Code compacts after a refusal of the prompt's length only where the
-			// conversation holds an earlier turn to summarize.
 			drive: func(run *coverageRun) {
 				run.send("COVERAGE_FIRST_TURN")
 				run.send(run.marker)
@@ -1045,8 +937,6 @@ func coverageCases() []coverageCase {
 			},
 		},
 		{
-			// Claude Code's byte watchdog gives a stream that went silent after message_start 300 s,
-			// a floor its variable can only raise, before it asks again without streaming.
 			name: "the non-streaming fallback",
 			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
 				if !req.stream {
@@ -1057,8 +947,6 @@ func coverageCases() []coverageCase {
 					w.Header().Set("Content-Type", "text/event-stream")
 					_, _ = io.WriteString(w, coverageEvents("msg_coverage_silent", req.model, nil, "end_turn", 100)[0])
 					w.(http.Flusher).Flush()
-					// The handler holds the stream open, silent, until Claude Code asks without
-					// streaming; a handler cannot fail the test, so its wait has a bound of its own.
 					for started := time.Now(); !run.saw("non-streaming fallback") && time.Since(started) < 10*time.Minute; {
 						time.Sleep(100 * time.Millisecond)
 					}
@@ -1087,8 +975,6 @@ func coverageCases() []coverageCase {
 			closed: "CLAUDE_CODE_ENTRYPOINT=remote",
 		},
 		{
-			// What the flag holds is a managed setting that touches no model call: the flag alone keeps
-			// recovery closed, since the bridge reads no setting it loads.
 			name: "a launch that passes --managed-settings",
 			prepare: func(*coverageRun) (args, env []string) {
 				return []string{"--managed-settings", `{"disableAllHooks":true}`}, nil
@@ -1167,9 +1053,6 @@ func coverageCases() []coverageCase {
 				for _, path := range []string{run.userSettings(), run.projectSettings(), run.localSettings()} {
 					run.writeJSON(path, changed)
 				}
-				// Claude Code applies a changed settings file a moment after the change; Sends go on
-				// until a request carries the header only the changed files name. A call that goes
-				// past the capture never reaches the provider, so each Send's wait has a bound.
 				for attempt := 1; !run.saw("after the change"); attempt++ {
 					if attempt > 20 {
 						run.t.Fatalf("no request of 20 Sends after the settings files changed carries %s, so Claude Code did not apply the change", coverageChangedHeader)
@@ -1242,10 +1125,6 @@ func coverageCases() []coverageCase {
 			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
 		},
 		{
-			// The shape of the login the next case stores: Claude Code started with it restores it
-			// and turns to that gateway, which it first asks for its settings (the stand-in serves
-			// none Claude Code accepts, so it says it could not load them and exits), and the
-			// bridge starts no capture.
 			name: "a gateway login stored before Claude Code starts",
 			prepare: func(run *coverageRun) (args, env []string) {
 				run.startGateway()
@@ -1294,8 +1173,6 @@ func coverageCases() []coverageCase {
 			},
 		},
 		{
-			// A process a tool starts has Claude Code's environment, the capture's
-			// ANTHROPIC_BASE_URL in it, and may call a model at that URL itself.
 			name: "a tool's own model call",
 			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
 				switch {
@@ -1328,7 +1205,6 @@ func coverageCases() []coverageCase {
 					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
 					return
 				}
-				// A handler cannot fail the test, so its wait has a bound of its own.
 				select {
 				case <-req.done:
 					run.mu.Lock()
@@ -1347,9 +1223,6 @@ func coverageCases() []coverageCase {
 			verify: checkHeldStop,
 		},
 		{
-			// Claude Code on Linux reads managed settings from /etc/claude-code alone, which a test
-			// cannot write, so only the bridge reads the case's own; Claude Code calls the provider
-			// its environment names, as it would the one managed settings name.
 			name: "managed settings set ANTHROPIC_BASE_URL",
 			prepare: func(run *coverageRun) (args, env []string) {
 				managed := filepath.Join(run.dir, "managed")
@@ -1379,8 +1252,6 @@ func coverageCases() []coverageCase {
 			},
 		},
 		{
-			// The stored sign-in's access token has expired, so Claude Code refreshes it at the
-			// sign-in's own host, through the egress witness, before its first model call.
 			name:   "an OAuth sign-in, its token refreshed",
 			signIn: true,
 			prepare: func(run *coverageRun) (args, env []string) {
@@ -1415,9 +1286,6 @@ func coverageCases() []coverageCase {
 				}
 				return nil, []string{"ANTHROPIC_FEDERATION_RULE_ID=fdrl_coverage", "ANTHROPIC_ORGANIZATION_ID=org_coverage", "ANTHROPIC_IDENTITY_TOKEN_FILE=" + identity}
 			},
-			// Claude Code 2.1.310 and 2.1.311 exchange the identity token again before a call once
-			// fewer than 30 s of the token they hold are left, so a token issued for 25 s is
-			// refreshed before each later call.
 			token: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "application/json")
 				if !strings.Contains(req.text, "jwt-bearer") || !run.holdsSecret(req.text) {
@@ -1455,9 +1323,6 @@ func coverageCases() []coverageCase {
 			drive:   driveDurableToolUse,
 		},
 		{
-			// Claude Code is stopped before the Send's hand-over, so it reads none of it and calls no
-			// model, and is killed with the bridge: nothing of the Send's turn survives the cut, which
-			// the restart would replay into a Claude Code of a version the coverage runs read.
 			name:     "a healthy cut on a Claude Code version the coverage runs did not read",
 			version:  "2.1.399",
 			ownGroup: true,
@@ -1474,9 +1339,6 @@ func coverageCases() []coverageCase {
 	}
 }
 
-// coverageToolModel is what the tool of "a tool's own model call" runs with python3, given the
-// file to record its ANTHROPIC_BASE_URL in and the text to send: one model message, at the URL and
-// with the key it inherited.
 const coverageToolModel = `
 import json, os, sys, urllib.request
 base = os.environ.get("ANTHROPIC_BASE_URL", "")
@@ -1489,11 +1351,6 @@ with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, 
     print(json.load(answer)["content"][0]["text"])
 `
 
-// checkToolModel holds "a tool's own model call" to Child: the tool inherited the capture's
-// loopback listener as ANTHROPIC_BASE_URL; the journal holds the call's answer after the Send's
-// hand-over, and recovery's witness (Journal.ResponseSince) counts that answer by itself as a
-// model answer after the hand-over, so a cut after it replays no Send; and once the bridge has
-// ended, a call at that URL fails and reaches no provider.
 func checkToolModel(run *coverageRun, _ string, records []JournalRecord, start *JournalRecord) {
 	t := run.t
 	t.Helper()
@@ -1552,12 +1409,6 @@ func checkToolModel(run *coverageRun, _ string, records []JournalRecord, start *
 	}
 }
 
-// driveHeldStop hands Claude Code a Send whose answer the provider holds before any byte, presses
-// Stop on its turn 130 s later, as the current plugin does, and then hands it another Send. Over
-// the hold the turn runs on and Claude Code asks for its answer once. The Stop meets c-interrupt at
-// the bridge: the turn ends within 2 s of the press, as the turns watch a plugin draws the view
-// from reports, the Stop is answered stopped within 4 s, and the next Send runs (checkHeldStop: in
-// the same Claude Code). The capture ends the provider's request once Claude Code drops it.
 func driveHeldStop(run *coverageRun) {
 	t := run.t
 	t.Helper()
@@ -1604,8 +1455,6 @@ func driveHeldStop(run *coverageRun) {
 	run.send(coverageMarker(t, "AFTER_STOP"))
 }
 
-// checkHeldStop holds the Send after the Stop to c-interrupt's last part: it went to the Claude
-// Code process the held Send went to.
 func checkHeldStop(run *coverageRun, _ string, records []JournalRecord, _ *JournalRecord) {
 	t := run.t
 	t.Helper()
@@ -1619,10 +1468,6 @@ func checkHeldStop(run *coverageRun, _ string, records []JournalRecord, _ *Journ
 	}
 }
 
-// checkManaged holds "managed settings set ANTHROPIC_BASE_URL" to the bypass rule: the bridge
-// logs the managed source where it starts no capture, the journal holds no answer of a capture,
-// Claude Code called the provider itself and no model call reached the egress witness, and the
-// Send's hand-over names no capture (Probe, checkProbe).
 func checkManaged(run *coverageRun, version string, records []JournalRecord, _ *JournalRecord) {
 	t := run.t
 	t.Helper()
@@ -1646,9 +1491,6 @@ func checkManaged(run *coverageRun, version string, records []JournalRecord, _ *
 	checkProbe(run, version, "", records)
 }
 
-// checkProbe holds the Send's hand-over to Probe: it names capture, "" where none started, and
-// version, the one the bridge's probe read from Claude Code's --version, which is what the
-// bridge's version gate reads.
 func checkProbe(run *coverageRun, version, capture string, records []JournalRecord) {
 	t := run.t
 	t.Helper()
@@ -1661,9 +1503,6 @@ func checkProbe(run *coverageRun, version, capture string, records []JournalReco
 	}
 }
 
-// checkRefreshed holds "an OAuth sign-in, its token refreshed" to its sign-in: Claude Code
-// refreshed the stored token at the sign-in's host, through the egress witness and not at
-// ANTHROPIC_BASE_URL, and each model call carried a token that refresh issued (checkCalls).
 func checkRefreshed(run *coverageRun, _ string, _ []JournalRecord, _ *JournalRecord) {
 	t := run.t
 	t.Helper()
@@ -1682,10 +1521,6 @@ func checkRefreshed(run *coverageRun, _ string, _ []JournalRecord, _ *JournalRec
 	}
 }
 
-// checkFederated holds "workload identity federation..." to its sign-in: Claude Code exchanged the
-// identity token at ANTHROPIC_BASE_URL, through the capture, and again before a later call; each
-// model call carried a token an exchange issued (checkCalls); no exchange reached the egress
-// witness; and the capture kept no byte of any answer that is no model message's.
 func checkFederated(run *coverageRun, _ string, records []JournalRecord, start *JournalRecord) {
 	t := run.t
 	t.Helper()
@@ -1707,25 +1542,10 @@ func checkFederated(run *coverageRun, _ string, records []JournalRecord, start *
 	}
 }
 
-// coverageHoldWindow is how long driveDurableToolUse holds the write of the answer that names its
-// tool: Claude Code 2.1.310 and 2.1.311 start a Bash tool well within it of having that answer.
 const coverageHoldWindow = 15 * time.Second
 
-// coverageStepWait bounds a wait for one step of the bridge or Claude Code that takes seconds:
-// Claude Code's start, and each step of the store and healthy-cut cases. A step that never comes
-// fails its case by name in minutes rather than at the test binary's deadline, which would leave
-// the cases after it none.
 const coverageStepWait = 2 * time.Minute
 
-// driveDurableToolUse hands Claude Code the Send whose answer names a Bash tool (toolStarts) and
-// holds the write of that answer's record where the case's store makes it durable: the session
-// table's append of its batch, or the sync of the local file that holds it. Over
-// coverageHoldWindow of that hold the tool must not start, since the capture forwards no byte of a
-// batch before its record is durable. The hold then ends, and once the tool starts the case cuts
-// the bridge off its store: the journal a restart restores from it, the session table's row alone,
-// as a pod whose disk is lost restores it, or the file as its last completed sync left it, must
-// hold the answer's tool_use bytes and the record that closes its block. The bridge then ends,
-// before the tool does.
 func driveDurableToolUse(run *coverageRun) {
 	t := run.t
 	t.Helper()
@@ -1733,9 +1553,6 @@ func driveDurableToolUse(run *coverageRun) {
 		return r.Kind == JournalResponse && bytes.Contains(r.Data, []byte(run.toolID))
 	}
 	held, release := run.holdRecord(ofTool)
-	// The Send's take is recorded in the journal before the bridge answers it, and its record may
-	// be in the batch whose write the case holds, or behind it: its answer can come only once the
-	// hold ends, so the case reads none.
 	run.offer(run.marker)
 	run.waitWithin("the provider's answer that names the tool, and "+run.c.store.String()+" holding the write of its record", coverageStepWait, held)
 	started := func() bool { _, err := os.Stat(run.toolStarted()); return err == nil }
@@ -1764,10 +1581,6 @@ func driveDurableToolUse(run *coverageRun) {
 	}
 }
 
-// driveHealthyCut runs the case's first Send through, cuts the bridge with a second Send handed
-// over and nothing of its turn anywhere (cutBeforeAnyModelCall), starts the session's next bridge
-// (restart), waits for the restart to decide the cut Send, and runs one more Send, which a replay
-// of the cut Send would have gone to Claude Code ahead of.
 func driveHealthyCut(run *coverageRun) {
 	run.t.Helper()
 	run.sendWithin(run.marker, coverageStepWait)
@@ -1778,16 +1591,10 @@ func driveHealthyCut(run *coverageRun) {
 	run.sendWithin(coverageMarker(run.t, "AFTER_RESTART"), coverageStepWait)
 }
 
-// coverageRestartDecision finds the line in which a restart decides attempt uuid.
 func coverageRestartDecision(uuid string) *regexp.Regexp {
 	return regexp.MustCompile(`the restart (?:leaves|hands|takes|withdraws|keeps) attempt ` + regexp.QuoteMeta(uuid) + `[^\n]*`)
 }
 
-// checkHealthyCut holds "a healthy cut on a Claude Code version the coverage runs did not read" to
-// the version bar: though nothing of the cut Send's turn survived, the restart leaves it undecided,
-// for the capture's start names Claude Code 2.1.399, and hands it over no more: the journal holds
-// its one hand-over, and no request carrying it reached the provider, also once the restarted
-// Claude Code had run the next Send.
 func checkHealthyCut(run *coverageRun, _ string, records []JournalRecord, _ *JournalRecord) {
 	t := run.t
 	t.Helper()
@@ -1814,9 +1621,6 @@ func checkHealthyCut(run *coverageRun, _ string, records []JournalRecord, _ *Jou
 	}
 }
 
-// coverageHeldSink is the store behind a case's journal, with the faults the case sets: it holds
-// the append of the first batch holds answers true for until the case releases it, and once the
-// case cuts the bridge off it, it refuses every write, as a store a crash cut off takes none.
 type coverageHeldSink struct {
 	JournalSink
 	mu      sync.Mutex
@@ -1826,11 +1630,8 @@ type coverageHeldSink struct {
 	cut     bool
 }
 
-// errCoverageCut is a write of the journal's store after the case cut the bridge off it.
 var errCoverageCut = errors.New("the case cut the bridge off its journal's store")
 
-// hold makes the append of the first later batch holds answers true for wait until release; held
-// reports whether one waits.
 func (s *coverageHeldSink) hold(holds func(batch []byte) bool) (held func() bool, release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1875,7 +1676,6 @@ func (s *coverageHeldSink) Replace(ctx context.Context, lines []byte) error {
 	return s.JournalSink.Replace(ctx, lines)
 }
 
-// cutOff refuses every later write.
 func (s *coverageHeldSink) cutOff() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1888,7 +1688,6 @@ func (s *coverageHeldSink) isCut() bool {
 	return s.cut
 }
 
-// coverageHandover is the first hand-over of records whose frame holds text, or nil.
 func coverageHandover(records []JournalRecord, text string) *JournalRecord {
 	for i, r := range records {
 		if r.Kind == JournalHandover && bytes.Contains(r.Line, []byte(text)) {
@@ -1898,8 +1697,6 @@ func coverageHandover(records []JournalRecord, text string) *JournalRecord {
 	return nil
 }
 
-// coverageRun is one bridge with its own Claude Code, configuration, working directory, journal
-// store, stand-in provider, decoy and egress witness.
 type coverageRun struct {
 	t                  *testing.T
 	c                  coverageCase
@@ -1918,35 +1715,24 @@ type coverageRun struct {
 	answers            *bufio.Reader
 	cancel             context.CancelFunc
 	done               chan struct{}
-	// cut is the Send a case hands to a stopped Claude Code before its cut (cutBeforeAnyModelCall).
-	cut string
-	// argv is Claude Code's command line under the case's launch, resuming the session where resume
-	// is set, and env the bridge's environment: what each bridge of the run starts with.
-	argv func(resume bool) []string
-	env  []string
-	// store is the case's in-memory store (coverageMemory); sink, the session table's store, on the
-	// database whose URL dsn names and the file dsnFile holds (coveragePostgres); files, the writer
-	// of the journal's file (coverageLocalFile).
-	store        *journalStore
-	sink         *coverageHeldSink
-	dsn, dsnFile string
-	files        *journalFiles
+	cut                string
+	argv               func(resume bool) []string
+	env                []string
+	store              *journalStore
+	sink               *coverageHeldSink
+	dsn, dsnFile       string
+	files              *journalFiles
 
-	mu        sync.Mutex
-	requests  []*coverageRequest
-	inFlight  int
-	last      time.Time
-	egress    []string
-	decoyed   []string
-	gatewayed []string
-	// secrets are the credentials of the case's sign-in, and issued the tokens a stand-in issued:
-	// neither the journal, the store nor the log may hold one.
+	mu              sync.Mutex
+	requests        []*coverageRequest
+	inFlight        int
+	last            time.Time
+	egress          []string
+	decoyed         []string
+	gatewayed       []string
 	secrets, issued []string
 }
 
-// coverageChangedHeader is the request header that the settings files a case changes while Claude
-// Code runs name, and nothing else; coverageFlagHeader is the one the bridge's --settings file
-// names as a case rewrites it.
 const coverageChangedHeader, coverageFlagHeader = "X-Coverage-Changed", "X-Coverage-Flag"
 
 func (run *coverageRun) userSettings() string { return filepath.Join(run.config, "settings.json") }
@@ -1959,13 +1745,11 @@ func (run *coverageRun) localSettings() string {
 	return filepath.Join(run.cwd, ".claude", "settings.local.json")
 }
 
-// setBaseURL writes settings at path whose env names url as ANTHROPIC_BASE_URL.
 func (run *coverageRun) setBaseURL(path, url string) {
 	run.t.Helper()
 	run.writeJSON(path, map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": url}})
 }
 
-// setGlobalBaseURL adds to the global config's env url as ANTHROPIC_BASE_URL.
 func (run *coverageRun) setGlobalBaseURL(url string) {
 	run.t.Helper()
 	path := filepath.Join(run.config, ".claude.json")
@@ -1981,12 +1765,6 @@ func (run *coverageRun) setGlobalBaseURL(url string) {
 	run.writeJSON(path, global)
 }
 
-// changeFlagFile rewrites, while Claude Code runs, the bridge's own --settings file to hold env as
-// its env, and user settings to hold userEnv, then sends until a request carries the header of
-// one or the other, so Claude Code has applied a settings change. A call that goes past the
-// capture never reaches the provider, so each Send's wait has a bound; check holds every call to
-// the capture. It logs whether Claude Code read the rewritten file: requests then carry its
-// header, since flag settings win over user settings.
 func (run *coverageRun) changeFlagFile(env, userEnv map[string]any) {
 	run.t.Helper()
 	run.send(run.marker)
@@ -2012,8 +1790,6 @@ func (run *coverageRun) changeFlagFile(env, userEnv map[string]any) {
 func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCase) *coverageRun {
 	t.Helper()
 	dir := t.TempDir()
-	// The page's marker has no underscore: WebFetch turns the page into Markdown (turndown),
-	// which writes each one as \_.
 	run := &coverageRun{t: t, c: c, dir: dir, config: filepath.Join(dir, "config"), cwd: filepath.Join(dir, "cwd"), session: newCaptureUUID(t),
 		marker: coverageMarker(t, "SEND"), systemMarker: coverageMarker(t, "SYSTEM"), credential: coverageMarker(t, "CREDENTIAL"),
 		toolID: "toolu_" + coverageMarker(t, "TOOL"), child: coverageMarker(t, "TOOL_MODEL"), cut: coverageMarker(t, "CUT"),
@@ -2059,7 +1835,6 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 		run.egress = append(run.egress, seen)
 		run.mu.Unlock()
 	}, answer)
-	// The decoy is where a case's settings name a URL that no call may reach; it refuses each.
 	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		run.mu.Lock()
 		run.decoyed = append(run.decoyed, r.Method+" "+r.URL.Path)
@@ -2070,12 +1845,8 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 	}))
 	t.Cleanup(decoy.Close)
 	run.provider, run.decoy = provider.URL, decoy.URL
-	// The bridge reads project and local settings in its own working directory, which is Claude
-	// Code's where the bridge starts it.
 	t.Chdir(run.cwd)
 
-	// The wrapper tells the test which inbox the bridge gave Claude Code and starts it in the
-	// run's working directory; it execs the binary, so the bridge's process is Claude Code.
 	version, execClaude := "", "exec "+shellprefix.Literal(binary)
 	if c.version != "" {
 		version = `if [ "$#" = 1 ] && [ "$1" = --version ]; then echo ` + shellprefix.Literal(c.version+" (Claude Code)") + `; exit 0; fi
@@ -2123,8 +1894,6 @@ cd `+shellprefix.Literal(run.cwd)+` || exit 1
 	case coverageMemory:
 		run.store = &journalStore{}
 	case coveragePostgres:
-		// A database of the case's own on the server LEGION_TEST_PG_DSN names; the bridge's
-		// environment names it as a pod's names the session database (startBridge).
 		run.dsn, run.dsnFile = testdb.DSNFile(t, "legion_coverage_journal")
 		env = append(env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+run.dsnFile)
 	case coverageLocalFile:
@@ -2141,10 +1910,6 @@ cd `+shellprefix.Literal(run.cwd)+` || exit 1
 	return run
 }
 
-// startBridge starts a bridge of the run, which starts Claude Code with argv, and connects to the
-// inbox it gives Claude Code, unless the case starts no capture and hands nothing over. The
-// session table's store is opened from the bridge's environment, as the legion command opens it
-// for a pod's bridge (cmd/legion's keepJournalInSessionTable).
 func (run *coverageRun) startBridge(argv []string) {
 	t := run.t
 	t.Helper()
@@ -2152,8 +1917,6 @@ func (run *coverageRun) startBridge(argv []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A rewrite drops the responses of a settled delivery; with none during the case, the
-	// journal holds a response of each request the capture answered, which check counts.
 	cfg.rewriteEvery = math.MaxInt32
 	switch run.c.store {
 	case coverageMemory:
@@ -2219,8 +1982,6 @@ func (run *coverageRun) startBridge(argv []string) {
 	run.inbox, run.answers = inbox, bufio.NewReader(inbox)
 }
 
-// restart starts the session's next bridge, on the journal and the store the run's last bridge
-// left, with Claude Code resuming the session, as a runtime starts a session again after a crash.
 func (run *coverageRun) restart() {
 	run.t.Helper()
 	if err := os.Remove(run.inboxFile); err != nil {
@@ -2229,11 +1990,6 @@ func (run *coverageRun) restart() {
 	run.startBridge(run.argv(true))
 }
 
-// cutBeforeAnyModelCall stops the Claude Code that took the case's first Send, hands it run.cut,
-// and once that hand-over is durable and its frame waits unread in Claude Code's stdin, kills
-// Claude Code and ends the bridge: a healthy cut, after which neither the transcript, a sidechain
-// nor the journal holds anything of the cut Send's turn, and no model answered after its hand-over.
-// It answers the cut Send's hand-over.
 func (run *coverageRun) cutBeforeAnyModelCall() JournalRecord {
 	t := run.t
 	t.Helper()
@@ -2263,8 +2019,6 @@ func (run *coverageRun) cutBeforeAnyModelCall() JournalRecord {
 		cut = handover(run.cut)
 		return err == nil && cut != nil && coverageHandover(coverageRecords(stored), run.cut) != nil
 	})
-	// The bridge may decide that Claude Code did not take a frame it could not write, which no
-	// restart would replay; the cut is of a frame Claude Code holds unread.
 	run.waitWithin("the cut Send's frame to wait in Claude Code's stdin", coverageStepWait, func() bool { return coveragePipeBytes(pid) >= len(cut.Line) })
 	run.mu.Lock()
 	asked = len(run.requests) - asked
@@ -2279,14 +2033,11 @@ func (run *coverageRun) cutBeforeAnyModelCall() JournalRecord {
 	return *cut
 }
 
-// coverageProcessState is the state /proc gives process pid, "T" once it is stopped, or "" where it
-// cannot be read.
 func coverageProcessState(pid int) string {
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return ""
 	}
-	// The command's name, in parentheses, may hold spaces; the state follows its closing one.
 	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
 	if len(fields) == 0 {
 		return ""
@@ -2294,8 +2045,6 @@ func coverageProcessState(pid int) string {
 	return fields[0]
 }
 
-// coveragePipeBytes is how many bytes wait in the pipe process pid reads as its stdin, 0 where it
-// cannot be read.
 func coveragePipeBytes(pid int) int {
 	stdin, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/0", pid), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -2309,16 +2058,12 @@ func coveragePipeBytes(pid int) int {
 	return n
 }
 
-// holdRecord holds the first write of a record of answers true for where the case's store makes it
-// durable, until release: the session table's append of its batch (coveragePostgres), or the sync
-// of the local file that holds it (coverageLocalFile). held reports whether that write waits.
 func (run *coverageRun) holdRecord(of func(JournalRecord) bool) (held func() bool, release func()) {
 	run.t.Helper()
 	holds := func(data []byte) bool { return slices.ContainsFunc(coverageRecords(data), of) }
 	switch run.c.store {
 	case coveragePostgres:
 		held, release = run.sink.hold(holds)
-		// A case that fails while the append waits frees it, so its bridge's journal can close.
 		run.t.Cleanup(release)
 		return held, release
 	case coverageLocalFile:
@@ -2345,10 +2090,6 @@ func (run *coverageRun) holdRecord(of func(JournalRecord) bool) (held func() boo
 	return nil, nil
 }
 
-// cutOffStore cuts the bridge off the store that makes its journal durable, as a crash does, and
-// answers the records of the journal a restart restores from that store: the session table's row
-// alone, as a pod whose disk is lost restores it (coveragePostgres), or the file as its last
-// completed sync left it (coverageLocalFile).
 func (run *coverageRun) cutOffStore() []JournalRecord {
 	t := run.t
 	t.Helper()
@@ -2368,8 +2109,6 @@ func (run *coverageRun) cutOffStore() []JournalRecord {
 	return nil
 }
 
-// sessionTableJournal is what the session table holds at the journal's path, read whole on a
-// connection of its own as Oh My Pi reads a session (ompsessions.Read).
 func (run *coverageRun) sessionTableJournal() []byte {
 	t := run.t
 	t.Helper()
@@ -2387,9 +2126,6 @@ func (run *coverageRun) sessionTableJournal() []byte {
 	return content
 }
 
-// stored is what the store behind the case's journal holds: of the in-memory store, every batch it
-// was sent too; of the session table, the text of every row of each table of the case's database,
-// and the journal's row read whole. The local file journal has no store.
 func (run *coverageRun) stored() []byte {
 	t := run.t
 	t.Helper()
@@ -2409,7 +2145,6 @@ func (run *coverageRun) stored() []byte {
 			t.Fatalf("connect to the session database within %s: %v", coverageStepWait, err)
 		}
 		defer func() { _ = conn.Close(ctx) }()
-		// TableRows reads with no deadline of its own; the server ends each of its statements.
 		if _, err := conn.Exec(connect, "set statement_timeout = '2min'"); err != nil {
 			t.Fatal(err)
 		}
@@ -2451,32 +2186,24 @@ func (run *coverageRun) journalPath() string {
 	return claudelaunch.JournalPath(run.config, run.session)
 }
 
-// toolStarted is the file the tool of toolStarts makes as it starts, and toolEnded the one it waits
-// for before it ends.
 func (run *coverageRun) toolStarted() string { return filepath.Join(run.dir, "tool-started") }
 
 func (run *coverageRun) toolEnded() string { return filepath.Join(run.dir, "tool-ended") }
 
-// toolBase is where the tool of "a tool's own model call" records the ANTHROPIC_BASE_URL it
-// inherited.
 func (run *coverageRun) toolBase() string { return filepath.Join(run.dir, "tool-base-url") }
 
-// keepSecret adds values to the credentials of the case's sign-in.
 func (run *coverageRun) keepSecret(values ...string) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	run.secrets = append(run.secrets, values...)
 }
 
-// holdsSecret is whether text holds a credential of the case's sign-in.
 func (run *coverageRun) holdsSecret(text string) bool {
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	return slices.ContainsFunc(run.secrets, func(secret string) bool { return strings.Contains(text, secret) })
 }
 
-// issue is a token a stand-in issues, named for what: a model request may carry it, and neither
-// the journal, the store nor the log may hold it.
 func (run *coverageRun) issue(what string) string {
 	token := "COVERAGE_" + what + "_" + rand.Text()
 	run.mu.Lock()
@@ -2485,15 +2212,12 @@ func (run *coverageRun) issue(what string) string {
 	return token
 }
 
-// carries is whether key, a request's credential headers, carries the launch's credential or a
-// token a stand-in issued.
 func (run *coverageRun) carries(key string) bool {
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	return strings.Contains(key, run.credential) || slices.ContainsFunc(run.issued, func(token string) bool { return strings.Contains(key, token) })
 }
 
-// count is how many requests the stand-in received that the named caller's test passes.
 func (run *coverageRun) count(caller string) int {
 	test := run.c.callers[caller]
 	run.mu.Lock()
@@ -2508,15 +2232,12 @@ func (run *coverageRun) count(caller string) int {
 	return n
 }
 
-// coverageTurnReport is a report of the bridge's turns watch, with when it came.
 type coverageTurnReport struct {
 	Running bool   `json:"running"`
 	Turn    string `json:"turn"`
 	at      time.Time
 }
 
-// watchTurns opens a turns watch on a connection of its own to the bridge's inbox, as a plugin
-// does to draw the turn's state, and answers its reports as they come.
 func (run *coverageRun) watchTurns() <-chan coverageTurnReport {
 	run.t.Helper()
 	conn, err := net.Dial("unix", run.inboxPath)
@@ -2543,7 +2264,6 @@ func (run *coverageRun) watchTurns() <-chan coverageTurnReport {
 	return reports
 }
 
-// turnReport is the next report of a turns watch, which must come within bound.
 func (run *coverageRun) turnReport(reports <-chan coverageTurnReport, bound time.Duration) coverageTurnReport {
 	run.t.Helper()
 	select {
@@ -2558,8 +2278,6 @@ func (run *coverageRun) turnReport(reports <-chan coverageTurnReport, bound time
 	return coverageTurnReport{}
 }
 
-// stop presses Stop on turn on a connection of its own to the bridge's inbox, with the wait the
-// current plugin states, and answers the bridge's answer and when the press and the answer were.
 func (run *coverageRun) stop(turn string) (answer InboxAnswer, pressed, answered time.Time) {
 	run.t.Helper()
 	conn, err := net.Dial("unix", run.inboxPath)
@@ -2584,8 +2302,6 @@ func (run *coverageRun) stop(turn string) (answer InboxAnswer, pressed, answered
 	return answer, pressed, answered
 }
 
-// serve is the stand-in provider: it records each request, answers count_tokens, the model list
-// and, where the case says how, a token exchange, and hands each model request to the case.
 func (run *coverageRun) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	var fields struct {
@@ -2623,7 +2339,6 @@ func (run *coverageRun) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// once is whether req passes test and is the first such request the case answers specially.
 func (run *coverageRun) once(req *coverageRequest, test func(*coverageRun, *coverageRequest) bool) bool {
 	if !test(run, req) {
 		return false
@@ -2637,7 +2352,6 @@ func (run *coverageRun) once(req *coverageRequest, test func(*coverageRun, *cove
 	return true
 }
 
-// saw is whether the stand-in has received a request the named caller test passes.
 func (run *coverageRun) saw(caller string) bool {
 	test := run.c.callers[caller]
 	run.mu.Lock()
@@ -2646,15 +2360,11 @@ func (run *coverageRun) saw(caller string) bool {
 	return slices.ContainsFunc(requests, func(req *coverageRequest) bool { return test(run, req) })
 }
 
-// send delivers text through the bridge's inbox, waits for Claude Code to take it, and then for
-// the turns it starts to end: a request after the delivery, then none in flight and none for a
-// few seconds.
 func (run *coverageRun) send(text string) {
 	run.t.Helper()
 	run.sendWithin(text, waitBound(run.t))
 }
 
-// sendWithin is send, its wait for the turns to end bounded by bound.
 func (run *coverageRun) sendWithin(text string, bound time.Duration) {
 	run.t.Helper()
 	run.mu.Lock()
@@ -2668,13 +2378,11 @@ func (run *coverageRun) sendWithin(text string, bound time.Duration) {
 	})
 }
 
-// deliver hands text to the bridge's inbox and waits for Claude Code to take it.
 func (run *coverageRun) deliver(text string) {
 	run.t.Helper()
 	run.deliverWithin(text, waitBound(run.t))
 }
 
-// deliverWithin is deliver, its wait for the take bounded by bound.
 func (run *coverageRun) deliverWithin(text string, bound time.Duration) {
 	run.t.Helper()
 	id := run.offer(text)
@@ -2690,7 +2398,6 @@ func (run *coverageRun) deliverWithin(text string, bound time.Duration) {
 	}
 }
 
-// offer hands text to the bridge's inbox and answers the delivery's id, reading no answer.
 func (run *coverageRun) offer(text string) string {
 	run.t.Helper()
 	id := coverageMarker(run.t, "DELIVERY")
@@ -2700,8 +2407,6 @@ func (run *coverageRun) offer(text string) string {
 	return id
 }
 
-// startGateway starts a stand-in gateway, which records each request and answers a model
-// request as the provider does.
 func (run *coverageRun) startGateway() {
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -2724,10 +2429,6 @@ func (run *coverageRun) startGateway() {
 	run.gateway = gateway.URL
 }
 
-// storeGatewayLogin stores a gateway login for the stand-in gateway where Claude Code 2.1.310 and
-// 2.1.311 keep it on Linux: enterpriseGateway in the configuration directory's credential store,
-// with the gateway's host trusted at the fingerprint they read for a plain-HTTP loopback gateway,
-// "http-loopback". They restore such a login only as they start (x_n).
 func (run *coverageRun) storeGatewayLogin() {
 	run.t.Helper()
 	run.writeJSON(filepath.Join(run.config, ".credentials.json"), map[string]any{
@@ -2740,7 +2441,6 @@ func (run *coverageRun) waitFor(what string, holds func() bool) {
 	run.waitWithin(what, waitBound(run.t), holds)
 }
 
-// waitWithin waits for holds for bound at most.
 func (run *coverageRun) waitWithin(what string, bound time.Duration, holds func() bool) {
 	run.t.Helper()
 	deadline := time.Now().Add(min(bound, waitBound(run.t)))
@@ -2752,7 +2452,6 @@ func (run *coverageRun) waitWithin(what string, bound time.Duration, holds func(
 	}
 }
 
-// end stops the bridge and waits for Run to return.
 func (run *coverageRun) end() {
 	run.cancel()
 	select {
@@ -2762,7 +2461,6 @@ func (run *coverageRun) end() {
 	}
 }
 
-// check holds the case to the coverage rules (the named test's comment says which).
 func (run *coverageRun) check(version string, c coverageCase) {
 	t := run.t
 	t.Helper()
@@ -2830,10 +2528,6 @@ func (run *coverageRun) check(version string, c coverageCase) {
 	}
 }
 
-// checkCalls holds each call of the case to the capture: none reached the egress witness, the
-// journal holds a response of each request the provider answered, of whichever of the case's
-// captures served it, each model request carried the launch's credential or a token a stand-in
-// issued, and the provider saw each of the case's callers.
 func (run *coverageRun) checkCalls(c coverageCase, records []JournalRecord) {
 	t := run.t
 	t.Helper()
@@ -2893,9 +2587,6 @@ func coverageRecords(raw []byte) []JournalRecord {
 	return records
 }
 
-// coverageCA is a fixture-only certificate authority, which Claude Code trusts through
-// NODE_EXTRA_CA_CERTS, so the egress witness can read the request line of each HTTPS request
-// Claude Code sends through its proxy, and the WebFetch page can be HTTPS.
 type coverageCA struct {
 	cert *x509.Certificate
 	key  *ecdsa.PrivateKey
@@ -2926,7 +2617,6 @@ func newCoverageCA(t *testing.T) *coverageCA {
 	return &coverageCA{cert: cert, key: key, file: file}
 }
 
-// issue is a certificate for host, signed by the authority.
 func (ca *coverageCA) issue(host string) (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -2947,10 +2637,6 @@ func (ca *coverageCA) issue(host string) (tls.Certificate, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
-// witness is a proxy that refuses every request after it reads its line, which it hands to seen:
-// for HTTPS, the request inside the tunnel, read with a certificate of the authority's. Where
-// answer is not nil, it reads the request's body too, and a request answer answers ok gets that
-// answer as a 200 JSON body. It answers its own URL.
 func (ca *coverageCA) witness(t *testing.T, seen func(string), answer func(method, url string, body []byte) (string, bool)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

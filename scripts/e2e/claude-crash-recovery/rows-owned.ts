@@ -1,8 +1,3 @@
-// The rows of claude-crash-recovery from the owned- rows of a Legion-owned recovery record to
-// settle-final-no-result, with the checks they share: the stalled-take, taken-incomplete and
-// taken-unsaved rows, stop-check-window, stop-check-send, hooks-disabled-input, the fold- rows of a
-// running turn's fold and the settle- rows.
-// scripts/e2e/docs/claude-crash-recovery.md says what each row and control claims.
 import { AssertionError } from "node:assert";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -94,25 +89,20 @@ import {
   witnessed,
 } from "./rows-takes";
 
-/** A block of a model request's conversation: role, block type and words. */
 type Block = [unknown, unknown, string];
 
-/** A character other than ASCII whitespace: a line that holds one is not blank. */
 const BYTE_TEXT = /[^ \t\n\r\v\f]/;
 
-/** The JSON value of each line of data that holds more than ASCII whitespace. */
 function jsonLines(data: Buffer | null): Rec[] {
   return splitlines(data ?? Buffer.alloc(0))
     .filter((line) => BYTE_TEXT.test(line.toString("latin1")))
     .map((line) => loads(line));
 }
 
-/** A random UUID as 32 hex digits, its dashes left out. */
 function hex(): string {
   return randomUUID().replaceAll("-", "");
 }
 
-/** The name-based UUID of name in namespace, version 5 with SHA-1 (RFC 4122 §4.3). */
 function uuid5(namespace: string, name: string): string {
   const hash = createHash("sha1")
     .update(Buffer.from(namespace.replaceAll("-", ""), "hex"))
@@ -125,29 +115,23 @@ function uuid5(namespace: string, name: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** value as the reasons print it: a string as it stands, anything else as repr writes it. */
 function str(value: unknown): string {
   return typeof value === "string" ? value : repr(value);
 }
 
-/** A float as the reasons print it, a whole number with its ".0", which String() drops: the docs,
- * the controls and summarize read the reasons word for word. */
 function floatStr(value: number): string {
   return Number.isInteger(value) ? value.toFixed(1) : repr(value);
 }
 
-/** The code points of text from start to end, so an excerpt never splits a pair of surrogates. */
 function cut(text: string, start: number, end?: number): string {
   if (!/[\uD800-\uDFFF]/.test(text)) return text.slice(start, end);
   return Array.from(text).slice(start, end).join("");
 }
 
-/** value rounded to digits decimal places. */
 function round(value: number, digits: number): number {
   return Number(value.toFixed(digits));
 }
 
-/** The nearest integer to value, a tie to the even one. */
 function roundEven(value: number): number {
   const floor = Math.floor(value);
   const rest = value - floor;
@@ -155,7 +139,6 @@ function roundEven(value: number): number {
   return floor % 2 === 0 ? floor : floor + 1;
 }
 
-/** The occurrences of part in text that do not overlap. */
 function count(text: string, part: string): number {
   return text.split(part).length - 1;
 }
@@ -172,14 +155,12 @@ function indexesOf(items: readonly unknown[], item: unknown): number[] {
   return items.flatMap((x, i) => (same(x, item) ? [i] : []));
 }
 
-/** The index of the first item deep-equal to item; where there is none it throws. */
 function indexOf(items: readonly unknown[], item: unknown): number {
   const at = items.findIndex((x) => same(x, item));
   if (at < 0) throw new RangeError(`ValueError: ${repr(item)} is not in list`);
   return at;
 }
 
-/** The last item; an empty list throws. */
 function last<T>(items: readonly T[]): T {
   if (items.length === 0) throw new RangeError("IndexError: list index out of range");
   return items[items.length - 1] as T;
@@ -189,27 +170,21 @@ function sorted(numbers: readonly number[]): number[] {
   return [...numbers].sort((a, b) => a - b);
 }
 
-/** The least of values; an empty list throws. */
 function minOf(values: readonly number[]): number {
   if (values.length === 0) throw new RangeError("ValueError: min() arg is an empty sequence");
   return Math.min(...values);
 }
 
-/** The greatest of values; an empty list throws. */
 function maxOf(values: readonly number[]): number {
   if (values.length === 0) throw new RangeError("ValueError: max() arg is an empty sequence");
   return Math.max(...values);
 }
 
-/** value where a row needs it; null there is no failed claim but a TypeError naming what is
- * missing. */
 function present<T>(value: T | null, what: string): T {
   if (value === null) throw new TypeError(`${what} is None`);
   return value;
 }
 
-/** Whether a Wire's error is a timeout or a system error: a TimeoutError, an OSError, or an error
- * with a code, as Node's system errors carry. */
 function osError(error: unknown): boolean {
   return (
     error instanceof TimeoutError ||
@@ -222,14 +197,12 @@ function isDict(value: unknown): value is Rec {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** The hook script template with each {name} replaced by its value as a JavaScript string literal. */
 function fill(template: string, values: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in values ? JSON.stringify(values[name]) : whole
   );
 }
 
-/** The bytes of the file at path from offset on, as a seek and a read of the rest give them. */
 function readFrom(path: string, offset: number): Buffer {
   const fd = openSync(path, "r");
   try {
@@ -247,7 +220,6 @@ function readFrom(path: string, offset: number): Buffer {
   }
 }
 
-/** data cut at each \n, the newlines dropped: the last part is what follows the last \n. */
 function splitNewlines(data: Buffer): Buffer[] {
   const parts: Buffer[] = [];
   let start = 0;
@@ -279,14 +251,11 @@ export const OWNED_FIXTURES: Record<string, (c: Case) => Promise<Rec>> = {
   folds: lostMixedFolds,
   "killed-turn": lostKilledTurn,
 };
-// The fixtures of a turn with no hand-over, which the bridge does not record.
 export const UNRECORDED_FIXTURES: Record<string, (c: Case) => Promise<Rec>> = {
   "task-notice": lostTaskNotice,
   "plugin-prompt": lostPluginPrompt,
 };
 
-/** The model request's conversation as (role, block type, words) per block: a text block's
- * text, a tool call's id, a tool result's call id. */
 function conversation(body: Rec): Block[] {
   const out: Block[] = [];
   for (const message of get(body, "messages", [])) {
@@ -313,10 +282,6 @@ function resultsOf(row: Rec): Rec[] {
     : [];
 }
 
-/** How a row of the lost write comes back, if the repair brings it: 'fold', a queued_command
- * attachment of a target, under a uuid of Legion's own; 'cut', the result Claude Code writes for a
- * call a kill cut, under a uuid of Legion's own; 'row', a conversation row under its own uuid; or
- * null, a row Claude Code never shows on its stdout. */
 function rowKind(row: Rec, targets: Set<unknown>): string | null {
   const attachment = row.attachment || {};
   if (
@@ -329,7 +294,6 @@ function rowKind(row: Rec, targets: Set<unknown>): string | null {
   if (truthy(row.isSidechain) || truthy(row.isMeta) || !["user", "assistant"].includes(row.type)) {
     return null;
   }
-  // An answer Claude Code makes up itself as it resumes a cut turn, which it never shows.
   if (row.type === "assistant" && row.message?.model === "<synthetic>") return null;
   const results = resultsOf(row);
   if (
@@ -341,7 +305,6 @@ function rowKind(row: Rec, targets: Set<unknown>): string | null {
   return "row";
 }
 
-/** The rows of the transcript that bring want back. */
 function foundRows(rows: readonly Rec[], want: Rec, targets: Set<unknown>): Rec[] {
   const kind = rowKind(want, targets);
   if (kind === "fold") {
@@ -369,10 +332,6 @@ async function storeRecords(c: Case): Promise<Rec[]> {
   return jsonLines(await c.row(c.journal));
 }
 
-/** The live session after the lost write: a later Send goes on, its row reaches the transcript
- * on a parent the transcript lacks, its model request carries the lost turn from Claude Code's
- * memory, and the lost Send gets no settled line, its row in no synced transcript. Answers the
- * later Send and its model request's conversation, Claude Code's own rendering of the lost turn. */
 async function ownedLive(c: Case, frames: Rec[], answers: Rec[]): Promise<[Rec, Block[]]> {
   const later = frameOf(`CF_LATER_${hex()}`);
   const receipts = await Wire.open(c.inbox, { kind: "receipts", id: "fixture-live" });
@@ -410,10 +369,6 @@ async function ownedLive(c: Case, frames: Rec[], answers: Rec[]): Promise<[Rec, 
   return [later, blocks];
 }
 
-/** The kind of a row Claude Code writes and never prints on its stdout, as its own failed write
- * gave it: a hook's non-blocking error or the token reminder (attachments), a turn's closing
- * stop_hook_summary, or the answer Claude Code makes up as it resumes a cut turn. null for any
- * other row. */
 function neverPrinted(row: Rec): string | null {
   const attachment = row.attachment?.type;
   if (
@@ -427,11 +382,6 @@ function neverPrinted(row: Rec): string | null {
   return null;
 }
 
-/** The walk back by parent from row start of the transcript rows. A parent the transcript lacks
- * is stepped past only where failed, Claude Code's own rows of its failed writes, shows it of a
- * never-printed kind, by the parent that row names; any other missing parent ends the walk.
- * Answers the chain, oldest first, the rows stepped past, the missing row the walk ended at, and
- * the row it came round to again where the parents make a cycle. */
 export function parentWalk(
   rows: readonly Rec[],
   failed: readonly Rec[],
@@ -462,11 +412,6 @@ export function parentWalk(
   return [chain.toReversed(), stepped, null, null];
 }
 
-/** The claim of the transcript once a start repaired the lost write: each lost row back once,
- * labelled as Legion's, a conversation row under the uuid and with the content Claude Code's own
- * failed write gave it, an answer with Claude Code's message id where its line named one and a
- * display identity and no made-up id where it named none, a fold with its prompt and source;
- * every lost conversation row on the walk back by parent from the later Send's row, in order. */
 function ownedRepaired(c: Case, frames: Rec[], wanted: Rec[], later: Rec, failed: Rec[]): Rec {
   const targets = new Set(frames.map((f) => f.uuid));
   const rows = rowsOf(c);
@@ -522,9 +467,6 @@ function ownedRepaired(c: Case, frames: Rec[], wanted: Rec[], later: Rec, failed
       );
     }
   }
-  // Branch: a repaired conversation row whose own parent, as Claude Code's failed write gave it, is
-  // a row of the transcript rests on that row, the actual parent, not on one taken from the order
-  // Claude Code showed rows in.
   const presentIds = new Set(rows.map((r) => get(r, "uuid")));
   const branch: string[] = [];
   for (const want of wanted) {
@@ -542,11 +484,6 @@ function ownedRepaired(c: Case, frames: Rec[], wanted: Rec[], later: Rec, failed
       );
     }
   }
-  // Continuity: from the later Send's row back by parent, as Claude Code links the conversation,
-  // every lost conversation row comes, in order. The walk steps past a missing row only of a kind
-  // Claude Code never prints, as its own failed write shows it; any other missing row ends the
-  // chain there, and a loader that carries on past it by file order or time is no proof. Native
-  // resume and its next model request judge the same continuity (ownedResume).
   const [chain, stepped, stopAt, cycle] = parentWalk(rows, failed, later.uuid);
   const order: number[] = [];
   const continuity: string[] = [];
@@ -613,11 +550,6 @@ function ownedRepaired(c: Case, frames: Rec[], wanted: Rec[], later: Rec, failed
   };
 }
 
-/** Native resume and its next model request: a probe Send's request carries the lost turn as
- * Claude Code carried it in its own memory before the restart (live, the later Send's request):
- * each block that names a lost Send, each lost answer's text, call and result, once each, in that
- * order, the later Send after them, and nothing more: no words around a lost Send, no interrupt or
- * task-stopped notice the live session did not carry, and no tool call twice. */
 async function ownedResume(
   c: Case,
   frames: Rec[],
@@ -704,9 +636,6 @@ async function ownedResume(
   return problems;
 }
 
-/** The rows of the failed write that Claude Code never shows on its stdout and that no source
- * the repair reads keeps, each as the person meets its loss: recorded for parent review, never as
- * an accepted loss. */
 function unshownLost(c: Case, failed: Rec[], frames: Rec[], label: string): Rec[] {
   const targets = new Set(frames.map((f) => f.uuid));
   const presentIds = new Set(rowsOf(c).map((r) => get(r, "uuid")));
@@ -752,7 +681,6 @@ function unshownLost(c: Case, failed: Rec[], frames: Rec[], label: string): Rec[
   return lost;
 }
 
-/** Each lost Send gets one settled line and, once acknowledged, none again. */
 async function settledOnce(c: Case, frames: Rec[], label: string): Promise<string[]> {
   const wanted = new Set<string>(frames.map((f) => f.uuid));
   const got: Record<string, number> = {};
@@ -802,9 +730,6 @@ async function settledOnce(c: Case, frames: Rec[], label: string): Promise<strin
   return problems;
 }
 
-/** The restart that repairs: a fresh workspace from the session table; for a variant, first the
- * start its seam cuts, then a start on the released bridge that finishes the repair. control, where
- * set, is the bridge of the start that finishes it. */
 async function ownedRestart(
   c: Case,
   variant: string | null,
@@ -813,8 +738,6 @@ async function ownedRestart(
   if (variant !== null) {
     const [seam, why] = OWNED_SEAMS[variant] as [string, string];
     const held = variant === "interrupted" ? "sync_held" : null;
-    // Once the session table keeps the repair's record unanswered it refuses every append, the
-    // capture's start among them, so that start's Claude Code calls its model directly.
     c.capture = variant !== "unanswered";
     await c.start(
       undefined,
@@ -863,8 +786,6 @@ async function ownedRestart(
   await c.start(undefined, control);
 }
 
-/** The lost write's record: Claude Code's own failed rows, the rows the repair must bring back,
- * and what the session table holds of the turn. */
 async function ownedLostWrite(c: Case, turn: Rec): Promise<[Rec[], Rec[], Rec[]]> {
   const frames: Rec[] = turn.frames;
   const lost: Rec = turn.lost;
@@ -917,16 +838,6 @@ async function ownedLostWrite(c: Case, turn: Rec): Promise<[Rec[], Rec[], Rec[]]
   return [failed, wanted, durable];
 }
 
-/**
- * R, the named test `a Legion-owned recovery record preserves a lost write through every
- * consumer`, for one fixture: the lost write while Claude Code lives, the session going on, a
- * restart, the repair at that start, then each consumer: native resume and its next model request,
- * the launcher's save and restore, and another recovery after a later restart. With control, the
- * start that repairs runs that control's bridge, and claimsBroken names the claims it must each
- * break. act, where set, is a keeper the later restart's restore stands for: 'old-transcript', one
- * that restores the transcript from before the repair and drops the journal's row;
- * 'no-tool-result', one whose transcript lacks the repaired tool result.
- */
 export async function owned(
   c: Case,
   fixture: string,
@@ -1132,8 +1043,6 @@ function ownedGapRows(
   );
   const expected: [Rec, Rec][] = [];
   const problems: string[] = [];
-  // descendants outlives the loop, so the loader check below reads those of the last child this
-  // loop reached, whichever gap it checks.
   let descendants = new Set<unknown>();
   for (const child of native) {
     const missing = get(child, "parentUuid");
@@ -1219,8 +1128,6 @@ function ownedGapRows(
     }
     const walked = loaderWalk(rows, child.uuid);
     const at = walked.findIndex((r) => r.uuid === key);
-    // Claude Code writes a prompt's attachments in the prompt's own millisecond, so its step past
-    // the missing parent passes through them before it reaches the gap row timed 1 ms earlier.
     if (at < 0 || walked.slice(at + 1).some((r) => !descendants.has(r.uuid))) {
       problems.push(`the loader does not step from ${str(child.uuid)} to its gap row ${key}`);
     }
@@ -1358,8 +1265,6 @@ async function ownedGapResume(
     );
   }
   if (latest !== null && probeAt.length === 1) {
-    // The probe's own message opens with the reminders Claude Code adds to a prompt, so the turn
-    // before the probe is the messages before the probe's.
     const messages: Rec[] = get(body, "messages", []);
     const own = next(
       messages.flatMap((m, i) => (has(conversation({ messages: [m] }), probeBlock) ? [i] : []))
@@ -1386,7 +1291,6 @@ export async function ownedGap(c: Case, persistent = false): Promise<void> {
   if (persistent) {
     c.tool = true;
     c.newAttempt();
-    // The restore needs the session's row: the keeper's save of the transcript before the fault.
     await c.awaitSave();
     const lost = loseWrites(c, "shm");
     let answer: Rec;
@@ -1592,8 +1496,6 @@ export function gapHeadResults(root: string, head: string | null): void {
   }
 }
 
-/** A turn with no hand-over whose write Claude Code lost: the bridge records none of its rows, so
- * the restart brings none back, and the row fails, naming what the session lost. */
 export async function ownedUnrecorded(c: Case, fixture: string): Promise<void> {
   c.answerWords = true;
   await c.prepare(true);
@@ -1637,8 +1539,6 @@ export async function ownedUnrecorded(c: Case, fixture: string): Promise<void> {
     `the session lost ${missing.map((w) => `${str(w.type)} ${str(get(w, "uuid"))}`).join("; ")}`);
 }
 
-// The words of the report of a take a restart found with its turn incomplete, as
-// Dispatch shows them on a Send's card, its live row and its inbox thread.
 const STOPPED_TURN_TEXT =
   "Taken by the session; the session stopped before this turn finished. The session may have started tools that " +
   "Legion could not record. The restarted session's history does not hold this message.";
@@ -1646,9 +1546,6 @@ const UNSAVED_TURN_TEXT =
   "Taken by the session; its transcript record was not saved. It may have started these tools: Bash. The restarted " +
   "session's history does not hold this message.";
 
-/** The words Dispatch shows of a take's report: takenText of packages/dispatch/web, on the report
- * the bridge gave. Dispatch's card, row and thread are not served here. The module loads at run
- * time, so a web module that cannot load outside its build fails only the rows that read it. */
 async function takenText(report: Rec): Promise<string> {
   try {
     const rules = await import(
@@ -1660,9 +1557,6 @@ async function takenText(report: Rec): Promise<string> {
   }
 }
 
-/** The claim of a restart that takes the Send with its turn incomplete: the restart says so, no
- * hand-over, an offer of the Send again answered with the report of that take, whose words are
- * expected, never that it recorded no tool use, and the tool requests it recorded are tools. */
 async function takenClaim(c: Case, expected: string, tools: string[]): Promise<void> {
   const line = await firstRestartLine(c, "the restart decision");
   const offer = await c.answer(await c.send());
@@ -1692,18 +1586,11 @@ async function takenClaim(c: Case, expected: string, tools: string[]): Promise<v
     ), `the report reads ${repr(text)}, want ${repr(expected)}`);
 }
 
-/** When, by wall time, Claude Code read the line of input inputUuid from stdin, showed each
- * stdout line naming it (its echo, a command_lifecycle state, another) and wrote each transcript
- * row naming it, as a generation traced 'stdio' records them; beside them the first model request
- * whose user texts hold words, the provider's events of that answer, and the journal's hand-over
- * and take of the input and the capture's response and output records after that hand-over. */
 function sendTiming(c: Case, inputUuid: string, words: string): Rec {
   const marks: Rec[] = [];
   for (const call of straceCalls(present(c.traceFile, "the trace file"))) {
     const args = call.args;
     if (!args.includes(inputUuid)) continue;
-    // Beside descriptors 0 and 1, strace records only the paths start names with -P: the
-    // transcript and what loseWrites points it at.
     const fd = args.split("<", 1)[0];
     const mark = {
       time: call.time,
@@ -1724,7 +1611,6 @@ function sendTiming(c: Case, inputUuid: string, words: string): Rec {
               : line.includes("command_lifecycle")
                 ? "stdout lifecycle"
                 : "stdout other";
-        // Any letter or digit, not only the ASCII ones JavaScript's \w matches.
         const state = /"state":"([\p{L}\p{N}_]+)"/u.exec(line);
         marks.push({
           ...mark,
@@ -1776,18 +1662,8 @@ function sendTiming(c: Case, inputUuid: string, words: string): Rec {
   return { input: inputUuid, request, marks };
 }
 
-// How soon after a stalled Send's model request its take may come from its row: Claude Code writes
-// the row up to 64 ms after that request, so the read the request starts can miss it, and the next
-// read comes one 1 s read gap later, before the take's record is synced.
 const TAKE_FROM_ROW_BOUND = 1.5;
 
-/** stalled-take-start and stalled-take-delta: a person's Send whose model answer reaches Claude
- * Code as far as its first events (message_start alone, or through the first block's delta) and
- * then stalls for good. Claude Code has written the Send's row by then and shows no line of it on
- * stdout until the first block ends. The journal takes the Send within TAKE_FROM_ROW_BOUND of the
- * model request, while the answer still stalls, and the Send is answered taken; once the answer
- * goes on, the transcript holds one row of it. A bridge that takes a started Send only at its echo
- * fails the claim: its take comes once the answer goes on. */
 export async function stalledTake(c: Case, events: number): Promise<void> {
   await c.prepare("stdio");
   c.newAttempt();
@@ -1845,12 +1721,6 @@ export async function stalledTake(c: Case, events: number): Promise<void> {
   require(rows.length === 1, `the transcript holds ${rows.length} rows of the Send`);
 }
 
-/** A person's Send whose turn calls Bash, the tool's result held so the turn never ends, and whose
- * take's sync commits before the journal fault: window 'failed' fails every later sync that carries
- * a record of what Claude Code did with it (fail_evidence_after_take), 'held' holds the first of
- * them in flight (hold_evidence_after_take), while the capture's records of the model's answers are
- * synced. The kill follows the tool effect and that sync's fault; the restart gets the journal the
- * store held and the transcript from before the Send. */
 async function takenIncompleteCut(
   c: Case,
   window: string,
@@ -1920,12 +1790,6 @@ async function takenIncompleteCut(
   require(c.effects() === 1, `the Bash effect ran ${c.effects()} times`);
 }
 
-/** taken-incomplete-failed and taken-incomplete-held: a take the journal holds, a model answer
- * the capture forwarded after the hand-over, and no output, observed row or row of the turn: the
- * restart replays nothing, runs no tool again, and takes the Send with its turn incomplete, and
- * Dispatch reads that the session stopped before the turn finished, that it may have started tools
- * Legion could not record, and that the restarted history lacks the Send. Control
- * turn-ended-always: a report that says the turn reached its own result. */
 export async function takenIncomplete(c: Case, window: string): Promise<void> {
   await c.prepare();
   await takenIncompleteCut(c, window);
@@ -1938,8 +1802,6 @@ export async function takenIncomplete(c: Case, window: string): Promise<void> {
   );
 }
 
-/** A person's Send whose turn calls Bash and reaches its own result while every write of the turn
- * to the transcript fails (loseWrites), then a kill and a restart. */
 async function takenUnsavedCut(c: Case, control: string | null = null): Promise<void> {
   c.newAttempt();
   c.tool = true;
@@ -1985,11 +1847,6 @@ async function takenUnsavedCut(c: Case, control: string | null = null): Promise<
   require(c.appendedHandovers().length === 0, "the restart handed the Send over again");
 }
 
-/** taken-unsaved: the Send's turn shows a tool call and reaches its own result, which proves the
- * take, and every transcript write of the turn fails. The start that follows the kill writes the
- * turn back from the journal's observed rows (lostrows.go), so the restart takes the Send from
- * that row, once, and hands nothing over. Control held-take-incomplete: a restart that takes a
- * taken Send with its turn incomplete even where the restored transcript holds its row. */
 export async function takenUnsaved(c: Case): Promise<void> {
   await c.prepare(true);
   await takenUnsavedCut(c);
@@ -2002,10 +1859,6 @@ export async function takenUnsaved(c: Case): Promise<void> {
   );
 }
 
-/** Fails the next start's own append of the lost rows: after the launcher's restore and before the
- * bridge starts, the restored transcript's path points at its copy on the filled /dev/shm
- * (loseWrites), so the repair's write fails with ENOSPC, as on a full disk, while a read of the
- * path reads the restored rows. Answers loseWrites' record once the start placed it. */
 function loseRepairWrite(c: Case): Rec {
   const lost: Rec = {};
   c.afterRestore.push(() => {
@@ -2015,9 +1868,6 @@ function loseRepairWrite(c: Case): Rec {
   return lost;
 }
 
-/** taken-unsaved's cut, then a restart whose own repair of the turn's lost rows fails to write, so
- * the repair stays owed and recovery meets the turn's output record, which names Bash, durable
- * with no row of the turn in the transcript. */
 async function takenUnsavedOwedCut(c: Case, control: string | null = null): Promise<void> {
   c.newAttempt();
   c.tool = true;
@@ -2060,15 +1910,6 @@ async function takenUnsavedOwedCut(c: Case, control: string | null = null): Prom
   }
 }
 
-/** taken-unsaved-owed: the turn shows a Bash call and reaches its own result, every transcript
- * write of the turn fails, and at the restart the repair's own write of the lost rows fails too,
- * so the repair stays owed. The restart replays nothing and takes the Send with its turn
- * incomplete, and Dispatch reads that its transcript record was not saved, that it may have
- * started Bash, and that the restarted history lacks the Send. A journal sync fault cannot build
- * this cut: the turn's observed rows ride in the batch of its output record (outputwire.go), so a
- * fault that loses the rows loses the record that names Bash. Control turn-ended-never: a report
- * that says the session stopped before the turn finished though the journal holds its own
- * result. */
 export async function takenUnsavedOwed(c: Case): Promise<void> {
   await c.prepare();
   await takenUnsavedOwedCut(c);
@@ -2081,11 +1922,8 @@ export async function takenUnsavedOwed(c: Case): Promise<void> {
   );
 }
 
-// Claude Code 2.1.310 and 2.1.311 put the text of a frame they fold into a running turn after these
-// words, in a tool result or a text block of that turn.
 const FOLD_LEAD = "The user sent a new message while you were working:\n";
 
-/** Every text of the user turns of a model request: text blocks and tool results. */
 function userStrings(body: Rec): string[] {
   const found: string[] = [];
   for (const message of get(body, "messages", [])) {
@@ -2109,19 +1947,14 @@ function userStrings(body: Rec): string[] {
   return found;
 }
 
-/** How many times a model request carries words as a frame Claude Code folded into a running
- * turn (FOLD_LEAD). */
 function heldFolds(body: Rec, words: string): number {
   return userStrings(body).reduce((sum, text) => sum + count(text, FOLD_LEAD + words), 0);
 }
 
-/** text as a body of newAttempt, which fills {token} in a body: the same words, braces kept. */
 function literal(text: string): string {
   return text.replaceAll("{", "{{").replaceAll("}", "}}");
 }
 
-/** The line's answer, or null where none comes within seconds: an unmarked line Claude Code
- * neither took nor refused stays pending, owed the answer later evidence gives. */
 async function answerOrPending(c: Case, wire: Wire, seconds: number): Promise<Rec | null> {
   if (!(await wire.ready(seconds))) return null;
   const raw = await wire.readline();
@@ -2131,7 +1964,6 @@ async function answerOrPending(c: Case, wire: Wire, seconds: number): Promise<Re
   return answer;
 }
 
-/** What the journal's file holds of the attempt: each record's kind and what it decided. */
 function attemptRecords(c: Case, attempt: string | null = null): Rec[] {
   const id = truthy(attempt) ? attempt : c.uuid;
   const keys = ["seq", "kind", "evidence", "outcome", "drop", "row_uuid", "at"];
@@ -2140,8 +1972,6 @@ function attemptRecords(c: Case, attempt: string | null = null): Rec[] {
     .map((r) => Object.fromEntries(keys.filter((k) => Object.hasOwn(r, k)).map((k) => [k, r[k]])));
 }
 
-/** When the first model request after wall time since whose last message holds words reached
- * the provider, and when the provider began its answer, by the case's timeline. */
 function modelTiming(c: Case, words: string, since: number): Rec {
   const timeline = records(join(c.d, "timeline.jsonl"));
   const request =
@@ -2162,13 +1992,6 @@ function modelTiming(c: Case, words: string, since: number): Rec {
   };
 }
 
-/** Compares the decision answer gives of the current attempt with the next model request, a
- * later Send's (probe), as stopCase does: an input answered taken is in it once (heldOf counts
- * it: its own text block or its fold, by default), with a take record of positive evidence, one
- * row or fold of it and one handover; one withdrawn, not taken or undecided, or an unmarked line
- * left pending, is not in it; one not taken goes to Claude Code once more when Envoy delivers it
- * again, and the request after that holds it once. Answers the case's facts and what of them
- * breaks those rules. */
 async function judged(
   c: Case,
   label: string,
@@ -2211,8 +2034,6 @@ async function judged(
     return failed;
   }
   const held = held_of(request.body);
-  // The journal's own rewrite drops a decided attempt's handover from its file; the commits read
-  // now keep it for deliveredOnce.
   const handovers = c.committed("handover", null, { uuid: c.uuid }).map(([, r]) => r);
   const ids = new Set<unknown>([
     c.uuid,
@@ -2292,8 +2113,6 @@ function casesHold(cases: readonly Rec[]): void {
     0, `decisions the next model request contradicts: ${broken.join(" | ")}`);
 }
 
-/** Waits until 30 s have passed since the last of cases answered taken, then answers each of
- * them handed over again since its decision. */
 async function deliveredOnce(c: Case, cases: readonly Rec[]): Promise<string[]> {
   const took = cases.filter((x) => x.decision === "taken" && x.handovers !== null);
   if (took.length > 0) await sleep(Math.max(0, last(took).decided_at + 30 - time()));
@@ -2307,9 +2126,6 @@ async function deliveredOnce(c: Case, cases: readonly Rec[]): Promise<string[]> 
     );
 }
 
-// A UserPromptSubmit hook of the person's own settings, run by bun: it records the moment it runs
-// on a prompt, and runs for the seconds a file slow-<words> of {dir} gives on a prompt holding
-// those words. fill() gives each {name} its value.
 const CHECK_HOOK = `import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 const at = Date.now() / 1000;
@@ -2323,10 +2139,6 @@ for (const name of readdirSync({dir})) {
 }
 `;
 
-/** Puts CHECK_HOOK, a UserPromptSubmit hook of the person's own settings, into the launch's files,
- * so the next start runs it beside Legion's own hooks: it records the moment Claude Code runs it on
- * a prompt, the start of that prompt's check, and runs for the seconds a file slow-<words> of its
- * directory gives on a prompt holding those words. */
 function installCheckHook(c: Case): string {
   const hooks = join(c.d, "check-hooks");
   mkdirSync(hooks);
@@ -2352,7 +2164,6 @@ function installCheckHook(c: Case): string {
   return hooks;
 }
 
-/** Asks look every 2 ms; answers its first true value and the wall time it was seen. */
 async function firstSeen<T>(
   look: () => T,
   label: string,
@@ -2367,9 +2178,6 @@ async function firstSeen<T>(
   throw new SetupError(`not seen in time: ${label}`);
 }
 
-/** Claude Code taking the input from its queue to check its prompt, as its transcript shows it:
- * the first dequeue row past offset after an enqueue row there, or else the attempt's own row.
- * Answers when that row was seen and the time Claude Code wrote in it. */
 async function dequeueSeen(c: Case, offset: number): Promise<Rec> {
   const path = c.transcriptPath();
   const state: { offset: number; rest: Buffer; enqueued: boolean } = {
@@ -2387,8 +2195,6 @@ async function dequeueSeen(c: Case, offset: number): Promise<Rec> {
       try {
         row = loads(line);
       } catch (error) {
-        // loads throws a SyntaxError for text that is no JSON and a TypeError for bytes that are
-        // no UTF-8.
         if (error instanceof SyntaxError || error instanceof TypeError) continue;
         throw error;
       }
@@ -2412,7 +2218,6 @@ async function dequeueSeen(c: Case, offset: number): Promise<Rec> {
   };
 }
 
-/** The start of the prompt check: CHECK_HOOK's run on the prompt holding words, by its own record. */
 async function hookSeen(c: Case, words: string): Promise<Rec> {
   const runs = join(c.d, "check-hook-runs.jsonl");
   const [found, seen] = await firstSeen(
@@ -2422,7 +2227,6 @@ async function hookSeen(c: Case, words: string): Promise<Rec> {
   return { at: found.at, seen };
 }
 
-/** The moment the provider began the model answer to the input's request. */
 async function responseSeen(c: Case, before: number, words: string): Promise<Rec> {
   const look = (): Rec | null => {
     const request =
@@ -2435,7 +2239,6 @@ async function responseSeen(c: Case, before: number, words: string): Promise<Rec
   return { at: seen, seen, request: response.number };
 }
 
-// How long CHECK_HOOK runs on the input of a case timed from it.
 const CHECK_HOOK_SECONDS = 1.5;
 const CHECK_ANCHORS: Record<string, string> = {
   dequeue: "Claude Code took it from its queue",
@@ -2444,9 +2247,6 @@ const CHECK_ANCHORS: Record<string, string> = {
   response: "its model answer began",
 };
 
-/** A later person's Send sent once the earlier input was answered at earlierAt, its bound: it
- * is handed over within 30 s of that bound, while reads still fail, and answered taken; answers its
- * model request, the next one. */
 async function passesBound(c: Case, earlierAt: number): Promise<Rec> {
   const frame = laterFrame();
   const before = c.requests.length;
@@ -2472,13 +2272,6 @@ async function passesBound(c: Case, earlierAt: number): Promise<Rec> {
   return request;
 }
 
-/** One case of stop-check-window: an input of kind, a person's Send or, unmarked, an agent's
- * message, stopped ms after the moment at names (CHECK_ANCHORS), its decision compared with the
- * next model request (judged). Its model answer takes 1 s, as a model's does, so a Stop after the
- * prompt check lands while Claude Code waits for it; where at is response, the answer is a 3 s
- * tool call, so the turn still runs after the answer began; where at is hook or hook-end, the
- * person's hook runs CHECK_HOOK_SECONDS on it, so a Stop timed from its start lands in the check,
- * and one at its end where the check ends. */
 async function checkCase(
   c: Case,
   turns: Turns,
@@ -2573,18 +2366,6 @@ async function checkCase(
   return found;
 }
 
-/** stop-check-window: Stops timed from the observed prompt check, each decision compared with
- * the next model request (checkCase). First with Legion's hooks alone: a person's Send of plain
- * text and of each tag-shaped body, stopped 0, 50 and 200 ms after the fixture sees the
- * transcript's row of Claude Code taking it from its queue to check its prompt, a row Claude Code
- * writes some 100 ms after the time it names, and 300 ms after its model answer began; one case
- * with the transcript's reads working, the rest with every read failing, so only Claude Code's
- * stdout decides. Then, after a restart with a UserPromptSubmit hook of the person's own that
- * records its run and lasts CHECK_HOOK_SECONDS on the case's input, with the transcript's reads
- * working, agent's messages stopped 0, 50 and 200 ms after that hook began, inside the check, and
- * as it ends, and 300 ms after their answer began. Then the comparison under
- * prompt-check-takes, where a prompt_check result takes the input it names. A person's Send
- * stopped in that hook is stop-check-send's. */
 export async function stopCheckWindow(c: Case): Promise<void> {
   await c.prepare();
   let receipts = await Receipts.open(c, "fixture-check-window");
@@ -2610,10 +2391,6 @@ export async function stopCheckWindow(c: Case): Promise<void> {
   await c.start();
   receipts = await Receipts.open(c, "fixture-check-window-hook");
   turns = await Turns.open(c);
-  // The transcript's reads work here: a Stop settles what its step ended unechoed on the step's
-  // result alone only where that result names the input alone with the prompt_check error; any
-  // other case it settles on a read that succeeds, and with every read failing it refuses an
-  // agent's message unwritten, a refusal that claims no decision.
   const hooked: Rec[] = [];
   const hookTimed = [
     ["hook", 0],
@@ -2676,14 +2453,6 @@ export async function stopCheckWindow(c: Case): Promise<void> {
   require(again.length === 0, `taken inputs delivered again: ${again.join(" | ")}`);
 }
 
-/** stop-check-send: a person's Send stopped as the person's hook (installCheckHook) begins on
- * it, inside the prompt check, with every read of the transcript failing, its decision compared
- * with the next model request, a later Send's, which goes by the ordinary rules: handed over within
- * 30 s of the first Send's answer while reads still fail, and answered taken (checkCase). The
- * helper keeps Claude Code's stdout (CF_COPY_STDOUT), and the stopped step's result line there
- * decides what else the row asserts on each pin: settledOnItsResult where that line names the Send
- * alone, with no turn and Claude Code's prompt_check error, and undecidedUnnamed where it carries
- * no user_message_uuids. A line of any other shape fails the row. */
 export async function stopCheckSend(c: Case): Promise<void> {
   c.env = { CF_COPY_STDOUT: "1" };
   await c.prepare();
@@ -2692,7 +2461,6 @@ export async function stopCheckSend(c: Case): Promise<void> {
   await c.start();
   const receipts = await Receipts.open(c, "fixture-check-send");
   const turns = await Turns.open(c);
-  // A read fault placed before the restart's first read succeeds holds every Send unwritten.
   await probe(c, "the restart");
   placeReadFault(c);
   const kept = join(c.g, "native.stdout");
@@ -2729,11 +2497,6 @@ export async function stopCheckSend(c: Case): Promise<void> {
   casesHold([found]);
 }
 
-/** stop-check-send on a pin whose result of the stopped step names the Send alone, with no turn
- * and Claude Code's prompt_check error: the Send is not answered not taken, which would have Envoy
- * deliver it again after the person's Stop; the Stop's settlement withdraws it on that result, with
- * every read failing, and names it once the journal holds its withdrawal durable; and the bridge
- * never hands it over again, a redelivery of its line among them. */
 async function settledOnItsResult(c: Case, found: Rec): Promise<void> {
   require(found.decision !==
     "not_taken", `the Send was answered not taken on its prompt_check result: ${dumps(found.answer)}`);
@@ -2773,13 +2536,6 @@ async function settledOnItsResult(c: Case, found: Rec): Promise<void> {
   });
 }
 
-/** stop-check-send on a pin whose result of the stopped step carries no user_message_uuids. That
- * result is no positive evidence that Claude Code did not take the Send, and a read that finds no
- * row of it is absence, which proves no non-take, so nothing may withdraw it: the Send is answered
- * undecided at its bound, 30 s after its hand-over at the earliest; it is never shown withdrawn,
- * by its answer, the Stop's answer, a refused receipts line or the journal, neither while every
- * read fails nor after the row takes the read fault away and a later Send, whose model answer takes
- * 2 s, has its step read the transcript; and the bridge hands it over once. */
 async function undecidedUnnamed(c: Case, found: Rec, receipts: Receipts): Promise<void> {
   require(found.decision ===
     "undecided", `the Send its result does not name was answered ${dumps(found.answer)}, not undecided`);
@@ -2830,13 +2586,6 @@ async function undecidedUnnamed(c: Case, found: Rec, receipts: Receipts): Promis
   });
 }
 
-/** hooks-disabled-input: managed settings set disableAllHooks, so no hook runs, Legion's
- * included; a person's Send of plain text and of each tag-shaped body, not stopped and stopped 0,
- * 50 and 200 ms after its hand-over record, with every read of the transcript failing, each
- * decision compared with the next model request (stopCase). The build Job's account cannot write
- * /etc/claude-code, so the setting reaches Claude Code through its own policy-tier flag,
- * --managed-settings; the bridge reads managed settings only for the capture's bypass, which
- * disableAllHooks does not touch. Then the comparison under result-never-takes. */
 export async function hooksDisabled(c: Case): Promise<void> {
   c.nativeArgs = ["--managed-settings", dumps({ disableAllHooks: true })];
   await c.prepare();
@@ -2903,11 +2652,6 @@ export async function hooksDisabled(c: Case): Promise<void> {
   );
 }
 
-/** A person's Send, body its text around {token}, folded into a running tool call of Claude
- * Code's own turn: it waits in Claude Code's queue behind that turn (behindOwnTurn), whose first
- * model answer is a 1 s tool call, at whose end Claude Code folds it. With hooks, the person's hook
- * (installRefusingHook) drops it at that fold. Its decision is compared with the next model
- * request (judged). */
 async function foldCase(
   c: Case,
   label: string,
@@ -2940,9 +2684,6 @@ async function foldCase(
   return found;
 }
 
-/** fold-running-tool: a person's Send of plain text and of each tag-shaped body, each folded into
- * a running tool call of Claude Code's own turn, with every read of the transcript failing, each
- * decision compared with the next model request. Then the same under result-never-takes. */
 export async function foldRunningTool(c: Case): Promise<void> {
   await c.prepare();
   const receipts = await Receipts.open(c, "fixture-fold-running-tool");
@@ -2958,9 +2699,6 @@ export async function foldRunningTool(c: Case): Promise<void> {
   await foldControl(c, () => foldCase(c, "plain folded under the control"));
 }
 
-/** The claim of a fold row under result-never-takes. Claude Code echoes a fold with no started
- * state, which takes nothing, and the result of the turn it was folded into names it alone with a
- * turn, which takes it. */
 async function foldControl(c: Case, oneCase: () => Promise<Rec>): Promise<void> {
   await c.crash();
   await c.start(undefined, "result-never-takes");
@@ -2982,10 +2720,6 @@ async function foldControl(c: Case, oneCase: () => Promise<Rec>): Promise<void> 
   );
 }
 
-/** fold-identical: two person's Sends of the same words, each folded into a running tool call of
- * one of Claude Code's own turns in turn, with every read of the transcript failing: each is decided
- * on its own evidence, and the request after both holds the words twice, one fold of each. Then
- * the same under result-never-takes. */
 export async function foldIdentical(c: Case): Promise<void> {
   await c.prepare();
   const receipts = await Receipts.open(c, "fixture-fold-identical");
@@ -3026,11 +2760,6 @@ export async function foldIdentical(c: Case): Promise<void> {
   );
 }
 
-/** fold-plugin-prompt: an agent's message, a line with no mark as the plugin writes a card, runs
- * as a prompt of its own; then a person's Send of the same words is folded into a running tool
- * call of Claude Code's own turn, with every read of the transcript failing: the Send is decided
- * on its own evidence, and the request after it holds the words once as that prompt and once as
- * the fold. Then the same under result-never-takes. */
 export async function foldPluginPrompt(c: Case): Promise<void> {
   await c.prepare();
   const receipts = await Receipts.open(c, "fixture-fold-plugin-prompt");
@@ -3071,8 +2800,6 @@ export async function foldPluginPrompt(c: Case): Promise<void> {
   );
 }
 
-/** The text of the notice Claude Code gives its model of a background task that finished: the
- * user text block of the request of its own turn for that task. */
 async function taskNotice(c: Case): Promise<string> {
   c.background = true;
   const before = c.requests.length;
@@ -3102,11 +2829,6 @@ async function taskNotice(c: Case): Promise<string> {
   return next(lastTexts(request).filter((t) => t.includes("<task-notification>")));
 }
 
-/** fold-task-notice: a person's Send whose words are those of Claude Code's own notice of a
- * background task that finished earlier, folded into a running tool call of Claude Code's own turn
- * for another finished task, with every read of the transcript failing: the Send is decided on its
- * own evidence, and the request after it holds those words once as the native notice and once as
- * the fold. Then the same under result-never-takes. */
 export async function foldTaskNotice(c: Case): Promise<void> {
   await c.prepare();
   const receipts = await Receipts.open(c, "fixture-fold-task-notice");
@@ -3139,11 +2861,6 @@ export async function foldTaskNotice(c: Case): Promise<void> {
   );
 }
 
-/** fold-refused-undecided: a UserPromptSubmit hook of the person's own settings, not Legion's, drops
- * a person's Send at the fold point of Claude Code's own turn, with every read of the transcript
- * failing, so only Claude Code's stdout tells, and it shows no evidence of the Send: the Send is
- * answered undecided, a later Send is answered taken, and its model request lacks the undecided
- * one. Then the same under absence-not-taken, where no evidence at the bound answers not taken. */
 export async function foldRefusedUndecided(c: Case): Promise<void> {
   const hooks = installRefusingHook(c);
   await c.prepare();
@@ -3175,12 +2892,6 @@ export async function foldRefusedUndecided(c: Case): Promise<void> {
   );
 }
 
-/** settle-result-before-final: a person's Send of each tag-shaped body, which Claude Code echoes
- * not, with every read of the transcript failing: its turn's result names it alone with one turn,
- * and Claude Code writes its completed state after that result (testdata/e6-soak-310.jsonl, rows 8
- * and 9, recorded from 2.1.310). The result takes it at once, its answer follows the take's record,
- * and nothing later, its completed state or 35 s with nothing more, changes it. Then the same
- * under result-never-takes. */
 export async function settleResultBeforeFinal(c: Case): Promise<void> {
   await c.prepare();
   const receipts = await Receipts.open(c, "fixture-settle-result");
@@ -3237,13 +2948,6 @@ export async function settleResultBeforeFinal(c: Case): Promise<void> {
   );
 }
 
-/** settle-final-no-result: a person's Send folded into Claude Code's own turn, which a
- * UserPromptSubmit hook of the person's own settings drops at the fold (foldCase), with every
- * read of the transcript failing: the Send gets a final state, and no result names it, since its
- * turn never ran and nothing more is sent. 30 s after that final state the bridge answers it
- * undecided, with that reason, keeps it owned, and the next model request lacks it. Then the same
- * under final-waits-for-result. A hook that answers continue:false is no such producer: Claude
- * Code echoes that Send with its started state, which takes it. */
 export async function settleFinalNoResult(c: Case): Promise<void> {
   const hooks = installRefusingHook(c);
   await c.prepare();

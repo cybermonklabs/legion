@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// sessionHeldEvents is every session_held.updated payload stored for session s1, oldest first.
 func sessionHeldEvents(t *testing.T, world *writeReceiptWorld) []model.SessionHeldEventPayload {
 	t.Helper()
 	rows, err := world.database.Pool.Query(t.Context(), `select payload from events

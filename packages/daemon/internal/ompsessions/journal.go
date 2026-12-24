@@ -26,23 +26,17 @@ type JournalStore struct {
 	path    string
 	dsnFile string
 
-	// mu holds the calls to one at a time: a Conn runs one transaction at a time.
 	mu   sync.Mutex
 	conn *Conn
-	// held is the row as this store last read or wrote it, nil while that is not known: before
-	// the first call, and after any call that failed, whose write may or may not have landed.
 	held *journalHeld
 }
 
-// journalHeld is what the row holds: its byte_len (Absent for no row), its greatest seq, and the
-// sha256 of each of its lines by seq.
 type journalHeld struct {
 	size int64
 	last uint64
 	sums map[uint64][sha256.Size]byte
 }
 
-// journalLine is one whole line of a journal and its seq.
 type journalLine struct {
 	seq  uint64
 	line []byte
@@ -64,10 +58,6 @@ func OpenJournalStore(env []string, path string) (*JournalStore, error) {
 	return &JournalStore{path: filepath.Clean(path), dsnFile: file}, nil
 }
 
-// journalCallTimeout bounds each call of a journal store, its connection's opening and its
-// statements alike: a database that answers nothing, or stalls once connected, fails the call
-// rather than hold the bridge's answer, which then takes its journal as unwritable. A call cut
-// short closes its connection (inTransaction), and the next opens another. A test shortens it.
 var journalCallTimeout = 10 * time.Second
 
 // Load is every line the row holds, in seq order, and none where the table holds no row.
@@ -159,8 +149,6 @@ func (s *JournalStore) Replace(ctx context.Context, lines []byte) error {
 	return nil
 }
 
-// current is what the row holds: as this store last left it on the connection it holds, or read
-// now.
 func (s *JournalStore) current(ctx context.Context) (*journalHeld, error) {
 	if s.held != nil && s.conn != nil && !s.conn.IsClosed() {
 		return s.held, nil
@@ -171,8 +159,6 @@ func (s *JournalStore) current(ctx context.Context) (*journalHeld, error) {
 	return s.held, nil
 }
 
-// read reads the row and takes what it holds as held. A row that is not whole journal lines in
-// rising seq order is refused: the store writes no other.
 func (s *JournalStore) read(ctx context.Context) ([]byte, error) {
 	s.held = nil
 	if err := s.connect(ctx); err != nil {
@@ -195,8 +181,6 @@ func (s *JournalStore) read(ctx context.Context) ([]byte, error) {
 	return content, nil
 }
 
-// connect opens the store's connection when it holds none open, and makes Oh My Pi's tables, as
-// the launcher's keeper does before its first write.
 func (s *JournalStore) connect(ctx context.Context) error {
 	if s.conn != nil && !s.conn.IsClosed() {
 		return nil
@@ -229,8 +213,6 @@ func (h *journalHeld) add(lines []journalLine) {
 	}
 }
 
-// journalLines reads data as whole journal lines, each a JSON object with a positive seq, the
-// seqs rising.
 func journalLines(data []byte) ([]journalLine, error) {
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		return nil, errors.New("its last line is not whole")
@@ -265,11 +247,6 @@ func journalSize(lines []journalLine) int {
 	return size
 }
 
-// journalClientURL is dsn as pgx dials it. The URL file of a generation with a session database
-// of its own holds the agent's spelling (Endpoint.AgentURL), which names the socket whole in a
-// `path` parameter that pgx would send the server as a setting it refuses; that becomes the
-// client's spelling of the same socket, database and login (Endpoint.ClientURL). Any other URL is
-// pgx's already, and one that does not parse is left to ConnectURL to refuse without its password.
 func journalClientURL(dsn string) (string, error) {
 	parsed, err := url.Parse(dsn)
 	if err != nil {

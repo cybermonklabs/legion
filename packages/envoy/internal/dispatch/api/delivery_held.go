@@ -30,16 +30,11 @@ type sessionHeldResponse struct {
 	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
 }
 
-// validHeldReason is message_delivery_held_reason_valid: an attempt's reasons. awaiting_take is an
-// attempt that waits behind no undecided input and no unsaved record, only for its own take or the
-// save of its row, such as one queued behind its session's running turn.
 func validHeldReason(reason *string) bool {
 	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided" ||
 		*reason == "undecided_input" || *reason == "awaiting_take")
 }
 
-// validSessionHeldReason is session_holds_held_reason_check: the reasons of the session's held
-// identities, which awaiting_take is not, and of the session's own output, which no attempt takes.
 func validSessionHeldReason(reason *string) bool {
 	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided" ||
 		*reason == "undecided_input" || *reason == "output_unsaved" || *reason == "output_and_messages")
@@ -118,8 +113,6 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Until the relay settles the attempt it names no session, and the session its committed
-	// intent names may report on it as that session may accept it (acceptDeliveryAs).
 	intentNamesActor := false
 	if actor.Kind == "session" && attempt.SessionID == "" && attempt.State == model.DeliveryStatePending {
 		intentNamesActor, err = messageIntentNamesSession(ctx, tx, message, number, actor.ID)
@@ -205,8 +198,6 @@ func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// The row as it stands, locked where it exists, so a report that changes nothing appends no
-	// event; a session with no row holds nothing.
 	before := sessionHeldResponse{SessionID: id}
 	err = tx.QueryRow(ctx, `select held_count, held_reason from session_holds where session_id = $1 for update`, id).
 		Scan(&before.HeldCount, &before.HeldReason)

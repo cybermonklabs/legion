@@ -16,9 +16,6 @@ const message = (role: string, text: string) => ({
   payload: { type: "message", role, content: [{ type: "input_text", text }] },
 })
 
-/** A file of `rows`, each a complete line, then `last` cut two characters into its string
- *  `inside`, with no newline: what a read in the middle of an append sees. `finish` writes the
- *  rest of the row and its newline. */
 function halfWritten(name: string, rows: readonly object[], last: object, inside: string) {
   const path = join(scratch, name)
   const line = JSON.stringify(last)

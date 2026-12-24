@@ -1,8 +1,3 @@
-// c-held-status-view's served rows on four set-ups: a Stop, a crash, and the transcript restored
-// without the stopped turn's rows (S5g's variants); Claude Code frozen past the Stop's bound, then
-// a restart (S6-agent); a restart whose read of the transcript fails, which leaves a person's Send
-// owed (Stop-owed, Stop-pending, Unread-written, Unread-absent, Legacy-unknown); and a store fault
-// during a turn (E, H).
 import {
   existsSync,
   mkdirSync,
@@ -41,40 +36,28 @@ import type { OwnedProcess } from "./session-recovery-host";
 
 type Rec = Record<string, unknown>;
 
-/** The error the current plugin posts for a Send the bridge withdrew at a Stop that never named
- *  it (bridgeWithdrewReply, packages/claude-envoy): a withdrawal made late. */
 const LATE_WITHDRAWAL =
   /^Claude Code did not run this message: the Legion bridge withdrew it \(withdrawn by a stop of turn \S+\)\. Send it again to run it\.$/;
 
-/** The card's words of a Send a Stop's answer named (TargetedMessageCard), and the live row's. */
 const WITHDRAWN_CARD = "A stop withdrew this message before it ran.";
 const NOT_RUN = "Not run";
 
-/** The card's headline of a Send whose write Dispatch holds (TargetedMessageCard, deliveryHeadline). */
 const DELIVERED = "Delivered to";
 
-/** The card's waiting line (attempt-outcome.ts, waitingText). */
 const WAITING = "Waiting for the session to confirm a transcript write or store a reply.";
 
-/** The user row Claude Code writes when a stop ends a turn before a model answers. */
 const INTERRUPTED = "[Request interrupted by user]";
 
-/** The session lines of one message held because its record cannot be saved, alone and beside
- *  output held (AgentConversationPage.tsx, sessionHeldLine). */
 const ONE_RECORD_UNSAVED = [
   "1 message held: the session's record cannot be saved",
   "Output held: the session record cannot be saved yet. 1 message held.",
 ];
 
-/** The session line of one undecided input held. */
 const ONE_UNDECIDED = "1 message held: the session has not confirmed whether it arrived";
 
-/** A frame the row hands over: a person's Send (`message`, Dispatch's id) or an agent's message,
- *  its run token, and the journal's record of its handover. */
 interface Frame {
   name: string;
   token: string;
-  // Dispatch's message id of a person's Send, the Envoy event id of an agent's message.
   id: string;
   message?: string;
   handover: Rec;
@@ -83,11 +66,6 @@ interface Frame {
 const uuidOf = (frame: Frame): string => String(frame.handover.uuid);
 const rowOf = (frame: Frame): string => String(frame.handover.row_uuid ?? frame.handover.uuid);
 
-/**
- * Runs each part of a row on sessions of its own and keeps its facts under its name. A part that
- * fails ends only itself, so every part leaves its evidence; the row then fails on the first
- * part's failure.
- */
 async function parts(
   ctx: RowContext,
   list: [string, (facts: Rec) => Promise<void>][]
@@ -119,14 +97,12 @@ async function parts(
   if (first !== undefined) throw first;
 }
 
-/** The journal's handover records of the person's Send `message`. */
 function handoversOf(session: Session, message: string): Rec[] {
   return session
     .journalFile()
     .filter((record) => record.kind === "handover" && record.message === message);
 }
 
-/** The journal's handover records of `frame`'s attempt made at or after `since`. */
 function handoversSince(session: Session, frame: Frame, since: number): Rec[] {
   return session
     .journalFile()
@@ -138,7 +114,6 @@ function handoversSince(session: Session, frame: Frame, since: number): Rec[] {
     );
 }
 
-/** The journal record `predicate` names, once both the local file and the store's row hold it. */
 async function durable(
   session: Session,
   predicate: (record: Rec) => boolean
@@ -148,7 +123,6 @@ async function durable(
   return (await session.journalStore()).some(predicate) ? inFile : undefined;
 }
 
-/** A person's Send from the live view, once the journal holds its handover. */
 async function personSend(
   ctx: RowContext,
   session: Session,
@@ -169,7 +143,6 @@ async function personSend(
   return { name, token: t, id: sent.id, message: sent.id, handover };
 }
 
-/** Another agent's message to the session, once the journal holds its handover. */
 async function agentFrame(
   ctx: RowContext,
   session: Session,
@@ -189,8 +162,6 @@ async function agentFrame(
   return { name, token: t, id: message.eventId, handover };
 }
 
-/** Kills every process of the session, runs `between` (a restore, a read fault), and starts the
- *  next bridge on the session; gives when it started. */
 async function crashAndStart(
   session: Session,
   between: () => void | Promise<void> = () => {}
@@ -203,14 +174,6 @@ async function crashAndStart(
   return at;
 }
 
-/**
- * Fails each read of the transcript the bridge makes over the session's project directories, as
- * the crash rig's poison does: a directory where another project's transcript file would be. Claude
- * Code reads and writes its own transcript as before, and the repair's look for a frame's row,
- * which opens regular files alone, passes it over. claude-envoy's read of the transcript fails
- * too, so a restarted plugin offers no restored Send of its own again while the fault stands.
- * Gives the call that ends the fault.
- */
 function blockReads(ctx: RowContext, session: Session): () => void {
   const project = join(session.config, "projects", "served-rows-unreadable");
   const path = join(project, `${session.id}.jsonl`);
@@ -218,13 +181,6 @@ function blockReads(ctx: RowContext, session: Session): () => void {
   return faultEnds(ctx, session, project, path);
 }
 
-/**
- * Fails only a restart's read of the main and subagent transcript files, as the crash rig's poison
- * of a subagents directory does: a file where another project's subagents directory of the session
- * would be. The bridge's read that lets frames go on and claude-envoy's read open no subagents
- * directory, so both succeed: the plugin offers its restored Send again, and later Sends are
- * handed over. Gives the call that ends the fault.
- */
 function blockRestartReads(ctx: RowContext, session: Session): () => void {
   const project = join(session.config, "projects", "served-rows-unreadable");
   const path = join(project, session.id, "subagents");
@@ -244,8 +200,6 @@ function faultEnds(ctx: RowContext, session: Session, project: string, path: str
   };
 }
 
-/** The bridge's answer to a Stop, from its own line: when the driver read it, the outcome, the
- *  bridge's time from the stop line to that answer, and what it withdrew. */
 interface BridgeAnswer {
   at: number;
   outcome: string;
@@ -266,7 +220,6 @@ function bridgeAnswer(session: Session, since: number): BridgeAnswer | undefined
     : undefined;
 }
 
-/** A press of the live view's Stop (LiveView.stop): when, and Dispatch's answer. */
 interface StopPress {
   pressedAt: number;
   answeredAt: number;
@@ -274,15 +227,12 @@ interface StopPress {
   body: unknown;
 }
 
-/** A Stop pressed on a stopped Claude Code: Dispatch's answer, the bridge's answer line, and what
- *  the view says of the press. */
 interface FrozenStop {
   stop: StopPress;
   answer: BridgeAnswer | undefined;
   outcome: string | null;
 }
 
-/** A withdrawal reply a claude-envoy server posted through the session's Dispatch proxy. */
 interface WithdrawalPost {
   caller: Caller;
   outcome: DispatchExchange["outcome"];
@@ -290,7 +240,6 @@ interface WithdrawalPost {
   released?: Release;
 }
 
-/** What Dispatch, the live row and the card hold of the person's Send `id` now. */
 interface Shown {
   attempt: Delivery | undefined;
   row: RowState | undefined;
@@ -320,7 +269,6 @@ async function shownOf(
 const retry = (controls: string[] | undefined): boolean =>
   (controls ?? []).some((control) => /retry/i.test(control));
 
-/** The card and the live row show Dispatch's late withdrawal of the Send once, never Delivered. */
 function showsLateWithdrawal(shown: Shown): boolean {
   const error = shown.attempt?.error ?? "";
   const failed = `Failed: ${error}`;
@@ -333,8 +281,6 @@ function showsLateWithdrawal(shown: Shown): boolean {
   );
 }
 
-/** Dispatch holds the Send withdrawn and not failed, the card reads the Stop's withdrawal once and
- *  the live row "Not run". */
 function showsStopWithdrawal(shown: Shown): boolean {
   const row = shown.row;
   return (
@@ -346,9 +292,6 @@ function showsStopWithdrawal(shown: Shown): boolean {
   );
 }
 
-/** The card shows the written receipt, and neither surface reads the cannot-be-told text or a
- *  held line. The live row of a Send whose turn ran is drawn from that turn's frame, which carries
- *  no notice of the write (AgentRuntimeThread.tsx, STREAMED_ROW_OUTCOMES). */
 function showsWritten(shown: Shown): boolean {
   const row = shown.row?.text ?? "";
   const card = shown.card?.text ?? "";
@@ -363,7 +306,6 @@ function showsWritten(shown: Shown): boolean {
   );
 }
 
-/** The card and the live row keep the undecided input's held line, with no Retry. */
 function showsUndecided(shown: Shown): boolean {
   return (
     shown.attempt?.held_reason === "undecided_input" &&
@@ -376,7 +318,6 @@ function showsUndecided(shown: Shown): boolean {
   );
 }
 
-/** Waits until Dispatch fails the Send `id` with the late withdrawal's words, and gives when. */
 function lateWithdrawn(ctx: RowContext, id: string, capMs = 120_000): Promise<number | undefined> {
   return waitFor(
     "Dispatch to fail the Send with the late withdrawal's words",
@@ -391,7 +332,6 @@ function lateWithdrawn(ctx: RowContext, id: string, capMs = 120_000): Promise<nu
   ).catch(() => undefined);
 }
 
-/** Waits until Dispatch holds the Send `id` withdrawn and not failed, and gives when. */
 function stopWithdrawn(ctx: RowContext, id: string, capMs = 30_000): Promise<number | undefined> {
   return waitFor(
     "Dispatch to hold the Send withdrawn",
@@ -404,7 +344,6 @@ function stopWithdrawn(ctx: RowContext, id: string, capMs = 30_000): Promise<num
   ).catch(() => undefined);
 }
 
-/** Waits until Dispatch holds the Send `id` written, and gives when. */
 function written(ctx: RowContext, id: string, capMs = 180_000): Promise<number | undefined> {
   return waitFor(
     "Dispatch to hold the Send written",
@@ -415,7 +354,6 @@ function written(ctx: RowContext, id: string, capMs = 180_000): Promise<number |
   ).catch(() => undefined);
 }
 
-/** Waits until Dispatch stores the Send's cannot-be-told reply (reason transcript_unread). */
 function untold(ctx: RowContext, id: string, capMs: number): Promise<number | undefined> {
   return waitFor(
     "Dispatch to store the Send's cannot-be-told reply",
@@ -428,8 +366,6 @@ function untold(ctx: RowContext, id: string, capMs: number): Promise<number | un
   ).catch(() => undefined);
 }
 
-/** The withdrawal replies the session's claude-envoy servers posted for the Send `id`: each reply
- *  post through the Dispatch proxy whose body holds the late withdrawal's words. */
 function withdrawalPosts(session: Session, id: string): WithdrawalPost[] {
   return proxyOf(session)
     .exchanges.filter(
@@ -446,15 +382,12 @@ function withdrawalPosts(session: Session, id: string): WithdrawalPost[] {
     }));
 }
 
-/** A written receipt posted for a Send that Dispatch took: when, and by which process. */
 interface WrittenPost {
   at: number;
   caller: Caller;
   status?: number;
 }
 
-/** Whether a write-receipts post's body is a taken receipt (`taken`), which the plugin posts for a
- *  take its host answered before the Send's written receipt replaces it. */
 function takenReceipt(body: string | undefined): boolean {
   try {
     return field(JSON.parse(body ?? "{}"), "taken") !== undefined;
@@ -463,7 +396,6 @@ function takenReceipt(body: string | undefined): boolean {
   }
 }
 
-/** The written receipts posted for the Send `id` that Dispatch took. */
 function writtenPosts(session: Session, id: string): WrittenPost[] {
   return proxyOf(session)
     .exchanges.filter(
@@ -477,30 +409,18 @@ function writtenPosts(session: Session, id: string): WrittenPost[] {
     .map((exchange) => ({ at: exchange.at, caller: exchange.caller, status: exchange.status }));
 }
 
-/** The index in the transcript of the first user row whose text holds `token`, or -1. */
 function rowIndex(session: Session, token: string): number {
   return session
     .transcript()
     .findIndex((row) => row.type === "user" && !row.isMeta && JSON.stringify(row).includes(token));
 }
 
-/** The bridge's lines of the restart's decision of `frame`'s attempt, read at or after `since`. */
 function restartLines(session: Session, frame: Frame, since: number): string[] {
   return session
     .lines(new RegExp(`the restart [a-z ]*attempt ${uuidOf(frame)}`), since)
     .map((line) => line.line);
 }
 
-// ---- S5g: a Stop, a crash, and the transcript restored without the stopped turn's rows ---------
-
-/**
- * The set-up S5g's variants share up to the press: an anchored session, the transcript cut back
- * to now (H6), and the frame handed over to a stopped Claude Code (SIGSTOP of its own pid), where
- * every read of the transcript the bridge makes fails from before Claude Code starts the frame. So
- * no read takes it from its row once its model request comes (seekRow), and only its echo, which
- * Claude Code writes after a model answer or a stop's abort, takes it. Claude Code is then let go,
- * and the stand-in holds the frame's model answer.
- */
 async function stoppedTurnAhead(
   ctx: RowContext,
   kind: "send" | "agent",
@@ -534,7 +454,6 @@ async function stoppedTurnAhead(
   }
 }
 
-/** The capture's model responses after `frame`'s handover, of the capture its handover names. */
 function responsesAfter(session: Session, frame: Frame): Rec[] {
   return session
     .journalFile()
@@ -547,16 +466,6 @@ function responsesAfter(session: Session, frame: Frame): Rec[] {
     );
 }
 
-/**
- * S5g's taken variant, for a person's Send and for
- * an agent's message: a Stop before the model answers, so the frame is taken from its echo while
- * the Stop is pending and the capture records no response; then a crash, the transcript restored
- * without the stopped turn's rows, and a restart. The start writes the frame's exact row and then
- * the turn's "[Request interrupted by user]" row before Claude Code starts, the restart takes the
- * frame on them, and nothing is replayed: the transcript holds one own row of the frame, followed
- * by that interrupt row. The row records what the resumed session's next model request, the live
- * view, a reload, Dispatch's transcript read and the card show.
- */
 async function takenRepairPart(ctx: RowContext, kind: "send" | "agent", facts: Rec): Promise<void> {
   const part = kind === "send" ? "a person's Send" : "an agent's message";
   const name = kind === "send" ? "F" : "A";
@@ -727,14 +636,6 @@ export async function stopTakenRepair(ctx: RowContext): Promise<void> {
   ]);
 }
 
-/**
- * S5g's tool variant, its no-replay assertion: the stopped turn received a model response with a
- * tool_use before the Stop, so its take is outside the stopped-turn repair. After the crash, the
- * restored transcript and the restart, F is taken and not handed over again: its tool runs once
- * and one model request carries it. The bridge's repair of the rows it observed may put F's rows
- * back before that decision, so the row records which take the restart names. Its R2 part, the
- * Send in the resumed agent's context, is not checked: the row records the card's words for it.
- */
 export async function stopTakenTool(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   await sleep(3000);
@@ -817,14 +718,6 @@ export async function stopTakenTool(ctx: RowContext): Promise<void> {
   );
 }
 
-/**
- * S5g's fault variant: the crash comes before
- * the Stop's records are durable, once with the journal not writable (each sync of the journal
- * fails, on the seam bridge) and once with the store stalled past the Stop's 1 s wait. The Stop
- * answers stopped within its bound with its records pending, and after the restart, with the
- * transcript restored without the stopped turn's rows, the stopped frame is replayed once at most,
- * with one own row where it is.
- */
 async function faultPart(ctx: RowContext, fault: "journal" | "store", facts: Rec): Promise<void> {
   const part = fault === "journal" ? "the journal not writable" : "the store stalled";
   const { session, view } = await ctx.anchored(
@@ -919,14 +812,6 @@ export async function stopFault(ctx: RowContext): Promise<void> {
   ]);
 }
 
-/**
- * The press of a Stop on a stopped Claude Code (SIGSTOP of its own pid) and a crash before the
- * Stop's bound, once the records of its turn, its target record of the frame among them, are
- * durable in the journal's file and the store's row. That record is the frame's by its attempt,
- * not by the message it names: the message is the Stop's intent to withdraw a Send, by which the
- * restart withdraws it (stopIntent), so a record that names none must reach the restart's
- * decision, which each part judges after the crash.
- */
 async function crashBeforeBound(
   session: Session,
   view: LiveView,
@@ -973,14 +858,6 @@ async function crashBeforeBound(
   return { pressedAt, held };
 }
 
-/**
- * S5g-started: Claude Code starts F, its model answer held, and is stopped (SIGSTOP) before the
- * press, so the crash comes after the interrupt is sent and before any echo of F: no take is
- * recorded, and no capture response follows F's handoff. With the transcript restored without the
- * turn's rows, recovery withdraws the started Send late and unnamed: its card reads "Failed: Claude
- * Code did not run this message: the Legion bridge withdrew it (…). Send it again to run it.", and
- * it is not handed over.
- */
 async function startedPart(ctx: RowContext, facts: Rec): Promise<void> {
   const { session, view, cut, frame, unblock } = await stoppedTurnAhead(ctx, "send", "F", {
     kind: "hold",
@@ -1013,9 +890,6 @@ async function startedPart(ctx: RowContext, facts: Rec): Promise<void> {
   await judgeLateWithdrawal(ctx, session, view, frame, restartedAt, "S5g-started", facts);
 }
 
-/** After the restart at `restartedAt`, the Send `frame` is withdrawn late and unnamed: the
- *  journal holds the bridge's withdrawal, its card and row read the late withdrawal's words once,
- *  and it is not handed over and never runs. */
 async function judgeLateWithdrawal(
   ctx: RowContext,
   session: Session,
@@ -1070,14 +944,6 @@ async function judgeLateWithdrawal(
   );
 }
 
-/**
- * S5g-started's no-take companion and its two variants: Claude Code is stopped (SIGSTOP) before the
- * handoff, so no take is recorded and the transcript lacks the frame; a Stop, and a crash before
- * its bound. A person's Send is withdrawn late and unnamed. With the capture not started, from
- * managed settings that set ANTHROPIC_BASE_URL, it is not withdrawn: it stays undecided and owned,
- * its card shows the undecided input's held line with no Retry, and it is not handed over. An
- * agent's message is never withdrawn and reaches the session once, by replay under C1.
- */
 async function companionPart(
   ctx: RowContext,
   variant: "send" | "capture-off" | "agent",
@@ -1191,10 +1057,6 @@ export async function stopStartedCrash(ctx: RowContext): Promise<void> {
   ]);
 }
 
-// ---- S6-agent: Claude Code frozen past the Stop's bound, then a restart ---------------------------
-
-/** A Stop pressed on a stopped Claude Code (SIGSTOP of its own pid), which gets no result by its
- *  4 s bound: Dispatch's answer, the bridge's answer line and the view's words. */
 async function frozenStop(session: Session, view: LiveView, name: string): Promise<FrozenStop> {
   await view.until("the view to offer Stop", () => view.stopOffered(), 30_000);
   const stop = await view.stop();
@@ -1224,11 +1086,6 @@ function checkNotTaken(part: string, frozen: FrozenStop): void {
   );
 }
 
-/**
- * One frame handed over to a stopped Claude Code, a Stop answered not_taken at its bound, and
- * a restart, which the row drives once the Stop's released record of the frame is
- * durable: with the transcript readable, or with every read of it failing (`failedRead`).
- */
 async function frozenThenRestart(
   ctx: RowContext,
   session: Session,
@@ -1269,8 +1126,6 @@ async function frozenThenRestart(
   return { restartedAt, unblock };
 }
 
-/** S6-agent's agent message or notice: never withdrawn, decided by its own evidence, and it
- *  reaches the session once. */
 async function frozenAgentPart(
   ctx: RowContext,
   kind: "agent" | "notice",
@@ -1281,8 +1136,6 @@ async function frozenAgentPart(
   let frozen: OwnedProcess | undefined;
   try {
     let frame: Frame;
-    // The transcript's user rows of the frame: the agent's message by its token, the notice by its
-    // words and the event of the message it gives up.
     let rows: () => number;
     if (kind === "agent") {
       frozen = session.freeze();
@@ -1360,16 +1213,6 @@ async function frozenAgentPart(
   }
 }
 
-/**
- * S6-agent's person's Send: F handed over to the stopped Claude Code, whose cancel gets no answer;
- * the not_taken answer drops the intent the Stop recorded, so the restart decides F by its
- * ordinary rule: with C1's witness it replays it once and the card shows the written receipt;
- * with a failed read it stays undecided and owned, the card keeping the undecided input's held line
- * with no Retry. With `undecided`, F was answered undecided before the Stop (past its 30 s bound,
- * which a G sent after it then went past, so a turn ran to stop): the plugin gets no refused line,
- * no offer of F is answered withdrawn, and no withdrawal reply is posted. In no case is F
- * withdrawn late or named in a withdrawal reply.
- */
 async function frozenSendPart(
   ctx: RowContext,
   undecided: boolean,
@@ -1489,8 +1332,6 @@ export async function stopFrozenRestart(ctx: RowContext): Promise<void> {
   ]);
 }
 
-// ---- A restart whose read fails, which leaves a person's Send owed -------------------------------
-
 interface Owed {
   session: Session;
   view: LiveView;
@@ -1499,12 +1340,6 @@ interface Owed {
   unblock: () => void;
 }
 
-/**
- * A person's Send F handed over to a stopped Claude Code (SIGSTOP), then a crash and a restart
- * whose every read of the main and subagent transcript files fails: the restart keeps F owed, and
- * the restarted plugin, whose own read succeeds and finds no row of F, posts F's cannot-be-told
- * reply (reason transcript_unread). The bridge's read that lets frames go on succeeds.
- */
 async function owedSend(
   ctx: RowContext,
   part: string,
@@ -1548,13 +1383,6 @@ async function owedSend(
   return { session, view, f, restartedAt, unblock };
 }
 
-/**
- * Sends G, a later Send that Dispatch dates after the restart, so the journal proves it new, and
- * checks that it goes past the owed F within F's bound: a Send the journal proves new goes past F
- * at the latest 30 s (unreadBound) after the restart's failed read, while F stays owed (decisions
- * 165 and 170). The bridge arms that bound only while a later delivery waits in its queue
- * (queueBound), so G is sent before anything waits for it. Gives G's id and its handoff's line.
- */
 async function sendPastOwed(
   owed: Owed,
   part: string,
@@ -1596,7 +1424,6 @@ async function sendPastOwed(
   return sent.id;
 }
 
-/** sendPastOwed, then the journal's handover record of G. */
 async function framePastOwed(
   ctx: RowContext,
   owed: Owed,
@@ -1617,11 +1444,6 @@ async function framePastOwed(
   return { name: "G", token: t, id, message: id, handover };
 }
 
-/**
- * G, a later Send the restart hands over past the owed F, its turn held by `plan` (its answer held
- * by default), and a Stop during G's turn, after `during`: the Stop records an intent for F, with no
- * cancel, and names F nowhere.
- */
 async function stopDuringG(
   ctx: RowContext,
   owed: Owed,
@@ -1673,9 +1495,6 @@ async function stopDuringG(
   );
 }
 
-/** The reads return, with no further restart, after `armed` (a reply kill, armed before): the
- *  first that succeeds finds F absent, with C1's witness, and F is withdrawn late and unnamed,
- *  never replayed. Gives the withdrawal replies posted for F. */
 async function readsReturnAndWithdraw(
   ctx: RowContext,
   owed: Owed,
@@ -1698,8 +1517,6 @@ async function readsReturnAndWithdraw(
   return posts;
 }
 
-/** Reads the reads' return with the claude-envoy server killed while F's withdrawal reply posts,
- *  `at` the request or after Dispatch took it: the restarted server posts that reply once. */
 async function withdrawnAcrossReplyKill(
   ctx: RowContext,
   owed: Owed,
@@ -1766,9 +1583,6 @@ async function owedPart(ctx: RowContext, variant: OwedVariant, facts: Rec): Prom
         return;
       }
       case "subagent": {
-        // On 2.1.310 and 2.1.311 the Agent tool runs the subagent in the background and answers
-        // at once, so G's answer after it is held to keep G's turn open; the subagent's own
-        // request is answered, so it ends and its rows reach its file.
         const child = token("CHILD");
         ctx.provider.plan(child, { kind: "text" });
         await stopDuringG(
@@ -1836,7 +1650,6 @@ async function owedPart(ctx: RowContext, variant: OwedVariant, facts: Rec): Prom
   }
 }
 
-/** The session's subagent files, with their sizes. */
 function subagentFiles(session: Session): { file: string; bytes: number }[] {
   const projects = join(session.config, "projects");
   const found: { file: string; bytes: number }[] = [];
@@ -1849,12 +1662,6 @@ function subagentFiles(session: Session): { file: string; bytes: number }[] {
   return found;
 }
 
-/**
- * Stop-owed's stopRecording repeat: G0, past the owed F, is written first, so the stalled store
- * cannot hold back the pass itself; then the store stalls as G is handed over, so G's handover
- * record waits for its sync, and the Stop comes then: it withdraws G, whose record is not durable,
- * and records an intent for F, held from the press. Gives G's token.
- */
 async function stopWhileRecording(
   ctx: RowContext,
   owed: Owed,
@@ -1903,21 +1710,9 @@ async function stopWhileRecording(
   return g;
 }
 
-/**
- * Stop-owed's deferred repeat: G's turn, a chain of tool calls, runs while the shim reads none of
- * the bridge's stdout, so its frames back up unread and the bridge reads no more of Claude Code's
- * output. A Stop then waits for Claude Code's output; once the shim reads again, G's own result,
- * which Claude Code wrote before the press, ends G's turn: that Stop did not take, so it withdraws
- * nothing, no intent for F stands, and F is handed over once, in order, after G. The bridge may
- * press first, recording F's intent, where G's result still waits in Claude Code's own write
- * buffer, which an empty pipe does not show; the result then drops that intent.
- */
 async function deferredStop(ctx: RowContext, owed: Owed, part: string, facts: Rec): Promise<void> {
   const { session, view, f } = owed;
   const g = token("G");
-  // The shim reads only the bridge's own frames, and each step's frame (tool_execution_start)
-  // carries the step's command: a 4 KiB comment in each fills a 64 KiB pipe in about 16 steps,
-  // and puts framesHighWater (64) frames in the bridge's queue some 32 steps later.
   const steps = 100;
   const pad = "x".repeat(4096);
   let plan: Plan = { kind: "text" };
@@ -2068,12 +1863,6 @@ export async function stopOwed(ctx: RowContext): Promise<void> {
   ]);
 }
 
-/**
- * Stop-pending: as Stop-owed, but the store stalls from the press past the Stop's 1 s wait, so F's
- * intent is not yet durable when the reads return and a read that succeeds decides F. The bridge,
- * which holds the intent from the press, neither hands F over nor replays it; once the store
- * returns, F is withdrawn late and unnamed, and it never runs.
- */
 export async function stopPending(ctx: RowContext): Promise<void> {
   const facts = ctx.facts;
   const owed = await owedSend(ctx, "Stop-pending", facts);
@@ -2145,14 +1934,6 @@ export async function stopPending(ctx: RowContext): Promise<void> {
   }
 }
 
-// ---- Unread-written and Unread-absent -------------------------------------------------------------
-
-/**
- * A live Send answered transcript_unread: F handed over to a stopped Claude Code (SIGSTOP) that
- * reports no state of it, so at its 30 s bound F is undecided, later frames go past it, and the
- * bridge sends its transcript_unread receipts line: the plugin posts the cannot-be-told reply and
- * keeps a receipts-only watch on F, with no accept hold. Claude Code stays stopped.
- */
 async function liveUntold(
   ctx: RowContext,
   part: string,
@@ -2196,9 +1977,6 @@ async function liveUntold(
   }
 }
 
-/** Once F's take is durable, the bridge's settled line goes, the plugin posts written once, and
- *  the card and row show the written receipt in place of the cannot-be-told text. Gives the
- *  written receipts posted for F. */
 async function judgeWritten(
   ctx: RowContext,
   session: Session,
@@ -2237,12 +2015,6 @@ async function judgeWritten(
   return posts;
 }
 
-/**
- * Unread-written, taken by a restart's replay: the live F answered transcript_unread, then a
- * crash (Claude Code still stopped) and a restart whose read finds F absent, with C1's witness, so
- * it hands F over once more. The restart also restarts the plugin between the transcript_unread
- * answer and the take, which keeps its watch in its saved state.
- */
 async function writtenByReplay(ctx: RowContext, facts: Rec): Promise<void> {
   const part = "Unread-written (a restart's replay)";
   const { session, view, f } = await liveUntold(ctx, part, facts);
@@ -2265,17 +2037,6 @@ async function writtenByReplay(ctx: RowContext, facts: Rec): Promise<void> {
   });
 }
 
-/**
- * Unread-written, taken by a later read: the live F answered transcript_unread, its model answer
- * held; every read of the transcript fails while Claude Code is let go and starts F, so Claude Code
- * writes F's row and no echo; then reads return. In the base part a later Send G starts the read
- * that finds F's row; with `own`, no other Send comes, and the bridge's own read, on its clock
- * backing off to 30 s, finds it. `pluginRestart` restarts the plugin between the transcript_unread
- * answer and the take. `kill` kills it after the bridge's settled line and before its ack: from
- * before the take, a regular file stands in the place of the plugin's turn-state directory, so a
- * plugin that saves the take before its ack acknowledges nothing; the server is stopped, the
- * directory put back, and the server killed and restarted, and the bridge sends the line again.
- */
 async function writtenByRead(
   ctx: RowContext,
   facts: Rec,
@@ -2284,9 +2045,6 @@ async function writtenByRead(
   const part = `Unread-written (a later read${variant.own ? ", the bridge's own" : ""}${variant.pluginRestart ? ", a plugin restart" : ""}${variant.kill ? ", the plugin killed before its ack" : ""})`;
   const { session, view, f, claude } = await liveUntold(ctx, part, facts, { kind: "hold" });
   const unblock = blockReads(ctx, session);
-  // The claude-envoy server keeps its turn state under CLAUDE_PLUGIN_DATA/turns, through a
-  // temporary file beside the state file; a file at that path fails each save, also as root,
-  // which a read-only directory would not.
   const turns = join(session.pluginData, "turns");
   const turnsAside = `${turns}.aside`;
   let blocked = false;
@@ -2353,8 +2111,6 @@ async function writtenByRead(
         30_000,
         200
       ).catch(() => undefined);
-      // The settled line goes once the take is durable; the server reads it, and its receipts
-      // connection reopens and reads it again while the save fails.
       await sleep(10_000);
       const acked = session
         .lines(
@@ -2394,11 +2150,6 @@ async function writtenByRead(
   }
 }
 
-/** Unread-written's later withdrawal by a Stop: F answered transcript_unread by a restart whose
- *  read failed, a Stop during G's turn, and the reads returning: the bridge sends its refused line
- *  with withdrawn: true once the withdrawal and refusal records are durable, and the plugin posts
- *  the withdrawal reply with the bridge's reason in place of the cannot-be-told text; with `kill`,
- *  the plugin is killed while that reply's post runs, at the request or after Dispatch took it. */
 async function writtenWithdrawn(
   ctx: RowContext,
   facts: Rec,
@@ -2440,12 +2191,6 @@ export async function unreadWritten(ctx: RowContext): Promise<void> {
   ]);
 }
 
-/**
- * Unread-absent: the live F answered transcript_unread, Claude Code still stopped, so each later
- * read that succeeds finds no row of it: F stays owed, the bridge sends no refused line, and the
- * card keeps the cannot-be-told text. With the capture's witness that no model answered after its
- * handoff, the next restart decides F by C1 and replays it once.
- */
 async function absentStaysOwed(ctx: RowContext, facts: Rec): Promise<void> {
   const part = "Unread-absent (no row)";
   const { session, view, f, claude } = await liveUntold(ctx, part, facts);
@@ -2500,19 +2245,6 @@ async function absentStaysOwed(ctx: RowContext, facts: Rec): Promise<void> {
   }
 }
 
-/**
- * Unread-absent's cancel drop: a Stop pressed 28 s after F's handover, Claude Code still stopped,
- * so the bridge sends F's transcript_unread line at F's 30 s bound while the Stop waits; Claude
- * Code is let go then, within the Stop's bound, and reads F's line, the cancel and the interrupt,
- * and drops F at the cancel. The bridge records F's withdrawal and its refusal with the Stop's
- * words and sends one refused line with withdrawn: true. F's watched attempt is the plugin's one
- * candidate for that withdrawal, so the Stop's answer names F once: Dispatch holds F withdrawn and
- * not failed, the card reads the Stop's withdrawal once and the row "Not run", no process posts a
- * withdrawal reply, and a restart does not hand F over. With `kill`, the plugin is killed while
- * the post of its one reply, the cannot-tell reply, runs, at the request or after Dispatch took
- * it, which is after the Stop's answer: the Stop's naming stands, and the restarted plugin posts
- * no withdrawal reply.
- */
 async function absentCancelDrop(
   ctx: RowContext,
   facts: Rec,
@@ -2590,8 +2322,6 @@ async function absentCancelDrop(
       shown,
       withdrawalPosts: posts,
     });
-    // The drop is read from the bridge's own line of it (lateDropped), once, not from the
-    // withdrawal record it leads to, which is the next check's claim.
     check(
       untoldLine !== undefined &&
         untoldLine.at <= thawedAt &&
@@ -2658,10 +2388,6 @@ export async function unreadAbsent(ctx: RowContext): Promise<void> {
   ]);
 }
 
-// ---- Legacy-unknown ---------------------------------------------------------------------------------
-
-/** The coded reply's surfaces: the waiting line and the cannot-tell text, from the stored code
- *  alone, with no held line, no "Failed:" headline and no Retry. */
 function showsCannotTell(shown: Shown): boolean {
   const lines = [shown.row?.text ?? "", shown.card?.text ?? ""];
   return (
@@ -2679,17 +2405,6 @@ function showsCannotTell(shown: Shown): boolean {
   );
 }
 
-/**
- * Legacy-unknown: an earlier release's line of the person's Send M, under M's tag with no
- * legacy_uuid, is written to a stopped Claude Code, which writes no row of it; then the current
- * plugin's line of M's attempt, which names that tag, comes. The bridge answers it legacy_unknown,
- * since which attempt was written cannot be told, and holds no line of it; the plugin's reply
- * carries the code transcript_unread, and from that code alone the card and row show the waiting
- * line and the cannot-tell text, with no held line, no change of the session's count, no "Failed:"
- * headline and no Retry. No claude-envoy release at the head's contract runs here, so the earlier
- * release's line comes from claude-envoy's own inbox notifier, written as it writes on a bridge
- * that guards no attempt rows (rows "message"), a stand-in for that release.
- */
 async function legacyUnknownPart(ctx: RowContext, facts: Rec): Promise<void> {
   const part = "legacy_unknown";
   const { session, view } = await ctx.anchored();
@@ -2789,14 +2504,6 @@ async function legacyUnknownPart(ctx: RowContext, facts: Rec): Promise<void> {
   }
 }
 
-/**
- * Legacy-unknown's repeat: a Send queued before the bridge's first snapshot of the transcript,
- * which no read has decided 30 s after it came: the bridge answers it transcript_unread and never
- * writes it, and holds no line of it; the card and row show the waiting line and the cannot-tell
- * text, with no hold and no count change, no "Failed:" headline and no Retry. The restart's own
- * read succeeds and leaves nothing owed, and every read fails from then on: after a read that
- * leaves a Send owed, a Send the journal proves new goes past it at its bound and is written.
- */
 async function queuedBeforeSnapshot(ctx: RowContext, facts: Rec): Promise<void> {
   const part = "a Send queued before the first snapshot";
   const { session, view } = await ctx.anchored();
@@ -2867,18 +2574,6 @@ export async function legacyUnknown(ctx: RowContext): Promise<void> {
   ]);
 }
 
-// ---- E and H: a store fault during a turn -------------------------------------------------------
-
-/**
- * E: the store is cut after the final response's record. S is handed over to a stopped Claude
- * Code and every read of the transcript fails, so no read takes S from its row; Claude Code is let
- * go, sends S's model request, and is stopped again; the stand-in's answer then reaches the
- * capture, which makes each of its records durable, the final one among them, before Claude Code
- * gets it. The store stops, and Claude Code is let go: its echo of S comes, and S's take cannot be
- * recorded. Within 30 s S's row shows "Held: the session's record of this message cannot be saved
- * yet" and the session line counts it; a reload keeps both, with no Retry and no Delivered; and
- * written is posted only once S's take is in the store.
- */
 export async function heldCutFinal(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   let frozen: OwnedProcess | undefined = session.freeze();
@@ -3028,14 +2723,6 @@ export async function heldCutFinal(ctx: RowContext): Promise<void> {
   }
 }
 
-/**
- * H: a drain leaves an unresolved hold and its line in place. F stays undecided and owned after a
- * restart whose read of the main and subagent files fails (held undecided_input, beside the
- * cannot-be-told text of its owed line); G, past it, has its first answer held at the capture
- * while the store is stopped, so the session line reads output held beside F. Once the store
- * returns, G's output drains and G is written, while F's hold and its held line stay: the session
- * line reads "1 message held: the session has not confirmed whether it arrived".
- */
 export async function heldDrainKeeps(ctx: RowContext): Promise<void> {
   const facts = ctx.facts;
   const owed = await owedSend(ctx, "H", facts);

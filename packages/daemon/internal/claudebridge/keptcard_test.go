@@ -17,13 +17,6 @@ import (
 	"time"
 )
 
-// keptCardID, keptCardMessage and keptCardWords are a person's Send, S1 as its words name it, of a
-// recorded upgrade: a claude-envoy 9.0.2 pane kept across the daemon's upgrade, its Claude Code
-// killed with S1's request in flight. After the resume that plugin, which had written S1's attempt
-// handled before it accepted it, sent S1 again as the card of Envoy event keptCardID, which names
-// Dispatch message keptCardMessage only in its envelope. keptRowUUID is S1's own row, which the
-// bridge before the upgrade, keeping no journal, had Claude Code write under a UUID of its own (row
-// a8310757).
 const (
 	keptCardID      = "e17f23a3c03f93b31835fd081bfb3e8f"
 	keptCardMessage = "db82e037-7258-4a90-91d6-3749bd80ca98"
@@ -31,14 +24,10 @@ const (
 	keptRowUUID     = "a8310757-f9f2-42a3-9108-ab1b6aa11bfe"
 )
 
-// keptCardContent is that card's content, byte for byte as the recorded transcript holds it.
 const keptCardContent = "envoy:\n  to: you (cd448465-bd31-4b07-8361-352578c6520d)\n  from: dispatch\n  at: \"2026-12-16T01:09:11Z\"\n  id: e17f23a3c03f93b31835fd081bfb3e8f\n  expects_reply: optional\n  reply_with:\n    command: dispatch message --body ... --in-reply-to db82e037-7258-4a90-91d6-3749bd80ca98\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: upgrade-row\n      proven: true\n    payload:\n      id: db82e037-7258-4a90-91d6-3749bd80ca98\n      body: \"Upgrade row case F, Send S1, taken and in flight when the pane's Claude Code is killed: reply with URFS1-b58e48d43f.\""
 
-// keptRow is S1's row, line 43 of the recorded transcript, byte for byte.
 const keptRow = `{"parentUuid":"056fa16c-94b4-42a9-89b4-09ad2a90f6d3","isSidechain":false,"promptId":"33cdb2b5-2e5e-483b-82b2-3672df329526","type":"user","message":{"role":"user","content":[{"text":"Upgrade row case F, Send S1, taken and in flight when the pane's Claude Code is killed: reply with URFS1-b58e48d43f.","type":"text"}]},"uuid":"a8310757-f9f2-42a3-9108-ab1b6aa11bfe","timestamp":"2026-12-16T01:09:12.040Z","permissionMode":"bypassPermissions","promptSource":"sdk","turnOrigin":"sdk","turnPosition":{"promptIndex":0,"turnIndex":2},"userType":"external","entrypoint":"sdk-cli","cwd":"/work/tmp/ur.gLqDs7/case-F/state/workspaces/UPG-2","sessionId":"cd448465-bd31-4b07-8361-352578c6520d","version":"2.1.310","gitBranch":"HEAD"}` + "\n"
 
-// keptCardOf is the card the same plugin writes of message, sent as Envoy event event, its
-// payload's body line body.
 func keptCardOf(event, message, body string) string {
 	card := strings.ReplaceAll(keptCardContent, keptCardID, event)
 	card = strings.ReplaceAll(card, keptCardMessage, message)
@@ -46,9 +35,6 @@ func keptCardOf(event, message, body string) string {
 	return head + "\n      body: " + body
 }
 
-// keptRig is a bridge an upgrade relaunched a kept plugin's pane onto, at the first start after a
-// bridge that kept no journal: no journal, the restored transcript rows, and held its reader of
-// Dispatch.
 func keptRig(t *testing.T, rows string, held HeldReporter) *rig {
 	t.Helper()
 	files := &journalFiles{}
@@ -60,21 +46,16 @@ func keptRig(t *testing.T, rows string, held HeldReporter) *rig {
 	return r
 }
 
-// dispatchBody is a fakeHeld's read of Dispatch's record of a message that shows nothing
-// withdrawn and the message's body.
 func dispatchBody(body string) func(message, envelope string) WithdrawalRead {
 	return func(string, string) WithdrawalRead { return WithdrawalRead{Body: body} }
 }
 
-// reported waits for held to have taken the report of message's hold for reason.
 func reported(r *rig, held *fakeHeld, message string, reason HeldReason) {
 	r.t.Helper()
 	want := heldCall{method: "Message", message: message, reason: reason}
 	r.waitFor("the held report "+string(reason)+" of message "+message, func() bool { return slices.Contains(held.taken(), want) })
 }
 
-// keptNothingWritten fails r's test where Claude Code was written a user message, the card's or
-// the Send's words among them.
 func keptNothingWritten(r *rig) {
 	r.t.Helper()
 	r.quiet()
@@ -83,7 +64,6 @@ func keptNothingWritten(r *rig) {
 	}
 }
 
-// heldCallsOf is how many calls of method about message held took.
 func heldCallsOf(held *fakeHeld, method, message string) int {
 	n := 0
 	for _, c := range held.taken() {
@@ -336,8 +316,6 @@ func TestAKeptCardRefusedByTheFirstStartRuleDuringAJournalOutageKeepsItsSendHeld
 	}
 }
 
-// unreadKeptRig is keptRig with every read of the transcript failing, as a directory where a
-// transcript file goes makes it fail, until the test calls the function it answers.
 func unreadKeptRig(t *testing.T, rows string, held HeldReporter) (*rig, func()) {
 	t.Helper()
 	files := &journalFiles{}
@@ -387,8 +365,6 @@ func TestAKeptCardIsHeldWhileNeitherDispatchNorTheTranscriptCanBeRead(t *testing
 				return WithdrawalRead{Body: keptCardWords}
 			}}
 			r, readable := unreadKeptRig(t, row.rows, held)
-			// The restart's first count, which the bridge reports once its journal has decided the
-			// restart, before any card is answered from what the journal holds.
 			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
 			cards := r.dialInbox()
 			cards.writeLine(releasedCardLine(keptCardID, keptCardContent))
@@ -422,11 +398,6 @@ func TestAKeptCardIsHeldWhileNeitherDispatchNorTheTranscriptCanBeRead(t *testing
 	}
 }
 
-// keptDispatch is a stand-in Dispatch of a project that records proven sessions, holding S1's one
-// attempt, which this session accepted as a legacy user turn with no write receipt, and S1 with
-// no body. Its held-report route refuses the pane's unproven bearer 403 HELD_NOT_PROVEN and stores
-// nothing (packages/envoy/internal/dispatch/api/delivery_held.go); held keeps each held-report
-// post's path and body.
 type keptDispatch struct {
 	*httptest.Server
 	mu   sync.Mutex
@@ -492,10 +463,6 @@ func TestAKeptCardsHoldOnAProvenSessionsProjectIsRefusedAndTheCardStillReadsDeli
 	keptNothingWritten(r)
 }
 
-// unrowedCardID, unrowedMessage and unrowedWords are a second Send of that upgrade, S2 as its words
-// name it: the kept 9.0.2 plugin accepted it while the old pane stopped, after S1, never handed it
-// to Claude Code, and its closing relay answered it with the moved Send's reply, movedReplyID.
-// After the resume that plugin sends S2 back as the card of Envoy event unrowedCardID.
 const (
 	unrowedCardID  = "a4c2e6f8091b2d3e4f5a6b7c8d9e0f1a"
 	unrowedMessage = "3f6a1b2c-4d5e-4f60-8a7b-9c0d1e2f3a4b"
@@ -503,10 +470,6 @@ const (
 	movedReplyID   = "8e9f0a1b-2c3d-4e5f-8061-728394a5b6c7"
 )
 
-// unrowedRecord is Dispatch's record of S2 as GET /api/v2/messages/{id}?session= answers it: a
-// person's message, body, whose attempt 1 this session accepted under the card's envelope, opened
-// a minute ago, with no write receipt, and answered by this session's moved Send's reply. change,
-// where set, changes the root, the attempt or the reply before the record is laid out.
 func unrowedRecord(body string, change func(root, attempt, reply map[string]any)) []byte {
 	attempt := map[string]any{"attempt": 1, "session_id": sessionID, "envelope_id": unrowedCardID, "state": "sent",
 		"created_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano), "accepted_at": time.Now().UTC().Format(time.RFC3339Nano),
@@ -522,8 +485,6 @@ func unrowedRecord(body string, change func(root, attempt, reply map[string]any)
 	return data
 }
 
-// unrowedDispatch is a stand-in Dispatch that answers the read of S2 with record and takes every
-// post; reads of any other message are not found.
 func unrowedDispatch(t *testing.T, record []byte) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -540,9 +501,6 @@ func unrowedDispatch(t *testing.T, record []byte) *httptest.Server {
 	return server
 }
 
-// unrowedRig is the bridge the upgrade relaunched the kept pane onto, whose restored
-// transcript holds rows, reading Dispatch's record of S2 from record: at the first start after the
-// bridge that kept no journal, or, where journal is set, a later one whose journal file it is.
 func unrowedRig(t *testing.T, rows string, record, journal []byte) *rig {
 	t.Helper()
 	dispatch := unrowedDispatch(t, record)

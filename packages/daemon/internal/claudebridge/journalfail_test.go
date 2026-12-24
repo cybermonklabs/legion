@@ -98,7 +98,6 @@ func TestAnUnwritableJournalKeepsFramesUntilItCanRecordThem(t *testing.T) {
 				}
 			case codeFrameUnrecorded:
 				inbox.refusedAs("send", codeFrameUnrecorded)
-				// The plugin resubmits each frame it holds so whenever it reconnects.
 				_ = inbox.conn.Close()
 				inbox = r.dialInbox()
 				inbox.writeLine(line)
@@ -177,7 +176,6 @@ func TestAnUnwritableJournalAnswersTheFramesQueuedBeforeIt(t *testing.T) {
 						defer files.mu.Unlock()
 						return files.completed
 					}
-					// heldCount is the frame, and the frame ahead of it, which is held unrecorded too.
 					heldCount := 1
 					var blocked journalHeld
 					if way == failedAppend {
@@ -211,8 +209,6 @@ func TestAnUnwritableJournalAnswersTheFramesQueuedBeforeIt(t *testing.T) {
 						files.failSyncs(stopped)
 						blocked.free()
 					}
-					// Each answer and report is due now: on the failed sync, or at the open's bound,
-					// which the clock has passed.
 					switch {
 					case kind.marked && kind.person:
 						got, answered := inbox.answerWithin(dueWait)

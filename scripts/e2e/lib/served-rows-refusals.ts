@@ -1,5 +1,3 @@
-// c-unrecorded-refusals' served rows, under its named test "a Send refused unrecorded counts no
-// failure, gets no notice, and a Stop withdraws it".
 import type { RowContext } from "./served-rows-run";
 import type { Session, SessionOptions } from "./served-rows-session";
 import { check, field, RowFailure, sleep, token, waitFor } from "./served-rows-stack";
@@ -9,37 +7,23 @@ export const RECORD_LINE = "Held: the session's record of this message cannot be
 
 export const REFUSED = /Envoy delivery \S+ is refused unwritten/;
 
-/** A refusal unwritten of the Send `id`. */
 function refusedOf(id: string): RegExp {
   return new RegExp(`Envoy delivery ${id} is refused unwritten`);
 }
 
-/** A refusal because the journal holds a batch the store has not confirmed: the bridge's own
- *  (journalwire.go, journaled) or another writer's, such as the capture's (journal.go, commit). */
 export const EARLIER_BATCH = /an earlier batch failed|has not confirmed an earlier batch/;
 
-/** unrecorded-local-stop's setup check. */
 const QUIET_SETUP =
   "the store went down with the journal quiet: S's handover was the bridge's first write after it";
 
-/** unrecorded-outage-known's first check. */
 const P1_FIRST =
   "the first write after the store went down is the capture's record of P1's answer, in the journal's local file and not confirmed by the store";
 
-/** When a row set the store down, and the last seq of the journal's local file then. */
 interface StoreDown {
   downAt: number;
   seqAtDown: number;
 }
 
-/**
- * Sets the store down once the bridge's journal is quiet with the anchor's turn over: the local
- * file holds the anchor's sealed record and its ack of settled, and the store's copy ends at the
- * same seq, read twice 250 ms apart. The bridge writes the sealed record after the agent_end the
- * anchor waits for, so a store set down at once can meet that write, and the bridge then knows of
- * the outage before the row's next Send. A journal that never goes quiet fails the row on
- * `assertion`, the check whose set-up this is.
- */
 async function storeDownQuiet(
   ctx: RowContext,
   session: Session,
@@ -69,7 +53,6 @@ async function storeDownQuiet(
   return { downAt, seqAtDown };
 }
 
-/** unrecorded-local-stop's setup check, read from what followed the store's going down. */
 interface QuietDown {
   quiet: boolean;
   firstWrite?: { kind: unknown; seq: unknown; message?: unknown };
@@ -77,10 +60,6 @@ interface QuietDown {
   refusal?: string;
 }
 
-/** Whether the store went down with the journal quiet, so S's handover was the bridge's first
- *  write after it: the first record of the local file above the seq at the store's going down is
- *  S's handover, no journal outage (the bridge's or the capture's) started between then and S's
- *  click, and S's first refusal names no earlier batch. */
 export function quietDown(
   session: Session,
   down: StoreDown,
@@ -104,8 +83,6 @@ export function quietDown(
   };
 }
 
-/** A session whose store is down at its bridge's start: an anchor answered first, then the store
- *  stopped and the bridge restarted on the same session, whose journal cannot be opened. */
 export async function storeDownAtStart(
   ctx: RowContext,
   options: Omit<SessionOptions, "pin"> = {}
@@ -122,7 +99,6 @@ export async function storeDownAtStart(
   return { session, view };
 }
 
-/** Whether any record of the session holds a notice that a message was not shown. */
 function notices(session: Session): string[] {
   return session
     .transcript()
@@ -130,12 +106,6 @@ function notices(session: Session): string[] {
     .filter((row) => row.includes("was not shown") || row.includes("its words are not shown here"));
 }
 
-/**
- * With the current plugin and the session store down, a person's Send is refused frame_unrecorded
- * more than three times; its live row shows "Held: the session's record of this message cannot be
- * saved yet"; it counts no failure (Dispatch never sets it failed) and no notice names it; once
- * the store returns it reaches Claude Code once.
- */
 export async function unrecordedRefused(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
   const s = token("S");
@@ -205,16 +175,8 @@ export async function unrecordedRefused(ctx: RowContext): Promise<void> {
   check(notices(session).length === 0, "no notice says the Send was not shown", notices(session));
 }
 
-/**
- * The same, with a Stop between: the Stop withdraws the Send, whose record never reached the
- * journal's local file, so it names it at once and Dispatch sets withdrawn_at; the bridge journals
- * the withdrawal once the store returns; later offers are refused withdrawn, and the Send never
- * runs, after the store returns or after a restart.
- */
 export async function unrecordedStopped(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
-  // A turn that runs while the store is down: the daemon's own prompt, which names no native UUID
-  // and so needs no record, with its model answer held.
   const p = token("P");
   ctx.provider.plan(p, { kind: "hold" });
   session.rpc({
@@ -326,20 +288,6 @@ export async function unrecordedStopped(ctx: RowContext): Promise<void> {
   );
 }
 
-/**
- * Rows 5 and 6: the store goes down after the bridge opened its journal, with no turn running and
- * no write of the bridge's in flight, so the bridge does not know: the row sets it down only once
- * the journal's local file and the store's copy end at the same seq, past the anchor's sealed
- * record and its ack (storeDownQuiet), and checks from the journal and the bridge's lines that S's
- * handover was the bridge's first write after it (quietDown). A person's Send S starts a turn, its
- * handover record reaches the journal's local file, only the store append fails, and S is refused
- * unrecorded. The bridge holds S's record as filed and keeps refusing its offers. A turn of the
- * daemon's own prompt, which needs no record, then runs with its answer held, and Stop is pressed:
- * it names S only once S's withdrawal record is durable, which it cannot be while the store is
- * down. The session then restarts with the store still down, where S, stopped before any output,
- * may run, and the store returns. A Send the Stop named never runs,
- * and no Send is shown withdrawn (Dispatch's withdrawn_at, which the view reads) and then run.
- */
 export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const down = await storeDownQuiet(ctx, session, QUIET_SETUP);
@@ -363,8 +311,6 @@ export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
   ctx.facts.setup = setup;
   ctx.facts.local = local.map((record) => ({ kind: record.kind, seq: record.seq }));
   ctx.facts.inStore = inStore.length;
-  // The rest of the row judges the Stop of a Send whose record reached the local file alone, which
-  // a run that missed that set-up cannot show.
   check(setup.quiet, QUIET_SETUP, { ...down, ...setup });
   const p = token("P");
   ctx.provider.plan(p, { kind: "hold" });
@@ -435,24 +381,9 @@ export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
   });
 }
 
-/**
- * Rows 5 and 6 with the outage known before the Send: the store goes down with the journal quiet,
- * as in unrecorded-local-stop, and a turn of the daemon's own prompt P1, answered at once, makes
- * the first write after it, the capture's record of P1's answer, which reaches the journal's local
- * file and which the store does not confirm. The capture passes the answer on unrecorded, and P1's
- * turn ends. A person's Send S, sent with no turn running, is then refused before any record of
- * it reaches the local file, since the journal writes nothing past a batch the store has not
- * confirmed. A turn of the daemon's prompt P2 runs with its answer held, and Stop names S at once
- * and Dispatch sets its withdrawn_at; the session restarts with the store still down, the store
- * returns, and S never runs. The same run fails unrecorded-local-stop's setup check.
- */
 export async function unrecordedOutageKnown(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const down = await storeDownQuiet(ctx, session, P1_FIRST);
-  // The anchor's own last write, its sealed record, follows the agent_end the anchor waits for,
-  // before or after Dispatch reads the anchor written, so no wait of the row's lands the outage on
-  // it; P1's answer is a write the row starts itself, and the capture records it before Claude
-  // Code reads it.
   const p1 = token("P");
   session.rpc({
     type: "prompt",

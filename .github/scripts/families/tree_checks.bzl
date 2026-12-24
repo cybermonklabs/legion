@@ -32,8 +32,6 @@ _FILE_CHECKS = {
     ]),
     # "Check every manifest names the one exact zod": package.json and each workspace's manifest.
     "check_zod_version": ("check-zod-version.sh", ["//:bun_install_inputs"]),
-    # "Check every Claude Code pin is a release recovery's coverage list holds": the two pins and
-    # the list.
     "check_claude_code_pin": ("check-claude-code-pin.sh", [
         "//:.claude-code-pin",
         "//packages/daemon:docker/claude-code/package-lock.json",
@@ -647,14 +645,6 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-x86_64: the Claude Code coverage run
-    # (.github/ci-notes/ci-job-test-x86_64.md#the-claude-code-coverage-run): for each release the
-    # change adds to the bridge's coverage list, the coverage test against that release's linux-x64
-    # binary, the platform the worker image installs. It installs the release from the package
-    # registry and builds the test with the host go in the checkout (requires-network), and finds
-    # the added releases against the change's base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands it as BASE. bun's install cache and go's caches outside CI live under HOME. The deadline
-    # is the note's estimate for two added releases.
     harness_test(
         name = "capture_coverage_run",
         src = "with-legion-base.sh",

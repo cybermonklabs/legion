@@ -106,9 +106,6 @@ func TestEvidenceAfterItsAttemptWasRecordedUnsyncedOwesATakenLine(t *testing.T) 
 	}
 }
 
-// lateRecords are the records of a take of the marked person's Send id, whose attempt is
-// attempt-<id> as journalRow names it, on its row, recorded unsynced at its bound, and then proved
-// by its echo (takeRecords).
 func lateRecords(id string) []JournalRecord {
 	a := JournalAttempt{ID: id, UUID: "attempt-" + id}
 	return []JournalRecord{
@@ -120,7 +117,6 @@ func lateRecords(id string) []JournalRecord {
 	}
 }
 
-// unsyncedReason is why the take of lateRecords and lateTakeBridge is unsynced: its bound.
 var unsyncedReason = fmt.Sprintf("no sync of the transcript covered its row within %v of its take", unreadBound)
 
 // The journal owes the taken line of a late take record until an ack of that line, also after a
@@ -164,10 +160,6 @@ func TestTheJournalOwesATakenLineUntilItsAckOrTheSettledLinesAck(t *testing.T) {
 	owes("once one taken line and the other's settled line are acknowledged", line("taken", JournalAckSettled))
 }
 
-// lateTakeBridge is a bridge with no loop whose journal holds, durable, the take of the marked
-// person's Send "send" on its row, recorded unsynced at its bound, and then proved by its echo with
-// the late take record that owes its client a taken line; a read has found its row, which waits
-// for its sync. It has no receipts connection yet.
 func lateTakeBridge(t *testing.T) *bridge {
 	t.Helper()
 	b, _ := identityWriter(t)
@@ -184,7 +176,6 @@ func lateTakeBridge(t *testing.T) *bridge {
 	return b
 }
 
-// settleAll takes the end of each append the journal makes, until none is in flight.
 func settleAll(t *testing.T, b *bridge) {
 	t.Helper()
 	for b.journalFlight != nil {
@@ -192,7 +183,6 @@ func settleAll(t *testing.T, b *bridge) {
 	}
 }
 
-// receiptsReader is a receipts connection of b's whose opening line lists reads.
 func receiptsReader(b *bridge, id string, reads ...string) *receiptsWatch {
 	w := newReceiptsWatch(id)
 	w.unsynced, w.taken = slices.Contains(reads, JournalAckUnsynced), slices.Contains(reads, JournalAckTaken)
@@ -203,7 +193,6 @@ func receiptsReader(b *bridge, id string, reads ...string) *receiptsWatch {
 	return w
 }
 
-// sentLines is each line the bridge has handed w's writer since the last call, in order.
 func sentLines(w *receiptsWatch) []receiptLine {
 	var lines []receiptLine
 	for {
@@ -216,8 +205,6 @@ func sentLines(w *receiptsWatch) []receiptLine {
 	}
 }
 
-// acknowledgedLine has b journal its client's ack of the line of kind of of the Send "send", and
-// takes the append's end.
 func acknowledgedLine(t *testing.T, b *bridge, of string) {
 	t.Helper()
 	b.acknowledged(receiptAck{ID: "send", UUID: dispatchUUID, Of: of})

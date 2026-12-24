@@ -1,9 +1,3 @@
-/**
- * The live view of a terminal session draws a user row the router holds, while a Send of the row's
- * words writes, only once the router has decided which Send's the row is (`heldRow`): at the
- * write's answer naming it, or at that write's end. The row is drawn once, in order, with the
- * message the router decided, and every frame behind it waits for it, never lost.
- */
 import { afterEach, expect, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -39,7 +33,6 @@ import { personSendFrame } from "./dispatch-frames"
 import { withHandoffRoutes } from "./dispatch-handoffs"
 import { type PendingAnswer, pendingAnswer } from "./fake-mod"
 
-// The accept step's records of open accepts are this process's, and every row runs in one process.
 afterEach(resetUserTurnAcceptsForTests)
 
 const temp = temporaryDirectories("claude-held-rows-")
@@ -49,10 +42,8 @@ const SECOND = "44444444-4444-4444-8444-444444444444"
 
 type Answer = () => ModCallResults["session.message"] | Promise<ModCallResults["session.message"]>
 
-/** What the live view drew on a session's subject: each message frame's id and tag, in order. */
 type Drawn = readonly (readonly [id: string, dispatchMessageId: string | undefined])[]
 
-/** The prompt row Claude Code writes for a Send the mod submitted in the person's name. */
 function promptRow(uuid: string, text = WORDS): Extract<ModEvent, { kind: "append" }> {
   return {
     door: "prompt",
@@ -64,7 +55,6 @@ function promptRow(uuid: string, text = WORDS): Extract<ModEvent, { kind: "appen
   }
 }
 
-/** The row the mod appends for a Send that arrives while a turn runs, as the mod reports it. */
 function appendedRow(uuid: string): Extract<ModEvent, { kind: "append" }> {
   return {
     door: "note",
@@ -76,7 +66,6 @@ function appendedRow(uuid: string): Extract<ModEvent, { kind: "append" }> {
   }
 }
 
-/** A prompt of the same words that an SDK client submitted. */
 function sdkRow(uuid: string): Extract<ModEvent, { kind: "append" }> {
   return {
     door: "prompt",
@@ -87,7 +76,6 @@ function sdkRow(uuid: string): Extract<ModEvent, { kind: "append" }> {
   }
 }
 
-/** The first step of the turn `turnId`, done, saying `text`, stamped `at` where given. */
 function step(turnId: string, text: string, at?: number): Extract<ModEvent, { kind: "step" }> {
   return {
     done: true,
@@ -110,13 +98,6 @@ interface TerminalView {
   readonly close: () => Promise<void>
 }
 
-/**
- * A terminal session's live view beside the router of its person's Sends, wired as the channel
- * server wires them: the mod's session and the router see each event first, a row is tagged with
- * the message the router recorded it as, and its draw waits on the router's hold. The mod answers
- * each Send's write as `answers` gives, in order, and as a prompt past them; each message is
- * accepted with the words `WORDS`.
- */
 function terminalView(
   answers: readonly Answer[],
   transcript?: AgentStreamOptions["transcript"],
@@ -198,16 +179,12 @@ function terminalView(
   }
 }
 
-/** A terminal view (`terminalView`) whose Send of `MESSAGE` the mod is writing: `write` settles
- *  the mod's answer to it, and `sending` settles with the hand-over's outcome once the write has
- *  ended, "rejected" where the hand-over failed. */
 interface Writing {
   readonly view: TerminalView
   readonly write: PendingAnswer
   readonly sending: Promise<unknown>
 }
 
-/** Runs `rows` on a view while its Send writes (`Writing`), and closes the view after. */
 async function whileWriting(
   rows: (writing: Writing) => Promise<void>,
   transcript?: AgentStreamOptions["transcript"],
@@ -223,8 +200,6 @@ async function whileWriting(
   }
 }
 
-/** Runs `rows` as `whileWriting` does, on a view whose transcript's follower is live and watched:
- *  its frame `e:row-ready` of a row written after the watch's restore is out (`watchThenWrite`). */
 async function whileWritingFollowed(rows: (writing: Writing) => Promise<void>): Promise<void> {
   const configDir = temp()
   const path = transcriptPath(configDir, SESSION)
@@ -247,11 +222,6 @@ async function whileWritingFollowed(rows: (writing: Writing) => Promise<void>): 
   )
 }
 
-// An idle session: the mod submits the Send as a prompt, and the prompt's row lands before the
-// mod answers the write "prompt". The row is drawn once that answer gives it to the Send, tagged
-// with the Send's message, and the response behind it after it. Rows the router does not hold are
-// drawn at their events: one of the Send's words before any Send writes, and one of other words
-// while the Send writes.
 test("in a terminal session, a Send's prompt row that lands before the mod answers its write is drawn once, tagged, when the answer comes", async () => {
   const write = pendingAnswer()
   const view = terminalView([write.answer])
@@ -283,11 +253,6 @@ test("in a terminal session, a Send's prompt row that lands before the mod answe
   }
 })
 
-// A Send's write whose answer comes after rows of its words: nothing of them is drawn until the
-// answer, and then each is drawn once. In a running turn the mod appends the Send's row and
-// reports it before the answer that names it, which draws it as the person's row tagged with the
-// Send's message, never as the untagged card the mod's own row is drawn as without it. A write
-// the session rejects leaves a row of its words no Send's: drawn untagged, never as that Send.
 test.each([
   [
     "a Send's row appended in a running turn, reported before the answer that names it, is drawn once with its tag",
@@ -326,9 +291,6 @@ test.each([
   }),
 )
 
-// The router's hold of a row promises only that it settles (`heldRow`): a hold that rejects ends
-// it too, so the row and every frame behind it are still drawn, once and in order, and nothing of
-// them is drawn while the hold stands.
 test("in a terminal session, a held row and the frames behind it are drawn once, in order, when its hold rejects", async () => {
   const hold = Promise.withResolvers<void>()
   const live = running(undefined, SESSION, {
@@ -357,11 +319,6 @@ test("in a terminal session, a held row and the frames behind it are drawn once,
   }
 })
 
-// Schedule A: the mod takes the first Send as a prompt, which waits for a row of its words, and a
-// second Send of the same words writes when two rows of those words come: the second Send's own
-// appended row, then the first Send's prompt row. The second write's answer names its own row,
-// which is drawn as the second Send's message, never the waiting Send's, and the row after it as
-// the waiting Send's, each once and in order.
 test("in a terminal session, rows that come while a second Send of the same words writes are drawn as the message the answer decides, in order", async () => {
   const write = pendingAnswer()
   const view = terminalView([() => ({ as: "prompt" }), write.answer])
@@ -385,9 +342,6 @@ test("in a terminal session, rows that come while a second Send of the same word
   }
 })
 
-/** The ends of a view's conversation while a row is held, after which nothing draws what waits
- *  behind that row later: the mod's events end, the view stops, the session ends, or the session
- *  moves to a new id. */
 const ENDS = [
   ["the mod's events end", (live: Running) => live.mod.close()],
   ["the view stops", (live: Running) => live.runner.stop()],
@@ -398,9 +352,6 @@ const ENDS = [
   ["the session moves to a new id", (live: Running) => live.mod.moveSession(CLEARED)],
 ] as const
 
-// Nothing that waits behind a held row is lost: at each end (`ENDS`), the held row and the frame
-// behind it are drawn then, in order, with the tag the router has then, which is none while the
-// write is still unanswered. The write's later answer draws nothing more.
 test.each(ENDS)(
   "in a terminal session, a held row and the frames behind it are drawn when %s",
   (_name, end) =>
@@ -423,9 +374,6 @@ test.each(ENDS)(
     }),
 )
 
-// The turn file keeps a held row as a words link of the writing Send, which says nothing of the
-// row's message: a stop of the view while the row is held draws it untagged, since the router has
-// decided nothing of it yet. Control: a link that names the row's message (`messageOf`).
 test("in a terminal session, a held row the turn file links to the writing Send by its words is drawn untagged when the view stops", () =>
   whileWriting(async ({ sending, view, write }) => {
     await view.live.control(SESSION, watchRequest)
@@ -443,18 +391,12 @@ test("in a terminal session, a held row the turn file links to the writing Send 
     expect(await sending).toBe("taken")
   }))
 
-/** What a followed view draws of a held row and the turn's first step behind it, after the row the
- *  follower read first (`whileWritingFollowed`). */
 const STEP_DRAWN = [
   ["e:row-ready", undefined],
   ["u:row-send", undefined],
   ["a:turn-1:0", undefined],
 ] as const
 
-// A followed transcript: a turn's first step stamped with its time is drawn after a read through
-// the journal head, which holds the step's frame until that read ends. At each end while a row is
-// held (`ENDS`), the held row and that step are drawn, and the step's frame is published, not
-// dropped with the read the end stops.
 test.each(ENDS)(
   "in a terminal session, a held turn's first step that waited on a read of the journal head is published when %s",
   (_name, end) =>
@@ -474,10 +416,6 @@ test.each(ENDS)(
     }),
 )
 
-// The session ends while a row is held: its end draws the held row and the step behind it, whose
-// read through the journal head is still under way when the view stops, as Claude Code's exit
-// after a `prompt_input_exit` ends the server's input, which stops the view. The stop comes as the
-// held row goes out, with nothing left behind a held row, and still publishes the step's frame.
 test("in a terminal session, a step the session's end drew from behind a held row is published when the view stops during its read of the journal head", () =>
   whileWritingFollowed(async ({ sending, view, write }) => {
     const nats = view.live.nats
@@ -504,10 +442,6 @@ test("in a terminal session, a step the session's end drew from behind a held ro
     expect(await sending).toBe("taken")
   }))
 
-// A read of the transcript during the hold, here the restore a viewer's first watch makes before
-// the transcript's follower has caught up, draws neither the held row nor the response after it:
-// it would draw the row untagged beside Dispatch's copy, and the response under the transcript's
-// own id beside the step the view draws. Both are drawn live once the router decides the row.
 test("in a terminal session, a read of the transcript while a row is held draws neither it nor the rows after it", async () => {
   const configDir = temp()
   const path = transcriptPath(configDir, SESSION)

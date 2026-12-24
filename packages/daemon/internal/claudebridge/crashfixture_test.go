@@ -23,14 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// crashFixture is the bridge side of scripts/e2e/claude-crash-recovery/fixture.ts. It wires two of
-// Config's test seams to a control socket the fixture drives: journalFile, which fails or holds the
-// journal's syncs and keeps a copy of each image a sync committed, and pipeRead, which holds the
-// bridge's reader of Claude Code's stdout before its syscall and copies the unread pipe, and, where
-// CF_COPY_STDOUT is set, keeps every byte of that stdout the bridge reads (crashStdout); and it
-// wraps the journal's store (crashSink), which holds the writer after a take's append or leaves a
-// lost-row repair's record unanswered. It logs each seam's act to seams.jsonl in its directory, and
-// decides nothing of recovery itself.
 type crashFixture struct {
 	dir            string
 	mu             sync.Mutex
@@ -39,18 +31,10 @@ type crashFixture struct {
 	armed, entered bool
 	release        chan struct{}
 	fault          string
-	// answered is closed by release_response, which lets a held sync of a model answer's record go
-	// on to commit.
-	answered chan struct{}
-	// storeDown is set once fail_repair_store has let the store keep a repair's record and answered
-	// it with an error; the store refuses every append after it.
-	storeDown bool
-	// takeSynced is set once a sync that carries a take commits while fail_evidence_after_take or
-	// hold_evidence_after_take is set; those faults hit only the evidence syncs after it.
-	takeSynced bool
-	// stdout is the copy of Claude Code's stdout, set before the bridge starts where CF_COPY_STDOUT
-	// is.
-	stdout *crashStdout
+	answered       chan struct{}
+	storeDown      bool
+	takeSynced     bool
+	stdout         *crashStdout
 }
 
 func (c *crashFixture) event(kind string, fields map[string]any) {
@@ -65,13 +49,6 @@ func (c *crashFixture) event(kind string, fields map[string]any) {
 	}
 }
 
-// control serves one request of the fixture: arm_pipe holds the reader before its next syscall for
-// good; fail_evidence, hold_evidence, fail_evidence_after_take, hold_evidence_after_take, hold_take
-// and hold_response set the journal fault, and release_response lets the sync hold_response held
-// commit; hold_after_take holds the journal's writer once the store has appended a batch that
-// carries a take; probe_pipe answers how many bytes wait in Claude Code's stdout pipe, and
-// snapshot_pipe also copies them with tee(2), which leaves them in the pipe, once the armed reader
-// waits.
 func (c *crashFixture) control(conn net.Conn) {
 	defer conn.Close()
 	var req struct {
@@ -170,9 +147,6 @@ func (c *crashFixture) control(conn net.Conn) {
 	_ = json.NewEncoder(conn).Encode(answer)
 }
 
-// crashPipe holds the bridge's reader of Claude Code's stdout before the syscall that would take
-// bytes from the pipe, so what Claude Code wrote stays in the kernel's pipe, unread, until the kill.
-// Where the helper copies that stdout, the reader reads it through the copy's relay (crashStdout).
 type crashPipe struct {
 	syscall.RawConn
 	owner *crashFixture
@@ -215,18 +189,9 @@ func (p *crashPipe) Control(f func(uintptr)) error {
 	return p.RawConn.Control(f)
 }
 
-// crashStdout keeps every byte of Claude Code's stdout the bridge reads, in native.stdout in the
-// helper's directory, before the bridge reads it, while the bridge reads on as a release bridge
-// does: the bridge's reads take the relay pipe, and where it holds nothing, one read of Claude
-// Code's pipe first moves what waits there into the copy and then the relay pipe. mu covers that
-// move, and the bridge's probe (crashPipe.Control), never the bridge's own read, which takes the
-// reader's lock that the probe holds while it waits for mu.
 type crashStdout struct {
-	mu   sync.Mutex
-	file *os.File
-	// out and in are the relay pipe's read end, which never blocks, as Claude Code's pipe does
-	// not, and its write end; buf holds at most what the empty relay pipe takes, so a move never
-	// waits on it.
+	mu      sync.Mutex
+	file    *os.File
 	out, in int
 	buf     []byte
 }
@@ -254,9 +219,6 @@ func newCrashStdout(path string) (*crashStdout, error) {
 	return &crashStdout{file: file, out: ends[0], in: ends[1], buf: make([]byte, size)}, nil
 }
 
-// read runs f, the bridge's read of Claude Code's pipe fd, on the relay pipe, after it moves what
-// waits in fd there where the relay holds nothing; and on fd itself at the end of Claude Code's
-// output or a read error, which f then meets as it would.
 func (s *crashStdout) read(fd uintptr, f func(uintptr) bool) bool {
 	s.mu.Lock()
 	queued, err := unix.IoctlGetInt(s.out, unix.TIOCINQ)
@@ -281,7 +243,6 @@ func (s *crashStdout) read(fd uintptr, f func(uintptr) bool) bool {
 	return f(uintptr(s.out))
 }
 
-// move appends data to the copy, then writes it into the relay pipe.
 func (s *crashStdout) move(data []byte) {
 	if _, err := s.file.Write(data); err != nil {
 		panic(fmt.Errorf("the crash fixture's copy of Claude Code's stdout: %w", err))
@@ -298,8 +259,6 @@ func (s *crashStdout) move(data []byte) {
 	}
 }
 
-// crashFile sees each journal sync. The journal writes a new file only through its rewrite, whose
-// first sync carries every kept record again, so only later syncs are appends that a fault targets.
 type crashFile struct {
 	*os.File
 	owner   *crashFixture
@@ -307,11 +266,6 @@ type crashFile struct {
 	rewrite bool
 }
 
-// crashEvidence is a record of what Claude Code did with a frame that the bridge writes from its
-// stdout: a take, output, a failed write's mark, or an observed row a later start repairs a lost
-// transcript row from. The journal fault hits these alone, so the capture's own records of the
-// model's answers still become durable, as recovery reads them, while every record of the turn's
-// rows is lost.
 func crashEvidence(kind JournalKind) bool {
 	switch kind {
 	case JournalOutput, JournalFailedWrite, JournalTake, JournalObservedRow:
@@ -420,12 +374,6 @@ func crashWriteImage(path string, data []byte) error {
 	return os.Rename(path+".new", path)
 }
 
-// crashSink is the journal's store as the helper sees it: once an append that carries a take
-// returns while hold_after_take is set, it holds the journal's writer for good, so the record is in
-// the file and the store and the bridge never answers on it. A release bridge answers within the
-// same writer pass, so no outside act places a kill between the two. With fail_repair_store, the
-// store keeps the append that carries a lost-row repair's record and answers it with an error, as
-// a commit whose answer is lost, and refuses every append after it, as a store that went down.
 type crashSink struct {
 	JournalSink
 	owner *crashFixture
@@ -502,9 +450,6 @@ func TestCrashFixtureBridge(t *testing.T) {
 		}
 		c.event("copy_stdout", map[string]any{"path": c.stdout.file.Name()})
 	}
-	// The journal's store in the session table, opened from the environment as `legion
-	// claude-bridge` opens it (keepJournalInSessionTable), so a record is durable only once that row
-	// holds it too, and the launcher's restore brings it back.
 	if path, err := cfg.JournalPath(); err == nil {
 		store, err := ompsessions.OpenJournalStore(cfg.Env, path)
 		if err != nil {

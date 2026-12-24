@@ -1,10 +1,3 @@
-/**
- * A second copy of the TypeScript module at the absolute path `file`, loaded as Oh My Pi's
- * extension loader loads a package module that an extension imports: a Bun plugin serves the
- * file's source under `<file>?mtime=<mtime>`, which Bun keeps as a module of its own beside the one
- * a plain import of `file` loads, with classes of its own. A plain import with the query and no
- * plugin is the same module. `mtime` tells copies apart. The file's own imports resolve as usual.
- */
 export async function moduleCopy<Module>(file: string, mtime: number): Promise<Module> {
   if (!file.startsWith("/") || !file.endsWith(".ts")) {
     throw new Error(`moduleCopy loads an absolute path to a .ts file, not ${file}`);

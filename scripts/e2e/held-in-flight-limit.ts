@@ -1,18 +1,4 @@
 #!/usr/bin/env bun
-// The helper of scripts/e2e/held-in-flight-limit.sh. Subcommands:
-//   provider     the Anthropic Messages stand-in every Claude Code pane calls (ANTHROPIC_BASE_URL);
-//                it logs each conversation request's newest user text and the run's tokens in it
-//   monitor      a /proc recorder of the run's legion, claude and plugin processes, every 50 ms
-//   send         one person's Send through Dispatch
-//   frames       the agent frames, each a POST /v1/messages/send to the session through the listener
-//   consumer     reads the session's consumers on the stream (read), waits until the frames are
-//                outstanding (wait-held), and lists the messages above each consumer's ack floor
-//                (outstanding)
-//   live         Chromium on Dispatch's live view of the session: it logs every change of the
-//                session line and takes the screenshots and reloads its control file asks for
-//   settled      exits 0 once the bridge's count the live view's log holds has stopped changing,
-//                and with --line once the session line shows it
-//   read         the report: each assertion with the values it was judged on
 import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
@@ -32,10 +18,7 @@ import { type ConsumerInfo, connect, type JetStreamManager } from "nats";
 const TOKEN = /HL[A-Z][A-Z0-9]*-[0-9a-f]{10}/g;
 const FRAME_PREFIX = "HLF";
 const MODEL = "claude-sonnet-4-5";
-// The stream every session consumer reads (bus.StreamName, packages/envoy/internal/bus).
 const STREAM = "ENVOY_NOTIFICATIONS";
-// A session consumer is s-<session id> under the fixed naming mode and carries the session id in
-// this metadata key under the fresh one (packages/envoy/consumernames/family.go).
 const FIXED_PREFIX = "s-";
 const SESSION_METADATA = "envoy.session_id";
 
@@ -94,12 +77,6 @@ function tokensIn(text: string): string[] {
 
 const isFrame = (token: string) => token.startsWith(FRAME_PREFIX);
 
-// ---- provider ------------------------------------------------------------------------------
-
-// readRequest keeps of one request what the report counts: the newest user text and its tokens,
-// and how often each token that is not a frame's appears in the request's user messages. A frame
-// token is counted only as how many distinct frames the context holds, since a context of a
-// thousand frames logged per token per request would be most of the log.
 function readRequest(body: unknown) {
   const listed = field(body, "messages");
   const messages: unknown[] = Array.isArray(listed) ? listed : [];
@@ -224,7 +201,6 @@ async function provider(args: string[]) {
   writeFileSync(flag(args, "--port-file"), String(server.port));
 }
 
-// ---- /proc ---------------------------------------------------------------------------------
 type Proc = { pid: number; start: string; ppid: number };
 function stat(pid: number): Proc | undefined {
   try {
@@ -285,9 +261,6 @@ function exeHash(pid: number): string {
   }
 }
 
-// summary is what the record keeps of one process of the run: the program, the subcommand or the
-// session it runs, and the manifest of the plugin directory a Claude Code pane's MCP server came
-// from, read when the process is first seen.
 function summary(
   pid: number,
   exe: string,
@@ -381,13 +354,9 @@ async function monitor(args: string[]) {
   }
 }
 
-// ---- Dispatch ------------------------------------------------------------------------------
 type SendSpec = { label: string; token: string; text: string; session: string };
 type Sent = SendSpec & Record<string, unknown>;
 
-// A Send is retried only on an answer that says Dispatch could not take it yet, or on no answer
-// because nothing listened. A request that timed out may have been stored, so it is never sent
-// again: a second stored message would be a second Send.
 async function postSend(
   dispatch: string,
   user: string,
@@ -455,10 +424,6 @@ async function send(args: string[]) {
   process.exit(sent.id ? 0 : 1);
 }
 
-// ---- agent frames --------------------------------------------------------------------------
-
-// frames sends --count agent messages to the session through the listener, --parallel at a time,
-// each with a token of its own, and records each answer. Every one must be stored (200).
 async function frames(args: string[]) {
   const envoy = flag(args, "--envoy");
   const authorization = readFileSync(flag(args, "--auth-header"), "utf8")
@@ -509,7 +474,6 @@ async function frames(args: string[]) {
   process.exit(refused === 0 ? 0 : 1);
 }
 
-// ---- the session's consumers ---------------------------------------------------------------
 type ConsumerReading = {
   name: string;
   max_ack_pending: number | undefined;
@@ -552,7 +516,6 @@ async function sessionConsumers(jsm: JetStreamManager, session: string): Promise
   return found;
 }
 
-// subjectMatches is NATS's own rule for a filter: `*` matches one token and `>` the rest.
 function subjectMatches(filter: string, subject: string): boolean {
   const want = filter.split(".");
   const have = subject.split(".");
@@ -581,10 +544,6 @@ async function consumer(args: string[]) {
       return;
     }
     if (action === "wait-held") {
-      // Until the stream has delivered the frames and holds every one of them unacked, or holds
-      // as many as the consumer's window lets it with the rest waiting, at every reading for
-      // --steady-ms: a session that takes the frames acknowledges them within a few seconds of
-      // their delivery, and a reading made before then is no hold.
       const count = Number(flag(rest, "--frames"));
       const steady = Number(flag(rest, "--steady-ms", "10000"));
       const deadline = Date.now() + Number(flag(rest, "--deadline-ms"));
@@ -616,8 +575,6 @@ async function consumer(args: string[]) {
       }
     }
     if (action === "outstanding") {
-      // Every message of the consumer's filters above its ack floor: those delivered and not yet
-      // acknowledged up to the delivered sequence, and those still waiting after it.
       const last = (await jsm.streams.info(STREAM)).state.last_seq;
       for (const info of await sessionConsumers(jsm, session)) {
         const read = reading(info);
@@ -656,15 +613,8 @@ async function consumer(args: string[]) {
   }
 }
 
-// ---- the live view -------------------------------------------------------------------------
-
 const HELD_LINE = `document.querySelector('[data-testid="session-held"]')?.textContent ?? null`;
 
-// cardOf is the page expression that reads the live view's rows of the person's Send whose text
-// holds token: the user rows of AgentThread.tsx's UserMessage (agent-message-user, or
-// agent-message-other for another author's, or agent-send-held while the page itself holds the
-// row), each with its text, its delivery notice lines (agent-delivery-notice) and the names of
-// the controls in it. The session's answer quotes the token too, but it is no user row.
 function cardOf(token: string): string {
   return `[...document.querySelectorAll('[data-testid="agent-message-user"],[data-testid="agent-message-other"],[data-testid="agent-send-held"]')]
     .filter((row) => (row.textContent ?? "").includes(${JSON.stringify(token)}))
@@ -677,11 +627,6 @@ function cardOf(token: string): string {
     }))`;
 }
 
-// live opens the session's live view and logs the session line each time it changes, as
-// {kind: "line", text} with text null while the page shows none. It reads commands from --control,
-// one a line: `token <token>` names the person's Send whose card each later shot reads,
-// `shoot <name>` takes <out>/<name>.png, writes the page's text to <out>/<name>.txt and logs the
-// session line and the Send's card as they are then, `reload` reloads the page, `quit` ends it.
 async function live(args: string[]) {
   const dispatch = flag(args, "--dispatch");
   const session = flag(args, "--session");
@@ -706,11 +651,6 @@ async function live(args: string[]) {
   let shown: string | null | undefined;
   let token = "";
   let offset = 0;
-  // The session's held count and reason as Dispatch stores them from the bridge's reports (the
-  // agent list's held_count and held_reason), logged as {kind: "held"} each time they change: the
-  // count the session line must show. Every read is also logged as {kind: "read"} with the time it
-  // started, so the judge can tell the first read after a reading from a later one. Each change of
-  // the line reads it at once, and each shot reads it just before and just after reading the line.
   let stored = "";
   let storedReadAt = 0;
   const readStored = async () => {
@@ -786,9 +726,6 @@ async function live(args: string[]) {
   }
 }
 
-// The live view's session line for a held count and reason (`sessionHeldLine` in
-// packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx); the count is the
-// bridge's, as Dispatch stores it from the bridge's report.
 function sessionLine(n: number, reason: string): string | null {
   const messages = `${n} ${n === 1 ? "message" : "messages"} held`;
   switch (reason) {
@@ -806,12 +743,6 @@ function sessionLine(n: number, reason: string): string | null {
   return null;
 }
 
-// settled reads --live, the live view's log, and exits 0 where the bridge's count it holds last
-// changed at or after --since, is positive with a reason, and a read that started --steady-ms or
-// more after that change still found it; with --line, also where the session line the page logged
-// last is that count's line. A bridge that takes its frames back after a restart reports the count
-// once per frame, many times between two of the live view's reads, so a line read while the count
-// climbs can show a count no read recorded.
 async function settled(args: string[]) {
   const live = jsonLines(flag(args, "--live"));
   const since = Number(flag(args, "--since"));
@@ -834,7 +765,6 @@ async function settled(args: string[]) {
   process.exitCode = ok ? 0 : 1;
 }
 
-// ---- the report ----------------------------------------------------------------------------
 type Mark = { at: number; name: string; detail?: unknown };
 type Row = {
   index: number;
@@ -905,20 +835,6 @@ async function readReport(args: string[]) {
     count: number | null;
     reason: string | null;
   }[];
-  // The page reads the agent list on its own poll (every 15 s), so the line it shows at a moment
-  // is the session line of a record Dispatch stored up to one poll before; the records in force
-  // in the 20 s before the reading are the ones it may show. Dispatch's session_held.updated
-  // event also refreshes the page as soon as Dispatch stores a count, which can be before the
-  // driver's next read logs it. So a line the page drew at drawnAt may also show the count of the
-  // read that the change of the line makes at once: the first read that started at or after
-  // drawnAt, within changeRead of it. live starts that read right after it logs the line, with
-  // only that log write between them, and starts every other read after a screenshot or its
-  // 200 ms sleep, each longer than changeRead. So no count that only a later read found is
-  // admitted, and none a failed change read would have found, since a failed read logs nothing.
-  // Even so, no log tells a count Dispatch stored between the page's drawing and the change read
-  // from one it stored before the drawing, since the driver reads the line once a turn of its
-  // loop. A shot needs no later read: its own read just after reading the line comes before the
-  // shot's record.
   const pageLag = 20_000;
   const changeRead = 10;
   const recordsAt = (moment: number, drawnAt?: number) => {
@@ -935,9 +851,6 @@ async function readReport(args: string[]) {
       ...(next ? [next] : []),
     ];
   };
-  // judgeLine: the line read at moment, drawn at drawnAt where it is a line the page changed to,
-  // is the session line of the bridge's count and reason Dispatch stored then, with a positive
-  // count.
   const judgeLine = (text: string | null, moment: number, drawnAt?: number) => {
     const records = recordsAt(moment, drawnAt);
     const matched = records.find(
@@ -977,7 +890,6 @@ async function readReport(args: string[]) {
   }[];
   const shot = (name: string) => shots.find((item) => item.name === name);
 
-  // (1) at its first sight, within 30 s of the wait start, the session line with the bridge's count.
   if (waitStart === undefined) {
     results.push({
       name: "the session's held line with the bridge's count at its first sight, within 30 s of the wait start",
@@ -1016,7 +928,6 @@ async function readReport(args: string[]) {
     });
   }
 
-  // (2) the same after a reload.
   const reloaded = live.find((event) => event.kind === "reloaded") as { at: number } | undefined;
   if (!reloaded) {
     results.push({
@@ -1039,7 +950,6 @@ async function readReport(args: string[]) {
     });
   }
 
-  // (2b) the same after the bridge restart, before storage returns.
   const beforeRestore = shot("before-restore");
   const beforeJudged = beforeRestore ? judgeLine(beforeRestore.text, beforeRestore.at) : undefined;
   results.push({
@@ -1050,7 +960,6 @@ async function readReport(args: string[]) {
       : "no screenshot before the restore",
   });
 
-  // (2c) the Send's own card shows no Retry and no "Delivered" while the frames are held.
   const heldShots = ["held", "reloaded", "before-restore"].map((name) => ({
     name,
     taken: shot(name),
@@ -1082,7 +991,6 @@ async function readReport(args: string[]) {
     observed: cardFindings,
   });
 
-  // (3) the line clears within 30 s once storage returns, and does not show again.
   const restored = marks.find((mark) => mark.name === "restore")?.at;
   if (restored === undefined) {
     results.push({
@@ -1122,7 +1030,6 @@ async function readReport(args: string[]) {
     });
   }
 
-  // (4) the Send arrives once, as the person's own turn, and after the frames.
   const sentFrames = jsonLines(at("frames.jsonl")) as {
     index: number;
     token: string;
@@ -1177,8 +1084,6 @@ async function readReport(args: string[]) {
     const sendRequests = requests.filter((request) => request.lastUserTokens.includes(token));
     const inOneContext = Math.max(0, ...requests.map((request) => request.history[token] ?? 0));
     const sendRow = sendRows[0]?.index;
-    // The person's own turn is the body Dispatch stored; a card of the Send opens with the card's
-    // TOON head (`CARD_HEAD`, packages/envoy-client/src/inbound-card.ts).
     const cardRows = sendRows.filter((row) => row.text.split("\n", 1)[0] === "envoy:");
     const sendRequest = sendRequests[0]?.seq;
     const afterFrames =
@@ -1223,7 +1128,6 @@ async function readReport(args: string[]) {
     });
   }
 
-  // (5) the consumer setting read back, against the listener's own value.
   const readings = jsonLines(at("consumer.jsonl")) as {
     at: number;
     label: string;
@@ -1254,7 +1158,6 @@ async function readReport(args: string[]) {
     })),
   });
 
-  // (6) the outstanding frames when the Send was published.
   const held = readings.find((item) => item.label === "frames-held");
   const atSend = readings.find((item) => item.label === "send-published");
   const outstanding = jsonLines(at("outstanding.jsonl")) as {
@@ -1291,7 +1194,6 @@ async function readReport(args: string[]) {
     },
   });
 
-  // The plugin and contract each pane registered at, and the Claude Code that ran.
   const processes = jsonLines(at("processes.jsonl"));
   const plugins = processes
     .filter((event) => event.kind === "start" && event.program === "plugin")
@@ -1334,7 +1236,6 @@ async function readReport(args: string[]) {
       deliveries = { unread: String(error) };
     }
   }
-  // The Send's card once the line cleared, or at the end of the wait for it: recorded, not judged.
   const afterClear = shot("cleared") ?? shot("not-cleared");
   const cardAfterClear = afterClear
     ? {
@@ -1344,7 +1245,6 @@ async function readReport(args: string[]) {
         cards: afterClear.cards,
       }
     : null;
-  // The drain after the restore: when each frame's and the Send's first transcript row was written.
   const rowTime = (token: string) => {
     const stamp = rows.find((row) => row.text.includes(token))?.timestamp;
     return stamp ? Date.parse(stamp) : undefined;

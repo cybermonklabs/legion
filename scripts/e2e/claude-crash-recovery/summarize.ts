@@ -1,23 +1,10 @@
 #!/usr/bin/env bun
-// Prints the facts of a claude-crash-recovery evidence directory, per pin and per row: each row's
-// outcome and failing assertion, its bridge and, for a seam row, its seams and why no release path
-// reaches its fault, the helper's seams it used, each bridge generation's binary, processes, capture,
-// launcher restore, claude-envoy server, restart lines and journal at the kill, the row's facts and
-// each negative control's outcome.
-//
-// summary.txt keeps one format across every run record, so runs compare line by line: null, true
-// and false print as None, True and False, an empty {} or [] counts as absent, a missing key or a
-// value of the wrong type ends the run, and each value in JSON is ASCII text with sorted keys and
-// ", " and ": " between items. The helpers below read the evidence by those rules.
-//
-//   bun scripts/e2e/claude-crash-recovery/summarize.ts <evidence directory>
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Dict = { [key: string]: Json };
 
-// What lastLine trims from the ends of an error, and where it breaks the error into lines.
 const SPACE =
   "[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
 const STRIP = new RegExp(`^${SPACE}+|${SPACE}+$`, "g");
@@ -37,20 +24,17 @@ function dict(value: Json): Dict {
   return value;
 }
 
-/** The object's value at key, or fallback where the key is absent. */
 function get(value: Json, key: string, fallback: Json = null): Json {
   const object = dict(value);
   return Object.hasOwn(object, key) ? object[key] : fallback;
 }
 
-/** The object's value at key; a key it lacks ends the run. */
 function item(value: Json, key: string): Json {
   const object = dict(value);
   if (!Object.hasOwn(object, key)) throw new Error(`KeyError: ${repr(key)}`);
   return object[key];
 }
 
-/** The items of an array, the characters of a string or the keys of an object. */
 function list(value: Json): Json[] {
   if (Array.isArray(value)) return value;
   if (typeof value === "string") return Array.from(value);
@@ -69,7 +53,6 @@ function truthy(value: Json): boolean {
   return Boolean(value);
 }
 
-/** a where truthy counts it present, else b. */
 function or(a: Json, b: Json): Json {
   return truthy(a) ? a : b;
 }
@@ -108,8 +91,6 @@ function repr(value: Json): string {
   return str(value);
 }
 
-/** value as summary.txt prints it: a string or a number as it stands, null, true and false as
- * None, True and False, and anything else as repr writes it. */
 function str(value: Json): string {
   if (value === null) return "None";
   if (value === true) return "True";
@@ -126,7 +107,6 @@ function quote(value: string): string {
   );
 }
 
-/** value as JSON text: ASCII alone, with sorted keys and ", " and ": " between items. */
 function dumps(value: Json): string {
   if (typeof value === "string") return quote(value);
   if (Array.isArray(value)) return `[${value.map(dumps).join(", ")}]`;
@@ -144,7 +124,6 @@ function short(value: Json, limit = 400): string {
   return out.length <= limit ? out : `${out.slice(0, limit)}...`;
 }
 
-/** The last line of an error's text, its ends trimmed; text of whitespace alone ends the run. */
 function lastLine(value: Json): string {
   const stripped = text(value).replace(STRIP, "");
   if (stripped === "") throw new RangeError("the error holds only whitespace");
@@ -156,7 +135,6 @@ function load(path: string): Json {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-/** The names in dir, none where it cannot be read. */
 function names(dir: string): string[] {
   try {
     return readdirSync(dir);
@@ -192,7 +170,6 @@ function generation(g: Json): void {
     "gone",
     str(get(g, "native_gone_before_next"))
   );
-  // Each restart line's last 220 characters, counted by code point, not by UTF-16 unit.
   for (const line of list(get(g, "restart_log", []))) {
     print("    restart:", Array.from(text(line)).slice(-220).join(""));
   }

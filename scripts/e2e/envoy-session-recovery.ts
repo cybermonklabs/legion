@@ -1,5 +1,3 @@
-// Manual real-stack proof. Only the model and HTTP fault boundaries are fixtures.
-// Neither requests, credentials, process environments nor transcript text are printed.
 import {
   closeSync,
   existsSync,
@@ -78,10 +76,7 @@ const selections = [
 const [selection = "all", ...extra] = process.argv.slice(2);
 if (!(selections as readonly string[]).includes(selection) || extra.length > 0)
   throw new Error(`usage: bun scripts/e2e/envoy-session-recovery.ts [${selections.join("|")}]`);
-// Claude Code's and Oh My Pi's own scenarios (`claudeRecovery`, `piRecovery`).
 const runsHostScenarios = ["all", "silent-command", "command-completion"].includes(selection);
-// The death and resume windows of both hosts: all of them, or the open-accept-recovery step's
-// `slash-never` alone.
 const hostWindows =
   (
     { all: RECOVERY_WINDOWS, "open-accept-recovery": ["slash-never"] } as Record<
@@ -89,7 +84,6 @@ const hostWindows =
       readonly RecoveryWindow[]
     >
   )[selection] ?? [];
-// The stop-open-accept step on both hosts.
 const runsStop = selection === "all" || selection === "stop-open-accept";
 const runsHosts = runsHostScenarios || hostWindows.length > 0 || runsStop;
 const runsCodexAdmission = selection === "all" || selection === "codex-admission";
@@ -99,8 +93,6 @@ const codexRecoveryCases =
     : selection === "all" || selection === "codex-recovery"
       ? CODEX_RECOVERY_CASES
       : [];
-// The shared-app-server cases a selection runs, each on a served fixture of its own. The negative
-// controls run alone, never in `all`.
 type SharedCodexCase =
   | "trusted"
   | "untrusted"
@@ -118,8 +110,6 @@ const sharedCodexCases =
       "codex-shared-control-b": ["control-b"],
     } as Record<string, readonly SharedCodexCase[]>
   )[selection] ?? [];
-// The arguments of `packages/claude-envoy/tests/codex-shared-admission.ts` for each case. Every
-// case of the app server's end starts on a trusted thread.
 const sharedCodexFixture: Record<SharedCodexCase, readonly string[]> = {
   trusted: ["trusted"],
   untrusted: ["untrusted"],
@@ -149,10 +139,7 @@ if (!temporary || !process.env.LEGION_TEST_PG_DSN)
 const omp = process.env.SESSION_DELIVERY_OMP ?? "/opt/omp/bin/omp";
 if (!omp.startsWith("/") || !existsSync(omp))
   throw new Error("SESSION_DELIVERY_OMP must name the real absolute Oh My Pi executable");
-// One guard for the complete manual proof; the receipt deadline remains the server's setting.
 process.env.LEGION_PROOF_DEADLINE_MS ??= String(Date.now() + 60 * 60_000);
-// Short: the stack binds Unix sockets several directories below this one, and a socket path
-// longer than 107 bytes cannot bind.
 const evidence = mkdtempSync(join(temporary, "sr-"));
 const events = openSync(join(evidence, "proof.jsonl"), "a", 0o600);
 const emit = (record: object) => {
@@ -220,13 +207,9 @@ try {
   mkdirSync(stack);
   for (const directory of ["model-events", "cache", "screenshots"])
     mkdirSync(join(evidence, directory));
-  // A content block of a Messages request or of the stand-in's answer.
   type Block = { type: string; text?: string; name?: string; input?: Record<string, unknown> };
   type Message = { role: string; content: string | Block[] };
-  // A tool a Messages request offers, with the fields of its input.
   type Tool = { name: string; input_schema?: { properties?: Record<string, unknown> } };
-  // One streamed answer of `blocks` under the model the request named. A tool call stops the
-  // message for tool_use, so the host runs the tool and sends its result in its next request.
   const answer = (model: unknown, blocks: readonly Block[]) => {
     const id = `msg_${crypto.randomUUID()}`;
     const events: ({ type: string } & Record<string, unknown>)[] = [
@@ -280,15 +263,8 @@ try {
       { headers: { "Content-Type": "text/event-stream" } }
     );
   };
-  // The stack's setup prompt (`setup_prompt` in envoy-session-delivery.sh): the subscription tool
-  // and its topics, then the role tool and its role.
   const setupPrompt =
     /Call (\w+) with topics (\[[^\n]*?\])\. Then call (\w+) with role "([^"]+)"\./;
-  // The stand-in's next step of the setup turn, as a model takes it: the subscription call, then
-  // the role call, then "ok". Oh My Pi may offer a tool under its name with a leading "_", and maps
-  // a call back by the name it offered. Claude Code may offer its MCP tools only as deferred, and a
-  // call of a deferred tool before ToolSearch loads its schema fails, so a tool the request does
-  // not offer is searched for first, once.
   const setupStep = (
     tools: readonly Tool[],
     messages: readonly Message[],
@@ -311,7 +287,6 @@ try {
         {
           type: "tool_use",
           name: offered.name,
-          // Every Oh My Pi tool takes a one-line intent beside its own fields.
           input:
             offered.input_schema?.properties?.i === undefined
               ? step.input
@@ -325,9 +300,6 @@ try {
       !calls.some((call) => call.name === "ToolSearch" && call.input?.query === query)
     )
       return [{ type: "tool_use", name: "ToolSearch", input: { query } }];
-    // A request that offers neither the tool nor ToolSearch is another of the host's own requests
-    // over the conversation. After a search that left the tool unoffered, the setup turn ends
-    // here, and the stack's wait for the subscription fails.
     if (searchable)
       emit({
         kind: "model-setup-refused",
@@ -336,7 +308,6 @@ try {
       });
     return [{ type: "text", text: "ok" }];
   };
-  // The model of every host session: a stand-in, which reads no key and logs no request.
   const model = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -383,17 +354,12 @@ try {
     },
   });
   stopModel = () => model.stop(true);
-  // Drop only --no-ui, not a host/plugin argument; bake the real executable into isolated_exec.
   const wrapper = join(evidence, "omp-ui");
   writeFileSync(
     wrapper,
     `#!/usr/bin/env bash\nargs=()\nfor arg in "$@"; do [[ "$arg" == --no-ui ]] || args+=("$arg"); done\nexec '${omp.replaceAll("'", "'\\''")}' "\${args[@]}"\n`,
     { mode: 0o700 }
   );
-  // Claude Code keeps none of an MCP server's stderr once it has connected, so each Claude Code
-  // process this driver starts runs its channel through this wrapper, which appends the channel's
-  // stderr to a file of its pid: the channel's lines of the open-accept-recovery and
-  // stop-open-accept steps are read there.
   const channelStderr = join(evidence, "channel-stderr");
   mkdirSync(channelStderr);
   const channelWrapper = join(evidence, "channel-stderr.sh");
@@ -402,17 +368,9 @@ try {
     `#!/usr/bin/env bash\nexec "$@" 2>>'${channelStderr.replaceAll("'", "'\\''")}'/"$$.log"\n`,
     { mode: 0o700 }
   );
-  // The run's heartbeat, which the stack's sessions beat at and the recovery windows wait in.
   const heartbeatMs = 1000;
-  // The run's gone horizon: a session that sent no heartbeat for this long reads gone, and Dispatch
-  // expires an accepted Send of it that has no native write once its due time has passed.
   const goneHorizonMs = 30_000;
-  // The run's bound for an outcome a person waits for. Dispatch expires a Send at its first due
-  // check after the session reads gone, one horizon after its last heartbeat; twice the horizon
-  // leaves room for the checks' pace.
   const boundMs = 2 * goneHorizonMs;
-  // The stack refuses to start without a model key file, and hands its sessions the key it holds.
-  // Their only model is the stand-in, which reads none, so the file holds a placeholder.
   const modelKey = join(evidence, "model-key");
   writeFileSync(modelKey, "stand-in\n", { mode: 0o600 });
   const harness = Bun.spawn(
@@ -466,7 +424,6 @@ try {
     if (!row) throw new Error(`no stored delivery for ${id}`);
     return row;
   };
-  // Capture only this rig's real processes. Their environments are never logged.
   const processFor = (owned: OwnedProcess, host: "pi" | "cc") => sessionProcess(owned, host, stack);
   let gate: Gate | undefined;
   let answerHold: AnswerHold | undefined;
@@ -475,8 +432,6 @@ try {
     wire.push(row);
     writeFileSync(join(evidence, "http.json"), JSON.stringify(wire));
   };
-  // The delivery routes the proxy records: an attempt's accept and a reply, /api/v1 routes, and
-  // the attempt's recovery and write receipt, /api/v2 rows, each by its version and last segment.
   const deliveryRoute =
     /^\/api\/(v1|v2)\/messages\/([0-9a-f-]{36})\/(?:deliveries\/(\d+)\/(accept|recover|write-receipts)|(reply))$/;
   const deliveryKinds: Readonly<Record<string, HttpObservation["kind"] | undefined>> = {
@@ -497,7 +452,6 @@ try {
       const kind =
         match === null ? undefined : deliveryKinds[`${match[1]} ${match[4] ?? match[5]}`];
       const receipt = url.searchParams.get("write_receipt");
-      // A reply's path names no attempt.
       const id = match?.[2];
       const route =
         match !== null && kind !== undefined && id !== undefined
@@ -508,21 +462,15 @@ try {
               ...(match[3] === undefined ? {} : { attempt: Number(match[3]) }),
             }
           : null;
-      // A gate or a hold takes a reply, or the Send's own request of an attempt: one that asks
-      // for a write receipt, or one that asks for none, as an older plugin's does.
       const holdable =
         route !== null &&
         request.method === "POST" &&
         (kind === "reply" || receipt === null || receipt === "required");
-      // A reply's request names the command outcome it reports in its body, which goes on to
-      // Dispatch unchanged.
       let commandOutcome: unknown;
       if (route?.kind === "reply" && body !== undefined) {
         try {
           commandOutcome = JSON.parse(body)?.command_outcome;
-        } catch {
-          // A body that is not JSON names no outcome.
-        }
+        } catch {}
       }
       if (route && request.method === "POST")
         observe({
@@ -547,15 +495,12 @@ try {
         headers: request.headers,
         ...(body === undefined ? {} : { body }),
       });
-      // Dispatch answers a refusal with {code, error}; the record keeps the code alone.
       const refusal = match && !answer.ok ? await answer.text() : undefined;
       if (route) {
         let code: unknown;
         try {
           code = refusal === undefined ? undefined : JSON.parse(refusal).code;
-        } catch {
-          // A body that is not JSON, such as a router's own error page, names no code.
-        }
+        } catch {}
         observe({
           at: Date.now(),
           phase: "response",
@@ -570,7 +515,6 @@ try {
       if (route && holdable && answerHold?.kind === route.kind) {
         const held = answerHold;
         answerHold = undefined;
-        // Read whole now: Dispatch's side of the exchange ends while the host waits.
         const payload = refusal ?? (await answer.arrayBuffer());
         held.id = route.id;
         if (route.attempt !== undefined) held.attempt = route.attempt;
@@ -594,7 +538,6 @@ try {
     holds.add(gate);
     return gate;
   };
-  // Beside the request gate: a scenario may hold a reply's request and an accept's answer at once.
   const holdAnswer = (kind: AnswerHold["kind"]) => {
     if (answerHold) throw new Error("an answer hold is already armed");
     answerHold = { kind, release: Promise.withResolvers<AnswerRelease>() };
@@ -649,8 +592,6 @@ try {
     );
     renameSync(`${path}.recovery`, path);
   }
-  // Every Claude Code process this driver starts reads this MCP configuration (the argument
-  // `processFor` checks), whose channel then runs through `channelWrapper`.
   const mcpPath = join(stack, "sessions/cc/config/mcp.json");
   const mcpText = readFileSync(mcpPath, "utf8");
   originals.set(mcpPath, mcpText);
@@ -717,7 +658,6 @@ try {
     return { owned, input, output };
   };
   const surface = { evidence, dispatch, page, emit, latest, getThread, alive, drained };
-  // The model fixture's held steps, which a prompt naming `hold-evidence-<marker>` takes.
   const modelSteps = {
     held: (marker: string) => modelHolds.has(marker),
     release: (marker: string) => modelHolds.get(marker)?.resolve(),
@@ -747,8 +687,6 @@ try {
       if (runsStop) await stopOpenAccept(proof, wire, modelSteps, heartbeatMs, boundMs);
     }
   }
-  // Package this checkout's Codex plugin once for every Codex fixture, copying the same bundles
-  // the served stack already built for Claude Code rather than bundling them again.
   let codexPlugin: string | undefined;
   const buildCodexPlugin = async (): Promise<string> => {
     if (codexPlugin !== undefined) return codexPlugin;
@@ -780,9 +718,6 @@ try {
     codexPlugin = plugin;
     return plugin;
   };
-  // Starts the served Codex fixture `script` with `args`, its records in `<name>.jsonl`, and waits
-  // for its record of kind `ready`. The fixture alone owns its native host, terminal and model,
-  // including on setup failure, until its stdin closes; `input` writes one line to that stdin.
   const servedFixture = async <Ready>(
     name: string,
     script: string,
@@ -796,7 +731,6 @@ try {
         ...process.env,
         LEGION_TEST_CODEX_PLUGIN: await buildCodexPlugin(),
         LEGION_TEST_ENVOY_CONFIG: configPaths.pi,
-        // The run's heartbeat, which the stack's own sessions beat at.
         ENVOY_HEARTBEAT_MS: String(heartbeatMs),
       },
       stdin: "pipe",
@@ -871,8 +805,6 @@ try {
           const stderr = join(directory, `${name}-stderr.log`);
           const child = Bun.spawn(["setsid", process.execPath, recoveryProcess, ...argv], {
             cwd: directory,
-            // The served stack's configuration alone: no variable of the caller names another
-            // Dispatch, listener or credential to the session process.
             env: {
               PATH: process.env.PATH ?? "",
               HOME: directory,
@@ -889,8 +821,6 @@ try {
             inputOpen = false;
             await child.stdin.end();
           };
-          // A resumed process reads nothing; a taking process is handed its frame, and cleanup
-          // closes the stdin of one that never was.
           if (argv[0] === "take") fixtureClosers.add(endInput);
           else void endInput();
           const owned = recordProcess(child.pid);
@@ -914,7 +844,6 @@ try {
             const raw: string = stored.string();
             return raw.includes(id) ? { subject: stored.subject, raw } : undefined;
           } catch (error) {
-            // JetStream's "no message found" (10037): the listener has stored nothing there yet.
             if (jetStreamErrorCode(error) === 10037) return undefined;
             throw error;
           }
@@ -937,7 +866,6 @@ try {
       "the served shared Codex version changed"
     );
     let sequence = 0;
-    // Gives the fixture one command and resolves with its answer: its record of that sequence.
     const command = async (op: Record<string, unknown>) => {
       const order = ++sequence;
       fixture.input(JSON.stringify({ ...op, sequence: order }));
@@ -1008,7 +936,6 @@ try {
   for (const held of holds) held.release.resolve();
   for (const held of answerHolds) held.release.resolve("answer");
   for (const hold of modelHolds.values()) hold.resolve();
-  // A failed close must not skip the stack's service/database teardown or hide the proof error.
   await cleanup(() => context?.close());
   for (const close of fixtureClosers) await cleanup(close);
   for (const owned of ownedProcesses.values()) await cleanup(() => stopGroup(owned, "SIGKILL"));

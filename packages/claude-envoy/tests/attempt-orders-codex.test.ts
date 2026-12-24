@@ -1,12 +1,3 @@
-/**
- * The shared attempt-order cell cover (`cellCover`, `@legion/pi-shared/test/attempt-orders`) on
- * Codex's real router, turn-state file, channel queue, Codex delivery, live view and native
- * admission store, for each of its two variants (`./attempt-orders-codex-driver`), and named
- * orders outside that cover, each a regression of its own. Each order is a row, which fails at
- * the first step where what reached Dispatch, the native host or the outcome differs from the
- * shared table, and names the order and every request Dispatch received; a cover's row names the
- * call that replays its order too.
- */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
@@ -27,7 +18,6 @@ import {
   type CodexOrderVariant,
 } from "./attempt-orders-codex-driver"
 
-// The attempt owner's records are this process's, and `bun test` runs every row in one process.
 afterEach(resetUserTurnAcceptsForTests)
 
 const directory = join(temporaryDirectory("codex-attempt-orders-"), "order")
@@ -58,7 +48,6 @@ describe("Codex attempt-order cell cover", () => {
 const PLAIN: CodexOrderVariant = { host: "codex", kind: "plain", mode: "not-applicable" }
 const COMMAND: CodexOrderVariant = { host: "codex", kind: "command", mode: "not-applicable" }
 
-// Orders the cell cover takes none of, each a regression of its own.
 describe("Codex attempt-order regressions", () => {
   for (const [variant, name, labels] of [
     [
@@ -141,11 +130,6 @@ describe("Codex attempt-order regressions", () => {
   }
 })
 
-// The window of the served proof's `shared-before-bound` case (scripts/e2e/docs/
-// envoy-session-recovery.md): the restarted process's first pass queues the Send, its redelivered
-// frame recovers the attempt and expects the row, and a heartbeat comes before Codex writes the
-// Send. That heartbeat asks Dispatch nothing, the row posts the one write receipt, and no
-// heartbeat of settlement asks anything more.
 test("a heartbeat after a restarted process's pass queued the Send and its redelivered frame recovered it asks Dispatch nothing before the native row, which posts the one write receipt", async () => {
   const order = labelledOrder(PLAIN, [
     "frame@0.1",

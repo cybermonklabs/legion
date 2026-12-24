@@ -1,8 +1,3 @@
-// c-not-lost-local's served rows: step (12)'s L2 and step (13)'s gone-session group, under its
-// named test "a gone session preserves an unresolved or taken-but-unsaved handoff without Retry";
-// a pane whose inbox connection never opens, whose Send waits with the waiting line; and
-// c-crash-context-recovery's (c-take) and C3, the report of a take a restart finds with its turn
-// incomplete, as the person sees it.
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ROW_SYNC_WAIT_MS } from "../../../packages/claude-envoy/src/claude-transcript";
@@ -35,8 +30,6 @@ import type { OwnedProcess } from "./session-recovery-host";
 export const NOT_DELIVERED =
   "Not delivered: the session ended without confirming a transcript write or storing a reply.";
 
-/** Waits past the run's gone horizon for the live view's row of `id` to show `text`, reading
- *  each 2 s, and gives what the row and Dispatch held then. */
 async function pastHorizon(
   ctx: RowContext,
   view: LiveView,
@@ -60,15 +53,11 @@ async function pastHorizon(
   };
 }
 
-/** Waits past the listener's gone horizon and Dispatch's gone deadline that follows it, with the
- *  open view kept, and gives what the row and Dispatch hold then. */
 async function afterDeadline(ctx: RowContext, view: LiveView, id: string) {
   await sleep(Number(ctx.stack.goneHorizon.replace(/s$/, "")) * 1000 * 2 + 15_000);
   return { row: await view.rowOf(id), attempt: await ctx.dispatch.latest(id) };
 }
 
-/** The rises of the bytes waiting in Claude Code's stdin that `Session.sampleStdin`'s file
- *  records, each a write of the bridge's. */
 function stdinRises(path: string): { at: number; queued: number }[] {
   const readings = jsonLines(path).map((reading) => ({
     at: Number(reading.at),
@@ -79,13 +68,6 @@ function stdinRises(path: string): { at: number; queued: number }[] {
   );
 }
 
-/**
- * The first no-resume kill of step (13): F is handed over to a Claude Code that is frozen, so it
- * holds no take evidence, after Dispatch read F's handoff record and the stdin
- * handoff; the bridge is killed and nothing resumes it. Beyond the gone horizon F stays not yet
- * known: its row reads the undecided input's held line, never "Not delivered", with no Retry, and
- * a reload keeps it; past Dispatch's gone deadline its stored attempt is still pending.
- */
 export async function goneUndecided(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const stdin = session.sampleStdin();
@@ -106,9 +88,6 @@ export async function goneUndecided(ctx: RowContext): Promise<void> {
     30_000,
     200
   ).catch(() => undefined);
-  // The frozen Claude Code reads nothing, so F's line stays in its stdin pipe, and the bridge
-  // writes it only once its handover record is durable: the first rise from that record's time
-  // on is F's write.
   const handoverAt = Date.parse(String(handover.at));
   const write = await waitFor(
     "the bridge's write of F's line to Claude Code's stdin",
@@ -136,8 +115,6 @@ export async function goneUndecided(ctx: RowContext): Promise<void> {
   await view.reload();
   await view.shot("gone-undecided");
   const reloaded = await view.rowOf(sent.id);
-  // Dispatch's gone-deadline pass reaches F within seconds of the gone horizon, so this read
-  // comes well after the pass, whatever it did.
   const horizonMs = Number(ctx.stack.goneHorizon.replace(/s$/, "")) * 1000;
   await sleep(Math.max(0, killedAt + horizonMs * 2 + 15_000 - Date.now()));
   const stored = await ctx.dispatch.latest(sent.id);
@@ -170,19 +147,9 @@ export async function goneUndecided(ctx: RowContext): Promise<void> {
   });
 }
 
-/**
- * The no-resume G row of step (13): a later Send G that the bridge held behind a running turn and
- * never handed to Claude Code; the bridge is killed and nothing resumes it. Beyond the gone
- * horizon G reads "Not delivered …" as never handed over, not kept not yet known by a mark
- * written before the bridge's handoff, and the Send of the running turn, which
- * Claude Code took, is not.
- */
 export async function goneNeverHanded(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const f = token("F");
-  // F's model answer starts and stalls: its first bytes make Claude Code echo F, so F is taken and
-  // the plugin hands G to the bridge, while F's step has not ended, so the bridge holds G for the
-  // next step. (Past a tool call's answer the step ends, and the bridge hands G over mid-turn.)
   ctx.provider.plan(f, { kind: "stall" });
   const sentF = await view.send(`Gone row F, a running turn: reply with ${f}.`);
   await waitFor("the stand-in to stall F's answer", () => ctx.provider.holding(f), 60_000);
@@ -237,19 +204,10 @@ export async function goneNeverHanded(ctx: RowContext): Promise<void> {
   await ctx.capture(view, "session-gone", { send: sentG.id, words: NOT_DELIVERED });
 }
 
-/** Whether a row offers Retry. */
 function offersRetry(row: { controls: string[] } | undefined): boolean {
   return (row?.controls ?? []).some((control) => /retry/i.test(control));
 }
 
-/**
- * Step (12), L2, with the A3 fixture as the served stack gives it: Claude Code frozen with its
- * transcript unreadable, so no take or non-take evidence decides F. At F's 30 s evidence bound the
- * live view shows the undecided input's held line in place of the waiting line, offers no Retry,
- * and shows F neither delivered, refused, nor withdrawn; a reload and a fetch of earlier history
- * keep it; and past Dispatch's deadline for an accepted Send (this stack's gone horizon, an hour in
- * production), with the session still live, F is still undecided, never not delivered, no Retry.
- */
 export async function undecidedLive(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const readable = session.unreadableTranscript();
@@ -269,9 +227,6 @@ export async function undecidedLive(ctx: RowContext): Promise<void> {
       )
       .catch(() => undefined);
     const heldAttempt = await ctx.dispatch.latest(sent.id);
-    // Layout: at F's bound the bridge also answers F transcript_unread, and the plugin posts the
-    // cannot-be-told reply with that reason code; F keeps its held line in the waiting line's
-    // place, the reply shows under it with no "Failed:" headline, and the hold stays.
     const replied = await view
       .until(
         "F's row to show the cannot-be-told reply",
@@ -353,13 +308,6 @@ export async function undecidedLive(ctx: RowContext): Promise<void> {
   }
 }
 
-/**
- * Reply-gone: F is handed over to a frozen Claude Code whose transcript cannot be read, so at its
- * 30 s bound F is undecided and its client posts the cannot-be-told reply with the reason code
- * transcript_unread; then the session is killed whole and nothing resumes it. Past Dispatch's
- * gone deadline F's row keeps the not-yet-known text, never "Not delivered", with no Retry, also
- * after a reload.
- */
 export async function goneReplied(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   session.unreadableTranscript();
@@ -400,14 +348,6 @@ export async function goneReplied(ctx: RowContext): Promise<void> {
   check(past.attempt?.state !== "failed", "Dispatch never sets F failed", past.attempt);
 }
 
-/**
- * The second no-resume kill of step (13): every append Claude Code makes to its transcript fails,
- * so F's take rests on its echo alone, durable in the journal, with no native row; the bridge
- * answers the take take_unrecorded and the plugin records the taken state's reason. Then the
- * session is killed whole and nothing resumes it. Past the gone horizon F's row reads "Taken by
- * the session; its transcript record is not saved yet. It was not sent again.", never "Not
- * delivered", with no Retry, also after a reload.
- */
 export async function goneTakenUnsaved(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const f = token("F");
@@ -466,18 +406,13 @@ export async function goneTakenUnsaved(ctx: RowContext): Promise<void> {
   check(keeps(reloaded), "a reload keeps it so", reloaded);
 }
 
-/** A Send's handoff record, which main's Dispatch serves no route for. */
 const HANDOFF_ROUTE = /^\/api\/v2\/messages\/[^/]+\/deliveries\/\d+\/handoffs$/;
 
-/** The claude-envoy server's line that Dispatch serves no route for a Send's handoff record. */
 const HANDOFF_FALLBACK = /has no route for a Send's handoff record/;
 
-/** The bridge's line that its client acknowledged the handoff line of a Send it then writes. */
 const HANDOFF_MARK =
   /the handoff of Envoy delivery \S+ is recorded in Dispatch \S+ after the bridge asked/;
 
-/** Posts the person's Send `body` to `session` on the Dispatch at `url`, as the Agents page posts
- *  it, in the thread of `inReplyTo` where given, and gives the stored message's id. */
 async function postSend(
   url: string,
   session: string,
@@ -505,14 +440,6 @@ async function postSend(
   return id;
 }
 
-/**
- * The rollout in the other order: this checkout's claude-envoy and bridge behind main's Dispatch,
- * whose router answers a Send's handoff record 404 NO_ROUTE. Three Sends posted to main's Dispatch
- * as the person, back to back, so the later two wait behind the first's handoff: each reaches
- * Claude Code once and in order, none is held, the bridge asks for each one's handoff and gets its
- * acknowledgement, and the plugin asks main's Dispatch for one record and logs once that it has no
- * route for it.
- */
 export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
   const url = ctx.stack.mainDispatch;
   check(url !== "", "the stack started main's Dispatch", { mainDispatch: url });
@@ -559,7 +486,6 @@ export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
   ).catch(() => false);
   const heldReports = sends.flatMap((sent) => reportsOf(sent.id));
   const fallback = session.pluginLines(HANDOFF_FALLBACK);
-  /** Each Send's model requests and transcript rows as they stand now, kept in the facts. */
   const runs = () => {
     const requests = sends.map((sent) => ctx.provider.carrying(sent.token));
     const rows = sends.map((sent) => session.userRows(sent.token).length);
@@ -577,9 +503,6 @@ export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
   ctx.facts.fallback = fallback;
   ctx.facts.attempts = await Promise.all(sends.map((sent) => main.latest(sent.id)));
   check(answered, "each Send reaches Claude Code and is answered, none held", ctx.facts.requests);
-  // Claude Code can append a Send's row after the model request it makes for it, so each row is
-  // read for as long as the plugin's own sync of that row waits, and a second row or model request
-  // of a Send is watched for as long again before either is counted.
   const once = "each Send reaches Claude Code once: one model request and one transcript row";
   for (const [index, sent] of sends.entries())
     await waitFor(
@@ -612,8 +535,6 @@ export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
     "the Sends reach Claude Code in the order they were posted",
     order
   );
-  // A handed-over Send is held awaiting_take until its durable take's row is synced, on any
-  // Dispatch; a Send held for its handoff record would carry another reason, or stay held.
   const lastReports = lastHeld();
   check(
     heldReports.every(({ report }) => report.held !== true || report.reason === "awaiting_take") &&
@@ -641,17 +562,10 @@ export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
   );
 }
 
-// ---- c-crash-context-recovery: (c-take) and C3, a take a restart finds with its turn incomplete --
-
 type Rec = Record<string, unknown>;
 
-/** Which turn of F's take the kill leaves: cut mid-answer (c-take), or ended by its own result
- *  after a Bash call (C3). */
 type IncompleteTurn = "stopped" | "ended";
 
-/** The words Dispatch shows of each part's report (attempt-outcome.ts, takenText): the turn the kill cut,
- *  whose model answer had only begun, so no tool is recorded and a response reached Claude Code;
- *  and the turn whose own result the journal holds, whose output record names Bash. */
 const TAKEN_TEXT: Record<IncompleteTurn, string> = {
   stopped:
     "Taken by the session; the session stopped before this turn finished. The session may have started tools that Legion could not record. The restarted session's history does not hold this message.",
@@ -659,20 +573,13 @@ const TAKEN_TEXT: Record<IncompleteTurn, string> = {
     "Taken by the session; its transcript record was not saved. It may have started these tools: Bash. The restarted session's history does not hold this message.",
 };
 
-/** The opening each part's text must never read: the other part's. */
 const OTHER_OPENING: Record<IncompleteTurn, string> = {
   stopped: "its transcript record was not saved",
   ended: "the session stopped before this turn finished",
 };
 
-/** takenText's words for a turn the capture proved reached no model, which neither part's is. */
 const NO_TOOL_USE = "It recorded no tool use.";
 
-/**
- * Runs each part of a row on sessions of its own and keeps its facts under its name. A part that
- * fails ends only itself, so every part leaves its evidence; the row then fails on the first
- * part's failure.
- */
 async function parts(
   ctx: RowContext,
   list: [string, (facts: Rec) => Promise<void>][]
@@ -704,8 +611,6 @@ async function parts(
   if (first !== undefined) throw first;
 }
 
-/** The newest attempt of message `id`, found among its thread's entries: Dispatch's read of a
- *  message in a thread answers the whole thread, the root as `message`. */
 async function threadAttempt(ctx: RowContext, id: string): Promise<Delivery | undefined> {
   const answer = await fetch(`${ctx.stack.dispatch}/api/v1/messages/${id}`, {
     headers: { "X-Dispatch-User": PERSON },
@@ -721,7 +626,6 @@ async function threadAttempt(ctx: RowContext, id: string): Promise<Delivery | un
   return Array.isArray(deliveries) ? (deliveries.at(-1) as Delivery | undefined) : undefined;
 }
 
-/** The journal record `predicate` names, once both the local file and the store's row hold it. */
 async function durableRecord(
   session: Session,
   predicate: (record: Rec) => boolean
@@ -731,14 +635,6 @@ async function durableRecord(
   return (await session.journalStore()).some(predicate) ? inFile : undefined;
 }
 
-/**
- * M0, the root of F's Inbox thread, as coded-gone makes it: the Inbox lists a thread only under a
- * root no session accepted as its turn, once a session replied in it, and a Send from the live
- * view is accepted. So M0 is a message an agent sends for the person under the person's own
- * token, whose accept is refused ACCEPT_WRITTEN_BY_AGENT, so it stays the session's card; the
- * session's reply is then posted as an agent's reply is. Gives M0's id once the turn of its card,
- * where Claude Code runs one, has ended, so F starts a turn of its own.
- */
 async function inboxRoot(ctx: RowContext, session: Session, facts: Rec): Promise<string> {
   const turns = session.turnsEnded();
   const minted = await fetch(`${ctx.stack.dispatch}/api/v1/me/agent-tokens`, {
@@ -820,8 +716,6 @@ async function inboxRoot(ctx: RowContext, session: Session, facts: Rec): Promise
   return m0;
 }
 
-/** Reads `surface` every half second until it shows `text` or 30 s passed, keeps a screenshot,
- *  closes its page, and gives what it showed last. */
 async function readSurface(
   surface: SendSurface,
   text: string,
@@ -841,25 +735,10 @@ async function readSurface(
   return shown;
 }
 
-/** How many times the tool `marker` counts ran: each run appends one line. */
 function toolRuns(marker: string): number {
   return existsSync(marker) ? Bun.file(marker).size / "ran\n".length : 0;
 }
 
-/**
- * One part of taken-incomplete: F, the person's Send in M0's Inbox thread, is taken from its echo
- * or its result while every append Claude Code makes to its transcript fails, so no row of it is
- * written and the bridge answers it take_unrecorded, and the plugin posts nothing of it. The whole
- * session is killed within the take's 30 s sync bound, with F's turn cut mid-answer once the
- * answer's first content block has ended (stopped) or ended by its own result after a Bash call
- * (ended), and started again with the transcript still unwritable, a storage fault that outlasts
- * the restart: otherwise the start's lost-row repair writes F's turn back from the rows Claude
- * Code showed on its stdout, and the restart takes F whole from them, so a restart finds a take
- * with its turn incomplete only where that repair cannot write. The repair stays owed, the restart
- * takes F with its turn incomplete, nothing replays, the restart's report reaches the restarted
- * plugin on F's transcript_unread line, the plugin posts it once, and F's live row, card and
- * Inbox thread read its words.
- */
 async function takenIncompletePart(
   ctx: RowContext,
   turn: IncompleteTurn,
@@ -870,9 +749,6 @@ async function takenIncompletePart(
   const root = await inboxRoot(ctx, session, facts);
   const f = token("F");
   const marker = join(ctx.dir, `tool-runs-${f}`);
-  // Claude Code shows F's echo only with the answer's first assistant line, once that block has
-  // ended, and the unwritable transcript leaves no row to take F by: an answer stalled inside its
-  // first block would leave F with no take before the kill.
   ctx.provider.plan(
     f,
     turn === "stopped"
@@ -1110,7 +986,6 @@ async function takenIncompletePart(
       `F's live row and card read "${expected}" once, never "${OTHER_OPENING[turn]}" or "${NO_TOOL_USE}", with no Retry`,
       { row, card }
     );
-    // The ended part's words are the state's own: "its transcript record was not saved".
     if (turn === "ended")
       await ctx.capture(view, "take-record-not-saved", { send: id, words: expected });
     check(
@@ -1149,11 +1024,6 @@ async function takenIncompletePart(
   }
 }
 
-/**
- * c-crash-context-recovery's (c-take) and C3 on the served stack, each in a part of its own
- * (takenIncompletePart): the turn the kill cut (stopped) and the turn that reached its own result
- * after a Bash call (ended).
- */
 export async function takenIncomplete(ctx: RowContext): Promise<void> {
   await parts(ctx, [
     ["stopped", (facts) => takenIncompletePart(ctx, "stopped", facts)],
@@ -1161,8 +1031,6 @@ export async function takenIncomplete(ctx: RowContext): Promise<void> {
   ]);
 }
 
-/** The bridge's inbox socket, as Claude Code's environment names it (LEGION_CLAUDE_INBOX), which
- *  the claude-envoy server it starts reads. */
 function inboxSocket(session: Session): string {
   const claude = session.claude();
   if (!claude) throw new Error("no Claude Code of the session runs");
@@ -1179,9 +1047,6 @@ interface ConnectTry {
   errors: { at: number; code: string | null; message: string }[];
 }
 
-/** The claude-envoy server's tries to reach the inbox socket `socket`, from the errors its
- *  sockets met: errors less than 500 ms apart are one try's, whose line connection and receipts
- *  connection it opens together. */
 function connectTries(session: Session, socket: string): ConnectTry[] {
   const tries: ConnectTry[] = [];
   for (const error of session.socketErrors().filter((each) => each.message.includes(socket))) {
@@ -1193,9 +1058,6 @@ function connectTries(session: Session, socket: string): ConnectTry[] {
   return tries;
 }
 
-/** Whether an attempt's stored fields read as one waiting for its write receipt: `pending`, with
- *  no expiry, hold, reply, withdrawal or reply reason, not failed, and its handoff none or
- *  pending, as the accept asked, never recorded. */
 function waiting(attempt: Delivery | undefined): boolean {
   return (
     attempt !== undefined &&
@@ -1210,15 +1072,6 @@ function waiting(attempt: Delivery | undefined): boolean {
   );
 }
 
-/**
- * A pane whose inbox connection never opens while the session reads live: once the session is up,
- * before its first Send, the bridge's inbox socket is removed, so each connection the claude-envoy
- * server opens for F's line fails before it opens, and the server gives the frame back for Envoy
- * to offer again. The server logs nothing of such a failure, so the session runs it under the
- * preload that keeps each socket error (`pluginSocketErrors`), and a line that reached the bridge
- * on an older connection would leave a handover record. Over at least two offers F's stored
- * attempt reads as waiting, and its card shows the waiting line.
- */
 export async function inboxNeverOpens(ctx: RowContext): Promise<void> {
   const session = await ctx.session({ pluginSocketErrors: true });
   const view = await ctx.view(session);
@@ -1233,7 +1086,6 @@ export async function inboxNeverOpens(ctx: RowContext): Promise<void> {
     "two tries of the claude-envoy server to hand F's line over",
     async () => {
       const tries = connectTries(session, socket);
-      // A try is read once the next has begun or 1 s has passed, so its errors are all in.
       for (const [at, each] of tries.entries()) {
         if (at < offers.length) continue;
         if (tries[at + 1] === undefined && Date.now() - each.at < 1_000) break;
@@ -1259,8 +1111,6 @@ export async function inboxNeverOpens(ctx: RowContext): Promise<void> {
     500
   ).catch(() => card.read());
   await card.shot("card-F");
-  // Past the relay's third failed offer, about 3 s after its first, at which a give-up would
-  // settle F.
   await sleep(10_000);
   const after = await ctx.dispatch.latest(sent.id);
   const handed = session

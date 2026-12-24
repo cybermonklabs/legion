@@ -22,8 +22,6 @@ import {
 
 export type CodexCapability = "missing" | "disabled" | "untrusted";
 
-/** What a served Codex fixture's ready record names that a Send's case reads. `pid` and `start`
- *  name the process that runs the session's thread. */
 export interface ServedCodexSession extends OwnedProcess {
   sessionId: string;
   transcriptPath: string;
@@ -41,8 +39,6 @@ export interface ServedCodex extends ServedCodexSession {
   installed: string;
 }
 
-/** The published host's durable queue for `session` (`queue_1.sqlite`, which `codex queue`
- *  writes): its items still waiting and its revision, which each queued item raises. */
 export function codexNativeQueue(
   codexHome: string,
   session: string
@@ -67,7 +63,6 @@ export function codexNativeQueue(
   }
 }
 
-/** Whether the Codex rollout row `row` is a user row that names `text`. */
 export function isCodexUserRow(
   row: { type?: unknown; payload?: { role?: unknown } },
   text: string
@@ -79,16 +74,12 @@ export function isCodexUserRow(
   );
 }
 
-/** The user rows of the Codex rollout `transcriptPath` that name the Dispatch message `id`. Codex
- *  may still be writing the rollout, so its unfinished last line is left out. */
 export function codexUserRows(transcriptPath: string, id: string): number {
   return completeLines(readFileSync(transcriptPath, "utf8"))
     .map((line) => JSON.parse(line))
     .filter((row) => isCodexUserRow(row, id)).length;
 }
 
-/** Waits until the fixture's session reads live at the listener, while its host lives, and opens
- *  the session's live view in steer mode. */
 export async function openCodexLiveView(
   surface: RecoverySurface,
   fixture: ServedCodexSession,
@@ -119,14 +110,6 @@ export async function codexAdmission(
   await refusedSend(surface, fixture, wire, listener, "codex", `admission-${fixture.capability}`);
 }
 
-/**
- * A person's plain Send from the live view of a live Codex session whose admission hook cannot
- * admit it: the plugin must refuse it at once with its actionable failure, which names `/hooks`,
- * and the live view must show it as `Failed: ` that failure while the session's host lives. The
- * plugin makes no accept request and queues nothing: no native user row, marked inbox file,
- * host-queue record, native queue item or model request. A Send the plugin queued instead fails
- * the case on its first assertion, once Dispatch holds that Send written or unconfirmed.
- */
 export async function refusedSend(
   surface: RecoverySurface,
   fixture: ServedCodexSession,
@@ -158,8 +141,6 @@ export async function refusedSend(
     `recovery-${crypto.randomUUID()}. Reply ok.`
   );
   const accepted = () => requests(wire, id, "accept");
-  // Dispatch reads a Send sent once the listener took it; the plugin's refusal then fails it. A
-  // Send the plugin queued instead is written, or unconfirmed at the receipt bound.
   const receipt = await waitFor("the live Codex host's admission outcome", async () => {
     requireCondition(
       surface.alive(fixture),
@@ -188,7 +169,6 @@ export async function refusedSend(
     "the refused Codex Send still shows Waiting or Not delivered"
   );
   const refusedAfterMs = Date.now() - sentAt;
-  // A drained production consumer places absence assertions after the actual handoff settled.
   await waitFor("the Codex production relay's settled frame", () => surface.drained(session));
   const accepts = accepted();
   requireCondition(accepts === 0, "the unavailable admission hook made an accept request");
@@ -252,37 +232,28 @@ export async function refusedSend(
   });
 }
 
-/** One session process of the Codex recovery scenario
- *  (`packages/claude-envoy/tests/codex-served-recovery.ts`), a child the driver owns. */
 export interface CodexRecoveryProcess {
   owned: OwnedProcess;
-  // The process's JSON records, one per line, and its stderr.
   output: string;
   stderr: string;
-  // Writes one line to the process's stdin and closes it; only a `take` process has a stdin.
   input: (line: string) => void;
 }
 
 export interface CodexRecoverySetup extends RecoverySurface {
   listener: string;
   heartbeatMs: number;
-  // `drop` defaults to true for a reply.
   arm: (kind: Gate["kind"], drop?: boolean) => Gate;
   holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
   stopGroup: (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
-  // Starts the session process with `argv` in `directory`, its records in `<name>.jsonl` there.
   start: (directory: string, name: string, argv: string[]) => CodexRecoveryProcess;
-  // The frame the listener stored on `subject` for the message `id`, once the stream holds it.
   storedFrame: (
     subject: string,
     id: string
   ) => Promise<{ subject: string; raw: string } | undefined>;
 }
 
-// One JSON line a session process of this scenario wrote.
 type ChildRecord = { kind: string } & Record<string, unknown>;
 
-// The `registered` record, which carries the plugin's own refusal texts.
 interface Registered {
   kind: "registered";
   subject: string;
@@ -290,8 +261,6 @@ interface Registered {
   admissionRefusal: string;
 }
 
-// A case's session: its id, the directory of its processes' records and user-turn state, and the
-// `take` process that registered it.
 interface RecoveryCase {
   scenario: "recovery-slash" | "recovery-untrusted";
   session: string;
@@ -301,7 +270,6 @@ interface RecoveryCase {
   registered: Registered;
 }
 
-// A case's `resume` process and the reply POSTs of the Send it made.
 interface Resumed {
   resume: CodexRecoveryProcess;
   requests: number;
@@ -309,14 +277,6 @@ interface Resumed {
 
 export const CODEX_RECOVERY_CASES = ["recovery-slash", "recovery-untrusted"] as const;
 
-/**
- * Codex's recovery after its process ends, through the plugin's real router, user-turn state,
- * Dispatch client and reply function against the served stack's Dispatch, behind the driver's
- * proxy: `recovery-slash`, then `recovery-untrusted`, or those of `cases`. Each case registers a
- * new session id, which the live view lists, sends from its live view, hands the stored frame to
- * a `take` process, ends that process, and resumes the session in a `resume` process. Both run
- * the router's recovery at start and at each heartbeat.
- */
 export async function codexRecovery(
   setup: CodexRecoverySetup,
   wire: readonly HttpObservation[],
@@ -326,13 +286,6 @@ export async function codexRecovery(
   if (cases.includes("recovery-untrusted")) await codexRecoveryUntrusted(setup, wire);
 }
 
-/**
- * `recovery-slash`: the open-accept-recovery step (`openAcceptRecovery`) on the `take` process,
- * whose heartbeat's recovery pass meets the held answer of the Send's accept; then the unknown `/`
- * command's refusal reply is held, the process is killed and the reply dropped. Dispatch must
- * expire the attempt, and the resumed process must store the refusal once and post nothing on
- * three later heartbeats.
- */
 async function codexRecoverySlash(
   setup: CodexRecoverySetup,
   wire: readonly HttpObservation[]
@@ -361,7 +314,6 @@ async function codexRecoverySlash(
       }
       return said;
     },
-    // The `take` process's native queue call and card stand for the session's user row and card.
     reached: () => {
       const rows = records(recovery.take);
       return {
@@ -377,7 +329,6 @@ async function codexRecoverySlash(
     return held.id !== undefined;
   });
   requireCondition(held.id === id, "the proxy held another message's reply");
-  // The held request is the Send's only reply post so far: the original session frame's refusal.
   requireOneRefusedReply(wire, id, "the original session frame's refusal of the slash Send");
   await killTake(
     setup,
@@ -438,12 +389,6 @@ async function codexRecoverySlash(
   });
 }
 
-/**
- * `recovery-untrusted`: Dispatch accepts a plain Send and the process is killed in the native queue
- * call; the resumed process, whose admission hook is not trusted, must store the plugin's refusal
- * once, post nothing on three later heartbeats, and the live view must show the Send failed with
- * the `/hooks` step.
- */
 async function codexRecoveryUntrusted(
   setup: CodexRecoverySetup,
   wire: readonly HttpObservation[]
@@ -504,8 +449,6 @@ async function codexRecoveryUntrusted(
   });
 }
 
-// Starts the case's `take` process under a new session id, waits for its registration to read
-// live, and opens the session's live view in steer mode.
 async function registerTake(
   setup: CodexRecoverySetup,
   scenario: RecoveryCase["scenario"]
@@ -534,8 +477,6 @@ async function registerTake(
   return { scenario, session, directory, stateDirectory, take, registered };
 }
 
-// Sends `body` from the case's live view and hands the frame the listener stored for it to the
-// `take` process; returns the Send's message id.
 async function handOver(
   setup: CodexRecoverySetup,
   recovery: RecoveryCase,
@@ -549,8 +490,6 @@ async function handOver(
   return id;
 }
 
-// Requires the Send's attempt to be accepted as a user turn, unwritten and unanswered, failing
-// with `premise` otherwise, then kills the case's `take` process; returns that attempt.
 async function killTake(
   setup: CodexRecoverySetup,
   recovery: RecoveryCase,
@@ -569,9 +508,6 @@ async function killTake(
   return attempt;
 }
 
-// Starts the case's `resume` process, whose admission readiness answers `readiness`. Its first
-// recovery pass must post the Send's one reply, three further passes, one per heartbeat, must post
-// none, and Dispatch must answer that one post with success.
 async function resumeRecovery(
   setup: CodexRecoverySetup,
   wire: readonly HttpObservation[],
@@ -609,8 +545,6 @@ async function resumeRecovery(
   return { resume, requests: replyRequests };
 }
 
-// Stops the case's `resume` process and records the case: both processes, the Send's reply POSTs,
-// the recovery passes, the attempt Dispatch stored and the fields `outcome` adds.
 async function complete(
   setup: CodexRecoverySetup,
   wire: readonly HttpObservation[],
@@ -642,8 +576,6 @@ async function complete(
   });
 }
 
-// Opens the session's live view, as a person coming back to it, and waits for the Send's row to
-// show the notice `expected`; a failure says what the row shows instead and keeps a screenshot.
 async function requireNotice(
   setup: CodexRecoverySetup,
   session: string,
@@ -666,8 +598,6 @@ async function requireNotice(
   }
 }
 
-// A process that exited, warned, showed a card or queued more than `queueCalls` native turns fails
-// the case at once.
 function requireSound(
   setup: CodexRecoverySetup,
   child: CodexRecoveryProcess,
@@ -693,19 +623,16 @@ function requireSound(
   );
 }
 
-// The complete JSON records a session process wrote.
 function records(child: CodexRecoveryProcess): ChildRecord[] {
   return completeLines(readFileSync(child.output, "utf8")).map(
     (line) => JSON.parse(line) as ChildRecord
   );
 }
 
-// The recovery passes a `resume` process recorded.
 function recoveryPasses(resume: CodexRecoveryProcess): number {
   return records(resume).filter((row) => row.kind === "recovered").length;
 }
 
-/** The proxy's observations of the reply POSTs for the message `id`. */
 export function replyPosts(wire: readonly HttpObservation[], id: string): HttpObservation[] {
   return wire.filter((row) => row.id === id && row.kind === "reply");
 }
@@ -724,7 +651,6 @@ export function requireOneRefusedReply(
   );
 }
 
-/** How many `kind` requests for the message `id` reached the proxy. */
 export function requests(
   wire: readonly HttpObservation[],
   id: string,
@@ -733,7 +659,6 @@ export function requests(
   return wire.filter((row) => row.id === id && row.kind === kind && row.phase === "request").length;
 }
 
-/** The messages Dispatch stores in reply to `id`. */
 export async function answersTo(surface: RecoverySurface, id: string) {
   const thread = await surface.getThread(id);
   return [thread.message, ...(thread.replies ?? [])].filter(

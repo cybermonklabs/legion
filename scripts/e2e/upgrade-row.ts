@@ -1,26 +1,4 @@
 #!/usr/bin/env bun
-// The helper of scripts/e2e/upgrade-row.sh. Subcommands:
-//   provider  the Anthropic Messages stand-in every Claude Code pane calls (ANTHROPIC_BASE_URL);
-//             it logs each request whole enough to count a Send's turns and tell its own turn from
-//             a card, and holds a request whose newest user text names a token given a delay
-//             (POST /__ur/delay)
-//   monitor   a /proc recorder of the run's legion, claude and bun processes, every 50 ms
-//   send      one person's Send through Dispatch, retried only while Dispatch does not know the
-//             session yet
-//   watch-a   tails the head daemon's log and sends the stop-grace Send the moment the daemon
-//             logs the stale-plugin relaunch of the claim
-//   watch-b   finds the pane's session, holds the daemon stopped while that pane takes the Send it
-//             is to take before the daemon refuses its registration, and, given --plugin-next,
-//             replaces the plugin directory the moment the daemon logs the relaunch the refusal
-//             raised
-//   stage-b   whether a refused registration was staged: the pane's Claude Code wrote the Send's
-//             row before the daemon refused that pane's registration (UNSTAGED where it did not),
-//             with the refusal's reason
-//   swap-on-refusal  replaces the plugin directory the moment the daemon logs its first refusal of
-//             the claim's registration
-//   append-row  appends a user row that no Legion line names to the session's transcript
-//   read      the per-Send and per-case table: model requests, transcript rows, what Dispatch
-//             shows, and each gate's verdict; it exits 1 where a gate fails
 import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -36,7 +14,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-// By path: the root package does not depend on @legion/contracts, so bun resolves no value from it.
 import { MOVED_ACCEPTED_SEND_REPLY } from "../../packages/contracts/src/agent-stream";
 import {
   abortedCase,
@@ -77,7 +54,6 @@ function sleep(ms: number): Promise<void> {
   return promise;
 }
 
-// field reads one member of a parsed JSON value, undefined where the value has no such member.
 function field(value: unknown, name: string): unknown {
   return typeof value === "object" && value !== null && name in value
     ? Reflect.get(value, name)
@@ -111,7 +87,6 @@ function tokensIn(text: string): string[] {
   return [...new Set(text.match(TOKEN) ?? [])];
 }
 
-// ---- provider ------------------------------------------------------------------------------
 function readRequest(body: unknown) {
   const listed = field(body, "messages");
   const messages: unknown[] = Array.isArray(listed) ? listed : [];
@@ -131,8 +106,6 @@ function readRequest(body: unknown) {
     messages: messages.length,
     lastUser,
     lastUserTokens: tokensIn(lastUser),
-    // Each text block of the newest user message that names a run's token, whole, so the table can
-    // tell the person's own turn (the block is the Send's body) from a card or notice that carries it.
     lastUserBlocks: textsOf(last).filter((text) => tokensIn(text).length > 0),
     toolResult,
     history,
@@ -149,7 +122,6 @@ function sse(events: [string, object][]): Response {
 async function provider(args: string[]) {
   const write = appender(flag(args, "--log"));
   const delays = new Map<string, number>();
-  // The held requests of each token, released at once when the token's delay is set to 0.
   const held = new Map<string, Set<() => void>>();
   let seq = 0;
   const server = Bun.serve({
@@ -279,7 +251,6 @@ async function provider(args: string[]) {
   writeFileSync(flag(args, "--port-file"), String(server.port));
 }
 
-// ---- /proc ---------------------------------------------------------------------------------
 type Proc = { pid: number; start: string; ppid: number };
 function stat(pid: number): Proc | undefined {
   try {
@@ -345,8 +316,6 @@ function exeHash(pid: number): string {
   }
 }
 
-// summary is what the record keeps of one process of the run: the program, the subcommand or the
-// session it runs, and the plugin directory a Claude Code pane's MCP server came from.
 function summary(
   pid: number,
   exe: string,
@@ -403,19 +372,6 @@ async function monitor(args: string[]) {
   const wrapper = flag(args, "--plugin-wrapper");
   const live = new Map<string, Proc & { lastSeen: number }>();
   const ignored = new Set<string>();
-  // A process is read again at the next pass, unrecorded, while it does not yet read as what it
-  // runs (firstSight): mid-exec its environment and its argv read empty, so the run's mark cannot
-  // be read yet, and between its fork and its exec it shows its parent's binary and argv (a bridge
-  // the worker-shim starts reads as the shim); Claude Code also until its argv names its session.
-  // Held ARGV_BOUND_MS without a break, it is judged as it reads: one whose environment still reads
-  // empty or cannot be read, such as a zombie or a kernel thread, holds no mark and is passed over,
-  // and Claude Code is recorded with the reason. Two clocks count those 5 s. A hold's (`held`)
-  // starts at the hold, and anew at a later hold once the process has read as what it runs or a
-  // hold has run its bound, since the plugin's wrapper runs unrecorded for up to 10 s before it
-  // execs bun, and a pass that meets that exec holds it.
-  // Claude Code's wait for a session in its argv (`unnamed`) starts at the first pass that reads it
-  // marked with no session, and no hold restarts it. The environment is read first, so a pass can
-  // find it empty and the argv, read after it, whole.
   const held = new Map<string, number>();
   const unnamed = new Map<string, number>();
   const within = (since: Map<string, number>, key: string) => {
@@ -448,9 +404,6 @@ async function monitor(args: string[]) {
         ignored.add(key);
         continue;
       }
-      // The plugin's stderr wrapper carries the MCP server's argv until it execs bun, and so does
-      // the tee it forks until that tee's own exec: such a process is read again at the next pass
-      // and recorded as what it runs then, so the plugin's record names bun and its tee none.
       if (words.some((word) => basename(word) === wrapper)) continue;
       const facts = summary(pid, exe, words, sight.env, legions, claude);
       if (!facts) {
@@ -478,13 +431,9 @@ async function monitor(args: string[]) {
   }
 }
 
-// ---- Dispatch ------------------------------------------------------------------------------
 type SendSpec = { label: string; case: string; token: string; text: string; session: string };
 type Sent = SendSpec & Record<string, unknown>;
 
-// A Send is retried only on an answer that says Dispatch could not take it yet (no such session,
-// no listener) or no answer at all because nothing listened. A request that timed out may have
-// been stored, so it is never sent again: a second stored message would be a second Send.
 async function postSend(
   dispatch: string,
   user: string,
@@ -552,7 +501,6 @@ async function send(args: string[]) {
   process.exit(sent.id ? 0 : 1);
 }
 
-// ---- the daemon's log ----------------------------------------------------------------------
 function tail(path: string, from: number) {
   let offset = from;
   let partial = "";
@@ -624,8 +572,6 @@ function claudeSessionOf(
   return undefined;
 }
 
-// transcriptOf is the Claude Code transcript of session under the configuration directory config,
-// `<config>/projects/<cwd>/<session>.jsonl`, once Claude Code has written it.
 function transcriptOf(config: string, session: string): string | undefined {
   const projects = join(config, "projects");
   if (!existsSync(projects)) return undefined;
@@ -645,8 +591,6 @@ async function watchB(args: string[]) {
   const claude = flag(args, "--claude");
   const issue = flag(args, "--issue");
   const live = flag(args, "--plugin-live");
-  // Without --plugin-next the directory keeps its plugin, and the watch ends at the first relaunch
-  // the refusal raises.
   const next = flag(args, "--plugin-next", "");
   const kept = flag(args, "--plugin-kept", "");
   const envoy = flag(args, "--envoy");
@@ -660,12 +604,6 @@ async function watchB(args: string[]) {
   let session: string | undefined;
   let sent: Sent | undefined;
   let relaunched = false;
-  // A pane's boot registers once the bridge's seeding `/rename` has written the transcript, and the
-  // bridge hands Claude Code the deliveries it queued only once that seed has ended, so unheld the
-  // refusal can land after Claude Code dequeues the Send and before it writes the Send's row. The
-  // daemon is held stopped from the session's first sight at the listener until the pane has
-  // written the Send's row and sent its model request; the registration waits unanswered meanwhile
-  // and is refused the moment the daemon runs again.
   let held = false;
   const signalDaemon = (signal: NodeJS.Signals) => {
     if (stat(daemonPid)?.start !== daemonStart) return false;
@@ -775,21 +713,11 @@ async function watchB(args: string[]) {
   process.exit(relaunched && sent?.id ? 0 : 1);
 }
 
-// Send labels name what a Send stages beyond the ordinary gates: a Send the first-start rule or the
-// plugin's words check must answer cannot-tell (FM, the false match; X and Y, Sends of one text
-// against fewer rows; Z, Sends whose words a folded row holds; PC, a Send the earlier release moved
-// whose words a row holds). Every other Send is judged by the ordinary gates, PT among them: the
-// earlier release's acceptance carries no write receipt, so its run as the person's own turn is
-// the whole of what it must show.
 function expectationOf(label: string): "cannot-tell" | "turn" {
   if (/^(FM|X|Y|Z)\d/.test(label) || label === "PC") return "cannot-tell";
   return "turn";
 }
 
-// append-row appends to the session's Claude Code transcript a user row of --text that no Legion
-// line names, as text typed into the pane writes one: Claude Code runs under `-p` in stream-json,
-// so nothing can type into its pane, and the bridge reads the file alone. The row copies the fields
-// of the transcript's last user row, is parented on its last row, and is stamped now.
 async function appendRow(args: string[]) {
   const file = transcriptOf(flag(args, "--claude-config"), flag(args, "--session"));
   if (!file) {
@@ -833,8 +761,6 @@ async function appendRow(args: string[]) {
   console.log(JSON.stringify({ file, uuid: row.uuid, timestamp: row.timestamp }));
 }
 
-// swap-on-refusal replaces the plugin directory the moment the daemon logs its first refusal of the
-// claim's registration, so the launch that refusal raises loads the plugin put in its place.
 async function swapOnRefusal(args: string[]) {
   const write = appender(flag(args, "--out"));
   const claim = flag(args, "--claim");
@@ -858,13 +784,6 @@ async function swapOnRefusal(args: string[]) {
   process.exit(2);
 }
 
-// stage-b writes whether a case staged a Send taken before a refused registration. The Send's row in
-// the transcript is the refused pane's take when it is earlier than the daemon's refusal of that
-// pane's registration and the relaunch the refusal raises: until then the refused pane's Claude Code
-// is the session's only one. The daemon logs the refusal before the relaunch, and an older daemon
-// after, so the earlier of the two bounds the take. Every refusal of the claim's registration is
-// recorded with its reason, the message the daemon answered. Where the take is not earlier, the case
-// is UNSTAGED and this exits 1.
 async function stageB(args: string[]) {
   const name = flag(args, "--case");
   const token = flag(args, "--send-token");
@@ -882,7 +801,6 @@ async function stageB(args: string[]) {
               return [];
             }
           });
-  // The daemon's times carry nanoseconds, which Date.parse does not read.
   const ms = (time: unknown) =>
     typeof time === "string" ? Date.parse(time.replace(/(\.\d{3})\d*Z$/, "$1Z")) : Number.NaN;
   const daemon = read(flag(args, "--daemon-log")).filter((line) => line.claim === claim);
@@ -946,7 +864,6 @@ async function stageB(args: string[]) {
   const verdict = staged
     ? "staged"
     : `UNSTAGED: ${!refusal ? "the daemon logged no refusal of the registration" : !first ? "the transcript holds no row of the Send" : `the Send's first row (${String(first.timestamp)}) is not earlier than the refusal (${String(refusal.time)}) and its relaunch (${String(relaunch?.time)})`}`;
-  // The refused pane's Claude Code is started with --session-id, a relaunched one with --resume.
   const oldPane = claudes.find((started) => started.resume === false);
   const result = {
     case: name,
@@ -974,7 +891,6 @@ async function stageB(args: string[]) {
   process.exit(staged ? 0 : 1);
 }
 
-// ---- the table -----------------------------------------------------------------------------
 type ProviderEvent = {
   kind: string;
   seq?: number;
@@ -1038,35 +954,19 @@ type Row = {
   verdict: string;
   gate: boolean;
   decidedBy: string;
-  // Case P's PT and PC: whether the earlier release moved the Send across the pod replacement.
   staging?: string;
-  // S2 in B1 and B2: how long after its first row the kill came, against ROW_SYNC_WAIT_MS.
   timing?: string;
-  // A Send no restart decides (SEND_GATES): what its gate read.
   facts?: Record<string, unknown>;
 };
 type CaseVerdict = { case: string; verdict: string; gate: boolean; detail: unknown };
-// The case whose rows record what the pane did, judged by no Send gate: the current plugin behind a
-// daemon of another contract, whose registration that daemon refuses.
 const RECORDED_CASE = "O";
-// carriedAs is how a text block carries a Send: its own turn where the block is the Send's body,
-// and a card where it holds the Send's token in anything else, the envelope claude-envoy renders
-// for a frame it does not take as the person's own turn, a notice among them.
 const carriedAs = (text: string, body: string) => (text.trim() === body.trim() ? "own" : "card");
-// rowFamily is a UUID outside its low 31 bits, which every row id of one message shares with the
-// message's own UUID (`inboxAttemptUUID` in packages/claude-envoy/src/inbox-uuid.ts).
 const rowFamily = (id: unknown) =>
   typeof id === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
     ? `${id.slice(0, 28).toLowerCase()}${String(Number.parseInt(id.slice(-8), 16) >>> 31)}`
     : undefined;
 
-// recordedRow says how a claude-envoy turn file (`turns/<session>.json`) ties a row it recorded
-// delivered to the Send `id`, as the plugin's `deliveredRowLink` reads it
-// (packages/claude-envoy/src/user-turn-state.ts): "identity" for a row id of the Send's family, the
-// row id the bridge handed a line of the Send over again under (`row_uuids`), or a row its writer
-// marked `exact`; "words" for any other row of the Send, which an earlier release linked by its
-// words; undefined where the file holds no row of the Send.
 function recordedRow(file: unknown, id: unknown): "identity" | "words" | undefined {
   const listed = field(file, "rows");
   const rows = (Array.isArray(listed) ? listed : []).filter(
@@ -1090,8 +990,6 @@ function recordedRow(file: unknown, id: unknown): "identity" | "words" | undefin
     : "words";
 }
 
-// The case whose relaunch stands for a pod replacement, and its Sends the earlier release accepted
-// and answered with its moved-Send reply as it closed (run_case_P in upgrade-row.sh).
 const POD_CASE = "P";
 const MOVED_SENDS = ["PT", "PC"];
 
@@ -1109,7 +1007,6 @@ function jsonLines(path: string): unknown[] {
     });
 }
 
-// One request of Dispatch's log (`dispatch: request`): who asked what, when, and Dispatch's status.
 type DispatchCall = {
   time: string;
   at: number;
@@ -1140,10 +1037,6 @@ function dispatchCalls(path: string): DispatchCall[] {
     });
 }
 
-// newPodStart says whether case P's relaunch stood for a pod replacement (pod_wrapper in
-// upgrade-row.sh): the first claude-envoy server of a generation after the old pane's started on
-// the new pod's plugin data once the old pane's servers were gone, and found no turn file of the
-// session there.
 function newPodStart(dir: string, session: string, oldGeneration: number): string {
   const start = jsonLines(join(dir, "plugin-starts.jsonl")).find(
     (each) => Number(field(each, "generation")) > oldGeneration
@@ -1161,10 +1054,6 @@ function newPodStart(dir: string, session: string, oldGeneration: number): strin
   return `staged: ${server} started on ${String(field(start, "pluginData"))}, whose turns/ held ${JSON.stringify(turns)}`;
 }
 
-// movedStaging says whether the earlier release (legacy, its user agent) moved a Send of case P at
-// the relaunch: Dispatch's log holds its accept and its reply of the Send, the Send's thread holds
-// this session's moved-Send reply, and no later release asked Dispatch about the Send before that
-// reply. calls are the claude-envoy requests that name the Send.
 function movedStaging(
   calls: DispatchCall[],
   legacy: string,
@@ -1193,8 +1082,6 @@ function movedStaging(
   return `staged: ${legacy} accepted it at ${accept.time} and posted its moved-Send reply at ${reply.time}; the first later call: ${later ? `${later.agent} ${later.method} ${later.path} at ${later.time}` : "none"}`;
 }
 
-/** What the driver recorded of a case of a Send no restart decides (`facts.json`, upgrade-row.sh's
- *  `fact`): the times it stopped, ended or released something, and what it saw then. */
 function drivenFacts(dir: string): Record<string, unknown> {
   const path = join(dir, "facts.json");
   const read: unknown = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
@@ -1206,12 +1093,8 @@ async function readTable(args: string[]) {
   const dispatch = flag(args, "--dispatch");
   const user = flag(args, "--user");
   let outcome: ((delivery: unknown) => string) | undefined;
-  // The card's rule over a stored attempt: its outcome and the lines it reads as, the session gone
-  // as Dispatch's list of sessions says, which is how the card itself learns it.
   let cardRule: ((delivery: Record<string, unknown>, sessionGone: boolean) => CardRead) | undefined;
   let outcomeError: string | undefined;
-  // The dashboard's own rule names each attempt's outcome. It is imported at run time so a module
-  // of the web app that cannot load outside its build leaves the table with the raw fields.
   try {
     const rules = await import(
       "../../packages/dispatch/web/src/features/conversation/attempt-outcome.ts"
@@ -1271,9 +1154,6 @@ async function readTable(args: string[]) {
       .filter((name) => name.endsWith(".json"))
       .map((name) => JSON.parse(readFileSync(join(sendsDir, name), "utf8")) as Sent);
     sends.sort((a, b) => Number(a.firstTryAt ?? 0) - Number(b.firstTryAt ?? 0));
-    // The rows the driver wrote itself (append-row) stand for another input of the same words, so
-    // no Send is judged by them: they are left out of its transcript rows and of its count in one
-    // model context, which holds them once they are in the conversation.
     const appendedFile = join(dir, "appended-rows.jsonl");
     const appended = new Set(
       (existsSync(appendedFile) ? readFileSync(appendedFile, "utf8") : "")
@@ -1291,8 +1171,6 @@ async function readTable(args: string[]) {
     const appendedTexts = transcript
       .filter(isAppended)
       .map((row) => textsOf(row.message?.content).join("\n"));
-    // The head bridge's journal of the case, every file of it: what the bridge recorded of each
-    // Send, which names the layer that decided a Send an earlier release accepted.
     const journalDir = join(dir, "bridge-journal");
     const journal = (
       existsSync(journalDir)
@@ -1310,8 +1188,6 @@ async function readTable(args: string[]) {
           }
         })
     );
-    // Case P's staging: whether its relaunch stood for a pod replacement, and the user agent of the
-    // release that moved its Sends.
     let podStart: string | undefined;
     let legacy = "";
     if (caseDir === `case-${POD_CASE}`) {
@@ -1323,8 +1199,6 @@ async function readTable(args: string[]) {
       );
       legacy = `claude-envoy/${String(field(readJson(join(dir, "case.json")), "legacyPackage"))}`;
     }
-    // What a case of a Send no restart decides recorded: the driver's facts, its Dispatch proxy's
-    // exchanges, its claude-envoy servers' stderr and its process samples.
     const sendCase = SEND_CASES[caseDir.slice("case-".length)] !== undefined;
     const linesOf = (path: string) =>
       existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
@@ -1390,8 +1264,6 @@ async function readTable(args: string[]) {
           );
           const replyId = field(delivery, "reply_id");
           if (replyId) {
-            // A read of a reply's own id answers its thread, whose message is the Send, so the
-            // reply is taken from the Send's thread by its id.
             const listedReplies = field(stored, "replies");
             const inThread = (Array.isArray(listedReplies) ? listedReplies : []).find(
               (each) => field(each, "id") === replyId
@@ -1563,9 +1435,6 @@ async function readTable(args: string[]) {
       else if (twice) verdict = "TWICE";
       else if (card) verdict = "AS A CARD";
       else verdict = "PASS";
-      // A bridge record names a line by its own id and its row UUID, and only some carry the
-      // message: every row id of one message equals the message's UUID outside its low 31 bits
-      // (`inboxAttemptUUID`), so a record is the Send's where any id it holds is of that family.
       const family = rowFamily(sent.id);
       const kinds = new Set(
         journal
@@ -1579,10 +1448,6 @@ async function readTable(args: string[]) {
           .map((record) => String(record.kind))
       );
       const unread = deliveries.some((delivery) => delivery.reply_reason === "transcript_unread");
-      // The head plugin's take of a Send its turn file records delivered (`deliveredRowLink`):
-      // only a release with write receipts asks Dispatch to recover an acceptance, which the head
-      // plugin does for a frame of a Send an earlier release accepted; the take posts nothing, and
-      // the turn file holds a row of the Send, which says whether identity or words alone tie it.
       const recovered = calls.some(
         (call) =>
           call.method === "POST" &&
@@ -1647,9 +1512,6 @@ async function readTable(args: string[]) {
       });
     }
   }
-  // Each case's same-session gate: the claim's final session is the one its first generation
-  // registered. The recorded case registers no pane, so its staging and its refusals stand in its
-  // place, and an unstaged run fails it.
   const cases: CaseVerdict[] = [];
   for (const caseDir of readdirSync(evidence)
     .filter((name) => name.startsWith("case-"))
@@ -1660,8 +1522,6 @@ async function readTable(args: string[]) {
       cases.push({ case: name, verdict: abortedCase(abort), gate: false, detail: abort });
       continue;
     }
-    // An R2 case (upgrade-row-r2.ts) registers no claim: its restarts, each back live on the same
-    // session, stand in the same-session gate's place.
     const restarts = R2_RESTARTS[name];
     if (restarts !== undefined) {
       const record = readRestart(join(evidence, caseDir));
@@ -1673,8 +1533,6 @@ async function readTable(args: string[]) {
       cases.push({ case: name, verdict, gate: verdict === "PASS", detail: record ?? null });
       continue;
     }
-    // A case of a Send no restart decides registers no claim either: where it ends its session,
-    // the short horizon in force stands in that gate's place.
     if (SEND_CASES[name] !== undefined) {
       const windows = readJson(join(evidence, "session-windows.json"));
       const driven = drivenFacts(join(evidence, caseDir));
@@ -1715,9 +1573,6 @@ async function readTable(args: string[]) {
         : first === last
           ? "PASS"
           : `CHANGED: ${String(first)} then ${String(last)}`;
-    // R stages a start the head daemon refused at registration before the start on its plugin
-    // (swap-on-refusal), and M and N an attempt Dispatch dates more than an hour back
-    // (late-frame.json).
     const swapped =
       existsSync(join(evidence, caseDir, "watch", "swap.jsonl")) &&
       readFileSync(join(evidence, caseDir, "watch", "swap.jsonl"), "utf8").includes(
@@ -1725,8 +1580,6 @@ async function readTable(args: string[]) {
       );
     const lateFrame = readJson(join(evidence, caseDir, "late-frame.json"));
     const sendsLateFrame = name === "M" || name === "N";
-    // P stages a relaunch that stands for a pod replacement, and the earlier release's move of PT
-    // and PC at it (each row's staging).
     let pod: Record<string, string> | undefined;
     if (name === POD_CASE) {
       const gen1 = readJson(join(evidence, caseDir, "claim-gen1.json"));

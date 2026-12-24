@@ -2,7 +2,6 @@ import type { ConsumerAPI } from "nats";
 
 const CONSUMER_NOT_FOUND = 10014;
 
-/** The JetStream API error code nats.js puts on an error it raised for JetStream's answer. */
 export function jetStreamErrorCode(error: unknown): number | undefined {
   const answer =
     typeof error === "object" && error !== null && "api_error" in error
@@ -16,12 +15,6 @@ export function jetStreamErrorCode(error: unknown): number | undefined {
     : undefined;
 }
 
-/**
- * Whether the session's consumer on ENVOY_NOTIFICATIONS has no frame left to deliver and none
- * awaiting an ack. A missing consumer is not drained: the listener deletes a session's consumer
- * when the session deregisters or passes the gone horizon, and makes it again when the session
- * registers, so a wait on this goes on until the new consumer answers.
- */
 export async function sessionConsumerDrained(
   consumers: Pick<ConsumerAPI, "info">,
   session: string
