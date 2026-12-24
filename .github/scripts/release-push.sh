@@ -2,7 +2,7 @@
 set -euo pipefail
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-gaps <tag> <dir> <file>... | release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file> | release-push.sh section-sha256 <content-file> | release-push.sh aws-provider-decision <tag> <identity> <record> <file>... | release-push.sh aws-provider-notes <tag> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-gaps <tag> <dir> <file>... | release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file> | release-push.sh section-sha256 <content-file> | release-push.sh aws-provider-decision <tag> <identity> <record> <file>... | release-push.sh aws-provider-wanted <tag> <identity> <record> <file>... | release-push.sh aws-provider-notes <tag> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 is_plain_version() { [[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
 
@@ -1136,8 +1136,8 @@ case "$command" in
       fail_error "$(quote_all "$2") holds a line starting '# ' or '## ', which would end its section in a release body before its content ends; refusing it"
     section_sha256 "$2"
     ;;
-  aws-provider-decision)
-    usage='usage: release-push.sh aws-provider-decision <tag> <identity> <record> <file>...'
+  aws-provider-decision | aws-provider-wanted)
+    usage="usage: release-push.sh $command <tag> <identity> <record> <file>..."
     [ $# -ge 5 ] || fail_error "a tag, a source identity, a record and at least one file are needed; $usage"
     tag=$2 identity=$3 record=$4
     shift 4
@@ -1172,8 +1172,14 @@ case "$command" in
         cat "$answers/read" >&2
         fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was decided"
       fi
-      [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+      if [ "$tagged_commit" != "$GITHUB_SHA" ]; then
+        if [ "$command" = aws-provider-wanted ]; then
+          echo "Tag $tag names $tagged_commit, not $GITHUB_SHA, and has no published release: release-aws-provider.yaml decides what to do with it" >&2
+          echo action=finish
+          exit 0
+        fi
         fail_error "tag $tag names $tagged_commit, not $GITHUB_SHA, the commit this run builds, and has no published release: only a run at $tagged_commit finishes it, so nothing was built"
+      fi
       echo "Tag $tag names this commit and has no published release: this run builds it and finishes that release" >&2
       echo action=finish
       exit 0
@@ -1219,8 +1225,14 @@ case "$command" in
       echo action=none
       exit 0
     fi
-    [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+    if [ "$tagged_commit" != "$GITHUB_SHA" ]; then
+      if [ "$command" = aws-provider-wanted ]; then
+        echo "Tag $tag names $tagged_commit, not $GITHUB_SHA, and its published release lacks $(quote_all "${missing[@]}"): release-aws-provider.yaml decides what to do with it" >&2
+        echo action=finish
+        exit 0
+      fi
       fail_error "tag $tag names $tagged_commit, not $GITHUB_SHA, the commit this run builds, and its published release lacks $(quote_all "${missing[@]}"): only a run at $tagged_commit finishes it, so nothing was built"
+    fi
     echo "The published release $tag lacks $(quote_all "${missing[@]}"): this run builds it at its tag's commit and uploads those files alone" >&2
     echo action=finish
     ;;

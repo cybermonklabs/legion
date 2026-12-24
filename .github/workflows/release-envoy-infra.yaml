@@ -378,8 +378,9 @@ jobs:
             printf '%s\n' "$section" | "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## AWS provider' -
           fi
 
-  # What the AWS provider's release does with the version pins.json names: build, finish the release
-  # of a tag on this commit, or nothing; any other state fails here, before a build.
+  # Whether release-aws-provider.yaml has work for the version pins.json names: build, finish, or
+  # nothing. A tag on another commit is no failure here (aws-provider-wanted): the provider's own
+  # run may be publishing it, and the run aws-provider-dispatch starts decides again.
   aws-provider:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -411,7 +412,7 @@ jobs:
           for target in $targets; do
             files+=("pulumi-resource-aws-v$VERSION-${target/\//-}.tar.gz")
           done
-          .github/scripts/release-push.sh aws-provider-decision "envoy-infra-aws-v$VERSION" "$IDENTITY" \
+          .github/scripts/release-push.sh aws-provider-wanted "envoy-infra-aws-v$VERSION" "$IDENTITY" \
             "pulumi-resource-aws-v$VERSION-build.json" "${files[@]}" >> "$GITHUB_OUTPUT"
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential

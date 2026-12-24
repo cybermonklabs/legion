@@ -446,6 +446,7 @@ jobs:
       - name: Require the exact main ref
         run: |
           test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release-aws-provider.yaml@refs/heads/main"
   build:
     needs: ref
     permissions:
@@ -1034,7 +1035,15 @@ mutate "$root/$PROVIDER" $'          test "$GITHUB_REF" = refs/heads/main\n' $' 
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "wants the main ref checked first" \
-  "$(contains "$out" "^::error::$PROVIDER:$(line_of "$root/$PROVIDER" '^  ref:$'): the AWS provider's release must check the exact main ref first, with no permissions$")"
+  "$(contains "$out" "^::error::$PROVIDER:$(line_of "$root/$PROVIDER" '^  ref:$'): the AWS provider's release must check the exact main ref and its own workflow file first, with no permissions$")"
+
+echo "case: start the AWS provider's release without checking its own workflow file"
+root=$(fixture provider-no-workflow-ref-check)
+mutate "$root/$PROVIDER" $'          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release-aws-provider.yaml@refs/heads/main"\n' ''
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "wants the workflow file checked too" \
+  "$(contains "$out" "^::error::$PROVIDER:$(line_of "$root/$PROVIDER" '^  ref:$'): the AWS provider's release must check the exact main ref and its own workflow file first, with no permissions$")"
 
 echo "case: build the AWS provider before the main ref check"
 root=$(fixture provider-before-ref)
@@ -1052,6 +1061,24 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses the build in release-production" \
   "$(contains "$out" "^::error::$INFRA:$(line_of "$root/$INFRA" '^  aws-provider-build:$'): job 'aws-provider-build' builds the AWS provider outside release-aws-provider.yaml's queue$")"
+
+echo "case: build the AWS provider in a workflow this check reads nothing else of"
+root=$(fixture provider-in-other-workflow)
+cat > "$root/.github/workflows/provider-elsewhere.yaml" <<'YAML'
+name: Provider elsewhere
+on: workflow_dispatch
+permissions: {}
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aws-provider.yaml
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the build there too" \
+  "$(contains "$out" "^::error::.github/workflows/provider-elsewhere.yaml:5: job 'build' builds the AWS provider outside release-aws-provider.yaml's queue$")"
+check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: call the infrastructure publisher without the scope that starts the AWS provider's release"
 root=$(fixture infra-no-actions)

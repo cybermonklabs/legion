@@ -1283,7 +1283,7 @@ apd_run() {
   : > "$apd/calls"
   set +e
   out=$(cd "$apd/repo/a" && env GITHUB_SHA="$sha" GITHUB_REPOSITORY=example/repo APD_DIR="$apd" \
-    APD_FAIL="${apd_fail:-}" PATH="$apd/bin:$PATH" "$release_push" aws-provider-decision "$@" 2>"$apd/err")
+    APD_FAIL="${apd_fail:-}" PATH="$apd/bin:$PATH" "$release_push" "${apd_command:-aws-provider-decision}" "$@" 2>"$apd/err")
   rc=$?
   set -e
   err=$(<"$apd/err")
@@ -1314,6 +1314,13 @@ check "a tag another clone pushed: the command fetched it" \
 apd_run "$y"
 check "a tag on another commit with no published release: refused, naming both commits, with no action" \
   "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: tag ${apd_tag//./\\.} names $x, not $y, the commit this run builds, and has no published release: only a run at $x finishes it, so nothing was built$")" "1||true")"
+apd_command=aws-provider-wanted apd_run "$y"
+check "wanted: a tag on another commit with no published release: action=finish, refusing nothing" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::")" "0|action=finish|false")"
+check "wanted: and names both commits and the run that decides" \
+  "$(contains "$err" "^Tag ${apd_tag//./\\.} names $x, not $y, and has no published release: release-aws-provider\.yaml decides what to do with it$")"
+apd_command=aws-provider-wanted apd_run "$x"
+check "wanted: a tag on this commit with no published release: action=finish" "$(is "$rc|$out" "0|action=finish")"
 
 apd_release "$apd_identity"
 apd_run "$y"
@@ -1323,10 +1330,15 @@ check "a complete release recording this checkout's identity: reads the release,
 apd_run "$x"
 check "a complete release recording this checkout's identity, from the tag's own commit: action=none" \
   "$(is "$rc|$out" "0|action=none")"
+apd_command=aws-provider-wanted apd_run "$y"
+check "wanted: a complete release recording this checkout's identity: action=none" "$(is "$rc|$out" "0|action=none")"
 apd_run "$y" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
 check "a complete release recording another identity: refused before any build, naming both identities" \
   "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: the release ${apd_tag//./\\.} records the source identity $apd_identity, and this checkout's is $apd_other: the build inputs changed under a version a release holds, so give pins\.json a new version; nothing was built$")" "1||true")"
 check "a complete release recording another identity: read no more than the record and SHA256SUMS" "$(apd_read_record)"
+apd_command=aws-provider-wanted apd_run "$y" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
+check "wanted: a complete release recording another identity: still refused" \
+  "$(is "$rc|$out|$(contains "$err" "records the source identity $apd_identity, and this checkout's is $apd_other")" "1||true")"
 
 rm "$apd/release/pulumi-resource-aws-v$apd_version-darwin-arm64.tar.gz"
 apd_run "$x"
@@ -1336,6 +1348,11 @@ check "a published release short of an archive: read no more than the record and
 apd_run "$y"
 check "a published release short of an archive, from another commit: refused, naming both commits and what it lacks" \
   "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: tag ${apd_tag//./\\.} names $x, not $y, the commit this run builds, and its published release lacks pulumi-resource-aws-v${apd_version//./\\.}-darwin-arm64\.tar\.gz: only a run at $x finishes it, so nothing was built$")" "1||true")"
+apd_command=aws-provider-wanted apd_run "$y"
+check "wanted: a published release short of an archive, from another commit: action=finish, refusing nothing" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::")" "0|action=finish|false")"
+check "wanted: and names what it lacks and the run that decides" \
+  "$(contains "$err" "^Tag ${apd_tag//./\\.} names $x, not $y, and its published release lacks pulumi-resource-aws-v${apd_version//./\\.}-darwin-arm64\.tar\.gz: release-aws-provider\.yaml decides what to do with it$")"
 apd_run "$x" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
 check "a published release short of an archive whose record holds another identity: refused, even from the tag's commit" \
   "$(is "$rc|$out|$(contains "$err" "records the source identity $apd_identity, and this checkout's is $apd_other")" "1||true")"
@@ -3906,4 +3923,4 @@ check "  an index no read finds: exit 1 after waits of 1, 2, 4, 8 and 16 seconds
   "$(is "$rc|$sleeps|$(contains "$out" "^::error::buildx could not read $readback_image@$readback_digest, the index this step pushed")" \
     "1|1 2 4 8 16 |true")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-gaps, release-section, aws-provider-decision, aws-provider-notes, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, the image read of release-envoy-listener.yaml's Determine latest step, and the read-back of the two version tag steps and the index step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-gaps, release-section, aws-provider-decision, aws-provider-wanted, aws-provider-notes, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, the image read of release-envoy-listener.yaml's Determine latest step, and the read-back of the two version tag steps and the index step"

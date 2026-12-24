@@ -872,9 +872,12 @@ def check_production() -> None:
             job, line = found
             steps = job.get("steps")
             first = steps[0] if isinstance(steps, list) and steps and isinstance(steps[0], Mapping) else {}
+            ref_lines = str(first.get("run", "")).splitlines()
+            wanted_lines = ('test "$GITHUB_REF" = refs/heads/main',
+                            f'test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/{PROVIDER}@refs/heads/main"')
             if (needs_of(job) or job.get("permissions") != {} or "if" in first or "continue-on-error" in first
-                    or 'test "$GITHUB_REF" = refs/heads/main' not in str(first.get("run", "")).splitlines()):
-                problem(PROVIDER, line, "the AWS provider's release must check the exact main ref first, with no permissions")
+                    or any(wanted not in ref_lines for wanted in wanted_lines)):
+                problem(PROVIDER, line, "the AWS provider's release must check the exact main ref and its own workflow file first, with no permissions")
 
             def after_ref(name: str, seen: frozenset = frozenset()) -> bool:
                 job = jobs.get(name)
@@ -935,9 +938,20 @@ def check_production() -> None:
                 if any(uses.endswith(f"/{file}") for file in (LISTENER, INFRA)) and not (
                         other == RELEASE and name in {"listener", "infra"}):
                     problem(other, other_jobs.lines.get(name, 1), f"job '{name}' bypasses the production release group")
-                if uses.endswith(f"/{PROVIDER_BUILD}") and other != PROVIDER:
-                    problem(other, other_jobs.lines.get(name, 1),
-                            f"job '{name}' builds the AWS provider outside release-aws-provider.yaml's queue")
+
+    for path in sorted(Path(".github/workflows").glob("*.y*ml")):
+        if path == PROVIDER:
+            continue
+        try:
+            doc = yaml.load(path.read_text(), Loader=LineLoader)
+        except (OSError, yaml.YAMLError) as error:
+            problem(path, 1, f"cannot be read to check that it does not build the AWS provider: {error}")
+            continue
+        jobs = doc.get("jobs") if isinstance(doc, Mapping) else None
+        for name, job in (jobs.items() if isinstance(jobs, Mapping) else []):
+            if isinstance(job, Mapping) and str(job.get("uses", "")).split("@", 1)[0].endswith(f"/{PROVIDER_BUILD}"):
+                problem(path, jobs.lines.get(name, 1),
+                        f"job '{name}' builds the AWS provider outside release-aws-provider.yaml's queue")
 
     if TREE in loaded and (found := required_job(TREE, "check", "must prove the release source")):
         doc, jobs = loaded[TREE]
