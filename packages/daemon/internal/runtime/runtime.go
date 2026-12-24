@@ -550,12 +550,16 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+	PrepareBranch     string
 }
 
 type PhaseCommits struct {
 	Known   bool
 	Commits bool
 }
+
+// BranchPreparation reads the task branch that an open non-implementation step prepares.
+type BranchPreparation func(context.Context, string, claim.Role, claim.Token) (string, error)
 
 const OhMyPiDefaultModel = "@default"
 

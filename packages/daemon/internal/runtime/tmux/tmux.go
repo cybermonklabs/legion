@@ -44,6 +44,7 @@ type Options struct {
 	DispatchTokenFile       string
 	DispatchTokenBroker     bool
 	GitHubBundles           func() *appauth.Bundles
+	BranchPreparation       runtime.BranchPreparation
 	ControllerCredential    runtime.ControllerCredential
 	GH                      string
 	ClaimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
@@ -81,6 +82,7 @@ type Runtime struct {
 	dispatchURL             string
 	dispatchToken           string
 	newGitHubBundles        func() *appauth.Bundles
+	branchPreparation       runtime.BranchPreparation
 	controllerCredential    runtime.ControllerCredential
 	gh                      string
 	claimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
@@ -234,6 +236,7 @@ func New(opts Options) (*Runtime, error) {
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
 		newGitHubBundles:        opts.GitHubBundles,
+		branchPreparation:       opts.BranchPreparation,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,

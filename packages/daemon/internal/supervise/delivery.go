@@ -124,16 +124,17 @@ type Delivery struct {
 }
 
 type StartAt struct {
-	Bookmark           string `json:"bookmark"`
-	Base               string `json:"base"`
-	MergedHead         string `json:"mergedHead"`
-	ImplementationRole bool   `json:"implementationRole,omitempty"`
+	Bookmark       string `json:"bookmark"`
+	Base           string `json:"base"`
+	MergedHead     string `json:"mergedHead"`
+	PreparesBranch bool   `json:"implementationRole,omitempty"`
 }
 
-// RolePreparesNextChange permits the built-in implementer and a recorded custom implementation
-// role. A saved delivery from before the role mark cannot give a reader the writer's command.
-func RolePreparesNextChange(role claim.Role, implementationRole bool) bool {
-	return role == claim.RoleImplementer || (implementationRole && claim.IsPlanRoleName(role))
+// RolePreparesNextChange permits the built-in implementer and a step recorded as the one that
+// prepares its task's branch. A saved delivery from before the mark cannot give a reader the
+// writer's command.
+func RolePreparesNextChange(role claim.Role, preparesBranch bool) bool {
+	return role == claim.RoleImplementer || (preparesBranch && claim.IsRole(role))
 }
 
 // HasBranchStart reports whether this delivery gives its worker the next-change command.
@@ -142,7 +143,7 @@ func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
 	if role == "" {
 		role = claimRole
 	}
-	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.ImplementationRole)
+	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.PreparesBranch)
 }
 
 func (s StartAt) Set() bool { return s.Bookmark != "" }
@@ -1235,6 +1236,11 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 	}
 	reading, cancel := m.bounded(ctx)
 	commits, err := m.deps.RoleCommits.InPhase(reading, m.claim.Issue, m.claim.Role)
+	if err == nil && !commits && m.deps.BranchPreparation != nil {
+		var branch string
+		branch, err = m.deps.BranchPreparation(reading, m.claim.Issue, m.claim.Role, m.claim.Token)
+		commits = branch != ""
+	}
 	cancel()
 	if err != nil {
 		return false, fmt.Errorf("whether the %s commits in its phase on %s: %w", m.claim.Role, m.claim.Issue, err)

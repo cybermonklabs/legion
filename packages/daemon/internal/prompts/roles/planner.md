@@ -43,8 +43,7 @@ After the third return to the implementer, follow "Three rounds, then a step bac
   - For each block you write under that task, set `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
   - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
   - Give each `plan_task` block you write a `size` for its expected working time, including the `default` block if you create it. Write a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`.
-- **Input revisions.** Inspect the listed commits in the issue's existing working copy. Leave task branch creation, merges and pushes to the implementer.
-- **A task that needs its own pull request but has no implementation step.** Ask the architect to add `implementer` before the original steps and assign it only pull request preparation. Your blocks cannot set the task's `steps`.
+- **Input revisions.** When your brief gives the issue's working copy for read-only inspection, inspect the listed commits there by ID. Do not create or check out the task branch, and merge or push nothing.
 - **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it.
 
 | Skill | Use it when | Where Legion differs |
