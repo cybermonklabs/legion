@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/hopheader"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -867,7 +868,21 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
+	filterKeyedHeaders(held.headers)
 	return held, true, nil
+}
+
+func filterKeyedHeaders(headers http.Header) {
+	for name, values := range headers {
+		if canonical := http.CanonicalHeaderKey(name); canonical != name {
+			if prior := headers[canonical]; len(prior) != 0 {
+				values = append(prior[:len(prior):len(prior)], values...)
+			}
+			headers[canonical] = values
+			delete(headers, name)
+		}
+	}
+	hopheader.Remove(headers)
 }
 
 func (s *server) answerHeldKey(
@@ -1035,8 +1050,17 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
-		body := s.refreshWriteRecipients(r.Context(), held.response)
+		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		headers := held.headers
+		if projected && headers.Get("Content-Length") != "" {
+			headers = headers.Clone()
+			headers.Del("Content-Length")
+		}
+		body = s.refreshWriteRecipients(r.Context(), body)
 		if !held.ownRefusal {
 			form := requestRefusalForm(r)
 			if replayed := replayedBody(form, route, *held.status, body); !bytes.Equal(replayed, body) {
@@ -1215,7 +1239,11 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	headers := withSuccessorValues(r, answer.Header())
+	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
+	// among them.
+	headers := maps.Clone(answer.Header())
+	filterKeyedHeaders(headers)
+	headers = withSuccessorValues(r, headers)
 	if response != nil {
 		if answer.recipients != nil {
 			encoded, err := json.Marshal(answer.recipients)
@@ -1223,11 +1251,9 @@ func (s *server) settleRequestKey(
 				slog.Error("dispatch: store a keyed request's recipients", "error", err)
 				return
 			}
-			headers = maps.Clone(headers)
 			headers[storedWriteRecipients] = []string{string(encoded)}
 		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
-			headers = maps.Clone(headers)
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
 		if status/100 != 2 {

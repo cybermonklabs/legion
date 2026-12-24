@@ -27,6 +27,7 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
+        "//packages/envoy/hopheader",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",

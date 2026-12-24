@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -100,7 +101,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		return
 	}
 	delivery := socketEventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.ended}
-	if !delivery.sendPage(ctx, replay.events) {
+	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
 	}
 
@@ -119,7 +120,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if !delivery.send(ctx, event) {
+				if !delivery.sendPage(ctx, after, []relayedEvent{event}) {
 					return
 				}
 				after = event.Event.ID
@@ -143,7 +144,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 		subscription.cancel()
 		subscription = next
-		if !delivery.sendPage(ctx, caughtUp.events) {
+		if !delivery.sendPage(ctx, after, caughtUp.events) {
 			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 			return
 		}
@@ -162,20 +163,72 @@ type socketEventDelivery struct {
 	ended  <-chan struct{}
 }
 
-func (d *socketEventDelivery) send(ctx context.Context, event relayedEvent) bool {
-	if !d.refresh(ctx) {
-		return false
-	}
-	return d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) == nil
-}
-
-func (d *socketEventDelivery) sendPage(ctx context.Context, events []relayedEvent) bool {
+func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []relayedEvent) bool {
+	var viewer model.Viewer
+	var seesUnknownReplySource func() bool
+	var resolvedEpoch <-chan struct{}
+	var resolved bool
 	for _, event := range events {
-		if !d.send(ctx, event) {
+		if !d.refresh(ctx) {
 			return false
 		}
+		if liveEventNeedsProjection(event.Event.Type) {
+			if !resolved || resolvedEpoch != d.epoch {
+				var err error
+				viewer, seesUnknownReplySource, err = d.eventProjection()
+				if err != nil {
+					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
+					return false
+				}
+				resolved, resolvedEpoch = true, d.epoch
+			}
+			if seesUnknownReplySource != nil {
+				changed, err := projectEventRelationships(&event.Event, viewer, seesUnknownReplySource)
+				if err == nil && changed {
+					event.Encoded, err = encodeLiveEvent(event.Event)
+				}
+				if err != nil {
+					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
+					return false
+				}
+			}
+		}
+		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
+			return false
+		}
+		after = event.Event.ID
 	}
 	return true
+}
+
+func liveEventNeedsProjection(kind string) bool {
+	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+}
+
+func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
+	viewer, held := viewerFrom(d.ctx)
+	caller, socket := model.SocketReader(d.ctx)
+	if socket {
+		if caller.Viewer != nil {
+			viewer, held = *caller.Viewer, true
+		}
+	} else if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
+		caller = request.caller
+	}
+	if !held || viewer.All {
+		return viewer, nil, nil
+	}
+	if caller.Credential != nil {
+		var err error
+		viewer, err = d.server.viewerOf(d.ctx, caller)
+		if err != nil {
+			return model.Viewer{}, nil, err
+		}
+	}
+	if viewerSeesEveryRow(viewer) {
+		return viewer, nil, nil
+	}
+	return viewer, d.server.eventSeesUnknownReplySource(d.ctx, viewer), nil
 }
 
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {
@@ -220,7 +273,7 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
 	last := frames[len(frames)-1]
-	rows, err := d.server.readEventRows(d.ctx, model.Actor{}, eventSelect+`
+	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
@@ -231,9 +284,31 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFra
 	if len(rows) != len(frames) {
 		return errSocketEventLogChanged
 	}
+	var viewer model.Viewer
+	var seesUnknownReplySource func() bool
+	var resolved bool
 	for i, event := range rows {
 		if event.ID != frames[i].position || !event.CreatedAt.Equal(frames[i].createdAt) {
 			return errSocketEventLogChanged
+		}
+		if !liveEventNeedsProjection(event.Type) {
+			continue
+		}
+		if !resolved {
+			viewer, seesUnknownReplySource, err = d.eventProjection()
+			if err != nil {
+				return err
+			}
+			resolved = true
+		}
+		if seesUnknownReplySource != nil {
+			if _, err := projectEventRelationships(&event, viewer, seesUnknownReplySource); err != nil {
+				return err
+			}
+		}
+		frames[i].Event, err = encodeLiveEvent(event)
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -323,7 +398,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	missed, err := s.readEventRows(ctx, model.Actor{}, eventSelect+`
+	missed, err := s.readEventRows(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
