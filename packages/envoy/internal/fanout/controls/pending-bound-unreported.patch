@@ -1,0 +1,18 @@
+Control pending-bound-unreported: the batch bound lets the checkpoint pass a pending mark's source and calls no batch-bound hook, so the mark step never settles the mark with no answer.
+It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -243,10 +243,6 @@
+ 			reached = append(reached, sid)
+ 		}
+ 	}
+-	if bound := p.cfg.BatchBoundReached; bound != nil {
+-		for _, sid := range slices.Sorted(slices.Values(reached)) {
+-			bound(sid)
+-		}
+-	}
++	// Control pending-bound-unreported: the bound passes the checkpoint and calls no hook.
+ 	return true
+ }

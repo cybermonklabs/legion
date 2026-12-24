@@ -36,6 +36,7 @@ type hooks struct {
 	standingMark func() ([]StandingMark, error)
 	moveBack     func(ctx context.Context, req []byte, ops MoveOps) ([]byte, error)
 	retireEnd    func(ctx context.Context, sid string) (bool, error)
+	batchBound   func(sid string)
 }
 
 // RegisterStandingMark registers the replica's reader of every standing mark, which the hold
@@ -83,6 +84,22 @@ func (s *Service) RegisterRetireEnd(end func(ctx context.Context, sid string) (b
 	})
 }
 
+// RegisterBatchBoundReached registers the replica's batch-bound hook, which each partition calls on
+// the partition's goroutine with each pending session (scan.Partition.SetPending) whose mark's
+// source the batch bound lets the partition's checkpoint pass before EndPending, once for each
+// pending view; the session stays pending until EndPending. Until it is registered, the hook does
+// nothing. It registers once per replica, before the replica's first partition activates: a second
+// registration, or one after that, returns ErrHookRegistered and stops the service.
+func (s *Service) RegisterBatchBoundReached(reached func(sid string)) error {
+	return s.register("RegisterBatchBoundReached", reached == nil, func(h *hooks) bool {
+		if h.batchBound != nil {
+			return false
+		}
+		h.batchBound = reached
+		return true
+	})
+}
+
 func (s *Service) register(name string, missing bool, set func(*hooks) bool) error {
 	s.hooks.mu.Lock()
 	var err error
@@ -119,4 +136,13 @@ func (h *hooks) retire(ctx context.Context, sid string) (bool, error) {
 		return true, nil
 	}
 	return end(ctx, sid)
+}
+
+func (h *hooks) batchBoundReached(sid string) {
+	h.mu.Lock()
+	reached := h.batchBound
+	h.mu.Unlock()
+	if reached != nil {
+		reached(sid)
+	}
 }

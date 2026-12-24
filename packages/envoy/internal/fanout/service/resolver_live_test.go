@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -250,10 +251,14 @@ func TestTheHoldSurvivesARestartAndATakeover(t *testing.T) {
 	opts.LivenessEvery = options.LivenessEvery()
 	first := w.run(t, 0, opts, faults)
 	w.awaitOwned(t, first.Service, "the first replica to run partition 0")
+	began := time.Now()
 	w.register(t, held, ctxN(1), alpha)
 	d1 := w.directMail(t, held)
 	w.awaitCheckpoint(t, 0, d1)
 	stored := w.awaitHeldValue(t, held, ctxN(1))
+	if stored.HoldAt.Before(began) || stored.HoldAt.After(time.Now()) {
+		t.Fatalf("the held context's hold_at is %v, want the hold's start, after %v and before now", stored.HoldAt, began)
+	}
 
 	first.drain(t)
 	restarted := w.run(t, 0, opts, faults)
@@ -792,12 +797,16 @@ func drainWaitsOnAFullStream(t *testing.T) {
 // A pending session's absence retirements wait while it is pending, not its retire step's: with
 // Batch at 4, the checkpoint stays below the mark's source while fewer than four sources sit above
 // it, and a copy for the session is stored meanwhile; at the batch bound the checkpoint passes the
-// mark while the session stays pending and its absence retirements still wait; EndPending
-// publishes them. A restart brings the session back not pending, its absence retirement published
-// again, until SetPending makes it pending with the same effects. Its retire step publishes its
-// retirement requests while it is pending, and once the heads view holds them calls the retire-end
-// hook: a hook that answers not done leaves retire not done, and one that calls EndPending and
-// answers done makes retire done and ends the pending view.
+// mark while the session stays pending and its absence retirements still wait, and the replica's
+// batch-bound hook (RegisterBatchBoundReached) is called with the session once, never before;
+// EndPending publishes them. A restart while the session is pending again below the bound brings
+// it back not pending, its absence retirement published again, until SetPending makes it pending
+// with the same effects; a SetPending at a source the checkpoint has passed, or at a source of
+// another identity of the stream, holds no checkpoint. Its retire step publishes its retirement
+// requests while it is pending, and once the heads view holds them calls the retire-end hook: a
+// hook that answers not done leaves retire not done, and one that calls EndPending and answers
+// done makes retire done and ends the pending view below the bound, with no call of the
+// batch-bound hook.
 func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(t *testing.T) {
 	w := startHoldWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_pending", 0)
@@ -818,6 +827,17 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	var mu sync.Mutex
 	var ends int
 	var answer func(context.Context, string) (bool, error)
+	var reached []string
+	atBound := func(s string) {
+		mu.Lock()
+		reached = append(reached, s)
+		mu.Unlock()
+	}
+	boundCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(reached)
+	}
 	opts := w.options("replica-a")
 	opts.Clock = fake
 	opts.CheckpointEvery = 100 * time.Millisecond
@@ -837,6 +857,9 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	r := w.run(t, 0, opts, nil)
 	if err := r.RegisterRetireEnd(end); err != nil {
 		t.Fatalf("register the test's retire-end hook: %v", err)
+	}
+	if err := r.RegisterBatchBoundReached(atBound); err != nil {
+		t.Fatalf("register the test's batch-bound hook: %v", err)
 	}
 	w.awaitOwned(t, r.Service, "the replica to run partition 0")
 	context1 := w.headsOf(t, sid, ctxN(1))
@@ -862,12 +885,18 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	if got := w.checkpoint(t, 0); got >= mark {
 		t.Fatalf("partition 0's checkpoint is at %d while the session is pending below the bound, want below the mark %d", got, mark)
 	}
+	if got := boundCalls(); len(got) != 0 {
+		t.Fatalf("below the bound the batch-bound hook was called with %v, want no call", got)
+	}
 
 	var bound uint64
 	for range 4 {
 		bound = w.topic(t, charlie)
 	}
 	w.awaitCheckpoint(t, 0, bound)
+	if got := boundCalls(); !slices.Equal(got, []string{sid}) {
+		t.Fatalf("once the bound let the checkpoint pass the mark the batch-bound hook was called with %v, want [%s]", got, sid)
+	}
 	for range 2 {
 		fake.Advance(time.Hour)
 		caller.call(t, func(context.Context, *scan.Partition) {})
@@ -882,6 +911,10 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 		return n, n > 0
 	})
 
+	undecided := w.lastSeq(t) + 1
+	caller.call(t, func(_ context.Context, p *scan.Partition) {
+		p.SetPending(sid, protocol.Position{StreamID: w.notifications, Seq: undecided})
+	})
 	before := requests()
 	r.drain(t)
 	restartCaller := newTurnCaller()
@@ -890,12 +923,22 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	if err := restarted.RegisterRetireEnd(end); err != nil {
 		t.Fatalf("register the test's retire-end hook again: %v", err)
 	}
+	if err := restarted.RegisterBatchBoundReached(atBound); err != nil {
+		t.Fatalf("register the test's batch-bound hook again: %v", err)
+	}
 	w.awaitOwned(t, restarted.Service, "the restarted replica to run partition 0")
 	testwait.Until(t, "the restarted owner to request the absent context's retirement, the session not pending", func() (int, bool) {
 		fake.Advance(time.Minute)
 		n := requests()
 		return n, n > before
 	})
+	passed := func(pos protocol.Position) {
+		t.Helper()
+		restartCaller.call(t, func(_ context.Context, p *scan.Partition) { p.SetPending(sid, pos) })
+		w.awaitCheckpoint(t, 0, w.topic(t, charlie))
+	}
+	passed(protocol.Position{StreamID: w.notifications, Seq: mark})
+	passed(protocol.Position{StreamID: "an-earlier-identity", Seq: w.lastSeq(t) + 1})
 	again := w.lastSeq(t) + 1
 	restartCaller.call(t, func(_ context.Context, p *scan.Partition) {
 		p.SetPending(sid, protocol.Position{StreamID: w.notifications, Seq: again})
@@ -946,11 +989,14 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 		t.Fatalf("the retire step answered not done once the retire-end hook ends the view and answers done")
 	}
 	w.awaitCheckpoint(t, 0, again)
+	if got := boundCalls(); !slices.Equal(got, []string{sid}) {
+		t.Fatalf("the batch-bound hook was called with %v, want only the first view's [%s]", got, sid)
+	}
 }
 
 // A hook registered a second time fails the service's start with ErrHookRegistered, and one
 // registered after the replica's first partition activated stops the service with it, for each of
-// the three hooks, never replacing the hook the partitions run with; a service that registers each
+// the four hooks, never replacing the hook the partitions run with; a service that registers each
 // once starts and runs its partitions with them.
 func TestAHookRegisteredTwiceFailsTheServicesStart(t *testing.T) {
 	w := startHoldWorld(t, 1, fanouttest.Options{})
@@ -964,6 +1010,9 @@ func TestAHookRegisteredTwiceFailsTheServicesStart(t *testing.T) {
 		},
 		"RegisterRetireEnd": func(s *service.Service, name string) error {
 			return s.RegisterRetireEnd(func(context.Context, string) (bool, error) { called[name].Add(1); return true, nil })
+		},
+		"RegisterBatchBoundReached": func(s *service.Service, name string) error {
+			return s.RegisterBatchBoundReached(func(string) { called[name].Add(1) })
 		},
 	}
 	names := slices.Sorted(func(yield func(string) bool) {
@@ -1516,9 +1565,27 @@ func fillerSubject(t *testing.T) string {
 	return mailboxOf(t, "ses_filler", ctxN(1))
 }
 
+// fillMailboxes stores filler in ENVOY_MAILBOXES as another writer would, of 1 KiB, then 64 B, then
+// 1 B, each until the stream's byte limit refuses one, so no write fits. It does not fill to an
+// exact room (fanouttest.FillMailboxesTo): the stream refuses the filler that would take its last
+// byte.
 func (w *holdWorld) fillMailboxes(t *testing.T) {
 	t.Helper()
-	fanouttest.FillMailboxesTo(t, w.ops, w.writer, fillerSubject(t), 0)
+	subject := fillerSubject(t)
+	for _, size := range []int{1 << 10, 64, 1} {
+		for {
+			ack, err := w.writer.Publish(testnats.Context(t), subject, make([]byte, size))
+			if err != nil {
+				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
+					t.Fatalf("store filler on %s: %v; want it stored or refused at %s's byte limit", subject, err, native.MailboxStream)
+				}
+				break
+			}
+			if ack.Stream != native.MailboxStream {
+				t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, native.MailboxStream)
+			}
+		}
+	}
 }
 
 func (w *holdWorld) purgeFiller(t *testing.T) {
