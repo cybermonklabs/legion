@@ -32,10 +32,12 @@ package's test setup before running it directly.
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag. Under `go test`
-the tests build the envoy-infra plugin they run themselves. Under Bazel they run the plugin
-binary Bazel builds for them,
-`//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live`, from
-their runfiles, and fail without it.
+the tests build the envoy-infra plugin they run themselves. Build the SDK consumer first with
+`bazel build //packages/envoy/infra/host:sdk_consumer` from the repository root and set
+`ENVOY_INFRA_SDK_CONSUMER` to the absolute path of
+`bazel-bin/packages/envoy/infra/host/sdk-consumer`.
+The Bazel test supplies both binaries and the held-port image. It checks that `pulumi package add`
+links the provider's Go SDK without changing the version of the Pulumi Go SDK pinned in `go.mod`.
 
 The package build files declare the test targets, including the
 [host provider integration test](../host/BUILD.bazel).

@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "built_image_tag")  # keep
+load(":sdk_sources.bzl", "sdk_sources")  # keep
 
 # gazelle:build_tags pulumilive
 
@@ -61,10 +62,68 @@ _HELD_PORT_IMAGE = "//packages/envoy/infra/host/heldportwrapper:heldport_loader_
 
 _DOCKER_PROVIDER = "@pulumi_docker_linux_amd64//:plugin"
 
-# The pulumilive part runs the real Envoy provider against the held-port image in the test's
-# Docker. The declared Pulumi CLI installs the pinned Docker provider from a runfile. The SDK
-# consumer uses the declared Go SDK and its module proxy. Keep the CPU and memory reservations
-# for that compile.
+_ENVOY_PROVIDER = "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live"
+
+sdk_sources(
+    name = "sdk_sources",
+    testonly = True,
+    outs = [
+        "sdk_generated/host/init.go",
+        "sdk_generated/host/listener.go",
+        "sdk_generated/host/pulumiTypes.go",
+        "sdk_generated/internal/pulumiUtilities.go",
+        "sdk_generated/internal/pulumiVersion.go",
+    ],
+    provider = _ENVOY_PROVIDER,
+)
+
+# keep
+go_library(
+    name = "sdk_internal",
+    testonly = True,
+    srcs = [
+        "sdk_generated/internal/pulumiUtilities.go",
+        "sdk_generated/internal/pulumiVersion.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/sdk/go/envoyinfra/internal",
+    deps = [
+        "@com_github_blang_semver//:semver",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
+    ],
+)
+
+# keep
+go_library(
+    name = "sdk_host",
+    testonly = True,
+    srcs = [
+        "sdk_generated/host/init.go",
+        "sdk_generated/host/listener.go",
+        "sdk_generated/host/pulumiTypes.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/sdk/go/envoyinfra/host",
+    deps = [
+        ":sdk_internal",
+        "@com_github_blang_semver//:semver",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+    ],
+)
+
+# keep
+go_binary(
+    name = "sdk_consumer",
+    testonly = True,
+    srcs = ["testdata/sdkconsumer/main.go"],
+    out = "sdk-consumer",
+    deps = [
+        ":sdk_host",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+    ],
+)
+
+# The live test applies the provider to the held-port image in Docker. The SDK consumer
+# is built before the test, which also checks `pulumi package add` in a standalone Go module.
 # keep
 go_test_part(
     name = "host_pulumilive_test",
@@ -73,14 +132,16 @@ go_test_part(
     of = "host_test",
     args = ["-test.v"],
     data = [
+        ":sdk_consumer",
         "//:go_work",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
         _DOCKER_PROVIDER,
+        _ENVOY_PROVIDER,
     ] + glob(["testdata/**"]),
     deadline = 900,
     env = {
         "CGO_ENABLED": "0",
         "ENVOY_INFRA_DOCKER_PLUGIN": "$(rlocationpath %s)" % _DOCKER_PROVIDER,
+        "ENVOY_INFRA_SDK_CONSUMER": "$(rlocationpath :sdk_consumer)",
         "ENVOY_SMOKE_HELD_PORT_IMAGE": built_image_tag(_HELD_PORT_IMAGE),
         "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true",
         "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",

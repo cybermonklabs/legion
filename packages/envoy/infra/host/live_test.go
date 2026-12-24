@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 )
 
-func TestMain(m *testing.M) { os.Exit(pulumitest.Main(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(testnats.MainRun(func() int { return pulumitest.Main(m) }))
+}
 
 var dockerProvider = map[string]any{
 	"type":    "pulumi:providers:docker",
@@ -103,7 +105,7 @@ func listener(properties map[string]any) map[string]any {
 func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
-	_, natsURL := testnats.Start(t)
+	natsURL := testnats.URL(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	port := holdListenerPort(t)
 	name := containerName(t)
@@ -148,7 +150,7 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
-	_, natsURL := testnats.Start(t)
+	natsURL := testnats.URL(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1))
 	require.NoError(t, err, "make %s", bus.Stream)
@@ -288,6 +290,7 @@ func goOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "GOWORK=off")
 	out, err := testgo.Output(cmd)
 	require.NoError(t, err, "go %s in %s", strings.Join(args, " "), dir)
 	return string(out)
@@ -353,46 +356,26 @@ func writeConsumerModule(t *testing.T, dir string) string {
 	return pinned
 }
 
-// If this test fails because it is brittle, delete it.
 func TestLiveGoConsumersCanUseTheSDK(t *testing.T) {
-	// Not parallel: it sets GOWORK=off on the test process with t.Setenv for pulumi package add and go build.
+	t.Parallel()
+	consumer := os.Getenv("ENVOY_INFRA_SDK_CONSUMER")
+	require.NotEmpty(t, consumer, "ENVOY_INFRA_SDK_CONSUMER must name the Bazel-built SDK consumer")
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(consumer) {
+		consumer = filepath.Join(runfiles, consumer)
+	}
+	info, err := os.Stat(consumer)
+	require.NoError(t, err, "Bazel-built SDK consumer %s", consumer)
+	require.True(t, info.Mode().IsRegular() && info.Mode()&0o111 != 0, "SDK consumer %s is not executable", consumer)
+
 	plugin := pulumitest.Plugin(t)
 	dir := t.TempDir()
 	pinned := writeConsumerModule(t, dir)
-	for file, content := range map[string]string{
-		"Pulumi.yaml": "name: sdk-consumer\nruntime: go\n",
-		"main.go": `package main
-
-import (
-	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-
-	"github.com/sjawhar/envoy/infra/sdk/go/envoyinfra/host"
-)
-
-func main() {
-	pulumi.Run(func(ctx *pulumi.Context) error {
-		_, err := host.NewListener(ctx, "example-host-a", &host.ListenerArgs{
-			MachineId: "example-host-a",
-			NatsUrls:  pulumi.StringArray{pulumi.String("nats://127.0.0.1:4222")},
-			Image:     "ghcr.io/cybermonklabs/legion/envoy:example",
-			Seed:      pulumi.String("SUEXAMPLESEED"),
-			Adopt:     host.AdoptArgs{Container: pulumi.String("listener-example-host-a")},
-		})
-		return err
-	})
-}
-`,
-	} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600))
-	}
-
-	t.Setenv("GOWORK", "off")
-	pulumitest.NewCLI(t, dir).Run("package", "add", plugin)
+	source, err := os.ReadFile("testdata/sdkconsumer/main.go")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), source, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), []byte("name: sdk-consumer\nruntime: go\n"), 0o600))
+	pulumitest.NewCLI(t, dir, "GOWORK=off").Run("package", "add", plugin)
 	resolved := strings.TrimSpace(goOutput(t, dir, "list", "-m", "-f", "{{.Version}}", pulumiSDK))
 	require.Equal(t, pinned, resolved, "the SDK consumer resolved %s %s, not this module's %s %s",
 		pulumiSDK, resolved, pulumiSDK, pinned)
-	build := exec.Command("go", "build", "./...")
-	build.Dir = dir
-	_, err := testgo.Output(build)
-	require.NoError(t, err, "go build ./... of the SDK consumer")
 }

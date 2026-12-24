@@ -33,9 +33,11 @@ const localRun = "From the repository root, build the listener image, then the h
 	"-t legion-envoy-smoke-heldport:local -f packages/envoy/infra/host/heldportwrapper/Dockerfile .\n" +
 	"  bash -c '. .github/scripts/ci-tools.sh && ci_tools_fetch pulumi-docker /tmp/" +
 	dockerPluginTarball + "'\n" +
+	"  bazel build //packages/envoy/infra/host:sdk_consumer\n" +
 	"then, in packages/envoy/infra, with the pulumi CLI on PATH:\n" +
 	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:local " +
 	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
+	"ENVOY_INFRA_SDK_CONSUMER=$PWD/../../../bazel-bin/packages/envoy/infra/host/sdk-consumer " +
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
 	"-count=1 because go's test cache cannot see the image behind a fixed tag. " +
 	"Under Bazel, //packages/envoy/infra/host:host_pulumilive_test loads its own image and runs " +
@@ -208,17 +210,17 @@ type CLI struct {
 	env []string
 }
 
-// NewCLI returns a CLI that runs pulumi in dir with the caller's environment plus the test
-// binary's PULUMI_HOME, a file backend in a temporary directory, the test passphrase, and no
-// update check.
-func NewCLI(t testing.TB, dir string) *CLI {
+// NewCLI runs Pulumi with a private file backend and the test binary's shared PULUMI_HOME.
+// Extra environment entries apply only to commands from this CLI.
+func NewCLI(t testing.TB, dir string, env ...string) *CLI {
 	t.Helper()
-	return &CLI{t: t, dir: dir, env: append(os.Environ(),
+	settings := append(os.Environ(),
 		"PULUMI_HOME="+pulumiHome(t),
 		"PULUMI_BACKEND_URL=file://"+t.TempDir(),
 		"PULUMI_CONFIG_PASSPHRASE=test",
 		"PULUMI_SKIP_UPDATE_CHECK=true",
-	)}
+	)
+	return &CLI{t: t, dir: dir, env: append(settings, env...)}
 }
 
 // Run runs pulumi with args and returns its stdout, failing the test with its stderr and stdout
