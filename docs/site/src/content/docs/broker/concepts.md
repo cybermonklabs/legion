@@ -2709,32 +2709,30 @@ back to the release's URL; a release of values alone runs as before. The port's 
 signed by the airlock's authority, a root the release carries. The run writes those roots, and
 nothing else, into a file of the grant's directory, and makes an empty directory beside it. curl
 trusts the port by the release's airlock roots alone: the run sets `CURL_HOME` to the grant's
-directory, whose `.curlrc` names that file as `proxy-cacert` and the empty directory as
-`proxy-capath` (so curl reads neither its built-in CA directory, `/etc/ssl/certs` on Debian, nor a
-`capath` of the command's curlrc for the proxy), then reads the curlrc that curl would have read
-(curl's own lookup, in which a set `CURL_HOME` hides `HOME`'s `.config/curlrc`), then names both
-again. git 2.47 has a proxy CA file setting and no proxy CA directory setting, and libcurl reads
-no variable for one: the run sets `GIT_PROXY_SSL_CAINFO` to the roots file, so git trusts the port
-by the release's roots and by libcurl's built-in CA directory, the machine's roots
-(`/etc/ssl/certs` on Debian). A Go program cannot be given a split either: `net/http` verifies the
-proxy and the origin with one root set (`Transport.TLSClientConfig`, cloned for each TLS session),
-the file `SSL_CERT_FILE` names and the CA directories (`/etc/ssl/certs` and `/etc/pki/tls/certs`,
-or `SSL_CERT_DIR`), so a Go program trusts the port by the release's roots, by the bundle's other
-roots and by those directories. For git and Go a wrong signer would need a certificate for the
-port's name from one of those roots. The upstream trust of all three (`CURL_CA_BUNDLE`,
-`GIT_SSL_CAINFO`, `SSL_CERT_FILE`) is the bundle, as on the ordinary port, so a root the command
-names in a trust file verifies an origin, and verifies the port for Go alone. curl stops reading a
-curlrc at a line it refuses, such as an option it does not know, and that stops the including file
-too, so the first lines hold the proxy's trust then; the last lines win over a `proxy-cacert` or
-`proxy-capath` of the command's own. The one exception is a command curlrc that names its own
-`proxy-cacert` or `proxy-capath` and then holds a line curl refuses: curl then stops before the
-last lines. A command `proxy-cacert` replaces the run's roots file, so curl reaches the airlock
-only if that file holds the airlock's root; a command `proxy-capath` replaces only the empty
-directory, so curl keeps the run's roots file and also trusts that directory's roots for the port.
-A release that would fill either variable is refused, as one
-that would fill a bundle variable is. On the TLS port the run writes these files even where the
-command's own trust settings already hold every root, since the port's trust needs a file of the
-release's roots alone. `curl -q` reads no `.curlrc`, so it does not trust the port.
+directory, whose `.curlrc` holds two lines and nothing else, naming that file as `proxy-cacert` and
+the empty directory as `proxy-capath` (so curl reads neither its built-in CA directory,
+`/etc/ssl/certs` on Debian, nor a `capath` for the proxy). curl reads one default curlrc, the first
+it finds, and `CURL_HOME`'s comes first, so curl reads no curlrc of the command's own (under its
+`CURL_HOME`, `XDG_CONFIG_HOME` or `HOME`) on the TLS port, and no line of it can change the port's
+trust. Were curl to read it, a line it refuses, such as an option it does not know, would stop the
+file there and curl would still send the request with what it read before, so a `proxy-capath`,
+`proxy-cacert` or `proxy-insecure` ahead of that line would decide the port's trust. An
+option on curl's own command line, such as `-K <file>`, `--proxy-cacert` or `--proxy-insecure`,
+still applies: it is the command's own choice. git 2.47 has a proxy CA file setting and no proxy CA
+directory setting, and libcurl reads no variable for one: the run sets `GIT_PROXY_SSL_CAINFO` to
+the roots file, so git trusts the port by the release's roots and by libcurl's built-in CA
+directory, the machine's roots (`/etc/ssl/certs` on Debian). A Go program cannot be given a split
+either: `net/http` verifies the proxy and the origin with one root set
+(`Transport.TLSClientConfig`, cloned for each TLS session), the file `SSL_CERT_FILE` names and the
+CA directories (`/etc/ssl/certs` and `/etc/pki/tls/certs`, or `SSL_CERT_DIR`), so a Go program
+trusts the port by the release's roots, by the bundle's other roots and by those directories. For
+git and Go a wrong signer would need a certificate for the port's name from one of those roots. The
+upstream trust of all three (`CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`) is the bundle, as
+on the ordinary port, so a root the command names in a trust file verifies an origin, and verifies
+the port for Go alone. A release that would fill either variable is refused, as one that would fill
+a bundle variable is. On the TLS port the run writes these files even where the command's own
+trust settings already hold every root, since the port's trust needs a file of the release's roots
+alone. `curl -q` reads no `.curlrc`, so it does not trust the port.
 Through the port, a command reaches only grant-bound hosts, and only over HTTPS: any other host is
 refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request outside
 its grant's host and port), such as `pip install` from a package index, `git clone` from a host no

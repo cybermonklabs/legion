@@ -153,10 +153,9 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 	}
 
 	bundle, wgetrcLines := trustBundle(command, release.CACertificate), commandWgetrcLines(command)
-	var curlrcLines, curlrcKey, proxyRoots []byte
+	var curlrcKey, proxyRoots []byte
 	if direct {
-		curlrcLines = commandCurlrcLines(command)
-		curlrcKey = curlrcFor(curlrcLines, "", "")
+		curlrcKey = curlrcFor("", "")
 		proxyRoots = withFinalNewline([]byte(release.CACertificate))
 	}
 	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines, curlrcKey, proxyRoots))
@@ -175,7 +174,7 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 		if err := os.Mkdir(filepath.Join(build, proxyCAPathName), 0o700); err != nil {
 			return airlockFiles{}, fmt.Errorf("make the empty proxy CA directory: %w", err)
 		}
-		if err := writeFileAtomic(filepath.Join(build, curlrcName), curlrcFor(curlrcLines, files.proxyRoots, files.proxyCAPath)); err != nil {
+		if err := writeFileAtomic(filepath.Join(build, curlrcName), curlrcFor(files.proxyRoots, files.proxyCAPath)); err != nil {
 			return airlockFiles{}, fmt.Errorf("write the curlrc: %w", err)
 		}
 	}
@@ -475,68 +474,14 @@ func withFinalNewline(data []byte) []byte {
 	return data
 }
 
-func commandCurlrcLines(environ []string) []byte {
-	path := curlrcFile(environ)
-	if path == "" {
-		return []byte{}
-	}
-	if !filepath.IsAbs(path) {
-		if dir, err := os.Getwd(); err == nil {
-			path = dir + "/" + path
-		}
-	}
-	return []byte("config = " + curlQuoted(path) + "\n")
-}
-
-func curlrcFile(environ []string) string {
-	curlHome, xdg, home := envValue(environ, curlHomeVar), envValue(environ, "XDG_CONFIG_HOME"), envValue(environ, "HOME")
-	candidates := []string{under(curlHome, ".curlrc"), under(xdg, "curlrc"), under(home, ".curlrc")}
-	switch {
-	case xdg != "":
-	case curlHome != "":
-		candidates = append(candidates, under(curlHome, ".config/curlrc"))
-	default:
-		candidates = append(candidates, under(home, ".config/curlrc"))
-	}
-	for _, path := range candidates {
-		if path != "" && opens(path) {
-			return path
-		}
-	}
-	if path := under(passwdHome(), ".curlrc"); path != "" && opens(path) {
-		return path
-	}
-	return ""
-}
-
-func under(dir, name string) string {
-	if dir == "" {
-		return ""
-	}
-	return dir + "/" + name
-}
-
-func opens(path string) bool {
-	f, _, _, err := openNoWait(path)
-	if err != nil {
-		return false
-	}
-	f.Close()
-	return true
-}
-
 var curlEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "\v", `\v`)
 
 func curlQuoted(s string) string {
 	return `"` + curlEscapes.Replace(s) + `"`
 }
 
-func curlrcFor(include []byte, proxyRoots, proxyCAPath string) []byte {
-	trust := []byte("proxy-cacert = " + curlQuoted(proxyRoots) + "\nproxy-capath = " + curlQuoted(proxyCAPath) + "\n")
-	if len(include) == 0 {
-		return trust
-	}
-	return slices.Concat(trust, include, trust)
+func curlrcFor(proxyRoots, proxyCAPath string) []byte {
+	return []byte("proxy-cacert = " + curlQuoted(proxyRoots) + "\nproxy-capath = " + curlQuoted(proxyCAPath) + "\n")
 }
 
 var airlockBundleVars = []string{
