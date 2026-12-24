@@ -9,14 +9,6 @@ import (
 	"time"
 )
 
-// A call that creates nothing (Resolve, Delete, Cleanup) settles a convert's open replace of the
-// key's fixed name without leaving that name on the server with no operation naming it: with a
-// saved start it deletes the fixed name and only then closes the replace, and a delete that fails
-// is the call's error with the replace kept open, naming it; with no saved start it leaves the
-// replace open for a call that creates. The record is the one t-7's convert leaves after its own
-// delete of the fixed name failed: a replace s-ses-1 → session~C reserved an hour ago, whose
-// candidate the server does not hold. The control is 6c607400b0's abandon, which closed the
-// replace and left s-ses-1 held with no operation naming it.
 func TestACallThatCreatesNothingDeletesAConvertsFixedNameBeforeItClosesTheReplace(t *testing.T) {
 	const key, fixed, candidate = "ses-1", "s-ses-1", "session~C"
 	calls := map[string]func(context.Context, *Names) error{

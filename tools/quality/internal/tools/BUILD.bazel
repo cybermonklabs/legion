@@ -144,12 +144,12 @@ go_test_part(
     size = "medium",
     of = "tools_test",
     args = ["-test.run=" + _DOCKER_CASES],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/tools/tools_docker_test.tsv",
     data = [],
     deadline = 180,
     env = {"QUALITY_TEST_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE]},
     images = [_DOCKER_IMAGE],
     tags = ["requires-docker"],
-    case_caps = "//bazel/casecap/fragments:tools/quality/internal/tools/tools_docker_test.tsv",
 )
 
 # keep

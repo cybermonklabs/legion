@@ -11,17 +11,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-// ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
-// (ensureConnWithContext) goes without reading the connection's status again, for a test outside
-// the package that holds a span past the moment such a send is woken at the latest.
 const ReconnectRecheck = reconnectRecheck
 
-// PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
-// RecoveryFirstBackoff and RecoveryMaxBackoff are recoveryFirstBackoff and recoveryMaxBackoff, the
-// initial back-off and cap of a recovery's retries (recoverUntilHealthy), for a test outside the
-// package that moves a client's clock (WithClock) past each of them; ConnectRetryWait is
-// connectRetryWait, the wait after each failed dial of a connect, for one that moves a dial clock
-// (WithDialClock) past it.
 const (
 	PublishBound         = publishBound
 	ConnectRetryWait     = connectRetryWait
@@ -29,14 +20,8 @@ const (
 	RecoveryMaxBackoff   = recoveryMaxBackoff
 )
 
-// RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
-// expression so a rename updates every test outside the package that matches it in a goroutine
-// dump's "created by" line.
 var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
 
-// CallbackLinesWriterName is the runtime symbol name of (*callbackLines).writeHeld, the goroutine a
-// connection's writer of its callbacks' lines runs while it holds a line, derived as
-// RunEventWorkName is.
 var CallbackLinesWriterName = runtime.FuncForPC(reflect.ValueOf((*callbackLines).writeHeld).Pointer()).Name()
 
 func StandJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
@@ -82,10 +67,8 @@ func (c *Client) ReconnectWorkDone() bool {
 	return !c.reconnectRunning && len(c.reconnectQueue) == 0
 }
 
-// RequestOutcomeForTest gives the external window tests the production reply classifier.
 var RequestOutcomeForTest = requestOutcome
 
-// ExpectedStreamMismatch gives the external window tests the server refusal matched by the bus.
 var ExpectedStreamMismatch = expectedStreamMismatch
 
 func WithBeforeRequestFlush(before func()) ConnectOption {

@@ -48,6 +48,8 @@ jobs:
       contents: read
       pull-requests: read
     cache-mode: none
+    env:
+      CHECKOUT_TEST_IMAGE: ci-tools:checkout-test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,7 +74,7 @@ jobs:
           file: .github/ci-tools/ci-tools.Dockerfile
           load: true
           provenance: false
-          tags: ci-tools:checkout-test
+          tags: ${{ env.CHECKOUT_TEST_IMAGE }}
       - name: Check GitHub pull request checkout
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,7 +82,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           docker run --rm -i --tmpfs /etc/git-cache:mode=1777 -e GH_TOKEN -e PUBLIC_GH_FIXTURE=1 \
-            --entrypoint /bin/bash ci-tools:checkout-test -s -- "$GITHUB_REPOSITORY" "$PR_NUMBER" "$PR_HEAD" \
+            --entrypoint /bin/bash "$CHECKOUT_TEST_IMAGE" -s -- "$GITHUB_REPOSITORY" "$PR_NUMBER" "$PR_HEAD" \
             < .github/ci-tools/gh-routing_test.sh
 
   build:

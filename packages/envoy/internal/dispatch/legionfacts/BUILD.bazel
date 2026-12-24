@@ -103,7 +103,10 @@ go_test(
         "widened_columns_test.go",
         "workflow_feed_test.go",
     ],
-    case_caps = {"legionfacts_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/legionfacts_test.tsv", "legionfacts_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/legionfacts_test_shard_2.tsv"},
+    case_caps = {
+        "legionfacts_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/legionfacts_test.tsv",
+        "legionfacts_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/legionfacts_test_shard_2.tsv",
+    },
     data = [
         "//packages/envoy/internal/dispatch/legion/metrics:files_testdata_main_6fe28d84_any_sql",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep

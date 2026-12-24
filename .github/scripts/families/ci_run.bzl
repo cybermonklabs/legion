@@ -171,6 +171,7 @@ def ci_run_targets():
 
     harness_test(
         name = "deadline_timeouts_test",
+        size = "small",
         src = "//bazel/sh:python-unittest.sh",
         args = [
             ".github/scripts",

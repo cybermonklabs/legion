@@ -20,13 +20,6 @@ func TestDedupeKeyNamesTheUpstreamEvent(t *testing.T) {
 	}
 }
 
-// The Legion daemon outbox key space is every key that begins with legion-outbox:, alone or behind
-// the role forward's prefix, whatever follows: a caller's key there, one spelled as a row's content
-// key among them, is hashed with its content as the daemon's own key is (bus.MsgIDKey). The rows
-// are the fixture's outbox_keys, which the daemon's record.ParseOutboxKey is tested against too
-// (TestOutboxKeyAgreesWithTheSharedFixture in packages/daemon/internal/record): a key the daemon
-// writes is a key the listener hashes, so a change of the daemon's key that the listener would stop
-// hashing fails one of the two.
 func TestIsLegionOutboxKey(t *testing.T) {
 	t.Parallel()
 	fixture := readDedupeKeys(t)
@@ -47,15 +40,12 @@ func TestIsLegionOutboxKey(t *testing.T) {
 	}
 }
 
-// dedupeKeys is packages/contracts/fixtures/dedupe-keys.json.
 type dedupeKeys struct {
 	Keys []struct {
 		Name     string   `json:"name"`
 		Envelope Envelope `json:"envelope"`
 		Names    bool     `json:"names"`
 	} `json:"keys"`
-	// OutboxKeys are keys of the Legion daemon outbox key space and near it: the row the daemon
-	// writes the key for (0 for none), and whether the listener hashes the key with its content.
 	OutboxKeys []struct {
 		Name           string `json:"name"`
 		Key            string `json:"key"`

@@ -24,6 +24,7 @@ go_test(
         "holds_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghbranch/ghbranch_test.tsv",
     embed = [":ghbranch"],
     tags = ["x86_64"],
     tools = ["jj"],  # keep
@@ -34,5 +35,4 @@ go_test(
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghbranch/ghbranch_test.tsv",
 )

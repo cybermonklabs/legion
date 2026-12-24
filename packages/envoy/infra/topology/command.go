@@ -1,4 +1,3 @@
-// Package topology runs the commands that apply and check Envoy's declared JetStream topology.
 package topology
 
 import (

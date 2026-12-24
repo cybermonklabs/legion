@@ -24,6 +24,7 @@ go_library(
 
 go_test(
     name = "ciphertokentest_test",
+    size = "small",
     srcs = ["brokertokentest_test.go"],
     deps = [
         ":ciphertokentest",

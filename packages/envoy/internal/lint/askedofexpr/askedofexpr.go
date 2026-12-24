@@ -34,11 +34,8 @@ var Analyzer = &analysis.Analyzer{
 	Run:  run,
 }
 
-// RuleFile is the one file of the module, by its path within packages/envoy, that spells the rule
-// and its join, once each.
 const RuleFile = "internal/dispatch/inbox/inboxsql/asks.go"
 
-// RulePackage is the package RuleFile is a file of.
 const RulePackage = "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
 const expressionName = "AskedOfPersonExpression"
@@ -59,11 +56,6 @@ const (
 		sqlSpace + `*uescape` + sqlSpace + `*'[^']')?)`
 )
 
-// RuleNeedle is the rule's opening, the coalesce over an ask's asked_of, in each spelling SQL's
-// lexical rules give it: coalesce in any case; any space; any number of qualifiers, each an
-// identifier of any spelling (an alias, a table, a schema); and the column, unquoted in any case
-// and read whole, or quoted, with or without U&. A file's text is read as it stands, so a SQL
-// comment inside the needle is no space, and a quote that a Go string escapes (\") is no quote.
 var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
 	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
 
