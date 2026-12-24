@@ -1,6 +1,7 @@
 import Engine.Proofs.R12b.RecoveredDecisionFork
 import Engine.Proofs.R12b.RetryHistory
 import Engine.Proofs.R12b.PrefixSplice
+import Engine.Proofs.R12b.Quiet
 
 namespace Engine.V7.Proofs.R12b.RecoveredDecision
 
@@ -466,5 +467,161 @@ theorem workRecoveryWaitConfigured (merge : OpaqueMerge.State) (arm : WorkArm) :
 #print axioms recoveryWaiting
 #print axioms workRecoveryWaitingPrefix
 #print axioms workRecoveryWaitConfigured
+
+private def droppedAt (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  atClock (recoveryWaiting merge .dropsDecision) n
+
+private theorem droppedWaitBlocksIdle (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey) :
+    ¬ NativeChoice.idleScope (droppedAt merge n).fleet k := by
+  intro idle
+  obtain ⟨res, member, belongs, _⟩ := idle.2.1
+  change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at member
+  have only := List.mem_singleton.mp member
+  subst res
+  have same : k = key := belongs.symm
+  subst k
+  exact idle.2.2.1 7 recoveryAsk rfl rfl rfl
+
+private theorem droppedChoiceFrame (merge : OpaqueMerge.State) (n : Nat) :
+    let s := droppedAt merge n
+    s.native.choice.capture s.fleet s.fleet = s.native.choice := by
+  let s := droppedAt merge n
+  let choice := s.native.choice
+  have noCandidate (k stamp) (candidate : choice.candidate k stamp) : False := by
+    rcases candidate with ⟨_, scope⟩ | ⟨ready, _⟩
+    · exact droppedWaitBlocksIdle merge n k scope
+    · exact droppedWaitBlocksIdle merge n k ready.1
+  have candidates : (choice.capture s.fleet s.fleet).candidate = choice.candidate := by
+    funext k stamp
+    apply propext
+    constructor
+    · rintro (⟨_, scope⟩ | ⟨ready, _⟩)
+      · exact (droppedWaitBlocksIdle merge n k scope).elim
+      · exact (droppedWaitBlocksIdle merge n k ready.1).elim
+    · exact fun candidate => (noCandidate k stamp candidate).elim
+  have superseded : (choice.capture s.fleet s.fleet).superseded = choice.superseded := by
+    funext k stamp
+    apply propext
+    constructor
+    · rintro (prior | ⟨candidate, _⟩)
+      · exact prior
+      · exact (noCandidate k stamp candidate).elim
+    · exact Or.inl
+  change { choice with
+    candidate := (choice.capture s.fleet s.fleet).candidate
+    superseded := (choice.capture s.fleet s.fleet).superseded } = choice
+  rw [candidates, superseded]
+  cases choice
+  rfl
+
+set_option maxHeartbeats 2000000 in
+theorem recoveryDecisionStuttersWhileWaiting (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step WorkArm.dropsDecision.rules (droppedAt merge n) .dispatch (.fleet answerLabel) (droppedAt merge n) := by
+  let s := droppedAt merge n
+  have pending : Audit.PendingRecoveryDecision s.fleet.fleet 5 4 probe.decision :=
+    ⟨rfl, rfl, ⟨probe.clock, rfl, rfl⟩, rfl, rfl, rfl⟩
+  have ready : (DispatchDuty.commit 4 probe.decision).effect.ready (world s) := by
+    exact ⟨probe.clock, row, _, rfl, rfl, rfl, rfl,
+      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ impossible => by cases impossible⟩, rfl, rfl⟩
+  obtain ⟨_, _, _, dropped, _⟩ :=
+    pairedDecisionFaultEdges s.fleet probe pending ready _ rfl (pendingDecision merge) rfl
+  have queue (i) (address : NativeDrain.Addr) :
+      NativeDrain.captureQueue s.native.drain s.fleet s.fleet answerLabel i address = none := by
+    obtain ⟨kind, id⟩ := address
+    cases kind <;> rfl
+  have commit (i) (address : NativeDrain.Addr) :
+      NativeDrain.captureCommit s.fleet s.fleet answerLabel i address = false := by
+    obtain ⟨kind, id⟩ := address
+    cases kind <;> try rfl
+    simp [NativeDrain.captureCommit, answerLabel, show s.fleet.fleet.workReplies 5 = none from rfl]
+  have drain : WorkArm.dropsDecision.rules.permitsDrainFleet s answerLabel s.fleet := by
+    refine ⟨fun _ item found => ⟨item, found, rfl, rfl⟩, ?_, ?_⟩
+    · intro i addr _ found; rw [queue] at found; cases found
+    · intro i addr found; rw [commit] at found; cases found
+  have drainFrame := NativeDrain.afterFleetUnchanged (fun i addr => ⟨queue i addr, commit i addr⟩)
+  have meter : NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent := by
+    funext id
+    unfold NativeTiming.meters
+    split <;> simp
+  have configured : s.native.limits = some {} := rfl
+  have noRelease : s.native.pendingRelease = none := rfl
+  have frame : s.native.captureFleet s.fleet answerLabel s.fleet = s.native := by
+    have choice : s.native.choice.capture s.fleet s.fleet = s.native.choice := droppedChoiceFrame merge n
+    have observes : NativeChoice.observesFleet answerLabel = true := rfl
+    have duties : s.native.duties.captureFleet s.fleet s.fleet answerLabel = s.native.duties := rfl
+    simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured, Option.isSome,
+      ite_true, meter, drainFrame, noRelease, observes, Bool.and_true, duties, choice, Option.bind]
+    generalize s.native = previous at configured noRelease ⊢
+    cases previous
+    cases configured
+    cases noRelease
+    rfl
+  have edge := RuleRunner.Step.fleet (rules := WorkArm.dropsDecision.rules) s dropped
+    (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+  change RuleRunner.Step WorkArm.dropsDecision.rules s .dispatch (.fleet answerLabel)
+    { s with native := s.native.captureFleet s.fleet answerLabel s.fleet } at edge
+  rw [frame] at edge
+  exact edge
+
+#print axioms recoveryDecisionStuttersWhileWaiting
+
+private def decisionDuty : NativeDuties.Duty := .work 4
+
+private def droppedReads (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := recoveryWaiting merge .dropsDecision
+  let read := { s.native.duties with reads := put s.native.duties.reads (decisionDuty, 3) (some key) }
+  { s with fleet := NativeDuties.deliver s.fleet decisionDuty 3,
+    native := s.native.captureDutyInput read s.native.finalization decisionDuty 3 s.fleet.now }
+
+set_option maxHeartbeats 1000000 in
+theorem waitingDropTakesWorkDuty (merge : OpaqueMerge.State) :
+    RuleRunner.Step WorkArm.dropsDecision.rules (recoveryWaiting merge .dropsDecision) .daemon
+      (.dutyInput decisionDuty 3) (droppedReads merge) := by
+  let s := recoveryWaiting merge .dropsDecision
+  let read := { s.native.duties with reads := put s.native.duties.reads (decisionDuty, 3) (some key) }
+  have delivery : NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon
+      (.delivery decisionDuty 3) read (NativeDuties.deliver s.fleet decisionDuty 3) s.native.finalization :=
+    .delivery _ _ _ _ _ key ⟨probe.clock, rfl, rfl, rfl⟩
+      ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩
+  have reader : s.nativeDutyReader key decisionDuty 3 :=
+    Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
+  exact .dutyInput _ (.deliver delivery) (by intro _ h; cases h) (s.intakeOfReader _ _ _ reader)
+
+private theorem droppedReadsNoWorker (merge : OpaqueMerge.State) (id : Nat) (k : EscalationKey) :
+    (world (droppedReads merge)).daemon.attempts id ≠ some ⟨k, .worker, .running⟩ := by
+  intro running
+  by_cases exactId : id = 3
+  · subst id; cases running
+  · change put (put (fun _ : Nat => (none : Option Attempt)) 3 (some ⟨key, .architect, .pending⟩))
+      3 (some ⟨key, .architect, .running⟩) id = some _ at running
+    simp [put, exactId] at running
+
+private def waitingNudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 4)))
+
+def waitingDropNudged (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := atClock (droppedReads merge) 1
+  writeRecoveryWorld s waitingNudgeLabel { (world s) with daemon := { (world s).daemon with
+    nudged := put (world s).daemon.nudged 4 (some 1) } }
+
+theorem waitingDropTakesNudge (merge : OpaqueMerge.State) :
+    RuleRunner.Step WorkArm.dropsDecision.rules (droppedReads merge) .daemon (.fleet .tick)
+      (atClock (droppedReads merge) 1) ∧
+    RuleRunner.Step WorkArm.dropsDecision.rules (atClock (droppedReads merge) 1) .daemon (.fleet waitingNudgeLabel)
+      (waitingDropNudged merge) := by
+  let s := atClock (droppedReads merge) 1
+  let t := (waitingDropNudged merge).fleet
+  have actual : TimedFleet.Step s.fleet .daemon waitingNudgeLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.nudgeArchitect _ 4 1 probe.clock 3 rfl rfl (by decide) rfl rfl) rfl) trivial trivial) trivial trivial
+  have drain : WorkArm.dropsDecision.rules.permitsDrainFleet s waitingNudgeLabel t := by
+    refine ⟨fun _ item found => ⟨item, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
+    · rintro _ ⟨kind, _⟩ committed; cases kind <;> cases committed
+  exact ⟨settledClockStep (droppedReads merge) 0 rfl rfl rfl rfl (droppedReadsNoWorker merge),
+    .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain⟩
+
+#print axioms waitingDropTakesWorkDuty
+#print axioms waitingDropNudged
+#print axioms waitingDropTakesNudge
 
 end Engine.V7.Proofs.R12b.RecoveredDecision
