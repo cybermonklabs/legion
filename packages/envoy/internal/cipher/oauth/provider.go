@@ -28,10 +28,14 @@ import (
 )
 
 type Config struct {
-	Secret          []byte
-	DeviceLifetime  time.Duration
+	DeviceLifetime time.Duration
+
 	RefreshLifetime time.Duration
-	AccessLifetime  time.Duration
+
+	AccessLifetime time.Duration
+
+	IntrospectionNow func() time.Time
+
 	VerificationURL string
 	ProofSkew       time.Duration
 	Exchange        ExchangeConfig
@@ -41,15 +45,22 @@ type Config struct {
 }
 
 type Provider struct {
-	oauth             oauth2.Provider
-	store             *oauthstore.Store
-	strategy          *codeStrategy
-	exchange          ExchangeConfig
-	airlock           *AirlockSettings
-	approve           *ApproveSettings
-	accessLifetime    time.Duration
-	verificationURL   string
-	dispatchSignIn    bool
+	oauth    oauth2.Provider
+	store    *oauthstore.Store
+	strategy *codeStrategy
+
+	exchange ExchangeConfig
+
+	airlock        *AirlockSettings
+	approve        *ApproveSettings
+	accessLifetime time.Duration
+
+	introspectionNow func() time.Time
+
+	verificationURL string
+
+	dispatchSignIn bool
+
 	grantTypes        []string
 	subjectTokenTypes []string
 	dpopAlgorithms    []string
@@ -81,6 +92,8 @@ func (p *Provider) GrantTypes() []string { return slices.Clone(p.grantTypes) }
 func (p *Provider) SubjectTokenTypes() []string { return slices.Clone(p.subjectTokenTypes) }
 
 func (p *Provider) DPoPSigningAlgorithms() []string { return slices.Clone(p.dpopAlgorithms) }
+
+const dpopAlgorithm = "ES256"
 
 var ErrLoginEnded = errors.New("the machine login has ended")
 
@@ -119,9 +132,6 @@ func DispatchSignInOff() *Refusal {
 }
 
 func New(c Config, store *oauthstore.Store) (*Provider, error) {
-	if len(c.Secret) < 32 {
-		return nil, fmt.Errorf("oauth: the secret is %d bytes, want at least 32", len(c.Secret))
-	}
 	deviceGrant := c.VerificationURL != ""
 	if deviceGrant {
 		if _, err := url.ParseRequestURI(c.VerificationURL); err != nil {
@@ -148,7 +158,6 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		return nil, err
 	}
 	cfg := &oauth2.Config{
-		GlobalSecret:                c.Secret,
 		RFC8628CodeLifespan:         c.DeviceLifetime,
 		RFC8628TokenPollingInterval: 5 * time.Second,
 		RFC8628UserVerificationURL:  c.VerificationURL,
@@ -160,13 +169,14 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		DPoPEnforce:                 true,
 		DPoPClockSkew:               c.ProofSkew,
 		DPoPProofLifespan:           time.Second,
+		DPoPAllowedJWSAlgorithms:    []string{dpopAlgorithm},
 		RFC8693TokenTypes:           c.Exchange.tokenTypes(context.Background()),
 		DefaultRequestedTokenType:   tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
 	proofs := rfc9449.NewDefaultStrategy(cfg, store)
 	cfg.DPoPStrategy = &exchangeProofStrategy{DefaultStrategy: proofs}
-	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(cfg)}
+	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(&issuerConfig{cfg}), store: store}
 	var factories []compose.Factory
 	grantTypes := []string{string(oauth2.GrantTypeRefreshToken), string(oauth2.GrantTypeTokenExchange)}
 	if deviceGrant {
@@ -182,7 +192,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	factories = append(factories, compose.DPoPTokenFactory,
 		compose.RFC8693TokenExchangeGrantFactory, exchangeAccessTokenTypeFactory,
 		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
-		c.Exchange.registeredSessionTypeFactory, compose.RFC8693ActorTokenValidationFactory)
+		c.Exchange.registeredSessionTypeFactory, paneSessionTypeFactory, compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}
 	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {
@@ -191,7 +201,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
 		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
-		verificationURL: c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
+		introspectionNow: c.IntrospectionNow,
+		verificationURL:  c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
 		dpopAlgorithms:    cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
 		reservations:      reservations,
@@ -199,7 +210,9 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
 	}
 	if store != nil {
-		store.ExchangeSubject = p.decide
+		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
+			return p.decide(ctx, request, subjectToken, oauthwire.Claims{})
+		}
 		store.ExchangeTypes(c.Exchange.Registry.TokenTypeNames())
 		store.Reserved = reservations
 	}
@@ -207,7 +220,12 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 }
 
 func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, verificationURI string, onRequest func(ctx context.Context, form url.Values, userCode string) error) {
-	ctx := r.Context()
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeError(r.Context(), w, nil, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	request, err := p.oauth.NewRFC862DeviceAuthorizeRequest(ctx, r)
 	if err != nil {
 		p.writeError(ctx, w, nil, err)
@@ -249,8 +267,6 @@ func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, verif
 	writeOAuthJSON(w, http.StatusOK, body)
 }
 
-const extraOperator = "operator"
-
 func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, error) {
 	scope, ok := oauthwire.DeviceScope(strings.Join(request.GetRequestedScopes(), " "))
 	if !ok {
@@ -259,12 +275,21 @@ func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, erro
 	return scope, nil
 }
 
-func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, extra map[string]any) error {
-	code := NormalizeUserCode(userCode)
-	signature, err := p.strategy.RFC8628UserCodeSignature(ctx, code)
+func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, claims oauthwire.Claims) error {
+	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		return err
 	}
+	code := NormalizeUserCode(userCode)
+	signatures, err := p.strategy.userCodeSignatures(ctx, code)
+	if err != nil {
+		return err
+	}
+	signature, err := p.store.MatchUserCodeSignature(ctx, signatures)
+	if err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, userCodeMatchKey{}, userCodeMatch{code: code, signature: signature})
 	if _, err := p.store.GetDeviceCodeSessionByUserCode(ctx, signature, nil); err != nil {
 		return err
 	}
@@ -288,8 +313,7 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 		request.GrantScope(scope)
 	}
 	request.SetStatus(status)
-	operator, _ := extra[extraOperator].(string)
-	session := &oauth2.DefaultSession{Subject: operator, Extra: extra}
+	session := &oauth2.DefaultSession{Subject: claims.Operator, Extra: claims.Extra()}
 	if stored, ok := request.GetSession().(*oauth2.DefaultSession); ok {
 		session.ExpiresAt = maps.Clone(stored.ExpiresAt)
 	}
@@ -298,7 +322,12 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 }
 
 func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHooks) {
-	ctx := r.Context()
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeError(r.Context(), w, nil, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	if err := r.ParseForm(); err == nil && r.PostForm.Get("grant_type") == string(oauth2.GrantTypeTokenExchange) {
 		p.exchangeGrant(w, r, hooks.Trade)
 		return
@@ -316,8 +345,13 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	}
 	var held error
 	if grant == oauth2.GrantTypeDeviceCode {
-		operator, _ := extra[extraOperator].(string)
-		held = p.heldRefusal(ctx, operator)
+		login, err := oauthwire.ReadClaims(extra)
+		var malformed *oauthwire.ClaimsError
+		if err != nil && !errors.As(err, &malformed) {
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
+		held = p.heldRefusal(ctx, login.Operator)
 	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
@@ -369,7 +403,12 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 }
 
 func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeRevocationError(r.Context(), w, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeRevocationError(ctx, w, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -394,12 +433,19 @@ func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWriter, err error) {
-	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
+	err = issuerRefusal(err)
+	refusal := oauth2.ErrorToRFC6749Error(err)
+	if refusal.CodeField >= http.StatusInternalServerError {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			answer.FromContext(ctx).NoteCallerEnded()
 		} else {
 			slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
 		}
+	}
+	var unavailable *oauthstore.IssuerUnavailableError
+	if errors.As(err, &unavailable) && ctx.Err() == nil {
+		writeOAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": refusal.ErrorField, "error_description": refusal.DescriptionField})
+		return
 	}
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }
@@ -427,12 +473,15 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 // leaving and no failure of the broker or its store: it is answered as the library answers it,
 // writes no line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a reread and a
 // held read are. One that passed the request bound (context.DeadlineExceeded) waited on a store
-// too slow to answer, which is a failure, and writes its line. Every other answer's hint is noted
-// for its refusal line (answer.Recorder.NoteHint): the library answers invalid_request to dozens
-// of malformed or refused requests, a trade the exchange refuses on policy among them, and only
-// the hint says which. An invalid_grant also names its cause and whom it refused on its refusal
-// line (noteGrantRefusal).
+// too slow to answer, which is a failure, and writes its line. An issuer ring error is answered
+// as issuerRefusal maps it, however the library wrapped it: 503 temporarily_unavailable for an
+// unreadable ring and 500 server_error for an issuance the generation fence refused. Every other
+// answer's hint is noted for its refusal line (answer.Recorder.NoteHint): the library answers
+// invalid_request to dozens of malformed or refused requests, a trade the exchange refuses on
+// policy among them, and only the hint says which. An invalid_grant also names its cause and whom
+// it refused on its refusal line (noteGrantRefusal).
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
+	err = issuerRefusal(err)
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
 			Message: "the request holds a control character in a form parameter or a DPoP proof's jti, or the proof's jti and target URI are too long, which the broker does not store"})
@@ -466,8 +515,12 @@ func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, err e
 	if request != nil {
 		if session := request.GetSession(); session != nil {
 			note.Subject = session.GetSubject()
-			if exchanged, ok := session.(*oauthstore.ExchangeSession); ok && exchanged.DefaultSession != nil {
-				note.Session, _ = exchanged.Extra[ClaimSession].(string)
+			if exchanged, ok := session.(*oauthstore.ExchangeSession); ok {
+				note.Session = exchanged.Decided.Session
+				if note.Session == "" {
+					claims, _ := exchanged.Claims()
+					note.Session = claims.Session
+				}
 			}
 		}
 		if note.Session == "" {

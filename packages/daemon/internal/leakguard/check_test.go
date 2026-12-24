@@ -210,7 +210,7 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := beforeTheFirstWrite(t, base, "leak-check-*", func(dir string) (string, error) {
-				path := filepath.Join(dir, ManifestFiles[0])
+				path := filepath.Join(dir, checkName)
 				return path, tc.plant(outside, path)
 			}, "the private copy beside "+tc.name, func() error {
 				_, err := held.privateCopy(base, base)
@@ -242,7 +242,7 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-		for _, name := range ManifestFiles {
+		for _, name := range ManifestFiles(theTag) {
 			want := os.FileMode(0o400)
 			if name == checkName {
 				want = 0o500
@@ -260,7 +260,7 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 
 func aHeldCheck() heldCheck {
 	held := heldCheck{files: map[string][]byte{}}
-	for _, name := range ManifestFiles {
+	for _, name := range ManifestFiles(theTag) {
 		held.files[name] = []byte("the copy of " + name + "\n")
 	}
 	return held

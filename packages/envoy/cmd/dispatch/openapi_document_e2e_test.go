@@ -451,8 +451,15 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 				}
 				params[key] = true
 			}
-			if !params["query session"] {
-				t.Errorf("%s: missing the session query parameter", name)
+			switch name {
+			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign":
+				if params["query session"] {
+					t.Errorf("%s: the credential and request body identify the session; the session query parameter is not accepted", name)
+				}
+			default:
+				if !params["query session"] {
+					t.Errorf("%s: missing the session query parameter", name)
+				}
 			}
 			for _, slot := range openAPILivePathParameter.FindAllStringSubmatch(path, -1) {
 				if !params["path "+slot[1]] {
@@ -473,7 +480,7 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active: true, Session: "ci-results:" + workflow, Person: liveOpenAPIPerson,
 		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"DESC"}, Scope: ciphertoken.ScopeResults,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 		CI: &ciphertoken.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
 			SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97"},
 	}
