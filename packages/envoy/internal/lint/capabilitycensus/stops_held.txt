@@ -3561,8 +3561,6 @@ writer api.server.writeBrokerLookupError	api.relayBrokerRefusalV2 a code it cann
 writer api.server.writeHandlerError	api.decisionsAreNodes 409 DECISIONS_ARE_NODES	1
 writer api.server.writeHandlerError	api.retiredDocumentRefusal 409 DOCUMENT_RETIRED	1
 writer api.server.writeHandlerError	api.server.uploadRefusal 413 REQUEST_TOO_LARGE	1
-writer api.server.writeHandlerError	api.server.visibleLostEdit 404 (api.viewerReads)	1
-writer api.server.writeHandlerError	api.server.visibleLostEdit 409 EDIT_LOST_TO_CONCURRENT_CHANGE	6
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 ASK_BLOCK_TEXT	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 FIND_CROSSES_SPAN	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 INSERT_DOES_NOT_FIT	1

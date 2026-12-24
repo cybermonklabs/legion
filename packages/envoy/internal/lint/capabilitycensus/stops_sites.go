@@ -513,6 +513,20 @@ var writerReads = map[string]CarryEntry{
 		"issue and the entries it is handed as they are; otherwise it hands their parent and priority-from issue keys to projectIssueKeyFields, " +
 		"which reads which of them the viewer may not see (hiddenIssueKeys) and blanks those, and every key where that read fails. So a row it " +
 		"reads adds nothing to the answer, and the refusal writeStatusChangeRefusal writes keeps the handed error's code"},
+	"api.displayTreeReader.storedTrees": {Code: "9697c0556ba28460", Reason: "it reads only the stored display trees of the texts its caller " +
+		"hands the reader, each by the text's own sum and mode (texttrees.ReadKeys of text_trees, the cache of a text's rendering), and nothing " +
+		"for a reader that is primed or holds no server: the reader shapeBuilt makes (builtDisplayTrees), which writeAmbiguousID's answer uses, " +
+		"holds none. A failed read is logged and the trees are built from the texts. So it decides no refusal and adds to an answer only the " +
+		"rendering of texts the answer already holds"},
+	"api.writeRecipientWriter.writeJSON": {Code: "04952f15f2a5c9df", Reason: "the answer layer's writer of every write's JSON answer: WriteJSON " +
+		"hands it the answer through jsonAnswerWriter, and its own WriteHeader hands it a 204. It reads rows only for a status from 200 to 299, " +
+		"and hands any other status at once to WriteJSON on the writer it wraps, so it reads nothing for a refusal. For a success it reads only " +
+		"where the answer is an object, the keyed layer keeps it or the request prefers recipients, and then only the recipients of the events " +
+		"the request's own write committed (capture.finish, writeRecipients): through ResolveWriteDestinations (Census.DepsFields' entry), " +
+		"recordedWriteRecipients and, for a restricted member's person recipients, projectNamedPeople under that member's viewer " +
+		"(namedPeopleFilter). The failure of any of these reads marks the recipients unknown (Known false) and refuses nothing, and the error it " +
+		"hands writeHandlerError is json.Marshal's (Census.Sites' entry of it), no read's. So what it reads decides no refusal, is read for no " +
+		"refusal a writer writes, and adds to a success answer only the recipients of the caller's own write"},
 }
 
 var judgeStepCalls = map[string]string{

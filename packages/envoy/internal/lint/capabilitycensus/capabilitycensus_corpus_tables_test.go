@@ -874,6 +874,8 @@ var corpusTables = map[string]corpusTable{
 			"api.server.pinnedParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
 				"keeps the error's own participants", code: "0123456789abcdef"},
 			"api.server.quietParticipants": {reason: "it answers a copy of the lost edit with no participants", code: "b849145392f1eb78"},
+			"api.recipientAnswer.writeJSON": {reason: "it reads rows only for a status from 200 to 299, and hands any other status to WriteJSON on the " +
+				"writer it wraps before any read; a refusal is no such status", code: "831b41bba0ae5460"},
 		},
 	},
 }

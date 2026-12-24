@@ -184,3 +184,26 @@ func (s *server) writeQuietEdit(w http.ResponseWriter, r *http.Request, err erro
 func (s *server) quietParticipants(lost *lostEdit) *lostEdit {
 	return &lostEdit{project: lost.project}
 }
+
+type recipientAnswer struct {
+	http.ResponseWriter
+	request *http.Request
+}
+
+func (s *server) answerRecipients(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		next(&recipientAnswer{ResponseWriter: w, request: r}, r)
+	}
+}
+
+// corpus: writerreads/admitted-answer-layer-read-beneath-a-response-helper
+func (a *recipientAnswer) writeJSON(status int, body any) {
+	if status < 200 || status >= 300 {
+		WriteJSON(a.ResponseWriter, status, body)
+		return
+	}
+	if rows, err := participantsPool.Query(a.request.Context(), "select login from recipients"); err == nil {
+		rows.Close()
+	}
+	WriteJSON(a.ResponseWriter, status, body)
+}
