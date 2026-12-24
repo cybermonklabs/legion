@@ -30,12 +30,6 @@ type sweepVersions struct {
 
 var sweepWritten sweepVersions
 
-var sizeTemplate = storetest.Filled{Key: "the size test's production shape", Fill: fillSizeTemplate}
-
-var sweptSizeTemplate = storetest.Filled{Key: "the size test's production shape, swept", From: &sizeTemplate, Fill: fillSweptSizeTemplate}
-
-var sizeSwept SpecVectorSweep
-
 func fillKindsTemplate(ctx context.Context, database *store.Store) error {
 	var kinds textversionstest.VersionKinds
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
@@ -78,29 +72,6 @@ func fillSweepTemplate(ctx context.Context, database *store.Store) error {
 		return fmt.Errorf("make the whole vectors of %s's rows: %d rows, %v; want some", written.halved.Issue, len(written.halvedWhole), err)
 	}
 	sweepWritten = written
-	return nil
-}
-
-func fillSizeTemplate(ctx context.Context, database *store.Store) error {
-	var shape textversionstest.ProductionShape
-	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
-		textversionstest.SeedProject(t, database)
-		shape = textversionstest.WriteProductionShape(t, database, events.NewBroker(), sizeScale)
-	}); err != nil {
-		return fmt.Errorf("write the production shape at scale %d: %w", sizeScale, err)
-	}
-	if err := fillTemplateEvents(ctx, database); err != nil {
-		return fmt.Errorf("fill the fixture's %d events: %w", shape.Events, err)
-	}
-	return nil
-}
-
-func fillSweptSizeTemplate(ctx context.Context, database *store.Store) error {
-	swept, err := SweepToEnd(ctx, database)
-	if err != nil {
-		return fmt.Errorf("sweep the production shape: %w", err)
-	}
-	sizeSwept = swept
 	return nil
 }
 
