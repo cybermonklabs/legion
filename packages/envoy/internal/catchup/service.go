@@ -111,9 +111,12 @@ type Config struct {
 // /metrics.
 type Service struct {
 	settings Values
-	now      func() time.Time
-	logger   *slog.Logger
-	registry *metrics.Registry
+	// replyPrefix is the reply prefix of settings.Identity (catchupReplyPrefix), under which the
+	// answering connection takes the answers to its own requests.
+	replyPrefix string
+	now         func() time.Time
+	logger      *slog.Logger
+	registry    *metrics.Registry
 	// stop closes when Stop begins. Start's waits and every request's context are derived from it
 	// (serviceboot.FromStop), so a stop ends each of them at once.
 	stop chan struct{}
@@ -301,8 +304,13 @@ func New(cfg Config) (*Service, error) {
 		}
 		retentionTTL = ttl
 	}
+	replyPrefix, err := catchupReplyPrefix(cfg.Settings.Identity)
+	if err != nil {
+		return nil, fmt.Errorf("catchup: the reply prefix of %s: %w", IdentitySetting, err)
+	}
 	s := &Service{
 		settings:          cfg.Settings,
+		replyPrefix:       replyPrefix,
 		now:               now,
 		logger:            logger,
 		registry:          metrics.New(),
@@ -457,7 +465,7 @@ func (s *Service) start(ctx context.Context) error {
 	if s.hooks.answerURLs != nil {
 		answerURLs = s.hooks.answerURLs
 	}
-	answer, err := s.connect(answerURLs, ServiceName+"-answer", IdentityAnswer, bus.WithConnectInBackground(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(catchupReplyPrefix(s.settings.Identity)))
+	answer, err := s.connect(answerURLs, ServiceName+"-answer", IdentityAnswer, bus.WithConnectInBackground(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix))
 	if err != nil {
 		return err
 	}

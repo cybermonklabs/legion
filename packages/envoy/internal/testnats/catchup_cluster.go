@@ -64,13 +64,20 @@ const (
 	jetStreamInboxes = "_INBOX.>"
 )
 
-// CatchupIdentity is the catch-up identity the cluster's answering grant names, and
-// CatchupReplyPrefix the reply prefix of that identity's own requests, _INBOX_envoy.catchup.<identity>,
-// under which a sending connection reads its own user ($SYS.REQ.USER.INFO).
-const (
-	CatchupIdentity    = "catchup-rig"
-	CatchupReplyPrefix = "_INBOX_envoy.catchup." + CatchupIdentity
-)
+// CatchupIdentity is the catch-up identity the cluster's answering grant names.
+const CatchupIdentity = "catchup-rig"
+
+// CatchupReplyPrefix is the reply prefix of CatchupIdentity's own requests, which listenerwire/native
+// builds, under which a sending connection reads its own user ($SYS.REQ.USER.INFO).
+var CatchupReplyPrefix = mustCatchupReplyPrefix()
+
+func mustCatchupReplyPrefix() string {
+	prefix, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, CatchupIdentity)
+	if err != nil {
+		panic(err)
+	}
+	return prefix
+}
 
 // CatchupClusterConfig is what a catch-up cluster holds beyond its fixed users.
 type CatchupClusterConfig struct {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -94,7 +95,7 @@ func Settings() []serviceboot.Setting {
 	}
 	return []serviceboot.Setting{
 		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which both connections dial"},
-		{Name: IdentitySetting, Type: "string", Default: "none", RuleText: "one NATS subject token: no dot, wildcard or white space", Required: "always", Description: "the catch-up identity the deployed grant of catchup-answer names, whose reply prefix _INBOX_envoy.catchup.<identity> the answering connection takes its answers under; the deployment that first runs catch-up gives it"},
+		{Name: IdentitySetting, Type: "string", Default: "none", RuleText: identityRule, Required: "always", Description: "the catch-up identity the deployed grant of catchup-answer names, whose reply prefix _INBOX_envoy.catchup.<identity> the answering connection takes its answers under; the deployment that first runs catch-up gives it"},
 		{Name: NATSTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding the projected ServiceAccount token", Required: "always", Description: "the token every connection presents, as the storage or the answering identity's CONNECT user"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, listenerwire.CatchupSlotsMax), Required: "always", Description: "the most contexts one session holds at once"},
@@ -252,8 +253,8 @@ func (v Values) check() error {
 	switch {
 	case len(v.NATSURLs) == 0:
 		return fmt.Errorf("%s names no server", NATSURLsSetting)
-	case !identityToken(v.Identity):
-		return fmt.Errorf("invalid %s %q: want one NATS subject token, with no dot, wildcard or white space", IdentitySetting, v.Identity)
+	case !validIdentity(v.Identity):
+		return fmt.Errorf("invalid %s %q: want %s", IdentitySetting, v.Identity, identityRule)
 	case v.NATSTokenFile == "":
 		return fmt.Errorf("%s is required", NATSTokenFileSetting)
 	case v.HealthPort == 0:
@@ -335,26 +336,33 @@ func sumDurations(terms ...time.Duration) (time.Duration, bool) {
 	return sum, true
 }
 
-// readIdentity reads IdentitySetting from set: required, and one NATS subject token.
+// readIdentity reads IdentitySetting from set: required, and of identityRule.
 func readIdentity(set map[string]string) (string, error) {
 	identity, ok := set[IdentitySetting]
 	if !ok {
 		return "", fmt.Errorf("%s is required: the catch-up identity the deployed grant of catchup-answer names", IdentitySetting)
 	}
-	if !identityToken(identity) {
-		return "", fmt.Errorf("invalid %s %q: want one NATS subject token, with no dot, wildcard or white space", IdentitySetting, identity)
+	if !validIdentity(identity) {
+		return "", fmt.Errorf("invalid %s %q: want %s", IdentitySetting, identity, identityRule)
 	}
 	return identity, nil
 }
 
-// identityToken reports whether identity is one nonempty NATS subject token.
-func identityToken(identity string) bool {
-	return identity != "" && !strings.ContainsAny(identity, ".*> \t\r\n")
+// identityRule is the rule of IdentitySetting: an identity the role chain's builders take, which
+// build catch-up's reply prefix from it (catchupReplyPrefix).
+var identityRule = fmt.Sprintf("one NATS subject token of at most %d bytes: no dot, wildcard or white space", native.RoleChainIdentityMaxBytes)
+
+// validIdentity reports whether identity is of identityRule.
+func validIdentity(identity string) bool {
+	_, err := catchupReplyPrefix(identity)
+	return err == nil
 }
 
 // catchupReplyPrefix is the reply prefix of the catch-up identity identity, under which the
 // answering connection takes every answer to its own requests.
-func catchupReplyPrefix(identity string) string { return "_INBOX_envoy.catchup." + identity }
+func catchupReplyPrefix(identity string) (string, error) {
+	return native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, identity)
+}
 
 // readNATSURLs reads NATSURLsSetting from set: required, and each server URL one nats.go reads as
 // written (natsurl.Check) with a NATS scheme, a host and, where it names one, a port from 1 to
