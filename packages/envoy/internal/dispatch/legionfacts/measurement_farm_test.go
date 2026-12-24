@@ -2,14 +2,6 @@
 
 package legionfacts
 
-// The base timing checkout copies admission_page_timing_farm_test.go,
-// measurement_farm_test.go, statement_tracer_test.go, pass_reads_bound_test.go and
-// session_issues_oracle_test.go, and changes no production file. LEGIONFACTS_FARM_BASELINE=1
-// (farmBaselineEnv) permits the base's missing pass lines and records, rather than
-// enforces, its time and read bounds. Counts and all measurement plumbing remain mandatory
-// there. A build that writes pass lines is no base, and fails under it (logPassLines), so
-// the head never runs with those relaxations.
-
 import (
 	"context"
 	"encoding/json"
@@ -35,22 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// farmBaselineEnv is the variable that, set to 1, runs these files in the base's mode, the
-// header's relaxations of the base alone.
 const farmBaselineEnv = "LEGIONFACTS_FARM_BASELINE"
 
-// farmCleanupBound is the deadline of each step of the measurement's cleanup on its own, so one
-// step's time never shortens the next's. The restore removes this test's observations and
-// rewrites every row of the snapshot's tables, thousands of issue_facts rows on the scale-1 seed,
-// each of which queues a pending delivery change through its table's triggers; the drain then
-// moves those changes into the change log a batch per transaction, and has more of them to move
-// where a timed pass rewrote every facts row. The cleanup logs each step's time; this bound is
-// for a Postgres that hangs, far inside the measurement Job's go test -timeout.
+const farmClockEnv = "LEGIONFACTS_FARM_CLOCK"
+
 const farmCleanupBound = 5 * time.Minute
 
-// farmMeasurement owns the disposable seed's consumer and the connection whose temporary
-// tables keep snapshots. The consumer never uses that connection, so snapshot work is
-// outside its timings and does not occupy a connection of its pool.
 type farmMeasurement struct {
 	run       *consumer
 	plans     *benchtime.Runner
@@ -63,10 +45,17 @@ type farmMeasurement struct {
 func openFarmMeasurement(t *testing.T) *farmMeasurement {
 	t.Helper()
 	url := os.Getenv(benchtime.DatabaseURLEnv)
-	plans := benchtime.Open(t, url)
+	return openFarmMeasurementOn(t, url, benchtime.Open(t, url))
+}
+
+func openFarmMeasurementOn(t *testing.T, url string, plans *benchtime.Runner) *farmMeasurement {
+	t.Helper()
+	if url == "" {
+		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
+	}
 	database := benchtime.OpenStore(t, url)
 	var project string
-	var now time.Time
+	var floor time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
 		select project_key from issues group by project_key order by count(*) desc, project_key limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the seed's largest project: %v", err)
@@ -74,8 +63,20 @@ func openFarmMeasurement(t *testing.T) *farmMeasurement {
 	if err := database.Pool.QueryRow(t.Context(), `
 		select greatest(clock_timestamp(),
 			(select max(observed_at) + interval '1 second' from legion_observations),
-			(select max(created_at) + interval '1 second' from events))`).Scan(&now); err != nil {
+			(select max(created_at) + interval '1 second' from events))`).Scan(&floor); err != nil {
 		t.Fatalf("read the measurement clock after the seed's inputs: %v", err)
+	}
+	now, clockFrom := floor, "the database's clock at this measurement's start"
+	if given := os.Getenv(farmClockEnv); given != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, given)
+		if err != nil {
+			t.Fatalf("%s=%q is no RFC 3339 moment: %v", farmClockEnv, given, err)
+		}
+		if parsed.Before(floor) {
+			t.Fatalf("%s=%s is before %s, the later of the database's clock and the seed's newest input, so a pass at it would read inputs from its future",
+				farmClockEnv, given, floor.Format(time.RFC3339Nano))
+		}
+		now, clockFrom = parsed.UTC(), farmClockEnv
 	}
 	m := &farmMeasurement{
 		run: startConsumer(history{database: database, fixture: legiontest.Fixture{Project: project}, now: now},
@@ -104,12 +105,10 @@ func openFarmMeasurement(t *testing.T) *farmMeasurement {
 			t.Errorf("drain the restored snapshot's changes: %v", err)
 		}
 	})
-	t.Logf("largest seed project=%s measurement_clock=%s baseline=%t", project, now.Format(time.RFC3339Nano), m.baseline)
+	t.Logf("largest seed project=%s measurement_clock=%s clock_from=%s baseline=%t", project, now.Format(time.RFC3339Nano), clockFrom, m.baseline)
 	return m
 }
 
-// snapshot copies only mutable derived state, not the seed's history. Names are this
-// file's constants, never input, and each test's tables live on its own connection.
 func (m *farmMeasurement) snapshot(t *testing.T, name string, tables []string) {
 	t.Helper()
 	for _, table := range tables {
@@ -139,8 +138,6 @@ func (m *farmMeasurement) restore(t *testing.T, ctx context.Context, name string
 	}
 }
 
-// catchUp leaves every feed at its actual head and stamps this build without changing
-// computed_at. A timed pass must leave that whole-read timestamp unchanged too.
 func (m *farmMeasurement) catchUp(t *testing.T) {
 	t.Helper()
 	run := m.run
@@ -196,8 +193,6 @@ func (m *farmMeasurement) observe(t *testing.T, issue, field string, value []byt
 	m.appended = append(m.appended, id)
 }
 
-// moveAdmission changes Waiting or Blocked, the fields blockMoved actually reads.
-// Alternating them also makes every restored run read a genuinely new move.
 func (m *farmMeasurement) moveAdmission(t *testing.T) {
 	t.Helper()
 	var before []byte
@@ -237,8 +232,6 @@ func (m *farmMeasurement) moveAdmission(t *testing.T) {
 	m.observe(t, legion.AdmissionKey, legion.FieldAdmission, after)
 }
 
-// measuredPass times pass itself, including its writes and pending-change drain.
-// Horizon setup, tracing-pool opening, snapshots and EXPLAIN are outside that interval.
 func (m *farmMeasurement) measuredPass(t *testing.T, name string, wantEvents int) (tracedPage, time.Duration) {
 	t.Helper()
 	before := len(m.tracer.Statements())
@@ -258,8 +251,6 @@ func (m *farmMeasurement) measuredPass(t *testing.T, name string, wantEvents int
 	return page, elapsed
 }
 
-// logPassLines reads portable JSON, not head-only passLine/pageLine types, so this
-// file runs unchanged on the frozen base. Absence is allowed only in baseline mode.
 func (m *farmMeasurement) logPassLines(t *testing.T, name, written string, wantEvents int) {
 	t.Helper()
 	var starts, ends []map[string]any
@@ -308,8 +299,6 @@ func (m *farmMeasurement) logPassLines(t *testing.T, name, written string, wantE
 	}
 }
 
-// logFarmPlan keeps the entire JSON plan beside its outline, top-node buffers,
-// answer size, per-relation row reads and independently counted bound.
 func logFarmPlan(t *testing.T, label string, plan json.RawMessage, bound rowsBound) {
 	t.Helper()
 	t.Logf("%s full JSON plan:\n%s", label, plan)
@@ -333,8 +322,6 @@ func farmOverreads(t *testing.T, plans []json.RawMessage, bound rowsBound) bool 
 	return false
 }
 
-// logFarmReads uses the union of all read-query intervals, not their sum: overlapping
-// queries count once. Rest includes writes/drain, Go work and time with no read in flight.
 func logFarmReads(t *testing.T, page tracedPage, elapsed time.Duration) {
 	t.Helper()
 	var reads []timedStatement
@@ -343,8 +330,6 @@ func logFarmReads(t *testing.T, page tracedPage, elapsed time.Duration) {
 		if !strings.HasPrefix(text, "select") && !strings.HasPrefix(text, "with") {
 			continue
 		}
-		// The drain's SELECT and the stale-row writes' WITH statements mutate
-		// state. Keep their time in rest-of-pass, not in the read interval union.
 		if compact := compactSQL(statement.SQL); strings.Contains(compact, "delivery_changes_drain(") ||
 			strings.Contains(compact, "pg_advisory_xact_lock(") ||
 			strings.Contains(compact, "deletefrom") || strings.Contains(compact, "insertinto") {
@@ -380,10 +365,6 @@ func logFarmReads(t *testing.T, page tracedPage, elapsed time.Duration) {
 	}
 }
 
-// filedFarmPlans explains the admission pass's actual filed-key reads on the base's
-// index setup (events_issue_created_by_session, events_session_issue_created and
-// issue_sessions_session dropped in a rolled-back transaction, explainControl) and the
-// running checkout's setup.
 func (m *farmMeasurement) filedFarmPlans(t *testing.T, page tracedPage) {
 	t.Helper()
 	read := readNamed(t, boundedReads(m.run.database.Pool), "readFiledIssues")

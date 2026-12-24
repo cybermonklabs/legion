@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,12 +12,35 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const censusRunnerPIDQuery = `select pid from pg_stat_activity where datname = current_database() and application_name = $1`
+
 // The decisions snapshot is the second connection of census --store. It keeps the
 // command's unbounded statement timeout after the first store snapshot closes.
+//
+//nolint:paralleltest // its statements around the census's wait run under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 	ctx := context.Background()
+	staleDatabase := storetest.Open(t)
+	config, err := pgx.ParseConfig(staleDatabase.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("parse the stale census connection: %v", err)
+	}
+	config.RuntimeParams["application_name"] = decisionsCensusApplicationName
+	stale, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the stale census backend: %v", err)
+	}
+	t.Cleanup(func() { _ = stale.Close(context.Background()) })
 	database := storetest.Open(t)
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	var unrelatedPID uint32
+	err = database.Pool.QueryRow(ctx, censusRunnerPIDQuery, decisionsCensusApplicationName).Scan(&unrelatedPID)
+	if err == nil {
+		t.Fatalf("the census lookup sees unrelated backend %d (stale backend %d), want no backend before this census starts", unrelatedPID, stale.PgConn().PID())
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("check for an unrelated census backend: %v", err)
+	}
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds artifact_versions: %v", err)
@@ -46,9 +68,7 @@ func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 		default:
 		}
 		var pid uint32
-		err := database.Pool.QueryRow(ctx, `
-			select pid from pg_stat_activity where datname = current_database() and application_name = $1
-		`, decisionsCensusApplicationName).Scan(&pid)
+		err := database.Pool.QueryRow(ctx, censusRunnerPIDQuery, decisionsCensusApplicationName).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false
 		}
@@ -60,7 +80,7 @@ func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 	if early, answeredFirst := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredFirst {
 		t.Fatalf("the decisions census answered %v before it queued behind artifact_versions", early.err)
 	}
-	time.Sleep(storetest.LockWaitPastTheDefault)
+	storetest.HoldPastTheDefault(t)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let artifact_versions go: %v", err)
 	}

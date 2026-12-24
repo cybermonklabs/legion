@@ -109,3 +109,33 @@ func TestALockTimerPastItsLastBoundReadsAsAbove(t *testing.T) {
 		t.Fatalf("its cell reads %q", got)
 	}
 }
+
+// section is the text of the markdown section that title opens, up to the next section.
+func section(md, title string) string {
+	_, rest, _ := strings.Cut(md, "## "+title+"\n")
+	text, _, _ := strings.Cut(rest, "\n## ")
+	return text
+}
+
+// checkRowWidths fails when a table row has more or fewer cells than its table's header.
+func checkRowWidths(t *testing.T, md string) {
+	t.Helper()
+	width := 0
+	for line := range strings.SplitSeq(md, "\n") {
+		if strings.HasPrefix(line, "|---") {
+			continue
+		}
+		if !strings.HasPrefix(line, "| ") {
+			width = 0
+			continue
+		}
+		cells := len(strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |"), " | "))
+		if width == 0 {
+			width = cells
+			continue
+		}
+		if cells != width {
+			t.Errorf("row has %d cells, its header %d: %s", cells, width, line)
+		}
+	}
+}

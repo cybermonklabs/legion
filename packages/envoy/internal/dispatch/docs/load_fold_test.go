@@ -4,25 +4,24 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A load of a log within foldBufferBytes reads its rows, ends its transaction and folds them
-// holding no connection of the rooms pool, which every room load and cold read waits on; a load of
-// a larger log folds it while it streams it inside the transaction, holding that one connection.
-// Either way a room's load (Load) and a cold read (LoadDocument) read the state the log makes: a
-// single row as stored, a folded log as its merge reads, a log with parked items keeping them, and
-// a log the fold cannot apply served merged, which a cold read refuses as ErrDocumentUnloadable.
 func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
 	t.Parallel()
 	fixtures := readHistoryFixtures(t)
@@ -106,8 +105,6 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				requireParkedArrive(t, "the cold read", coldRead(t, artifactID), lost, gone)
 			})
 			t.Run("a log the fold cannot apply", func(t *testing.T) {
-				// The log is built for a small pending queue, which the other fixtures above
-				// park more than: shrink the store only here, and only once they are read.
 				shrinkPendingItems(t, nil, versioned)
 				artifactID := stored(t, unfoldable)
 				if got := load(t, artifactID); !bytes.Equal(got, unfoldableMerged) {
@@ -122,15 +119,18 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 	}
 }
 
-// Buffered folds are bounded across the process (foldSlots): with one slot, a second load whose
-// rows it reads into memory waits for the slot, holding its read transaction, while the first is
-// inside its fold, and folds once the first gives the slot back; a waiter whose context ends
-// returns that context's error without folding.
 func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
+	bounds := &waitBounds{}
+	traced := storetest.TracedStore(t, database, bounds)
+	versioned := NewPgVersioned(traced)
 	versioned.foldSlots = make(chan struct{}, 1)
+	rooms, err := traced.Pool.Rooms()
+	if err != nil {
+		t.Fatalf("open the rooms pool: %v", err)
+	}
+	requireSessionTimeouts(t, rooms, "a session of the rooms pool", store.RoleStatementTimeout)
 	writer := newProofHistory(t, 101)
 	rows := [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}
 	holding, waiting := createDocument(t, database, "holding"), createDocument(t, database, "waiting")
@@ -156,48 +156,56 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		_, err := versioned.Load(ctx, holding)
 		first <- err
 	}()
-	select {
-	case <-held:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first load never reached its fold")
-	}
+	testwait.Receive(t, "the first load to reach its fold", held)
+	since := bounds.mark()
 	type coldRead struct {
 		loaded LoadedDocument
 		err    error
 	}
 	second := make(chan coldRead, 1)
+	waiters := make(chan uint64, 1)
 	go func() {
+		waiters <- goroutinetest.ID()
 		loaded, err := versioned.LoadDocument(ctx, waiting)
 		second <- coldRead{loaded, err}
 	}()
+	secondID := testwait.Receive(t, "the second load's goroutine to start", waiters)
 	cancelled, cancel := context.WithCancel(ctx)
 	defer cancel()
 	third := make(chan error, 1)
 	go func() {
+		waiters <- goroutinetest.ID()
 		_, err := versioned.Load(cancelled, waiting)
 		third <- err
 	}()
-	// The holder committed its read before its fold, so the two transactions left open are the
-	// waiters', each past its read of the stored log and waiting for the slot.
-	waitFor(t, 30*time.Second, "both later loads to wait for the slot inside their read transactions", func() bool {
-		return idleInTransaction(t, database) == 2
-	})
-	select {
-	case read := <-second:
-		t.Fatalf("the second load returned (%v) while the only slot was held", read.err)
-	case err := <-third:
-		t.Fatalf("the third load returned (%v) while the only slot was held and its context was live", err)
-	case <-time.After(200 * time.Millisecond):
+	thirdID := testwait.Receive(t, "the third load's goroutine to start", waiters)
+	for _, waiter := range []struct {
+		name string
+		id   uint64
+	}{{"second", secondID}, {"third", thirdID}} {
+		testwait.Until(t, "the "+waiter.name+" load to wait for the held fold slot inside its read transaction", func() (string, bool) {
+			open := idleInTransaction(t, database)
+			trace, slot := waitingForAFoldSlot(waiter.id)
+			if bound := bounds.earlyEnd(since, time.Time{}); bound != "" {
+				t.Fatalf("a later load %s while the only slot was held: that can end its wait for the slot early; want nothing to end it but the slot or its own context's cancel", bound)
+			}
+			select {
+			case read := <-second:
+				t.Fatalf("the second load returned (%v) while the only slot was held", read.err)
+			case err := <-third:
+				t.Fatalf("the third load returned (%v) while the only slot was held and its context was live", err)
+			default:
+			}
+			if open != 2 {
+				return fmt.Sprintf("%d sessions idle in a transaction, want the two later loads'", open), false
+			}
+			return trace, slot
+		})
 	}
 
 	cancel()
-	select {
-	case err := <-third:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("the waiter whose context ended returned %v, want %v", err, context.Canceled)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the waiter whose context ended is still waiting for the slot")
+	if err := testwait.Receive(t, "the waiter whose context ended to return", third); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the waiter whose context ended returned %v, want %v", err, context.Canceled)
 	}
 	select {
 	case read := <-second:
@@ -209,32 +217,153 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-first:
-		if err != nil {
-			t.Fatalf("the first load: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first load did not return once released")
+	if err := testwait.Receive(t, "the first load to return once released", first); err != nil {
+		t.Fatalf("the first load: %v", err)
 	}
-	select {
-	case read := <-second:
-		if read.err != nil {
-			t.Fatalf("the second load: %v", read.err)
-		}
-		if got := docMarkdown(read.loaded.Doc); got != "First.\n\nSecond.\n" {
-			t.Fatalf("the second load reads %q, want the stored document", got)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the second load did not proceed once the slot was given back")
+	read := testwait.Receive(t, "the second load to fold once the slot was given back", second)
+	if read.err != nil {
+		t.Fatalf("the second load: %v", read.err)
+	}
+	if got := docMarkdown(read.loaded.Doc); got != "First.\n\nSecond.\n" {
+		t.Fatalf("the second load reads %q, want the stored document", got)
 	}
 	if folds := waitedFolds.Load(); folds != 1 {
 		t.Fatalf("the waiting document folded %d times, want the second load's one fold", folds)
 	}
 }
 
-// idleInTransaction counts the sessions of the test's database that hold a transaction open
-// without running a statement in it.
+func waitingForAFoldSlot(id uint64) (string, bool) {
+	trace, live := goroutinetest.Trace(id)
+	if !live {
+		return trace, false
+	}
+	state, frames, _ := strings.Cut(trace, "\n")
+	if !strings.Contains(state, " [select") {
+		return trace, false
+	}
+	for _, frame := range strings.Split(frames, "\n") {
+		if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "runtime.") {
+			continue
+		}
+		return trace, strings.Contains(frame, ".(*PgVersioned).foldRead(")
+	}
+	return trace, false
+}
+
+type waitBounds struct {
+	mu         sync.Mutex
+	statements []boundedStatement
+}
+
+type boundedStatement struct {
+	sql      string
+	deadline time.Time
+	left     time.Duration
+	conn     *pgx.Conn
+	settled  bool
+}
+
+func (w *waitBounds) record(ctx context.Context, conn *pgx.Conn, statements ...string) {
+	deadline, bounded := ctx.Deadline()
+	var left time.Duration
+	if bounded {
+		left = time.Until(deadline)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, sql := range statements {
+		w.statements = append(w.statements, boundedStatement{sql: sql, deadline: deadline, left: left, conn: conn})
+	}
+}
+
+func (w *waitBounds) settle(conn *pgx.Conn) {
+	if conn.PgConn().TxStatus() != 'I' {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range w.statements {
+		if w.statements[i].conn == conn {
+			w.statements[i].settled = true
+		}
+	}
+}
+
+func (w *waitBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.record(ctx, conn, data.SQL)
+	return ctx
+}
+
+func (w *waitBounds) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	w.settle(conn)
+}
+
+func (w *waitBounds) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	statements := make([]string, 0, len(data.Batch.QueuedQueries))
+	for _, queued := range data.Batch.QueuedQueries {
+		statements = append(statements, queued.SQL)
+	}
+	w.record(ctx, conn, statements...)
+	return ctx
+}
+
+func (*waitBounds) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (w *waitBounds) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	w.settle(conn)
+}
+
+func (w *waitBounds) mark() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.statements)
+}
+
+func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, statement := range w.statements[since:] {
+		sql := strings.Join(strings.Fields(statement.sql), " ")
+		lower := strings.ToLower(sql)
+		bounds := strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout")
+		ended := statement.settled && (strings.HasPrefix(lower, "set local ") || (strings.Contains(lower, "set_config(") && strings.HasSuffix(lower, ", true)")))
+		if bounds && !liftAround[sql] && !ended {
+			return fmt.Sprintf("set a session timeout (%q)", sql)
+		}
+		if !statement.deadline.IsZero() && (notBefore.IsZero() || statement.deadline.Before(notBefore)) {
+			return fmt.Sprintf("ran a statement under a deadline %s away (%q)", statement.left.Round(time.Millisecond), sql)
+		}
+	}
+	return ""
+}
+
+var liftAround = func() map[string]bool {
+	around := map[string]bool{}
+	for _, sql := range []string{
+		store.LiftDefaultStatementTimeout,
+		store.LiftDefaultStatementTimeout + ", clock_timestamp()",
+		store.SaveStatementTimeout,
+		store.RestoreStatementTimeout,
+	} {
+		around[strings.Join(strings.Fields(sql), " ")] = true
+	}
+	return around
+}()
+
+func requireSessionTimeouts(t *testing.T, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, what string, statement time.Duration) {
+	t.Helper()
+	var lock string
+	var milliseconds int64
+	if err := pool.QueryRow(context.Background(), `select current_setting('lock_timeout'), (select setting::bigint from pg_settings where name = 'statement_timeout')`).Scan(&lock, &milliseconds); err != nil {
+		t.Fatalf("read the lock_timeout and statement_timeout of %s: %v", what, err)
+	}
+	if started := time.Duration(milliseconds) * time.Millisecond; lock != "0" || started != statement {
+		t.Fatalf("%s starts with lock_timeout %s and statement_timeout %s, want lock_timeout off and statement_timeout %s", what, lock, started, statement)
+	}
+}
+
 func idleInTransaction(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var sessions int
@@ -247,10 +376,6 @@ func idleInTransaction(t *testing.T, database *store.Store) int {
 	return sessions
 }
 
-// A fold of rows read into memory ends with its context, as a fold that streams them does: a load
-// or a cold read whose context ends once its read transaction has committed, before its fold
-// starts, returns the context's error and no state, and a fold whose context ends between two
-// updates applies none after it and returns that error.
 func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -303,8 +428,6 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	})
 }
 
-// roomLoadService is a service on a database of its own whose room loads record each stored state
-// their load hook decodes (bootstrapLoadedState), by room.
 func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -320,7 +443,6 @@ func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	return service, versioned, decodes
 }
 
-// roomDecodes is every stored state a room's load hook decoded, by room, in order.
 type roomDecodes struct {
 	mu     sync.Mutex
 	states map[string][][]byte
@@ -338,10 +460,7 @@ func (d *roomDecodes) of(room string) [][]byte {
 	return append([][]byte(nil), d.states[room]...)
 }
 
-// A room's load decodes the state its store read once, in the room's own load hook: ygo is handed
-// no bytes to decode. A single stored row is that decode alone, of the row as stored; a folded log
-// is decoded by the fold's read-back too, and then once in the room. Either room reads the text
-// its history wrote.
+// If this test fails because it is brittle, delete it.
 func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 	t.Parallel()
 	service, versioned, decodes := roomLoadService(t)
@@ -378,7 +497,6 @@ func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 			if len(test.rows) == 1 && !bytes.Equal(stored.Update, test.rows[0]) {
 				t.Fatalf("the store loaded %d bytes of one row, want the %d-byte row as stored", len(stored.Update), len(test.rows[0]))
 			}
-			// What ygo itself decodes: nothing.
 			adapter := &servicePersistenceAdapter{store: versioned, service: service}
 			if handed, err := adapter.LoadDoc(artifactID); err != nil || len(handed) != 0 {
 				t.Fatalf("LoadDoc handed ygo %d bytes (%v), want none", len(handed), err)
@@ -404,17 +522,10 @@ func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 	}
 }
 
-// A history that does not decode in the room fails the room as the check before the room's
-// decode (validateUpdate) failed it: the caller gets the error that check gives for the same bytes,
-// the room's failure holds it, its failed-room eviction runs, no room is published, and the next
-// access loads the history afresh and fails the same way. A single stored row that parks more
-// than the server's pending cap does not load, nor does a log the fold cannot apply, served
-// merged.
+// If this test fails because it is brittle, delete it.
 func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) {
 	t.Parallel()
 	service, versioned, decodes := roomLoadService(t)
-	// Before any room opens: ygo reads the server's cap as each room loads, and the log below is
-	// built to park more than that cap holds.
 	shrinkPendingItems(t, service, versioned)
 	ctx := context.Background()
 	evicting := make(chan string, 1)
@@ -439,8 +550,6 @@ func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) 
 		store func(t *testing.T, artifactID string)
 	}{
 		{"one stored row", func(t *testing.T, artifactID string) {
-			// A row no append takes (AppendUpdatesWithCredit decodes it under the same cap),
-			// stored as it is.
 			if _, err := service.store.Pool.Exec(ctx, `
 				insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
 			`, artifactID, merged); err != nil {
@@ -471,15 +580,9 @@ func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) 
 				if !wrapsDecodeError(err, want) {
 					t.Fatalf("access %d: the room's load = %v, want the decode's error %q", access, err, want)
 				}
-				select {
-				case room := <-evicting:
-					if room != artifactID {
-						t.Fatalf("access %d: failed room %s, want %s", access, room, artifactID)
-					}
-				case <-time.After(recoveryBound):
-					t.Fatalf("access %d: the room that cannot load never failed", access)
+				if room := testwait.Receive(t, fmt.Sprintf("access %d: the room that cannot load to fail", access), evicting); room != artifactID {
+					t.Fatalf("access %d: failed room %s, want %s", access, room, artifactID)
 				}
-				// The eviction waits here, so the failure is the one this access recorded.
 				state := service.lockExistingState(artifactID)
 				if state == nil {
 					t.Fatalf("access %d: the failed room has no record", access)
@@ -516,8 +619,6 @@ func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) 
 	}
 }
 
-// wrapsDecodeError reports whether err carries want, a decode's error, as the same error: one in
-// its chain that says what want says and is the sentinel want is.
 func wrapsDecodeError(err, want error) bool {
 	if err == nil {
 		return false

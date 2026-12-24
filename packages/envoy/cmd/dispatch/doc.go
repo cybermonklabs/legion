@@ -51,8 +51,8 @@
 // did not stamp a commit.
 //
 // fleet_commit is the commit of the latest server.started announcement that all live processes
-// serve one build. It is null before the first announcement or the process’s first read. It may
-// lag by one announcer pass (startup.Interval).
+// serve one build. It is null before the first announcement or the process’s first read. Each
+// announcement's insert wakes every process's announcer, which reads it then.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
@@ -88,7 +88,7 @@
 // successful read, and off if the process does not run the loop.
 //
 // All four loops are off without the App private key. Webhook redelivery and CI reconcile also
-// require NATS.
+// require NATS. CI reconcile is off when the CI lane serves the event-fed record.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -119,7 +119,7 @@
 // with the same App fails.
 //
 // One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
-// one import of every enabled source, one delivery reconcile or one CI reconcile.
+// one import of every enabled source or one delivery reconcile.
 //
 // The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
 // command, the architecture source Refresh action and dispatch architecture-sync do not record
@@ -128,17 +128,14 @@
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
-// notes no failure also records nothing. Examples are a sweep before NATS connects, a CI pass
-// that cannot bind a CI record writer or has no repositories to read, or an import without enabled sources.
+// notes no failure also records nothing. Examples are a sweep before NATS connects or an import
+// without enabled sources.
 // This also includes delivery reconcile with no work in its head refresh or optional close step
 // and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
 // A separate context bounded by githubreads.recordTimeout writes the result.
 // A pass that meets its own deadline can still record its result.
 // A failed record write logs at ERROR and does not change the pass.
-//
-// A CI pass can be complete in ci_reconcile_passes and failed in github_read_attempts. The first
-// says how the pass ended. The second says whether its GitHub read failed.
 //
 // # What counts as a GitHub read failure
 //
@@ -190,17 +187,6 @@
 // RateLimitError itself omits the response body for every 2xx status. This also keeps the data out
 // if a loop records that error before a client note.
 //
-// The CI reconcile pass reads heads from the database. It uses REST to read their check runs and check suites.
-// It also reads commit statuses over REST if the repository token grants Commit statuses access.
-//
-// A failed status read reports this note: ci reconcile read no commit status of <owner>/<repo>#<n> at <sha>: <error>
-// The error is from the REST read. The pass can still record the check runs and suites.
-//
-// A merged pull request search names the page cursor and the first GitHub error if a 200 carries
-// errors.
-// The note includes page after "<cursor>": <message>.
-// It does not include the answer data.
-//
 // The loop can report a failure when it abandons part of the configured read, including a database
 // error that makes it abandon that work. It uses the loop’s own error and includes the repository
 // if known.
@@ -208,11 +194,11 @@
 // Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
 // stops the sweep.
 //
-// CI reports a token lookup failure or a head that it cannot read, including an oversized response.
-// A malformed repository name is stamped read without a failure note.
-// The App coverage check logs missing project defaults in repositories_without_app and notes a failure.
+// The delivery reconcile's CI-results repair reports a token lookup failure, a run listing or read
+// it cannot complete, including an oversized response. The App coverage check logs missing project
+// defaults in repositories_without_app and notes a failure on the delivery reconcile's attempt.
 // That check does not include repositories named only by an issue.
-// After a completed coverage check, it waits at least cireconcile.AppCheckInterval before checking again.
+// After a completed coverage check, it waits at least delivery.AppCheckInterval before checking again.
 //
 // A failed REST status read counts, including HTTP 403, 404, 422 and 5xx, a transport or decode error,
 // or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at
@@ -275,24 +261,46 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_mention_sends_held and envoy_dispatch_mention_send_held_oldest_seconds report the
-// count and oldest wait of mention sends behind an earlier event.
 // envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds do the same for fallback copies. These
+// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
+// fallback copies behind an earlier event. These
 // gauges omit owner labels because owner keys are private and unbounded.
 //
 // A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
 // its owner, the earlier event and its publish_error. Each failed attempt to publish that earlier
 // event logs dispatch outbox: publish event at ERROR.
 //
-// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements made
-// without a version guard. Dispatch accepts them until every deployed dispatch client sends a
-// version token. Each logs the artifact and document at INFO, not the caller.
-// Use the upload path and time to match the access log, which carries the caller and User-Agent.
+// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
+// readable documents made without a version guard. Dispatch accepts them until every deployed
+// dispatch client sends a version token. Each logs kind=replacement, the artifact and document
+// at INFO, not the caller. Use the upload path and time to match the access log, which carries
+// the caller and User-Agent.
 //
 // envoy_dispatch_file_replacements_unguarded_total counts the same unguarded replacements of files
 // and pictures, including dashboard uploads. It logs the artifact and file at INFO without the
 // caller.
+//
+// envoy_dispatch_document_repairs_total separately counts full-document uploads that repair a
+// document outside the Proof schema. Such a document has no version token to supply. Each repair
+// logs kind=repair, the artifact and document at INFO, not the caller. Repairs do not increase
+// envoy_dispatch_document_replacements_unguarded_total.
+//
+// Both document counters start at zero when the process starts. A scrape window that includes a
+// restart therefore counts each process's first replacement and first repair.
+//
+// envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
+// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
+// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
+// and scope gates, never its handler's work between them. It is observed once per request on the
+// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
+// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
+// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
+// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /readyz,
+// /metrics, /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
@@ -307,6 +315,10 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
+// role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
+// logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
+//
 // envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
 // /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
 // format is csp-report or reports+json. The labels are bounded even though anyone reaching the
@@ -318,6 +330,13 @@
 // envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
+//
+// envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
+// label, are the broker token check's: the most distinct tokens whose introspection answers were
+// live at once since the process started, counted whether or not its answer cache had room for
+// them (ciphertoken.Verifier.LivePeak), and the answers that cache holds at most
+// (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
+// with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
 //
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
@@ -344,6 +363,48 @@
 // An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
 // three series. No label holds a repository, a path or a token.
 //
+// The github_api_rate_limit_used, remaining, limit, reset_timestamp_seconds, utilization_ratio
+// and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit
+// fraction seen for that exact reset. Each gauge name starts with github_api_rate_limit_.
+// latest_response_timestamp_seconds advances on a valid response even when the peak stays put.
+// The labels are installation (numeric), resource, source="response", and window_slot. Slots are
+// local to this process. Pair them with the reset value and the scrape target, never with a slot
+// from another process. Each reset stays for five minutes after it ends. window_overflow is 1
+// by installation, resource and source when a reset did not fit; the observed peak is then only
+// a lower bound. A 304 or GET /rate_limit does not update a slot. A GitHub idle reply (used zero)
+// cannot open a slot. An unrecognized installation, unknown resource, or incomplete set of rate
+// headers supplies no budget measurement.
+//
+// last_refusal_timestamp_seconds records only actual upstream refusals, by installation,
+// resource, source and class (primary or secondary), independent of the window slots. The
+// installation label is omitted when unknown, and an unknown resource is labelled unknown.
+// Each refusal also writes a github_quota_refusal record without request or response contents.
+// A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
+// envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.
+// A successful reply or an existing hold is not a refusal.
+// github_quota_inspection_gap records response identity and time when the body cannot be
+// classified. The observation still retains independently valid header evidence.
+// A new process has no refusal timestamp until it sees one, not a zero series.
+//
+// envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
+// process publishes (githubRatePass in githubrate_events.go): result stored (the notification
+// stream took it), duplicate (the stream held a message under its id already) or failed (no stream
+// confirmed a copy; the message's seq is then a gap a reader sees).
+//
+// envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
+// request a route's line is written for (accesslog.Observer): from the route taking the request to
+// the end of its reply's last write, or, for a response that streams (an upgrade's 101, an event
+// stream, an attachment), to its first byte. method is a method the router mounts, HEAD beside GET,
+// or other for any other; route is the mounted pattern the request's line names, or unmatched or
+// refused; code is the status class, 1xx to 5xx (a status of 600 or more is 5xx), where a request
+// its client closed (the line's 499) is 4xx and one whose handler panicked is 5xx. Those two read
+// the request as its handler left it, so they reach a reply, and a response that streams keeps the
+// class it was observed under at its first byte. The buckets are metrics.LimitBuckets: 26 bounds
+// from 0.005 s to 60 s, among them each response-time limit Dispatch is judged by (0.3, 0.5, 1, 2
+// and 2.5 s), so the count at or below a limit is exact. A series appears at its first request.
+// The probes, /metrics and the web app's pages and files write no request line, so they and a
+// scrape are not timed.
+//
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //
@@ -355,14 +416,16 @@
 // deployment's connection ceiling before the process opens any connection. The budget is the most
 // connections that all server processes of the deployment may hold together. The processes value
 // is the most of those processes that hold connections at one time: while a release rolls, the new
-// replicas, the surge pods and the old pods still in their grace period.
+// replicas, the surge pods and the old pods still in their grace period, and with the migrate step
+// the migrate process beside them.
 //
 // The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
-// process at its ceiling: every pool plus store.ListenerConnections (see the [Operating limits]
-// reference for their values). It refuses to start when the product is above the budget, and names
-// the budget, the processes, the connections of one process, the product and how to fix it. It
-// checks the configured worst case, not the connections open now, because the worst case is what
-// reaches the database's max_connections while a release rolls.
+// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
+// and store.HealthRetirementConnections (see the [Operating limits] reference for their values).
+// It refuses to start when the product is above the budget, and names the budget, the processes,
+// the connections of one process, the product and how to fix it. It checks the configured worst
+// case, not the connections open now, because the worst case is what reaches the database's
+// max_connections while a release rolls.
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -371,13 +434,13 @@
 // msg="dispatch: no connection budget is set" once.
 //
 // Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings and
-// counts the processes from the Deployment's update rule (packages/envoy/infra/README.md,
-// "gcp:Dispatch"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
+// counts the processes from the Deployment's update rule (packages/envoy/infra/docs/gcp-dispatch-inputs.md,
+// "Connection budget"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
 //
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261211205958_role_statement_timeout sets this default
+// (store.RoleStatementTimeout). Migration 20261224031500_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
@@ -448,7 +511,10 @@
 //   - 340 s, objectReadStatementTimeout: the object pass's reads (graphcensus/projects_backfill.go,
 //     objectRead).
 //   - 170 s, backlinkCountStatementTimeout: the backlink counts (refs/backlink_counts.go,
-//     BacklinkCounts and QueueBacklinkCounts).
+//     BacklinkCounts and QueueBacklinkCounts), and the ask's count, whose read holds the live count
+//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts). The
+//     kept-count worker's reads keep its own transaction's bounds (refs/kept_counts_worker.go,
+//     keptCountBegin).
 //   - 150 s, windowsStatementTimeout: the block windows' write (refs/blocks.go, writeWindows).
 //   - 150 s, versionInsertStatementTimeout: a document version's insert (docs/mutation.go,
 //     versionInsert).
@@ -470,13 +536,55 @@
 //     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
 //     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
 //
-// One statement that no Query Insights row names keeps a bound of its own as well:
+// Statements that no Query Insights row names keep a bound of their own as well:
 //
+//   - 10 min, textTreeDropStatementTimeout: the guarded drop of a detached partition of text_trees
+//     (store/text_tree_partitions.go, guardedDropTextTreePartition), whose time is the unlink of
+//     its files.
 //   - 5 min, walkedColumnsAnalysisTimeout: the census backfill's analyze of the columns its walks
 //     read their rows by (graphcensus/backfill.go, analyzeWalkedColumns), the migration runner's
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
+//     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
+//     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
+//     shared pool, whose sessions opened after the role-default migration start at the role's
+//     default, and the fill pass on the display tree pool, at TextTreeStatementTimeout.
+//
+// The index of a whole version of a document runs under a bound of its own, since its reads and
+// writes grow with the version's blocks: a 150,000-block version's settlement measured its
+// graph_nodes insert at 17.8 s and its document_blocks insert at 23.1 s alone on a build runner,
+// and past 30 s under load.
+//
+//   - 150 s, wholeVersionStatementTimeout, for every statement of the transaction, its reads and
+//     its write phase (docs/reference_excerpts.go, wholeVersionBeginQuery), where no wait of the
+//     transaction must stay unbounded: a document settlement's (docs/settlement.go,
+//     settleRoomWithin) and the block-index reconciliation's pass over an owed document
+//     (docs/block_index.go, indexOwedDocument), which indexes each document whose write left its
+//     blocks to it. A statement in it that keeps a bound of its own (the version insert at 150 s,
+//     the tuple append and the version event's read at 140 s) gives this one back after it, and
+//     its lock waits keep this one (Lock waits, below).
+//   - 150 s, wholeVersionStatementTimeout, for the index's reads and every write it queues alone
+//     (docs/reference_excerpts.go, boundWholeVersionIndex), in every other transaction that
+//     indexes a version: a request's version write (an edit's, a named version's, a rebuild's, the
+//     anchor of an ask's or a comment's, a comment's delete), an upload's and an issue creation's
+//     (indexRenderedVersion; for a version of more than deferBlockIndexBlocks blocks
+//     indexDeferredVersion's typed-node pass and references; for a version with no rendering
+//     indexUnrenderedVersion's references), and the decisions step's restore. The index gives the
+//     transaction back the bound it had, kept in settings of its own, so the transaction's other
+//     statements and its lock waits keep theirs. The one lock wait of an index's references, the
+//     excerpt clear a version owes while a process of an older build serves (refs.ClearExcerpts),
+//     runs after the index gives its bound back.
+//   - 150 s, blockRefsStampStatementTimeout, for a document's block_refs stamp after its event
+//     (refs/refs.go, queueStamp), which names every block_refs row the index wrote, so it grows
+//     with the version's mentions, on every path that stamps a document, set before it and given
+//     back after it.
+//   - 150 s, excerptWriteStatementTimeout, for the two statements outside a version's index that
+//     write every mention row of one document (refs/excerpts.go): the reconciliation's record
+//     (RecordExcerpts) and the marking's owe of each stale document (MarkStaleExcerpts), set before
+//     them and given back after them. At 150,000 mention rows of one document they took up to
+//     20.6 s and 12.0 s, past a third of the default.
 //
 // Not every statement that production measured past 20 s keeps a bound of its own. Twelve rows of
 // production's pg_stat_statements measured at 30 to 64 s, and its row of 4,809,105 calls with a
@@ -495,12 +603,22 @@
 // (advisorystore's lockwait.go) and sends every take that waits between them in the take's round
 // trip, whether it goes out alone (Take.Exec, Take.Scan, Take.Query), in a batch beside other takes
 // and the read they guard, or tracked on a write phase's batch (Batch.Send). A row's or a table's
-// lock waits this way through the store's helpers, which send the same statements
-// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.WriteBatch.QueueLockWait). A take a caller embeds in a statement of
-// its own (Take.Embed) goes out as written, under the bound in force, and a take whose save or lift
-// fails, as in a transaction a failed statement aborted, answers that failure, times no wait and
-// starts no hold.
+// lock waits this way through the store's helpers, which queue the same statements through the
+// registry (advisorystore.QueueLift, through store.QueueLiftDefaultStatementTimeout,
+// store.ExecLockWait, store.ExecLockWaitTag and store.WriteBatch.QueueLockWait); a Queue of
+// store.LiftDefaultStatementTimeout by hand is no lock wait. A take a caller embeds in a statement
+// of its own (Take.Embed) goes out as written, under the bound in force, and a take whose save or
+// lift fails, as in a transaction a failed statement aborted, answers that failure, times no wait
+// and starts no hold.
+//
+// The lift covers each statement's prepare too. pgx prepares the statements of a batch that its
+// connection has not prepared in a round trip of their own, before any of them runs, so under the
+// session's default; and parse analysis takes an access share lock on each table a statement
+// names, so a prepare can queue behind a table lock. So the first statement of each wait has pgx,
+// before that round trip, prepare the wait's statements on the batch's connection under the lift:
+// in a savepoint of the caller's transaction, or in a transaction of its own on a connection that
+// holds none. A connection that has prepared them all sends nothing more; one that has not sends
+// two round trips more, and one for each statement it prepares.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -509,15 +627,18 @@
 // value is absent, such as after discard all or reset all. So a transaction that set a bound of its
 // own keeps that bound on its lock waits too. For example, the Inbox's mark-all, dismissal and marks
 // transactions bound every statement at 10 s (boundInboxStatements), because they hold owners'
-// locks in shared mode.
+// locks in shared mode. A document settlement's and the block-index reconciliation's waits for
+// their document's locks end at their transaction's 150 s (wholeVersionStatementTimeout), more
+// than three times the longest hold of a document's owner lock measured, 44 s, by a block-index
+// pass.
 //
 // The wait still ends when the request's context ends, and under any lock_timeout in force. The
 // statements after it run under the bound in force before it. Each helper waits this way for every
 // caller: a request writer, a background pass and a boot path alike. These waits use the helpers:
 //
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
-//     LockOwnersAndRead, QueueLockOwner, and the owners' rows beside an earlier build), and so
-//     docs' lockArtifactOwner and api's lockIssueOwners. A try (TryLockOwners) waits for nothing.
+//     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
+//     lockIssueOwners. A try (TryLockOwners) waits for nothing.
 //   - The decision step's boot lock (docs/decision_step.go), a room's append lock
 //     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
 //     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
@@ -527,32 +648,53 @@
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
 //     (lockSettlementFence).
 //   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
-//     project's rank allocation, a root's spec terms, a person's marks, the row of the message a
-//     delivery is accepted on (lockDeliveredMessage), the rows of the messages a stop withdraws
-//     (lockWithdrawnMessages), the row of the parent a reply names a block of
-//     (queueReplyParentMessageLock) and the root of the Agent thread a person's own reply marks
-//     read (queueOwnAgentReplyRootLock). Also the Inbox's rows, under its own 10 s: the Agent
-//     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
-//     and the caller's threads (lockInboxThreads).
+//     root's spec terms, a person's marks, the row of the message a delivery is accepted on
+//     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
+//     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
+//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
+//     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
+//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
+//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
+//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//   - In boardrank: a project's board rank (Lock), which a move that met a contended rank key also
+//     waits for alone, by the least project name that gives that key (WaitKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
 //     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of store.RecordReachedProjects.
-//   - In delivery: a program's deploys, the session groups and the change log's lock. In
-//     prioritystore: the priority order's rank allocation.
-//   - In store: the search items lock of the worker and the fill (lockSearchItems); and the lock
-//     that the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers).
+//     locks of accessrule.RecordReachedProjects.
+//   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
+//     kept CI runs (lockMergedHeadCI), the link reads of the stored pull requests a pass writes
+//     (lockStoredPullRequests), a pull request's facts row, which a settlement holding its
+//     approval check ask holds to its commit (lockWindowFacts), and a repository's merge-window
+//     base, which a base move's mark holds to its commit (lockWindowBase). In mergebotstore: a
+//     repository's staging start (Store.StartStaging) and the link reads of a staging half's pull
+//     requests (Store.RetireStagingHalf). In prioritystore: the priority order's rank allocation.
+//   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
+//     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
+//     lock that the priority_members and issue_resolved boot fills' batches take
+//     (lockPriorityMembers); the snippet cache's publication (GitHubSnippets.Publish); a pending
+//     GitHub link's row, which a completion holds to its commit (lockPendingLink); and a GitHub
+//     GraphQL lane's slot, a session-level lock on the lane's own connection
+//     (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
 //     retarget moves (planRetarget), the lenses whose kind a write states (lockLenses) and a lens
 //     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows and owed
 //     asks (lockBlockIndexRow, lockOwedAsks).
-//   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: a
-//     process's registration and renewal (lockRegistry). In legion: the observations' lock
+//   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
+//     registry, which a process's registration and renewal, the dashboard prune and the live run
+//     capability's read take (LockRegistry). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
+//   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
+//     working runs and a person's runs, which claims, creates and renewals take
+//     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
+//     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
+//     (lockCheckRunRows, lockCheckSuiteRows, lockWorkflowRunRows, lockWorkflowJobRows,
+//     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
+//     (lockReceiptObject).
 //
 // The coverage counts' production transaction (countsTransaction, embedqueue/counts.go) embeds its
 // registry row behind its own explicit bound in one statement list (Take.Embed), so the lock waits
@@ -568,9 +710,14 @@
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
 // skip locked) waits for nothing, and a migration's lock waits run under pgmigrate.LockTimeout. The
 // shutdown settlement's room lock is a waiting registry take: it lifts the role's default
-// statement_timeout, while its own 100 ms lock_timeout remains effective. The write phase's owner
-// lock (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at
-// once where the read phase holds it.
+// statement_timeout, while its own 100 ms lock_timeout remains effective. The text trees' partition
+// key is one too, whose own 500 ms lock_timeout ends its wait (withTextTreePartitionKey). The meaning
+// vectors partition attach's table lock waits through store.ExecLockWait, and its own 500 ms
+// lock_timeout ends that wait (attachMeaningVectorPartitionInTx); so does the text trees' guarded
+// drop's, under its own 1 s lock_timeout (guardedDropTextTreePartition). The write counts' triggers
+// install keeps its own 500 ms lock_timeout (store.InstallEmbeddingsWriteCountsTriggers). The write
+// phase's owner lock (store.QueueLockOwner) waits past the default like every lock-only statement,
+// and returns at once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the
@@ -579,35 +726,43 @@
 // TestATakeThatWaitsKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
 //
-// TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers, in
-// internal/dispatch/api/lock_wait_guard_test.go, holds the server's source to this section.
-// A statement that it reads as taking a lock that waits must reach Postgres through one of the
-// helpers above, which it checks at the calls that carry the lock, or stand on its named list of
-// exemptions under an entry that names that statement with its reason, such as the reasons this
-// section gives. A new lock that does neither fails the test, in an exempt function as anywhere else.
-// It reads no file of the registry, whose take paths lift the default themselves, and holds each
-// take a caller embeds in a statement of its own to the same two lists at the caller, whatever its
-// statement shows.
+// The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
+// runs, holds the server's source to this section. A statement that it reads as taking a lock that
+// waits must reach Postgres through one of the helpers above, which it checks at the calls that
+// carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
+// that names that statement with its reason, such as the reasons this section gives. A new lock
+// that does neither fails the vet, in an exempt function as anywhere else. It reads no file of the
+// registry, whose take paths lift the default themselves, and holds each take a caller embeds in a
+// statement of its own to the same two lists at the caller, whatever its statement shows. Each
+// package that holds a helper site (lockwaits.HelperSites) declares, in a test file of its own, a
+// test whose name ends in PastTheRolesDefault; the analyzer judges that in the pass that holds the
+// package's test files, so review holds a helper-site package with no test file of its own to it.
 //
-// The test reads a lock spelled in a literal, in a chain of literals and constants, in a
-// fmt.Sprintf, or in a chain that concatenates a local that its function declares once and sets
-// only from literals or constants, once for each value the local can take. It also reads a
-// statement whose only work is to call a function of the server's migrations whose body does
-// nothing but take a lock that waits, such as public.priority_members_lock(). It misses these forms:
+// The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
+// package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that
+// its function declares once and sets only from literals or constants, once for each value the
+// local can take. It also reads a statement whose only work is to call a function of the server's
+// migrations whose body does nothing but take a lock that waits, such as
+// public.priority_members_lock(): the analyzer reads no file but its package's Go files, so it
+// reads those functions from lockwaits.LockFunctions, which
+// TestTheLockFunctionsAreTheLockWaitsAnalyzersList (internal/dispatch/api/lock_wait_functions_test.go)
+// holds to the migrations. It misses these forms:
 //
 //   - A bare lock and a name, with no mode, no table and no semicolon (or after another statement,
 //     with no mode and no table): `lock issues` reads the same as English such as `lock owners`.
 //   - `"lock table " + name` with no mode: it renders as `lock table` and a gap, which reads the same
 //     as internal/pgmigrate's own statement-kind text `lock table`.
-//   - A lock clause held in a variable that the scan cannot fold (one set from a call, a parameter,
-//     a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
+//   - A lock clause held in a variable that the analyzer cannot fold (one set from a call, a
+//     parameter, a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
 //     strings.Builder or strings.Join rather than concatenation: it renders as a gap or as separate
 //     literals, because its text is known only at run time.
 //   - An advisory or row lock written without select or perform (such as
 //     `values (pg_advisory_xact_lock(…))` or `table t for update`), an owner_lock call whose mode is
 //     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
-//     comment: the Go scan requires select or perform beside those clauses, matches only literal
+//     comment: the analyzer requires select or perform beside those clauses, matches only literal
 //     owner_lock modes, and does not strip SQL comments from Go strings.
+//   - A lock in a file whose build constraints leave it out of the default build and of every linux
+//     tag set code_rules_vet vets: no compile of the package holds that file.
 //   - A lock-only function in a schema other than public or none, or with a double-quoted name or
 //     a $ in its name: the migration scan reads only unquoted names in schema public or with no
 //     schema.
@@ -640,7 +795,13 @@
 // (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
 // (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
 // so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds none of these forms; review, not this test, holds a new one to the rule.
+// holds one of these forms: api/going_grant.go's goingTokenCaller takes its token row's lock clause
+// as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
+// grant, and passes from its token case), so the analyzer does not see that row lock, and no
+// lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
+// revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
+// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
+// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
 //
 // # Caller share of database time
 //

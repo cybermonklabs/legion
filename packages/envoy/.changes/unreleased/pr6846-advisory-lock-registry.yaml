@@ -14,8 +14,13 @@ body: |-
   for its wait alone and keeps a bound its transaction set of its own, as the server's other lock
   waits do: it goes out between the statements that save the bound in force, lift the default
   and give the saved bound back, in the take's round trip, whether it goes out alone, in a batch
-  beside other takes and the read they guard, or on a write phase's batch. A direct conditional
-  take (`Take.Try`) or a caller's statement embedding a take runs alone under the bound in force.
+  beside other takes and the read they guard, or on a write phase's batch. On a connection that
+  has not prepared the wait's statements, it prepares them under that lift first, in a savepoint
+  of the caller's transaction or in a transaction of its own, so a prepare that queues behind a
+  table lock waits past the default too; the server's waits for a row's or a table's lock
+  (`store.ExecLockWait`, `store.ExecLockWaitTag`, `WriteBatch.QueueLockWait`) do the same. A
+  direct conditional take (`Take.Try`) or a caller's statement embedding a take runs alone under
+  the bound in force.
   A take behind a statement that failed answers that failure and records no wait and no hold.
   `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and
   `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and

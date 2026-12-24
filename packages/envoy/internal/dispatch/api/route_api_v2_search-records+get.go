@@ -14,8 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 	least, fallback, most := searchRecordsList.limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
-		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
-		Read: readNoHistory,
+		Sight: sightFiltered,
+		Read:  readNoHistory,
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
@@ -28,13 +28,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
 			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
 			"page_limit and page_offset, total " +
-			"(null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, " +
+			"(null where it failed), broadened (true where no item the search kept met the conditions its " +
+			"words write, a phrase, an OR or an exclusion, and it found items when it read those words again " +
+			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, " +
-			"null where none ran), less_embed_us (total_us less embed_us), status (ok, failed, timed_out or " +
+			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
+			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
+			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
+			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
+			"kind is missing; absent where the read failed before it " +
+			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
+			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
+			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
+			"is how long it then waited for the embedding), " +
+			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
+			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +
 			"499, a failure that was its client's own close, null for an answerer search), pipeline_version, " +
 			"real_caller, its results by rank (each result's 1-based place " +
@@ -46,8 +57,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none only to a caller that is not a restricted " +
-			"member; and a record of a person (a browser, a personal token, or a broker token acting for a person) " +
-			"or of a session only to a caller who may see that person or session; " +
+			"member. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
+			"records and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
 			"(caller_kind user) or of a client that starts with " + strings.Join(realCallerClientPrefixes, ", ") +
 			", and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, " +

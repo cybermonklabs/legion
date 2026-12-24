@@ -46,3 +46,36 @@ drop trigger if exists loadtest_event_commits on public.events;
 create trigger loadtest_event_commits
   after insert on public.events
   for each row execute function public.loadtest_record_event_commit();
+
+-- Commit time of each doc_updates row that holds a browser editor's durable-latency marker
+-- (lge<n>x, loadtest/editors.go), for the editors' durable probe. Dispatch rewrites a doc_updates
+-- row in place when a guarded landing moves parked bytes out of it (docs.landedGuardRewrites) or
+-- a refusal cuts a client's bytes out of it (docs.PgVersioned.RefuseGuarded), and the rewrite
+-- gives the row a new xmin: pg_xact_commit_timestamp of the row itself is then the rewrite's commit,
+-- not the store's. So this trigger copies each such row's artifact and version into
+-- public.loadtest_doc_update_commits inside the inserting transaction, and nothing updates that copy
+-- but a later insert of the same artifact and version, which is a new row: the copy's xmin is the
+-- transaction that stored the doc_updates row. The WHEN clause keeps every other insert to one
+-- byte search for "lge" (a false match only adds a row nobody reads).
+
+create table if not exists public.loadtest_doc_update_commits (
+  artifact_id uuid not null,
+  version bigint not null,
+  primary key (artifact_id, version)
+);
+
+create or replace function public.loadtest_record_doc_update_commit() returns trigger
+language plpgsql as $$
+begin
+  insert into public.loadtest_doc_update_commits (artifact_id, version) values (new.artifact_id, new.version)
+    on conflict (artifact_id, version) do update set version = excluded.version;
+  return null;
+end
+$$;
+
+drop trigger if exists loadtest_doc_update_commits on public.doc_updates;
+
+create trigger loadtest_doc_update_commits
+  after insert on public.doc_updates
+  for each row when (position('\x6c6765'::bytea in new.update) > 0)
+  execute function public.loadtest_record_doc_update_commit();

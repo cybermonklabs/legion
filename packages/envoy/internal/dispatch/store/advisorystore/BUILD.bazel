@@ -37,6 +37,7 @@ go_test(
         "recorder_test.go",
         "rows_contract_test.go",
         "rows_test.go",
+        "sql_functions_test.go",
         "timers_test.go",
         "writeclock_arguments_test.go",
         "writeclock_test.go",
@@ -47,8 +48,10 @@ go_test(
     embed = [":advisorystore"],
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
+        "//packages/envoy/internal/lint/advisorylocks",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",

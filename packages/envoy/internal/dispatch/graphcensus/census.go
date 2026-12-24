@@ -328,8 +328,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
 	}
-	// This operator pass reads the whole store in one snapshot, and nothing measures how long
-	// that takes, so its transaction runs with no statement_timeout.
 	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}
@@ -384,8 +382,8 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
-// census reads the store only over a database that records every migration this binary embeds
-// (store.UnappliedMigrations): the release before this one, or its parent's, may hold a store of
+// census reads the store only over a database that records every required migration this binary
+// embeds (store.UnappliedRequiredMigrations): an earlier build may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
@@ -397,7 +395,7 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	if missing {
 		return "graph_nodes does not exist", nil
 	}
-	unapplied, err := store.UnappliedMigrations(ctx, tx)
+	unapplied, err := store.UnappliedRequiredMigrations(ctx, tx)
 	if err != nil {
 		return "", fmt.Errorf("read which of this build's migrations the database has applied: %w", err)
 	}

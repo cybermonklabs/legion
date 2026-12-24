@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,13 +24,12 @@ import (
 // default can end it before the test's poll of the queue runs on a loaded runner.
 // analyzeWalkedColumns must queue behind the hold and then answer no error, and its session read
 // the role's default again; with no bound of its own it fails either way, early or after the wait.
+//
+//nolint:paralleltest // every statement around the wait runs under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement around the wait runs under the role's 200 ms default.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	// One connection, opened after the role's default was set, so every statement below runs on
-	// the backend read here.
 	session := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns = 1 })
 	var pid uint32
 	if err := session.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
@@ -41,10 +39,6 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("the session starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, storetest.LockWaitRoleDefault)
 	}
 
-	// behindAHold runs call while a transaction of the test's own holds comments, and lets
-	// comments go storetest.LockWaitPastTheDefault after call's backend queued behind it. A call
-	// that answers before its backend is seen queued fails the test, unless mayEndFirst, where that
-	// answer is returned while the hold still stands.
 	behindAHold := func(what string, mayEndFirst bool, call func() error) error {
 		t.Helper()
 		holder, err := database.Pool.Begin(ctx)
@@ -66,7 +60,7 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 			}
 			t.Fatalf("%s answered %v before it queued behind the hold on comments", what, early)
 		}
-		time.Sleep(storetest.LockWaitPastTheDefault)
+		storetest.HoldPastTheDefault(t)
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let comments go: %v", err)
 		}

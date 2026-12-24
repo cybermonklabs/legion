@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,7 +56,7 @@ func newScopedRigOn(t *testing.T, serving testServerOptions) scopedRig {
 // on.
 func (r scopedRig) asBeta(t *testing.T, method, path string, body any) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
-	return r.sendAlone(t, r.caller.presenting(t, method, path, r.token, body))
+	return sendAlone(t, r.deps, r.caller.presenting(t, method, path, r.token, body))
 }
 
 // asPersonAsync sends a request as the rig's person from another goroutine (sendAlone), and
@@ -63,17 +64,17 @@ func (r scopedRig) asBeta(t *testing.T, method, path string, body any) (<-chan *
 // on.
 func (r scopedRig) asPersonAsync(t *testing.T, method, path string, body any) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
-	return r.sendAlone(t, withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson))
+	return sendAlone(t, r.deps, withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson))
 }
 
-// sendAlone serves request from another goroutine through the rig's routes on a store of one
+// sendAlone serves request from another goroutine through deps' routes on a store of one
 // connection of its own (oneConnectionHandler), and answers its response on the channel it
 // returns, with that connection's backend process id. The test watches that one backend queue
 // behind the lock it holds (requireQueuedBehind): background work can satisfy a count of the
 // database's waiters.
-func (r scopedRig) sendAlone(t *testing.T, request *http.Request) (<-chan *httptest.ResponseRecorder, uint32) {
+func sendAlone(t *testing.T, deps Deps, request *http.Request) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
-	handler, pid := oneConnectionHandler(t, r.deps)
+	handler, pid := oneConnectionHandler(t, deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -259,10 +260,10 @@ func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
 	}
 }
 
-// Results retraction: the check's issue's project is read in the transaction before the issue's
-// owner lock, and again under it (refuseRetractionOfUncoveredCheck after store.LockOwner), so a
-// check whose project turned private while the retraction waited is refused as outside the
-// token's project.
+// Results retraction: the check's issue's project is read at the request's admission, before the
+// transaction (withinProjectScope, projectOfRetractedCheck), and again under the issue's owner lock
+// (refuseRetractionOfUncoveredCheck after store.LockOwner), so a check whose project turned private
+// while the retraction waited is refused as outside the token's project.
 func TestARetractionIsRefusedWhenItsCheckIsUncoveredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	rig := newScopedRig(t)
@@ -513,5 +514,64 @@ func TestARebuildIsRefusedWhenItsDocumentIsDeletedBetweenItsTwoReads(t *testing.
 		awaitAnswer(t, answered, "the rebuild of the document"), http.StatusGone, "ARTIFACT_DELETED")
 	if after := countRows(t, rig.database, versions, document.ID); after != before {
 		t.Fatalf("the refused rebuild left the document %d versions, want the %d it had", after, before)
+	}
+}
+
+// A write of a project's access, PUT /api/v2/projects/{key}/access or the PUT or DELETE of a person
+// on its list: whether its caller may make it is decided on the project's owner as read on the
+// pool (projectAccessWriter), and again on the owner read under the project's owner lock
+// (access.LockForAccessWrite in writeProjectAccess), which a change of owner takes too
+// (access.SetOwner), so an owner who gave the project away while the write waited is refused.
+func TestAnAccessWriteIsRefusedWhenItsCallerStopsOwningTheProjectBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	const project = "OWNED"
+	listed := "/api/v2/projects/" + project + "/access/persons/" + accessRestricted
+	for _, write := range []struct {
+		name, method, path string
+		body               any
+		listedFirst        bool
+	}{
+		{"owner", http.MethodPut, "/api/v2/projects/" + project + "/access", map[string]any{"owner": accessAdmin}, false},
+		{"person added", http.MethodPut, listed, nil, false},
+		{"person removed", http.MethodDelete, listed, nil, true},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAccessFixture(t, testServerOptions{})
+			f.project(t, project)
+			if write.listedFirst {
+				if answer := f.send(t, http.MethodPut, listed, nil, accessOwner); answer.Code != http.StatusOK {
+					t.Fatalf("the owner lists %s: %d %s", accessRestricted, answer.Code, answer.Body.String())
+				}
+			}
+			const list = `select coalesce(array_agg(principal_kind || ':' || principal order by principal_kind, principal), '{}') from project_access where project_key = $1`
+			var before []string
+			if err := f.database.Pool.QueryRow(context.Background(), list, project).Scan(&before); err != nil {
+				t.Fatalf("read %s's list: %v", project, err)
+			}
+			changes := f.accessChangers(t, project)
+
+			hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: project + "'s owner lock"}, store.ProjectOwner(project))
+			answered, backend := sendAlone(t, f.deps, newDispatchRequest(t, write.method, write.path, write.body, accessOwner))
+			requireQueuedBehind(t, hold, backend, answered, "the "+write.name+" write")
+			if _, err := hold.Tx.Exec(context.Background(), `update projects set owner = $2 where key = $1`, project, accessFull); err != nil {
+				t.Fatalf("give %s to %s: %v", project, accessFull, err)
+			}
+			if err := hold.Tx.Commit(context.Background()); err != nil {
+				t.Fatalf("commit %s's new owner: %v", project, err)
+			}
+			requireRefusedAs(t, "an access write whose caller stopped owning the project under its owner lock",
+				awaitAnswer(t, answered, "the "+write.name+" write"), http.StatusForbidden, "PROJECT_OWNER_REQUIRED")
+
+			var after []string
+			if err := f.database.Pool.QueryRow(context.Background(), list, project).Scan(&after); err != nil {
+				t.Fatalf("read %s's list: %v", project, err)
+			}
+			owner, err := access.ReadOwner(context.Background(), f.database.Pool, project)
+			if err != nil || owner == nil || *owner != accessFull || !slices.Equal(after, before) || !slices.Equal(f.accessChangers(t, project), changes) {
+				t.Fatalf("the refused write left %s owned by %v (%v) with list %v and changes by %v, want %s, %v and %v",
+					project, owner, err, after, f.accessChangers(t, project), accessFull, before, changes)
+			}
+		})
 	}
 }

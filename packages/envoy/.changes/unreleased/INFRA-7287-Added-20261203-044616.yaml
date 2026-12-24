@@ -8,7 +8,7 @@ body: |-
     `connectionBudget` (the instance's `maxConnections`, its `otherDatabases`, each role's budget and
     the other processes that connect), renders both settings from it, counting the app pods a roll
     runs at once, and refuses at preview a server budget under those pods or a sum above the
-    instance, naming every term. Migration `20261211205958_role_statement_timeout` gives the
+    instance, naming every term. Migration `20261224031500_role_statement_timeout` gives the
     server's role a default `statement_timeout` of 30 s in its database, so a statement that runs
     past it fails with SQLSTATE 57014. Transactional migrations use the runner's five-minute bound
     or declare `-- pgmigrate:statement-timeout <Go duration>`; a concurrent index drop runs under
@@ -18,7 +18,17 @@ body: |-
     band of 16.8 to 67 s, and that the server still sends, other than a statement whose only work
     is to take a lock, keeps a bound of its own, from 70 s to 340 s (the table in
     `cmd/dispatch/doc.go`, "Statements with bounds of their own"); the census backfill's analyze
-    of the columns its walks read keeps the runner's five-minute bound; the other statements that
+    of the columns its walks read keeps the runner's five-minute bound; the index of a whole
+    version of a document runs under 150 s: a settlement's transaction and the block-index
+    reconciliation's pass begin with a 150 s bound for every statement that keeps none of its
+    own, their waits for the document's locks included, and every other transaction that indexes
+    a version (an edit, a named version, a rebuild, an ask's or a comment's anchor, a comment's
+    delete, an upload, an issue's creation, the decisions step's restore) runs that index's reads
+    and writes at 150 s and keeps its own bound for the rest; a document's `block_refs` stamp after
+    its event, the excerpt reconciliation's record of a document and the marking that owes a stale
+    document's excerpts run at 150 s too; the read of an ask's count runs at 170 s with the
+    backlink count, and the kept count worker's reads keep their own transaction's bounds; the repair of a
+    detach-pending `text_trees` partition attaches it again at its detach's 55 s; the other statements that
     no Insights row names, 12 rows of `pg_stat_statements` at 30 to 64 s and one row of 4,809,105
     calls, run under the default. Each statement that only takes a lock, a row or a table lock included, lifts the
     session's default while keeping any bound its transaction set of its own. Two operator passes,

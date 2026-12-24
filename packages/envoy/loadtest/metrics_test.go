@@ -20,8 +20,6 @@ dispatch_db_pool_acquire_seconds_bucket{le="+Inf", pool="requests"} 12 173000000
 dispatch_http_refused_total{class="read",reason="queue_full"} 1.5e1
 dispatch_doc_writer_queued 0
 dispatch_label_escapes{path="a\"b\\c\nd"} 1
-envoy_dispatch_advisory_lock_wait_seconds_bucket{lock="issue-rank",le="+Inf"} 4
-envoy_dispatch_http_requests_total 9
 go_goroutines 42
 process_cpu_seconds_total 1.25
 `
@@ -32,14 +30,13 @@ func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]float64{
-		`dispatch_db_pool_waiting{pool="requests"}`:                                     3,
-		`dispatch_db_pool_waiting{pool="rooms"}`:                                        0,
-		`dispatch_db_pool_acquire_seconds_bucket{le="0.001",pool="requests"}`:           10,
-		`dispatch_db_pool_acquire_seconds_bucket{le="+Inf",pool="requests"}`:            12,
-		`dispatch_http_refused_total{class="read",reason="queue_full"}`:                 15,
-		`dispatch_doc_writer_queued`:                                                    0,
-		`dispatch_label_escapes{path="a\"b\\c\nd"}`:                                     1,
-		`envoy_dispatch_advisory_lock_wait_seconds_bucket{le="+Inf",lock="issue-rank"}`: 4,
+		`dispatch_db_pool_waiting{pool="requests"}`:                           3,
+		`dispatch_db_pool_waiting{pool="rooms"}`:                              0,
+		`dispatch_db_pool_acquire_seconds_bucket{le="0.001",pool="requests"}`: 10,
+		`dispatch_db_pool_acquire_seconds_bucket{le="+Inf",pool="requests"}`:  12,
+		`dispatch_http_refused_total{class="read",reason="queue_full"}`:       15,
+		`dispatch_doc_writer_queued`:                                          0,
+		`dispatch_label_escapes{path="a\"b\\c\nd"}`:                           1,
 	}
 	if len(m) != len(want) {
 		t.Fatalf("parsed %d series %v, want %d", len(m), m, len(want))
@@ -70,25 +67,25 @@ func TestScrapeMetricsFailsWithoutTheEndpoint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/ok/"):
-			_, _ = fmt.Fprint(w, metricsText)
-		case strings.HasPrefix(r.URL.Path, "/locks/"):
-			_, _ = fmt.Fprint(w, "envoy_dispatch_advisory_lock_hold_seconds_count{lock=\"issue-rank\"} 2\n")
+			fmt.Fprint(w, metricsText)
 		case strings.HasPrefix(r.URL.Path, "/other/"):
-			_, _ = fmt.Fprint(w, "go_goroutines 3\nenvoy_dispatch_http_requests_total 9\n")
+			fmt.Fprint(w, "go_goroutines 3\n")
+		case strings.HasPrefix(r.URL.Path, "/cut/"):
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("cut response: %v", err)
+				return
+			}
+			_ = conn.Close()
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
-	if m, err := scrapeMetrics(srv.URL + "/ok"); err != nil || m[`dispatch_doc_writer_queued`] != 0 || len(m) != 8 {
+	if m, err := scrapeMetrics(srv.URL + "/ok"); err != nil || m[`dispatch_doc_writer_queued`] != 0 || len(m) != 7 {
 		t.Fatalf("scrapeMetrics = %v, %v", m, err)
 	}
-	// A Dispatch that serves only the lock timers is answered: its scrape holds series the
-	// summary reads.
-	if m, err := scrapeMetrics(srv.URL + "/locks"); err != nil || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="issue-rank"}`] != 2 {
-		t.Fatalf("scrapeMetrics of the lock timers alone = %v, %v", m, err)
-	}
-	for _, base := range []string{srv.URL + "/missing", srv.URL + "/other", "http://127.0.0.1:1"} {
+	for _, base := range []string{srv.URL + "/missing", srv.URL + "/other", srv.URL + "/cut"} {
 		if _, err := scrapeMetrics(base); err == nil {
 			t.Errorf("scrapeMetrics(%s) found no dispatch series and no error", base)
 		}

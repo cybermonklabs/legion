@@ -20,21 +20,13 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// roleStatementTimeoutVersion is the migration that gives the role it runs as a default
-// statement_timeout of RoleStatementTimeout in the database it runs in.
-const roleStatementTimeoutVersion = 20261211205958
+const roleStatementTimeoutVersion = 20261224031500
 
-// roleSettingsQuery reads what pg_db_role_setting holds for the session's own role in the
-// session's own database: the settings `alter role … in database … set` gives, and no setting of
-// the role in every database or of the database for every role.
 const roleSettingsQuery = `select coalesce((
 	select setconfig from pg_db_role_setting
 	where setrole = (select oid from pg_roles where rolname = current_user)
 	  and setdatabase = (select oid from pg_database where datname = current_database())), '{}')`
 
-// shownStatementTimeout is a statement_timeout of d as Postgres shows it: its whole milliseconds in
-// the largest of the units d, h, min and s that holds them whole, else in ms, and 0 for none
-// ("30s", "1min", "200ms").
 func shownStatementTimeout(d time.Duration) string {
 	ms := d.Milliseconds()
 	if ms == 0 {
@@ -51,7 +43,6 @@ func shownStatementTimeout(d time.Duration) string {
 	return strconv.FormatInt(ms, 10) + "ms"
 }
 
-// requireStatementTimeout fails t unless the session query runs on shows statement_timeout want.
 func requireStatementTimeout(t *testing.T, name, want string, query sessionQuery) {
 	t.Helper()
 	var got string
@@ -69,8 +60,10 @@ func requireStatementTimeout(t *testing.T, name, want string, query sessionQuery
 // connection that sends none of Dispatch's settings answers it, and so does each kind of session a
 // second store opens (eachSessionDispatchOpens, the list TestEverySessionDispatchOpensRunsWithJITOff
 // reads), opened after Migrate because a setting reaches only the sessions that start after it.
-// The migration's text writes the value, which cannot read the constant, and this test holds the
-// two equal. A transaction that sets a bound of its own runs under that bound (StatementTimeoutSetting).
+// The one session that sends a bound of its own, the display tree fill's pool, runs under that
+// bound (TextTreeStatementTimeout) instead. The migration's text writes the value, which cannot
+// read the constant, and this test holds the two equal. A transaction that sets a bound of its own
+// runs under that bound (StatementTimeoutSetting).
 // The database is one the test migrates itself, not a clone, since storetest gives each clone the setting itself.
 //
 // Control: move the migration's up and down files out of migrations/ and this fails: the catalog
@@ -105,8 +98,13 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 		t.Fatalf("open a second store after the migration: %v", err)
 	}
 	t.Cleanup(second.Pool.Close)
+	ownBound := map[string]time.Duration{"the display tree fill pool": TextTreeStatementTimeout}
 	eachSessionDispatchOpens(t, ctx, second, func(name string, query sessionQuery) {
 		t.Helper()
+		if bound, ok := ownBound[name]; ok {
+			requireStatementTimeout(t, "the second store's "+name, shownStatementTimeout(bound), query)
+			return
+		}
 		requireStatementTimeout(t, "the second store's "+name, want, query)
 	})
 
@@ -132,8 +130,9 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 // transaction applies, since a build runs with no statement bound (pgmigrate's indexBuildSettings).
 // After each row every connection of the store's pool of four answers 200ms: the runner leaves
 // no bound of its own on a pooled connection. The real half-second waits make this test serial.
+//
+//nolint:paralleltest // each row runs the migration runner's statements under a 200 ms role default (testdb.WithRoleStatementTimeout) beside half-second waits (pg_sleep, a held lock), and its bound must end only the statements it names: parallel tests' load could push another statement past that 200 ms.
 func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
-	// Not parallel: each row waits half a second of real time past a role default of 200 ms (pg_sleep, a held lock), and its bound must end only the statements it names.
 	ctx := context.Background()
 	const (
 		roleDefault = 200 * time.Millisecond
@@ -142,14 +141,10 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 	held := 500 * time.Millisecond
 	things := &fstest.MapFile{Data: []byte("create table things (id integer)")}
 	for _, row := range []struct {
-		name string
-		set  fstest.MapFS
-		// behindAHolder applies the set's first migration, then the rest while a transaction of
-		// another connection writes things, which it ends once a statement of the migration has
-		// waited behind it for held.
+		name          string
+		set           fstest.MapFS
 		behindAHolder bool
-		// refused is the migration its declared bound ends, "" where every migration applies.
-		refused string
+		refused       string
 	}{
 		{
 			name: "a migration that declares no bound uses the runner's bound",
@@ -221,12 +216,6 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 	}
 }
 
-// migrateBehindAHolder applies set's first migration to s, then the whole set while a transaction
-// of a connection of its own holds a write on things, the table the first migration creates. Once
-// a backend of the database has waited behind that transaction for held, it commits the
-// transaction, and it answers what the whole set's migrate answered. A migrate that ends before
-// any backend waits behind the holder fails t with its answer. The wait is read on a third
-// connection, outside the holder's transaction, since a transaction reads pg_stat_activity once.
 func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Duration) error {
 	t.Helper()
 	ctx := context.Background()
@@ -258,8 +247,7 @@ func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Du
 		}
 		return struct{}{}, waiting
 	})
-	// The holder answers late on purpose: the wait behind it outlasts the role's default.
-	testwait.Pause(held)
+	testwait.Span(t, held, "no state shows whether the role's default statement_timeout will cut the migration's wait behind the holder, since it stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's commit, ends the wait, so the holder answers late on purpose, past that default")
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the holder's write: %v", err)
 	}
@@ -290,9 +278,6 @@ func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 		t.Fatalf("create the role the migration runs as: %v", err)
 	}
 	t.Cleanup(func() {
-		// A forced drop of the database ends a backend of the role only for a login that may
-		// signal it, which a login with createrole alone may not, so the role's sessions, closed by
-		// the cleanups registered after this one, are waited out first.
 		testwait.Until(t, "the role's sessions to end", func() (struct{}, bool) {
 			var sessions int
 			if err := s.Pool.QueryRow(context.Background(), "select count(*) from pg_stat_activity where usename = $1", role).Scan(&sessions); err != nil {

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The current blocks are read as a set rather than by a primary-key probe per link.
 func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -74,8 +73,6 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 		t.Fatal("missing set-based comment arm")
 	}
 	control := strings.Replace(statement, newArm, oldArm, 1)
-	// The deliberately slow pre-fix control compares shared buffers, not time, and can exceed
-	// the role's 30 s default on a busy machine.
 	var controlID string
 	var controlCount int
 	var controlBlocks float64

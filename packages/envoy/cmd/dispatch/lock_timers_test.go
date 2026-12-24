@@ -54,7 +54,7 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 	waitingOn(t, database.Pool, "the second create to wait at the project's owner lock", `%public.owner_lock(%`)
 	// Seen waiting, the second create has waited at least this long once the holder commits, and
 	// the first create longer at the rank lock, holding the owner lock all the while.
-	time.Sleep(1200 * time.Millisecond)
+	testwait.Span(t, 1200*time.Millisecond, "the waits and the hold this test reads are spans the server's lock timers measure on the wall clock: no state shows that one has passed a bucket's bound, synctest.Wait does not reach the server's process or Postgres, and the one later action, the holder's commit, ends both waits, so the holder keeps the rank lock past one second before it lets go")
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the rank lock: %v", err)
 	}

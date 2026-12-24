@@ -46,6 +46,11 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 	if t.embedded {
 		panic("advisorystore: an embedded take of " + t.row.Name + " goes out alone, never in a batch")
 	}
+	// A batched take answers its grant's clock in each row it answers, and this try answers no
+	// row where it took every key, so a batch could not time or hold what it took.
+	if t.firstRefused {
+		panic("advisorystore: a try of several " + t.row.Name + " keys goes out alone, never in a batch")
+	}
 	if b.takes == nil {
 		b.takes = make(map[*pgx.QueuedQuery]*attempt)
 	}
@@ -76,19 +81,21 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // part's T0, against S, the client's clock at the start of the write carrying the part's T0
 // (sentPart). Each take that waits (Take.waits) goes out between the statements around its wait,
 // which Send adds before and after the take's own query (lockwait.go), whose lift answers the
-// server's clock as the take starts (liftWithClock); a take that does not wait goes out behind the
-// server's clock alone. The take's own statement answers the clock at its grant (timedStatement).
-// The takes of another part of the same write batch are another send's. A part with no take goes
-// out as it is. Close the returned results as usual.
+// server's clock as the take starts (liftWithClock), and whose save has pgx prepare all of them
+// under the lift before it sends the part (liftedPrepare); a take that does not wait goes out
+// behind the server's clock alone. The take's own statement answers the clock at its grant
+// (timedStatement). The takes of another part of the same write batch are another send's. A part
+// with no take goes out as it is. Close the returned results as usual.
 func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) pgx.BatchResults {
 	if len(b.takes) == 0 {
 		return sender.SendBatch(ctx, batch)
 	}
-	takes, added := 0, 1 // added counts the statements Send adds, T0 the first
+	takes, waits, added := 0, 0, 1 // added counts the statements Send adds, T0 the first
 	for _, q := range batch.QueuedQueries {
 		if a := b.takes[q]; a != nil {
 			takes++
 			if a.take.waits() {
+				waits++
 				added += 3
 			} else {
 				added++
@@ -98,7 +105,7 @@ func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) 
 	if takes == 0 {
 		return sender.SendBatch(ctx, batch)
 	}
-	p := &sentPart{ctx: ctx, takes: b.takes, attempts: make([]*attempt, 0, takes)}
+	p := &sentPart{ctx: ctx, takes: b.takes, attempts: make([]*attempt, 0, takes), prepares: make([]liftedPrepare, waits)}
 	batch.QueuedQueries = p.queue(batch.QueuedQueries, added)
 	return &partResults{BatchResults: sender.SendBatch(context.WithValue(ctx, batchKey{}, p), batch), part: p}
 }
@@ -109,15 +116,19 @@ func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) 
 //
 // The opening query's rewriter arms the connection's clock for this part alone, after any pgx
 // deallocation round trip (clockArm.RewriteQuery). Frontend response reads separate preparation from
-// execution. S is the first execution flush's start above TLS, or, in QueryExecModeExec, the first
-// transport write's start because pgconn.ExecBatch bypasses the frontend writer. Later writes and
-// TLS records before the part's first answer cannot move it. Neither Send nor TraceBatchStart
-// supplies a substitute time. Without this part's clock reading its takes observe no wait and no
-// hold, while their connection state and recorder keep working (attempt.finish).
+// execution: pgx's own preparation round trip, and those in which the save of a wait that comes
+// later in the part prepares the wait's statements under its lift (liftedPrepare), which pgx calls
+// after the opening query's rewriter. S is the first execution flush's start above TLS, or, in
+// QueryExecModeExec, which prepares nothing apart from the part, the first transport write's start
+// because pgconn.ExecBatch bypasses the frontend writer. Later writes and TLS records before the
+// part's first answer cannot move it. Neither Send nor TraceBatchStart supplies a substitute time.
+// Without this part's clock reading its takes observe no wait and no hold, while their connection
+// state and recorder keep working (attempt.finish).
 type sentPart struct {
 	ctx      context.Context
 	takes    map[*pgx.QueuedQuery]*attempt // the Batch's, which can hold the takes of other parts
 	attempts []*attempt                    // this part's takes
+	prepares []liftedPrepare               // one for each take of the part that waits, not yet armed
 	at       time.Time
 	t0       time.Time
 	t0Read   bool
@@ -132,7 +143,8 @@ func (p *sentPart) client(server time.Time) time.Time { return p.at.Add(server.S
 // the statements around the wait of each take that waits, and the server's clock just before each
 // take that does not; added counts them. The save and the restore carry no callback, so Close
 // reads their answers; each clock and lift carries one that reads its clock, which a QueuedTake's
-// reads do by hand instead. It keeps the part's takes, in their order (attempts).
+// reads do by hand instead. The save carries the rewriter that prepares its wait's statements
+// under the lift (liftedPrepare). It keeps the part's takes, in their order (attempts).
 func (p *sentPart) queue(queued []*pgx.QueuedQuery, added int) []*pgx.QueuedQuery {
 	sent := make([]*pgx.QueuedQuery, 0, len(queued)+added)
 	extra := make([]pgx.QueuedQuery, added)
@@ -151,6 +163,8 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added int) []*pgx.QueuedQuer
 			extra[1] = pgx.QueuedQuery{SQL: liftWithClock, Fn: a.readLift}
 			extra[2].SQL = RestoreStatementTimeout
 			sent = append(sent, &extra[0], &extra[1], q, &extra[2])
+			p.prepares[0].arm(sent[len(sent)-4:])
+			p.prepares = p.prepares[1:]
 			extra = extra[3:]
 		default:
 			extra[0] = pgx.QueuedQuery{SQL: clockSQL, Fn: a.readStart}

@@ -1,11 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch stores the BM25 word counts of each search item longer than 4096 bytes in a table of
-  their own, search_items_bm25_counts, so no write of them rewrites a search item and moves its
-  scores. Triggers keep them current with each text write, a paced background fill writes those of
-  older items, and each boot reopens that fill when the counts were computed under another
-  configuration, PostgreSQL, pg_textsearch or collation version. Search continues to score the
-  original text. A search record's statement step no longer counts the bm25_read step's time.
+  A search record's statement step no longer counts the bm25_read step's time.
 time: 2026-12-13T16:30:08Z
 custom:
   Issue: pr9412

@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// perPod is the most connections one app pod opens, which every count of these tests is made of,
-// so they hold whatever the server's store.ConnectionsPerProcess is.
 const perPod = gcp.DispatchConnectionsPerPod
 
-// exampleConnectionBudget is a connectionBudget whose server role's budget is server, on an
-// instance of 800 connections that keeps otherDatabases of them for its other databases, with the
-// migration runner's lock watch (one process of one connection) and the census Job (one process of
-// two connections) declared beside the app's pods.
 func exampleConnectionBudget(server, otherDatabases int) *gcp.DispatchConnectionBudgetArgs {
 	return &gcp.DispatchConnectionBudgetArgs{
 		MaxConnections: 800,
@@ -31,8 +25,6 @@ func exampleConnectionBudget(server, otherDatabases int) *gcp.DispatchConnection
 	}
 }
 
-// connectionBudgetArgs is dispatchArgs at replicas app pods, under the writer hold's update rule
-// when held, with budget as its connectionBudget, none when nil.
 func connectionBudgetArgs(replicas int, held bool, budget *gcp.DispatchConnectionBudgetArgs) *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.Replicas = pulumi.IntRef(replicas)
@@ -41,8 +33,6 @@ func connectionBudgetArgs(replicas int, held bool, budget *gcp.DispatchConnectio
 	return args
 }
 
-// dispatchProvidersOnly are the registrations of a run refused before the component registers
-// anything: the test's own providers.
 var dispatchProvidersOnly = []string{gcpProviderType, randomProviderType, tailscaleProviderType}
 
 // The app's envoy-dispatch container gets DISPATCH_CONNECTION_BUDGET, roles.server, and
@@ -71,8 +61,6 @@ func TestTheConnectionBudgetRendersBothSettingsCountingTerminatingPods(t *testin
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			server := row.processes * perPod
-			// The instance's budget, 800 less otherDatabases less PostgreSQL's 3, is roles.server
-			// with the lock watch's 1 and the census Job's 2.
 			budget := exampleConnectionBudget(server, 800-3-(server+1+2))
 			settings, err := gcp.ResolveDispatch(connectionBudgetArgs(row.replicas, row.held, budget))
 			require.NoError(t, err)
@@ -86,7 +74,6 @@ func TestTheConnectionBudgetRendersBothSettingsCountingTerminatingPods(t *testin
 			env := appEnv(t, m)
 			requireOptionalEnv(t, env, "DISPATCH_CONNECTION_BUDGET", strconv.Itoa(server))
 			requireOptionalEnv(t, env, "DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(row.processes))
-			// The count is the one for the strategy the app's Deployment renders with.
 			require.Equal(t, row.strategy, deploymentSpec(t, m, "example-dispatch")["strategy"])
 
 			want := deploymentPodTemplate(t, base, "example-dispatch")
@@ -115,9 +102,6 @@ func TestTheConnectionBudgetRendersBothSettingsCountingTerminatingPods(t *testin
 func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T) {
 	t.Parallel()
 	server := fmt.Sprintf("the server's new pods 2 × %[1]d + surge pods 1 × %[1]d + terminating pods 2 × %[1]d = %[2]d", perPod, 5*perPod)
-	// fits is the otherDatabases whose instance budget, 800 less it less PostgreSQL's 3, holds the
-	// five pods with the lock watch's 1 and the census Job's 2 exactly; one more is one connection
-	// short.
 	fits := 800 - 3 - (5*perPod + 3)
 	for _, row := range []struct {
 		name, input string
@@ -145,6 +129,45 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 	}
 }
 
+// With migrateStep the migrate Job runs beside the earlier build's pods before the roll, and can
+// run beside a roll that an earlier apply left unfinished, so the server's roll counts it as one
+// process more, at perPod connections. A roles.server that holds the five pods of a two-replica
+// roll and not the Job is refused at preview, naming the Job's term
+// after the pods' and the least roles.server that fits, before anything registers; the control
+// is the same block without migrateStep, which drops the Job's term and is taken with five
+// processes. A roles.server that holds the Job too is taken, and the app renders six processes.
+// The instance's budget holds six pods with the lock watch's 1 and the census Job's 2 in every row.
+func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
+	t.Parallel()
+	otherDatabases := 800 - 3 - (6*perPod + 3)
+	args := func(migrateStep bool, server int) *gcp.DispatchArgs {
+		args := connectionBudgetArgs(2, false, exampleConnectionBudget(server, otherDatabases))
+		args.MigrateStep = migrateStep
+		return args
+	}
+
+	settings, err := gcp.ResolveDispatch(args(false, 5*perPod))
+	require.NoError(t, err, "without migrateStep the five pods fill roles.server")
+	require.Equal(t, 5, settings.ConnectionProcesses)
+
+	_, err = gcp.ResolveDispatch(args(true, 5*perPod))
+	require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %[1]d is under the %[2]d connections the server's pods can hold at one time: "+
+		"the server's new pods 2 × %[3]d + surge pods 1 × %[3]d + terminating pods 2 × %[3]d + migrate Job 1 × %[3]d = %[2]d against roles.server %[1]d;",
+		5*perPod, 6*perPod, perPod))
+	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 6*perPod))
+	requireInputError(t, err, "connectionBudget.roles")
+	m, err := runDispatch(t, args(true, 5*perPod), true)
+	require.ErrorContains(t, err, "migrate Job 1 × "+strconv.Itoa(perPod))
+	require.ElementsMatch(t, dispatchProvidersOnly, m.Types(), "nothing registered beyond the test's providers")
+
+	settings, err = gcp.ResolveDispatch(args(true, 6*perPod))
+	require.NoError(t, err, "roles.server holds the five pods and the migrate Job")
+	require.Equal(t, 6, settings.ConnectionProcesses)
+	m, err = runDispatch(t, args(true, 6*perPod), true)
+	require.NoError(t, err)
+	requireOptionalEnv(t, appEnv(t, m), "DISPATCH_CONNECTION_PROCESSES", "6")
+}
+
 // roles takes a role beside server that the component runs no Deployment for, as the split of
 // Dispatch's processes into roles gives each role a budget of its own: the render is every object
 // roles.server alone renders, and the role's budget counts in the instance's check, so a block the
@@ -152,8 +175,6 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 // naming the role.
 func TestTheConnectionBudgetTakesABudgetForASecondRole(t *testing.T) {
 	t.Parallel()
-	// otherDatabases leaves the instance a budget of the five pods, worker's 100, the lock watch's
-	// 1 and the census Job's 2.
 	otherDatabases := 800 - 3 - (5*perPod + 100 + 3)
 	withWorker := func(worker int) *gcp.DispatchConnectionBudgetArgs {
 		budget := exampleConnectionBudget(5*perPod, otherDatabases)
@@ -194,7 +215,6 @@ func TestTheConnectionBudgetTakesABudgetForASecondRole(t *testing.T) {
 // with no name, and a process with no kind.
 func TestTheConnectionBudgetRefusesAnIncompleteBlock(t *testing.T) {
 	t.Parallel()
-	// The block every row edits is taken as it is: one recreated pod in roles.server perPod.
 	_, err := gcp.ResolveDispatch(connectionBudgetArgs(1, false, exampleConnectionBudget(perPod, 0)))
 	require.NoError(t, err)
 

@@ -20,10 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// logBuffer is a log sink the router's goroutines may write while the test reads it.
 type logBuffer = logtest.Buffer
 
-// routeLines are the access-log lines logged holds for route, in order.
 func routeLines(logged *logBuffer, route string) []string {
 	var lines []string
 	for _, line := range strings.Split(logged.String(), "\n") {
@@ -41,12 +39,8 @@ func captureAccessLog(t *testing.T) *logBuffer {
 	return logged
 }
 
-// A request for an API path no route answers writes its line too, so a client calling a route
-// that does not exist, or a route with a method it does not serve, shows among the callers, with
-// the Host it was sent to as it wrote it.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	for _, request := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/does-not-exist"},
 		{http.MethodPost, "/auth/whoami"},
@@ -72,11 +66,8 @@ func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
 	}
 }
 
-// A route's line names the Host the request was sent to, its case and its port as the client
-// wrote them, beside the caller.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestARoutesLineNamesTheHostItWasSentTo(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	handler, _ := newTestRouter(t)
 	logged := captureAccessLog(t)
 	request := httptest.NewRequest(http.MethodGet, "http://B.Example.Test:8443/auth/whoami", nil)
@@ -97,12 +88,8 @@ func TestARoutesLineNamesTheHostItWasSentTo(t *testing.T) {
 	}
 }
 
-// A sign-in that succeeds names the person it signed in on its callback's line, the Host of the
-// address the sign-in came back to and the browser's user agent; no other line of the sign-in
-// names the person.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestASignInCallbackNamesThePersonItSignedIn(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	rig := newSignInRig(t, "")
 	logged := captureAccessLog(t)
 	rig.issuer.SignInAs(personClaims("other-group", rigGroup))
@@ -136,13 +123,8 @@ func TestASignInCallbackNamesThePersonItSignedIn(t *testing.T) {
 	}
 }
 
-// A request from a trusted proxy (DISPATCH_TRUSTED_PROXY_RANGES) whose X-Forwarded-For that proxy
-// could not have written, a line of one entry here, is answered 400 FORWARDED_FOR_INVALID before
-// any route reads it, and writes one line: the refused route, its Host, and the connection's own
-// address, never the entry the header names.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	})
@@ -183,9 +165,9 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 // as the line names it: a signed-in person by the login, and a request whose
 // credential names no caller by the line's address, which behind a trusted proxy is the client its
 // X-Forwarded-For names. The charge is the line's own db_ms.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	const person = "sami@d.example"
 	trustLoopback := func(options *AppContextOptions) {
 		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
@@ -201,11 +183,9 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 		return func(*testing.T) *http.Request { return httptest.NewRequest(method, target, nil) }
 	}
 	for _, row := range []struct {
-		name string
-		// configure changes the router's options from newTestRouterWith's, nil for none.
-		configure func(*AppContextOptions)
-		request   func(*testing.T) *http.Request
-		// route is the route the one line names, and kind and key the charge's.
+		name             string
+		configure        func(*AppContextOptions)
+		request          func(*testing.T) *http.Request
 		route, kind, key string
 	}{
 		{"an API route", nil, asPerson(http.MethodGet, "http://dispatch.test/api/v1/whoami"), "/api/v1/whoami", "person", person},

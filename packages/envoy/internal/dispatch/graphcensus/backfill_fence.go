@@ -10,22 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lockBlockDocuments takes the locks the fence's writers hold while they write a document's blocks
-// or its block references, in the order docs' indexOwedDocument takes them for one document: the
-// document's owner lock (store.LockOwner), then its document_block_versions row `for no key
-// update` (lockBlockIndexRow).
-//
-// Over several documents it takes every owner lock first, each once, in store.LockOwners order:
-// documents no issue owns before issues, then by hash within each kind. Only then does it take
-// each document's document_block_versions row, in document ID order. Taking a document's owner
-// lock and fence row before the next document's owner would put an issue at a different place
-// for each set of its documents. A batch over two documents whose IDs sort opposite to their
-// owners, and a transaction that appends events under both, could each hold the lock the other
-// waits for.
-//
-// A document deleted since its batch was read has no owner left to read, and its block rows and
-// its document_block_versions row went with it (each cascades from artifacts), so there is
-// nothing of it to lock. It sorts documents in place.
 func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) error {
 	slices.Sort(documents)
 	documents = slices.Compact(documents)
@@ -40,10 +24,6 @@ func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) erro
 	return nil
 }
 
-// lockDocumentOwners takes the owner row of each document whose artifacts row where picks, an SQL
-// predicate over artifacts with $1 bound to documents: each once, in store.LockOwners order
-// (store.LockOwnerRows), the one order over owner rows. A document no row is left of has no owner
-// row to take.
 func lockDocumentOwners(ctx context.Context, tx pgx.Tx, where string, documents []string) error {
 	rows, err := tx.Query(ctx, `
 		select id::text, coalesce(issue_key, '') from artifacts where `+where, documents)
@@ -65,10 +45,6 @@ func lockDocumentOwners(ctx context.Context, tx pgx.Tx, where string, documents 
 	return store.LockOwnerRows(ctx, tx, owners)
 }
 
-// lockBlockIndexRow takes document's document_block_versions row `for no key update` in tx, a
-// wait that lifts the session's default statement_timeout and keeps any bound the transaction
-// set of its own (store.ExecLockWait): a block-index pass or a settlement of the document ahead
-// holds the row through its whole transaction. A document with no row locks nothing.
 func lockBlockIndexRow(ctx context.Context, tx pgx.Tx, document string) error {
 	if err := store.ExecLockWait(ctx, tx, `
 		select 1 from document_block_versions where artifact_id = $1 for no key update

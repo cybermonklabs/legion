@@ -466,19 +466,44 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // row that no recorded edge names stands where the code of its writers takes it: an access write
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
-// owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
-// lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add takes a
-// kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors' owner
-// lock comes after every lock a writer of embeddings holds, since the triggers of that write take
-// it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet cache's
-// publication, the meaning vector partition's attach and the meaning vector index build take
-// their lock with no other; and the priority members' lock comes after every lock a transaction
-// takes, since the deferred triggers of priority_members and issue_resolved take it at the commit
-// and each boot fill's batch takes no other.
+// owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
+// link-read lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add
+// takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
+// owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
+// take it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet
+// cache's publication, the write of a merged head's kept CI runs, a session move's reservation,
+// consumption and assignment, a CI lane control's apply, a receipt debt's claim, the meaning vector
+// partition's attach, the display tree partitions' ensure and repair, the meaning vector index
+// build, the index retirement, the optional index builds and the ClickHouse migration runner take
+// their lock with no other; the kept backlink counts' worker tries the expansion's key, or the keys
+// of the asks it
+// counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
+// connection of its own; a move between equal neighbours tries its issue rank keys after its owner
+// locks (boardrank.TryRankKeys),
+// which a try may do, since it waits for nothing; and the priority members' lock comes after every
+// lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
+// it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
+// lock come first: a pass holds its duty lease on its lease connection across every lock it takes
+// there and only ever tries it, and each deploy write takes its program's lock first in a
+// transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys). The migration
+// runner's key comes next: the runner holds it, session-level, on the connection that applies each
+// migration (store's inMigrationLockTx), where a migration's own statements, and the triggers its
+// writes fire, take other classes, as the fill of legion_current takes the observations' lock
+// (SQLMigrations); and it only ever tries the key, polling on a connection that holds nothing
+// (store's pollSessionKey). A GitHub installation's GraphQL slot comes last: a query holds it on a
+// connection of its lane's pool across its send and the record of GitHub's answer, and takes no
+// other lock while it does (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal
+// take its worker instance's lock before the lock of a person's runs, which a create takes first
+// in a transaction of its own (goingrun).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
+	DutyLease.Name,
+	DeployProgram.Name,
+	Migration.Name,
 	LensKind.Name,
+	GoingAgent.Name,
+	GoingRuns.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
 	PersonMarks.Name,
@@ -509,7 +534,6 @@ var Order = []string{
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,
 	DashboardAssets.Name,
-	DeployProgram.Name,
 	DeliverySessionGroups.Name,
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
@@ -517,15 +541,26 @@ var Order = []string{
 	GitHubSnippetCache.Name,
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,
+	IndexRetirement.Name,
 	MeaningVectorPartition.Name,
+	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
 	MergeBotStagingStart.Name,
+	CIMergedHead.Name,
+	SessionMoves.Name,
+	CILaneControls.Name,
+	CILoss.Name,
+	MergeWindowBase.Name,
+	BacklinkCountsExpansion.Name,
+	BacklinkCountsAsk.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
-	DutyLease.Name,
+	HNSWFreezeWork.Name,
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
-	Migration.Name,
+	ClickHouseMigration.Name,
+	DeferredIndexBuild.Name,
+	GitHubGraphQLSlot.Name,
 }

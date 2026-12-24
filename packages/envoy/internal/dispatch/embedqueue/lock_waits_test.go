@@ -21,8 +21,9 @@ import (
 // sets of its own (countsTransaction, advisorystore.Take.Embed), so the lock waits under that
 // bound: never under the role's default statement_timeout, and never with that default lifted.
 // The fold, the recount or the fill ahead holds the lock through its whole transaction.
+//
+//nolint:paralleltest // each case gives the role a default statement_timeout in the test's database.
 func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
-	// Not parallel: each case gives the role a default statement_timeout in the test's database.
 	database := storetest.Open(t)
 	for _, tc := range []struct {
 		name               string
@@ -61,7 +62,7 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 				t.Fatalf("the counts transaction answered %v before it queued behind the held counts lock", err)
 			}
 			if !tc.endsAtItsBound {
-				time.Sleep(storetest.LockWaitPastTheDefault)
+				storetest.HoldPastTheDefault(t)
 				if err := holder.Commit(ctx); err != nil {
 					t.Fatalf("let the counts lock go: %v", err)
 				}

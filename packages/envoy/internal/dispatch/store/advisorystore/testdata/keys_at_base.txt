@@ -8,7 +8,6 @@ owner-lock/project|exclusive|transaction|project=ACME|advisory|1331121746|188522
 owner-lock/project|shared|transaction|project=ACME|advisory|1331121746|1885223476|2|ShareLock
 owner-lock/project|tried|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
 owner-lock-gate|tried|transaction||advisory|1331121735|0|2|ShareLock
-owner-lock-gate|exclusive|transaction||advisory|1331121735|0|2|ExclusiveLock
 session-owner|exclusive|transaction|login=alice|advisory|4293638464|791529341|2|ExclusiveLock
 session-owner|shared|transaction|login=alice;session=fixture-session|advisory|4293638464|791529341|2|ShareLock
 machine-login-approvals|exclusive|transaction|email= Alice@Example.com |advisory|2678460301|3560590954|1|ExclusiveLock
@@ -83,3 +82,39 @@ meaning-vector-partition|tried|transaction||advisory|1297499459|1346458196|1|Exc
 github-snippet-cache|exclusive|transaction||advisory|2255896671|0|2|ExclusiveLock
 # captured at 5284aea0 (internal/dispatch/mergebot/mergebotstore/staging.go:95)
 merge-bot-staging-start|exclusive|transaction|repo=example/acme|advisory|3127927005|2131595238|1|ExclusiveLock
+# captured at a3763285 (internal/dispatch/delivery/ci_merged_heads.go:101)
+ci-merged-head|exclusive|transaction|repo=example/acme;sha=0123456789abcdef0123456789abcdef01234567|advisory|4294967295|2807429726|1|ExclusiveLock
+# captured at 23442222 (internal/dispatch/hnswfreeze/freeze.go:140)
+hnsw-freeze-work|tried|session||advisory|1179802181|0|2|ExclusiveLock
+# captured at 23442222 (internal/dispatch/hnswfreeze/freezetest/scenarios.go:666)
+hnsw-freeze-work|exclusive|session||advisory|1179802181|0|2|ExclusiveLock
+# captured at 9f63309e (internal/dispatch/boardrank/lock.go:59)
+issue-rank|tried|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
+# captured at 055ea888 (internal/dispatch/store/store.go:611)
+clickhouse-migration|tried|session||advisory|1128813379|1212501313|1|ExclusiveLock
+# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)
+deferred-index-build|tried|session||advisory|1229865551|1481196632|1|ExclusiveLock
+# captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)
+index-retirement|tried|session||advisory|1380275273|1380272472|1|ExclusiveLock
+# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:197)
+backlink-counts-expansion|tried|transaction||advisory|2422881690|0|2|ExclusiveLock
+# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:253)
+backlink-counts-ask|tried|transaction|ask=00000000-0000-4000-8000-000000000002|advisory|2422881690|3607216778|2|ExclusiveLock
+# captured at 2823edb399 (internal/dispatch/store/text_tree_partitions.go:455)
+text-tree-partition|exclusive|transaction||advisory|1414812229|1346458196|1|ExclusiveLock
+text-tree-partition|tried|session||advisory|1414812229|1346458196|1|ExclusiveLock
+# captured at f4e9cc8c (internal/dispatch/store/pool.go:1072)
+github-graphql-slot|exclusive|session|installation=4711;bulk=true|advisory|2734363212|2585720141|1|ExclusiveLock
+# captured at 676475de (internal/dispatch/goingrun/lease.go:48)
+going-agent|exclusive|transaction|instance=worker|advisory|1156820588|2151800917|1|ExclusiveLock
+# captured at 676475de (internal/dispatch/goingrun/run.go:103)
+going-runs|exclusive|transaction|login=alice|advisory|2142091799|3004485781|1|ExclusiveLock
+going-runs|tried|transaction|login=alice|advisory|2142091799|3004485781|1|ExclusiveLock
+# captured at 884c8e3b (internal/dispatch/api/session_moves.go:216)
+session-moves|exclusive|transaction|session=fixture-session|advisory|4215476706|3245853277|1|ExclusiveLock
+# captured at 27881922 (internal/dispatch/cievents/lanestart.go:60)
+ci-lane-controls|exclusive|transaction||advisory|0|1748386486|1|ExclusiveLock
+# captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)
+ci-loss|exclusive|transaction|receipt=1:fixture-receipt|advisory|896038643|1530843069|1|ExclusiveLock
+# captured at d53d2670 (internal/dispatch/delivery/window_facts.go:551)
+merge-window-base|exclusive|transaction|repo=example/acme|advisory|1962471318|3770894692|1|ExclusiveLock

@@ -44,6 +44,9 @@ func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 			if len(row.SQLModes) != 0 {
 				problem("SQL-only row lists SQLModes")
 			}
+			if len(row.StatementCaptures) != 0 {
+				problem("SQL-only row lists StatementCaptures")
+			}
 			continue
 		}
 		if row.ReachedBy != "" {
@@ -82,6 +85,11 @@ func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 		}
 		if scopes != row.Scopes {
 			problem("statements do not match Scopes")
+		}
+		for _, c := range row.StatementCaptures {
+			if c.KeyCapturedAt == "" || !slices.ContainsFunc(row.Statements, func(s Statement) bool { return s.Mode == c.Mode && s.Scope == c.Scope }) {
+				problem("each statement capture needs a commit and a statement of its mode and scope")
+			}
 		}
 	}
 	return problems
@@ -131,7 +139,7 @@ func TestTheRowCheckSeesAPlantedRow(t *testing.T) {
 		{"a mode in both lists", PriorityMembers, func(row *Row) {
 			row.SQLModes = append(slices.Clone(row.SQLModes), SQLMode{Mode: Exclusive, Function: "priority_members_lock_shared"})
 		}, "exclusive mode is both taken by a statement and listed in SQLModes"},
-		{"unsupported statement mode", IssueRank, func(row *Row) {
+		{"unsupported statement mode", SpecTerms, func(row *Row) {
 			row.Statements = append(slices.Clone(row.Statements), Statement{Mode: Mode(8), Scope: Transaction, sql: row.Statements[0].sql})
 		}, "statements and SQL-only modes take 0x9, but Modes is 0x1"},
 		{"unsupported SQL-only mode", PriorityMembers, func(row *Row) {

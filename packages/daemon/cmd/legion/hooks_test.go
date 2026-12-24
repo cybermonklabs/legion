@@ -8,16 +8,8 @@ import (
 	"testing"
 )
 
-// `legion config check` reads the words of a hook that names a `prompt_file` as boot does
-// (daemon.CheckStart): a file that holds words passes, and a missing one is refused with exit 1,
-// no OK line, and boot's own sentence naming the hook, with the operator's path where the file
-// writes prompt_file in a path's shape (`missing.md`, resolved beside the file) and with the key
-// and why alone where it does not (a temporary directory's path, of capitals and a token's run of
-// digits), as a token pasted there would be. The loader reads no file it names, so this check is
-// the one proof that a hook's words can come from a file; without the read, a deployment would
-// start on a hook whose prompt says nothing.
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckReadsAHooksPromptFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	dir := t.TempDir()
 	present, missing := filepath.Join(dir, "stuck.md"), filepath.Join(dir, "missing.md")
@@ -52,7 +44,6 @@ func TestConfigCheckReadsAHooksPromptFile(t *testing.T) {
 	}
 }
 
-// hookNaming is a `hooks:` block of one hook that reads its words from promptFile.
 func hookNaming(promptFile string) string {
 	return "hooks:\n  - name: stuck\n    on: work_back\n    every: 5\n    roles: [implementer]\n    prompt_file: " + promptFile + "\n"
 }

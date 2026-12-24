@@ -14,17 +14,10 @@ import type { CredentialPendingResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Inbox } from "./Inbox";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// A Dispatch with no secrets broker answers the credential-request list with `null`, an answer that
-// holds until the page reloads or the event feed has a gap (the server reads its broker setting at
-// boot). The QueryClient here is main.tsx's own. Every credential-list call after the first is held
-// open, so a refetch, had one started, would leave the list loading and the empty state off the
-// screen.
 const never = () => Promise.withResolvers<never>().promise;
 
 let whoAmI: Mock<typeof api.whoAmI>;
@@ -42,8 +35,6 @@ beforeEach(() => {
   getCredentialPending = spyOn(api, "getCredentialPending")
     .mockResolvedValueOnce(null)
     .mockImplementation(never);
-  // A listed request names what the broker can still do; this Dispatch has none, so it offers
-  // the machine-code page to nobody.
   getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -78,7 +69,6 @@ function shell(queryClient: QueryClient, children: ReactNode) {
   );
 }
 
-/** Records every DOM change after which "Nothing needs you" is no longer on the page. */
 function watchEmptyState(): { blinks: number; stop: () => void } {
   const record = { blinks: 0, stop: () => observer.disconnect() };
   const observer = new MutationObserver(() => {
@@ -121,8 +111,6 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
       await Promise.resolve();
     });
     act(() => refreshQueries(queryClient));
-    // The refresh refetches the inbox list; once that has landed, any credential refetch it
-    // started would already be on the wire.
     await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
     await act(async () => {
       await Promise.resolve();
@@ -130,7 +118,6 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
     watch.stop();
     expect(watch.blinks).toBe(0);
 
-    // Leaving the Inbox and coming back mounts a new reader of the same answer.
     view.rerender(shell(queryClient, null));
     view.rerender(shell(queryClient, <Inbox />));
     expect(screen.getByText("Nothing needs you")).toBeTruthy();
@@ -151,8 +138,6 @@ function EventFeed(): null {
 
 test("with no broker, a gap in the event feed asks the list again once, and a focus does not", async () => {
   const sockets = installFakeLiveSockets();
-  // The server restarted with a broker: the second answer lists a request, and is held until the
-  // whole-cache refresh the gap starts has run.
   const relisted = Promise.withResolvers<CredentialPendingResponse>();
   getCredentialPending.mockReturnValueOnce(relisted.promise);
   const queryClient = productionQueryClient();
@@ -179,9 +164,6 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
     expect(getCredentialPending).toHaveBeenCalledTimes(1);
 
     const watch = watchEmptyState();
-    // Dispatch restarted: the socket closes (1012), the page's next one opens within the first
-    // attempt's spread, and once Dispatch starts the feed on it, saying its replay does not cover
-    // the gap, the page refreshes for the gap.
     act(() => sockets.latest().restart());
     await waitFor(() => expect(sockets.sockets).toHaveLength(2));
     act(() => sockets.latest().open());
@@ -194,12 +176,7 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
         replay_complete: false,
       });
     });
-    // The gap's refresh goes through the scheduler, which fetches a read at most once a second
-    // (`api/query-refresh.ts`), and the page loaded the Inbox well under a second ago; each wait
-    // gives that interval room.
     await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(2));
-    // The gap's whole-cache refresh refetches the inbox list; the held answer is not asked a
-    // third time, and nothing blinks while the second call is out.
     await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
     await act(async () => {
       await Promise.resolve();

@@ -17,8 +17,6 @@ type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// statementTimeoutRead reads the statement_timeout in force, as pg_settings holds it in
-// milliseconds.
 const statementTimeoutRead = `select setting::bigint from pg_settings where name = 'statement_timeout'`
 
 // StatementTimeoutIn reads the statement_timeout in force on q, as pg_settings holds it in

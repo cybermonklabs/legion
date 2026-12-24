@@ -6,21 +6,18 @@ import (
 )
 
 // TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all ten pools of the store in one fixed order, each
-// with its own configured MaxConns.
+// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
+// each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)
 
-	// Before any separate pool is opened, Stats reports only the shared pool and opens none of
-	// the others.
 	initial := database.Pool.Stats()
 	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
 		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
 	}
 
-	// Open the separate pools out of Stats's fixed order to verify Stats orders them itself.
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
 	}
@@ -32,6 +29,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	}
 	if _, err := database.Pool.Outbox(); err != nil {
 		t.Fatalf("open outbox pool: %v", err)
+	}
+	if err := database.Pool.OpenRelay(); err != nil {
+		t.Fatalf("open relay pool: %v", err)
 	}
 	if _, err := database.Pool.Leases(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
@@ -50,6 +50,12 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if _, err := database.Pool.Rooms(); err != nil {
 		t.Fatalf("open rooms pool: %v", err)
 	}
+	if _, err := database.Pool.githubGraphQLPool(false); err != nil {
+		t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
+	}
+	if _, err := database.Pool.githubGraphQLPool(true); err != nil {
+		t.Fatalf("open the bulk GitHub GraphQL pool: %v", err)
+	}
 
 	want := []struct {
 		name     string
@@ -62,9 +68,12 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"listen", listenerPoolSize},
 		{"leases", LeasePoolSize},
 		{"outbox", outboxPoolSize},
+		{"relay", relayPoolSize},
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
 		{"text-trees", textTreePoolSize},
+		{"github-graphql-bulk", githubGraphQLLanePoolSize},
+		{"github-graphql-targeted", githubGraphQLLanePoolSize},
 	}
 
 	got := database.Pool.Stats()

@@ -20,23 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testMinute is the UTC minute each ledger test starts in, 30 s past its start; the minute after
-// it starts at testMinute plus a minute.
 var testMinute = time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
 
-// minutesAfter is the start of the UTC minute n minutes after testMinute.
 func minutesAfter(n int) time.Time { return testMinute.Add(time.Duration(n) * time.Minute) }
 
-// ledgerRig is a ledger on a fake clock 30 s into testMinute, with its share loop running (Run),
-// the registry its counter is on, and the default logger's lines.
 type ledgerRig struct {
 	shares   *Shares
 	registry *metrics.Registry
 	clock    *clocktest.Fake
 	logged   *lockedBuffer
-	// stop ends the share loop's context and waits for Run to return; the test's cleanup calls it
-	// too.
-	stop func()
+	stop     func()
 }
 
 func newLedgerRig(t *testing.T) *ledgerRig {
@@ -61,16 +54,12 @@ func newLedgerRig(t *testing.T) *ledgerRig {
 	return rig
 }
 
-// reach moves the clock to at and waits for the share loop to arm the next minute boundary, which
-// it does once it has logged its lines for the minutes that ended.
 func (rig *ledgerRig) reach(t *testing.T, at time.Time) {
 	t.Helper()
 	rig.clock.Set(at)
 	rig.clock.AwaitArmedAt(t, "the share loop's next minute boundary, armed once its report is out", at.Truncate(time.Minute).Add(time.Minute))
 }
 
-// spend serves one request through Handler on shares whose handler notes the caller kind and id
-// (none when kind is empty) and spends spent in the database, and returns the request's line.
 func spend(t *testing.T, logged *lockedBuffer, shares *Shares, kind, id string, spent time.Duration) string {
 	t.Helper()
 	before := len(accesslogtest.Lines(logged.String()))
@@ -90,13 +79,12 @@ func spend(t *testing.T, logged *lockedBuffer, shares *Shares, kind, id string, 
 // The share lines' reader, accesslogtest.ShareLines, holds its own copy of ShareMessage, since it
 // cannot import this package: the two are one text.
 func TestTheShareLinesReaderMatchesTheShareMessage(t *testing.T) {
+	t.Parallel()
 	if accesslogtest.ShareMessage != ShareMessage {
 		t.Fatalf("accesslogtest.ShareMessage = %q, want accesslog.ShareMessage %q", accesslogtest.ShareMessage, ShareMessage)
 	}
 }
 
-// requireShareLines fails t unless logged holds exactly the share lines want, in order, each
-// ending with its text (accesslogtest.ShareLine).
 func requireShareLines(t *testing.T, logged *lockedBuffer, want ...string) {
 	t.Helper()
 	got := accesslogtest.ShareLines(logged.String())
@@ -109,7 +97,6 @@ func requireShareLines(t *testing.T, logged *lockedBuffer, want ...string) {
 	}
 }
 
-// heldMinutes is the start of each minute the ledger holds, oldest first.
 func heldMinutes(s *Shares) []time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -120,7 +107,6 @@ func heldMinutes(s *Shares) []time.Time {
 	return starts
 }
 
-// counterSample is the scrape's sample of the caller counter for kind.
 func counterSample(kind, seconds string) string {
 	return CallerDatabaseSeconds + `{caller_kind="` + kind + `"} ` + seconds + "\n"
 }
@@ -130,6 +116,8 @@ func counterSample(kind, seconds string) string {
 // person their handler noted, and Refused, whose request names no caller, the connection's
 // address its line names. Each charge is the line's own db_ms, which the counter of its kind
 // carries, and which the share line of the minute names once the minute has ended.
+//
+//nolint:paralleltest // it swaps the default logger in each subtest (newLedgerRig's capture, logtest.SetDefault) and reads the access and share lines written there.
 func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 	const spent = 1500 * time.Millisecond
 	noteAndSpend := func(_ http.ResponseWriter, r *http.Request) {
@@ -182,6 +170,8 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 // strictly, largest first; a request is charged to the minute its line is written in; only the
 // current minute and the one before are held; a jump of the clock reports each held minute that
 // ended once; and a loop whose context ended logs nothing more while the counter keeps the time.
+//
+//nolint:paralleltest // it swaps the default logger in each subtest (newLedgerRig's capture, logtest.SetDefault) and reads the access and share lines written there.
 func TestCallerShares(t *testing.T) {
 	t.Run("1: a caller above a tenth is logged and one below is not", func(t *testing.T) {
 		rig := newLedgerRig(t)
@@ -296,6 +286,7 @@ func TestCallerShares(t *testing.T) {
 // before any charge; each series rises by the time charged to its kind and no other; and no
 // series carries a label but caller_kind, so no caller's key reaches /metrics.
 func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
+	t.Parallel()
 	registry := metrics.New()
 	shares := NewShares(registry, clocktest.New(testMinute))
 	const header = "# HELP " + CallerDatabaseSeconds + " " + callerDatabaseSecondsHelp + "\n# TYPE " + CallerDatabaseSeconds + " counter\n"
@@ -324,21 +315,20 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 // id - the shared token alone, no credential, a broker token proving no session, or a token with
 // an empty id - by the address the line writes, which behind a trusted proxy is the client its
 // X-Forwarded-For names, never the proxy.
+//
+//nolint:paralleltest // it swaps the default logger in each subtest (capture, logtest.SetDefault) and reads the access lines written there.
 func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	direct := func(*testing.T) *http.Request { return httptest.NewRequest(http.MethodGet, "/r", nil) }
 	const serviceSubject = "system:serviceaccount:example-ns:example-worker"
 	for _, row := range []struct {
-		name      string
-		request   func(t *testing.T) *http.Request
-		note      func(ctx context.Context)
-		kind, key string
-		// lineCarries are substrings the request's access line must hold.
+		name        string
+		request     func(t *testing.T) *http.Request
+		note        func(ctx context.Context)
+		kind, key   string
 		lineCarries []string
-		// lineForbids are substrings the request's access line must not hold.
 		lineForbids []string
-		// wantCaller, when non-empty, is the (kind, id) Caller(ctx) must answer after note runs.
-		wantCaller [2]string
+		wantCaller  [2]string
 	}{
 		{
 			name:        "a person, by the login",
@@ -518,8 +508,6 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 		})
 	}
 
-	// Two tokens of one owner and two tokens of one service account each charge under two distinct
-	// keys in one ledger.
 	for _, pair := range []struct {
 		name, kind, owner, idA, idB string
 	}{

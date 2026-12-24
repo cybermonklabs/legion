@@ -11,9 +11,10 @@ import (
 // the advisory lock registry that waits does (advisorystore's lockwait.go): another process's
 // admission or renewal ahead holds the lock through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault).
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRegistrysLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
-		{Name: "the registry (lockRegistry)", Hold: lockRegistry, Wait: lockRegistry},
+		{Name: "the registry (LockRegistry)", Hold: LockRegistry, Wait: LockRegistry},
 	})
 }

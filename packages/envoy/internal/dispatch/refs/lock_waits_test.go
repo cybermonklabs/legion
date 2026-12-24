@@ -16,8 +16,9 @@ import (
 // whole transaction (storetest.RequireLockWaitsPastTheRolesDefault). The item is a message of a
 // conversation whose state row the index's own insert wrote and committed first, so the insert
 // ahead of the lock finds the row and waits on nothing.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheIndexsStateLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	var message string
@@ -51,8 +52,9 @@ func TestTheIndexsStateLockWaitsPastTheRolesDefault(t *testing.T) {
 // statement_timeout and gives its transaction back the bound in force before
 // (store.WriteBatch.QueueLockWait): a reconciliation of the previous build holds the rows through
 // its whole update (storetest.RequireLockWaitsPastTheRolesDefault).
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheExcerptsOweLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	const document = "00000000-0000-4000-8000-0000000c1ea5"

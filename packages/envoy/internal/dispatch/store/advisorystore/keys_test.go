@@ -157,7 +157,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		if statement.sql == ownerWriteLock {
 			return OwnerWrite(key)
 		}
-		return OwnerLocks(mode, []string{key}, 600, 3600)
+		return OwnerLocks(mode, []string{key})
 	case &SessionOwner:
 		if mode == Shared {
 			take := TieSession(in["session"], in["login"])
@@ -180,6 +180,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies()
 	case &IssueRank:
+		if mode == Tried {
+			return TryIssueRanks([]string{in["project"]})
+		}
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
 		return LockSpecTerms(in["root"])
@@ -233,6 +236,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockSearchItems()
 	case &SearchIndexBuild:
 		return LockSearchIndexBuild()
+	case &IndexRetirement:
+		return LockIndexRetirement()
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
@@ -245,16 +250,59 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockPullRequestLinkRead(in["repo"], number)
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
+	case &GitHubGraphQLSlot:
+		installation, err := strconv.ParseInt(in["installation"], 10, 64)
+		must(t, err)
+		return LockGitHubGraphQLSlot(installation, in["bulk"] == "true")
+	case &GoingAgent:
+		return LockGoingAgent(in["instance"])
+	case &GoingRuns:
+		if mode == Tried {
+			return TryGoingRuns(in["login"])
+		}
+		return LockGoingRuns(in["login"])
 	case &PriorityMembers:
 		return LockPriorityMembers()
 	case &MeaningVectorIndexBuild:
 		return LockMeaningVectorIndexBuild()
 	case &MeaningVectorPartition:
 		return TryMeaningVectorPartition()
+	case &TextTreePartition:
+		if mode == Tried {
+			return TryTextTreePartition()
+		}
+		return LockTextTreePartition()
 	case &GitHubSnippetCache:
 		return LockGitHubSnippetCache()
 	case &MergeBotStagingStart:
 		return LockMergeBotStagingStart(in["repo"])
+	case &CIMergedHead:
+		return LockCIMergedHead(in["repo"], in["sha"])
+	case &SessionMoves:
+		return LockSessionMoves(in["session"])
+	case &CILaneControls:
+		return LockCILaneControls()
+	case &CILoss:
+		return LockCILoss(in["receipt"])
+	case &MergeWindowBase:
+		return LockMergeWindowBase(in["repo"])
+	case &HNSWFreezeWork:
+		return LockHNSWFreezeWork(mode)
+	case &ClickHouseMigration:
+		return LockClickHouseMigration()
+	case &DeferredIndexBuild:
+		return LockDeferredIndexBuild()
+	case &BacklinkCountsExpansion:
+		return TryBacklinkCountsExpansion()
+	case &BacklinkCountsAsk:
+		if statement.sql == backlinkCountsAskToFillTry {
+			take := TryBacklinkCountsAsksToFill()
+			try, _ := take.Fragment()
+			return take.Embed(`select a from unnest($1::text[]) a where `+try, []string{in["ask"]})
+		}
+		take := TryBacklinkCountsMarkedAsks()
+		try, _ := take.Fragment()
+		return take.Embed(`select m.target_id from (values ($1::text)) m (target_id) where `+try, in["ask"])
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
@@ -273,7 +321,8 @@ func scopeName(s Scope) string {
 // migration's SQL reaches (ReachedBy), the change log's SQL take beside its Go take, and each SQL
 // mode's function (SQLModes) - takes the one advisory key that testdata/keys_at_base.txt records
 // for it, read from pg_locks at the commit the file names for it (KeyCapturedAt, empty for the
-// registry's original base). A key the file records that no take reaches fails too.
+// registry's original base, or the statement's own StatementCaptures entry). A key the file records
+// that no take reaches fails too.
 func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, true)
@@ -292,15 +341,22 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 			// The Go take must match the existing SQL take, not replace its check.
 			statements = append(slices.Clone(statements), Statement{Mode: Exclusive, Scope: Transaction})
 		}
-		// A statement's case is at the row's capture commit; a mode that only SQL takes is taken
-		// through its function, at that mode's own capture commit.
+		// A statement's case is at the row's capture commit, or at its own where it joined the row
+		// later (StatementCaptures); a mode that only SQL takes is taken through its function, at that
+		// mode's own capture commit.
 		type baseCase struct {
 			statement            Statement
 			function, capturedAt string
 		}
 		cases := make([]baseCase, 0, len(statements)+len(row.SQLModes))
 		for _, statement := range statements {
-			cases = append(cases, baseCase{statement, "", row.KeyCapturedAt})
+			capturedAt := row.KeyCapturedAt
+			for _, c := range row.StatementCaptures {
+				if c.Mode == statement.Mode && c.Scope == statement.Scope {
+					capturedAt = c.KeyCapturedAt
+				}
+			}
+			cases = append(cases, baseCase{statement, "", capturedAt})
 		}
 		for _, m := range row.SQLModes {
 			cases = append(cases, baseCase{Statement{Mode: m.Mode, Scope: Transaction}, m.Function, m.KeyCapturedAt})
@@ -384,15 +440,10 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
 	case row == &OwnerLockGate:
-		if statement.Mode == Tried {
-			var legacy bool
-			must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
-			if legacy {
-				t.Fatal("clean database reported a legacy server")
-			}
-		} else {
-			_, err = q.Exec(ctx, `insert into public.dashboard_builds (build, entry, owner_lock_protocol) values ('fixture-build', 'index.html', 0)`)
-			must(t, err)
+		var legacy bool
+		must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
+		if legacy {
+			t.Fatal("clean database reported a legacy server")
 		}
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
@@ -408,6 +459,22 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			must(t, err)
 			if !rows.Next() {
 				t.Fatalf("owner lock returned no row: %v", rows.Err())
+			}
+			rows.Close()
+			must(t, rows.Err())
+		case take.answersGrants:
+			rows, err := take.Query(ctx, q)
+			must(t, err)
+			asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			must(t, err)
+			if !slices.Equal(asks, []string{want.input["ask"]}) {
+				t.Fatalf("an uncontended try of an ask's key answered %q, want the ask %q", asks, want.input["ask"])
+			}
+		case take.firstRefused:
+			rows, err := take.Query(ctx, q)
+			must(t, err)
+			if rows.Next() {
+				t.Fatalf("an uncontended try of several keys answered a refused key: %v", rows.RawValues())
 			}
 			rows.Close()
 			must(t, rows.Err())

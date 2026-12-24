@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// registerPoolMetrics registers the three per-pool connection gauges on registry, evaluated at
-// scrape time from pool.Stats and, when registration is non-nil, the server process registry's own
-// pool under the label "registry". Reading them opens no separate pool.
 func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registration *processes.Registration) {
 	sample := func(read func(*pgxpool.Stat) int32) func() []metrics.GaugeSample {
 		return func() []metrics.GaugeSample {

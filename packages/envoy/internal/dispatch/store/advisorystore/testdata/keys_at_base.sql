@@ -102,14 +102,6 @@ select public.owner_lock_fleet(600, 3600) \g /dev/null
 select 'owner-lock-gate', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql:106,123-124
--- Protocol 0 fires the base's exclusive arrival trigger.
-begin;
-insert into public.dashboard_builds (build, entry, owner_lock_protocol)
-values ('fixture-build', 'index.html', 0);
-select 'owner-lock-gate', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/store/access_rule.go:50,73,97-100
 begin;
 select count(pg_advisory_xact_lock(hashtext('dispatch-session-owner'), hashtext(lost.login)))
@@ -464,5 +456,148 @@ begin;
 execute fixture_staging_start(:'repo') \g /dev/null
 \echo '# captured at 5284aea0 (internal/dispatch/mergebot/mergebotstore/staging.go:95)'
 select 'merge-bot-staging-start', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+
+-- a3763285 internal/dispatch/delivery/ci_merged_heads.go:101, the lock of a merged head's kept
+-- CI runs
+\set sha 0123456789abcdef0123456789abcdef01234567
+begin;
+select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower(:'repo') || ':' || :'sha')) \g /dev/null
+\echo '# captured at a3763285 (internal/dispatch/delivery/ci_merged_heads.go:101)'
+select 'ci-merged-head', 'exclusive', 'transaction', 'repo=' || :'repo' || ';sha=' || :'sha', * from fixture_advisory_locks;
+rollback;
+
+-- 23442222 internal/dispatch/hnswfreeze/freeze.go:35,140, the try of a freeze pass's work guard
+select pg_try_advisory_lock(0x46525A45, 0) \g /dev/null
+\echo '# captured at 23442222 (internal/dispatch/hnswfreeze/freeze.go:140)'
+select 'hnsw-freeze-work', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 23442222 internal/dispatch/hnswfreeze/freezetest/scenarios.go:666, the fixture's hold of the
+-- work guard
+select pg_advisory_lock(0x46525A45, 0) \g /dev/null
+\echo '# captured at 23442222 (internal/dispatch/hnswfreeze/freezetest/scenarios.go:666)'
+select 'hnsw-freeze-work', 'exclusive', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 9f63309e internal/dispatch/boardrank/lock.go:27-37,59, the try of the board rank keys of a set
+-- of projects, here of one
+prepare fixture_issue_ranks_try as with recursive keys as (
+		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
+			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
+		from unnest($1::text[]) as p group by k
+	), tries as (
+		select keys.*, pg_try_advisory_xact_lock(k) as granted from keys where n = 1
+		union all
+		select keys.*, pg_try_advisory_xact_lock(keys.k)
+		from tries join keys on keys.n = tries.n + 1 where tries.granted
+	)
+	select p, k from tries where not granted;
+begin;
+execute fixture_issue_ranks_try(array[:'project']) \g /dev/null
+\echo '# captured at 9f63309e (internal/dispatch/boardrank/lock.go:59)'
+select 'issue-rank', 'tried', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+
+-- 055ea888 internal/dispatch/store/clickhouse_key.go:16,29 and store.go:611, the try of the
+-- ClickHouse migration runner's key
+select pg_try_advisory_lock(0x4348534348454D41) \g /dev/null
+\echo '# captured at 055ea888 (internal/dispatch/store/store.go:611)'
+select 'clickhouse-migration', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- eebcf0e7 internal/dispatch/store/store.go:374,1087, the try of the optional index builds' key
+select pg_try_advisory_lock(0x494e424f58494458) \g /dev/null
+\echo '# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)'
+select 'deferred-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- c610ad92 internal/dispatch/store/retired_indexes.go:98,160 and search_indexes.go:258, the try of
+-- the index retirement's key
+select pg_try_advisory_lock(0x5245544952454958) \g /dev/null
+\echo '# captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)'
+select 'index-retirement', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:197, the kept backlink counts' try of the
+-- expansion of the pending rows
+begin;
+select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0) \g /dev/null
+\echo '# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:197)'
+select 'backlink-counts-expansion', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:253,317, the try of an ask's key in the
+-- where of the recount's select, over one marked ask; the fill's try of an ask is the same key
+\set ask 00000000-0000-4000-8000-000000000002
+begin;
+select m.target_id from (values (:'ask')) m (target_id) where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id)) \g /dev/null
+\echo '# captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:253)'
+select 'backlink-counts-ask', 'tried', 'transaction', 'ask=' || :'ask', * from fixture_advisory_locks;
+rollback;
+
+-- 2823edb399 internal/dispatch/store/text_tree_partitions.go:455, an ensure's take of the display
+-- tree partition key for its transaction; and text_tree_partitions.go:483, a repair's try of it
+-- for its session. One capture line names both, the commit that added the key.
+\echo '# captured at 2823edb399 (internal/dispatch/store/text_tree_partitions.go:455)'
+begin;
+select pg_advisory_xact_lock(0x5454524550415254) \g /dev/null
+select 'text-tree-partition', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+select pg_try_advisory_lock(0x5454524550415254) \g /dev/null
+select 'text-tree-partition', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- f4e9cc8c internal/dispatch/store/pool.go:1072, an installation's GraphQL slot in the bulk lane
+select pg_advisory_lock(hashtextextended('dispatch/github/graphql:' || :'installation'::bigint::text || ':' || true::boolean::text, 0)) \g /dev/null
+\echo '# captured at f4e9cc8c (internal/dispatch/store/pool.go:1072)'
+select 'github-graphql-slot', 'exclusive', 'session', 'installation=' || :'installation' || ';bulk=true', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 676475de internal/dispatch/goingrun/lease.go:19,48,139, a worker instance's lock, and run.go:26-27,103
+-- and lease.go:88, a person's runs' lock and its try
+\set instance worker
+begin;
+select pg_advisory_xact_lock(hashtextextended('going_agent:' || :'instance', 0)) \g /dev/null
+\echo '# captured at 676475de (internal/dispatch/goingrun/lease.go:48)'
+select 'going-agent', 'exclusive', 'transaction', 'instance=' || :'instance', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtextextended('going_runs:' || :'login', 0)) \g /dev/null
+\echo '# captured at 676475de (internal/dispatch/goingrun/run.go:103)'
+select 'going-runs', 'exclusive', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || :'login', 0)) \g /dev/null
+select 'going-runs', 'tried', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
+
+-- 884c8e3b internal/dispatch/api/session_moves.go:216, the lock of one session's moves
+begin;
+select pg_advisory_xact_lock(hashtextextended('session-moves:' || :'session', 0)) \g /dev/null
+\echo '# captured at 884c8e3b (internal/dispatch/api/session_moves.go:216)'
+select 'session-moves', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+
+-- 27881922 internal/dispatch/cievents/lanestart.go:60, the lock of the CI lane's controls
+begin;
+select pg_advisory_xact_lock(hashtext('ci_lane_controls')) \g /dev/null
+\echo '# captured at 27881922 (internal/dispatch/cievents/lanestart.go:60)'
+select 'ci-lane-controls', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 27881922 internal/dispatch/cievents/repair_receipts.go:193, the lock of one receipt debt
+\set receipt 1:fixture-receipt
+begin;
+select pg_advisory_xact_lock(hashtextextended('ci-loss:' || :'receipt', 0)) \g /dev/null
+\echo '# captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)'
+select 'ci-loss', 'exclusive', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
+rollback;
+
+-- d53d2670 internal/dispatch/delivery/window_facts.go:551, the lock of a repository's merge-window base
+begin;
+select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || :'repo', 0)) \g /dev/null
+\echo '# captured at d53d2670 (internal/dispatch/delivery/window_facts.go:551)'
+select 'merge-window-base', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
 \endif

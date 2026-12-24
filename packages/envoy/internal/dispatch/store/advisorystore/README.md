@@ -30,6 +30,7 @@ So no other transaction can hold that key, and a take of it never waits.
 
 A try never waits either.
 Neither a try nor a take of a created class orders anything before what it took, so neither adds an edge into its class.
+So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
 A class that either one took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
@@ -58,7 +59,12 @@ A row that no recorded edge names stands where the code of its writers takes it;
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
 <!-- advisory lock order -->
+- `duty-lease`
+- `deploy-program`
+- `migration`
 - `lens-kind`
+- `going-agent`
+- `going-runs`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
 - `person-marks`
@@ -89,7 +95,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `storetest-template-hold`
 - `storetest-template-build`
 - `dashboard-assets`
-- `deploy-program`
 - `delivery-session-groups`
 - `delivery-change-log`
 - `legion-observations`
@@ -97,22 +102,33 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `github-snippet-cache`
 - `search-index-build`
 - `meaning-vector-index-build`
+- `index-retirement`
 - `meaning-vector-partition`
+- `text-tree-partition`
 - `merge-window-post-budget`
 - `merge-bot-staging-start`
+- `ci-merged-head`
+- `session-moves`
+- `ci-lane-controls`
+- `ci-loss`
+- `merge-window-base`
+- `backlink-counts-expansion`
+- `backlink-counts-ask`
 - `search-coverage-counts`
 - `files-backfill`
-- `duty-lease`
+- `hnsw-freeze-work`
 - `process-registry`
 - `build-announce`
 - `meaning-vectors-owner`
 - `priority-members`
-- `migration`
+- `clickhouse-migration`
+- `deferred-index-build`
+- `github-graphql-slot`
 <!-- end of advisory lock order -->
 
 ## Access reads before a write's locks
 
-An access fact decides whether a caller may see a write's target or make the write: a project's visibility and the credential's coverage of it, the caller's scopes, roles and bindings, the ownership of a run that the write names, and the open state of the owner that the write lands on.
+An access fact decides whether a caller may see a write's target or make the write: a project's visibility and owner, the credential's coverage of the project, the caller's member kind, scopes, roles and bindings, the ownership of a run that the write names, and the open state of the owner that the write lands on.
 Some writes read an access fact before their locks, and read it again under them, where the second read decides.
 Each write that the list below names has a race test in `internal/dispatch/api/access_reads_under_locks_test.go`.
 The test changes the fact while the write waits for its lock, and sees the write refused.
@@ -147,10 +163,14 @@ The test changes the fact while the write waits for its lock, and sees the write
   In its transaction it reads the result, takes the owner lock of the check's issue, and reads that project again (`refuseRetractionOfUncoveredCheck`).
 
 - A result record reads the project of the check's issue on the pool (`resolveCheck` and `refuseUncoveredCheck` in `readResultRequest`).
-  It reads that project again under both issues' owner locks (`refuseUncoveredCheck` in `recordResultUnderOwnerLocks`).
+  It reads that project again under both issues' owner locks (`refuseHiddenResultCheck` in `recordResultUnderOwnerLocks`).
 
 - A status change reads the project of the issue that its address names at admission (`withinProjectScope`).
   It reads that project again under the issue's owner lock (`issueProject` in `planStatusChangeUnderLocks`).
+
+- A write of a project's access, `PUT /api/v2/projects/{key}/access` and the `PUT` and `DELETE` of `/api/v2/projects/{key}/access/persons/{email}`, reads the project's owner on the pool and decides on it whether the caller may change the project's access (`access.ReadOwner` in `projectAccessWriter`, `mayChangeAccess`).
+  It reads the owner again in its transaction once it holds the project's owner lock (`access.LockForAccessWrite` in `writeProjectAccess`), and decides again on that read; a change of owner takes the same lock (`access.SetOwner`).
+  That second decision also reads the caller's member kind again on the pool, after the lock is held: a change of a member to restricted takes the owner lock of each project the member sees as a full member (`lockProjectsSeenAsFull` in `access.SetMemberKind`), so it commits before the write holds the lock, or waits for the write.
 
 The approve-only ask-answer gate reads its fact twice and has no race test, because no write can change that fact between the two reads.
 It reads the ask's kind on the pool (`askKind` in `gateApproveOnlyAskAnswer`), and checks it again under the ask's owner lock (`approveOnlyAnswerRefusal`).
@@ -175,13 +195,14 @@ These writes read an access fact before their locks and stand on that read, each
 
 - The agent-token mint and its PATCH (`createAgentToken`, `updateAgentTokenScopes`) read the caller token's scopes at authentication, which is the request's admission.
 
+- A change of a member's kind, `PUT /api/v2/members/{email}` (`putMember`), reads on the pool whether its caller is an administrator who is a full member (`requireAdmin`), before `access.SetMemberKind` takes its locks, and never reads it again.
+  The route refuses the kind restricted (409 `RESTRICTED_MEMBER_UNAVAILABLE`), and it is the one server write of a member's kind, so no write makes the caller restricted while the change waits: the fact can only widen.
+  That holds only while the route refuses restricted: a route that makes a member restricted needs a second read of the caller's kind under those locks, and its race test.
+
 - A reasoning node reserved for its author is seen by its author alone.
   The write that makes a lens, a finding or a risk mints its id and sets its visibility and its author, and no later write changes either: a change of its state writes the node as the store holds it.
 
 A write that takes no advisory lock, such as the near-copy refusal and the CI result on a project, is outside the order this file publishes.
-
-The access package's writes read a project's owner only under the project's owner lock (`access.LockForAccessWrite`, `access.ReadOwner`).
-No route calls them yet.
 
 `access.LockForAccessWrite` reads one access fact before its locks and stands on it.
 It reads `access.RemovalOwes` once, with no lock, only to choose whether the write takes the removed person's approval lock before the project's owner lock.
@@ -197,6 +218,8 @@ A second read under the project's owner lock would make each scoped write wait o
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
 A take that goes out alone, a try or a statement that embeds a take, is timed by the client, from its send to its answer.
+A select that embeds a try of `backlink-counts-ask` for each of its rows times, holds and records the key of each ask it answers.
+A key that Postgres tries on a row the select then drops, such as an ask the fill's `not exists` drops after the try, is held to the commit and never timed or recorded; since every take of the row is a try, that hold makes nothing wait.
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
 A take in a batch, where every take that waits goes, is timed on the server's clock instead (`Batch.Send`).
@@ -205,6 +228,7 @@ S comes from the write clock that `TraceConn` installs with the tracer (`TracePo
 The opening query's `pgx.QueryRewriter` arms the clock for this part after any deallocation round trip, without changing its SQL or server arguments, even on a connection without the tracer.
 For frontend writes, S is the first flush after the latest frontend response read, above TLS.
 A cold batch's preparation round trip ends in a response read before that flush, so preparation stays out of the hold.
+So do the round trips in which the save of a take that waits has the wait's statements prepared under its lift, which pgx runs after the part's clock is armed (`lockwait.go`).
 `QueryExecModeExec` sends the batch through `pgconn.ExecBatch`, which bypasses the frontend writer: S is its first transport write that can carry T0, and stays fixed until the part ends.
 Later writes and TLS records cannot overwrite the selected start; a large write's later records can block on the network while the server already runs the part.
 A part with no clock, or no eligible write for its own capture, logs an error, also where no timer is installed, and times nothing: its takes observe no wait and no hold, while the connection still keeps their holds for the skip rule and the lock-order recorder.

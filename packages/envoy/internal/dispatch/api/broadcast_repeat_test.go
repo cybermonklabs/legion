@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// countMessages counts every message the test's database holds: a repeat that wrote a second
-// broadcast shows here whichever broadcast it wrote.
 func countMessages(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
@@ -31,7 +29,6 @@ func countMessages(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// broadcastCount reads the broadcast list as the Sends strip's owner would.
 func broadcastCount(t *testing.T, handler http.Handler) int {
 	t.Helper()
 	return len(decodeBody[[]json.RawMessage](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil, "alice")))
@@ -47,7 +44,6 @@ func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	send := func() *httptest.ResponseRecorder {
 		t.Helper()
-		// The reviewer advertises aside alone, so a steer excludes it.
 		return postBroadcastKeyed(t, handler, map[string]any{
 			"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester", "reviewer"},
 		}, "alice", "press-1")
@@ -120,7 +116,6 @@ func TestBroadcastRepeatIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	awaitBroadcastDeliveries(t, handler, original.ID)
 
 	down.Store(true)
-	// A send nobody has made yet cannot be judged without the registry: the listener is down.
 	if fresh := send("during-the-outage"); fresh.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(fresh.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a new send while the listener is down: status=%d body=%s, want 503 ENVOY_UNAVAILABLE",
@@ -144,9 +139,6 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 	release, releaseReads := heldUntilReleased(t)
 	var reads atomic.Int32
 	listener, sends := newBroadcastListener(t, broadcastSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-		// The first create's two per-session registry reads wait, and the second to arrive says
-		// both are held; each recipient's delivery read after the 201 (envoy_resolve.go) goes
-		// through.
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 			switch reads.Add(1) {
 			case 1:
@@ -158,9 +150,6 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 		}
 		return false
 	})
-	// The server's clock is held, so neither the resolution's budget nor the listener client's
-	// window on each held read ever ends: the first create holds the key for as long as the test
-	// holds its reads.
 	clock := clocktest.Held()
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	send := func() *httptest.ResponseRecorder {
@@ -172,8 +161,6 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send() }()
 	testwait.Receive(t, "the first send's reads of the registry", reading)
-	// Both bounds that could end the first send's reads are on the held clock: the resolution's
-	// budget, armed before the reads began, and the window of each held read.
 	clock.AwaitArmed(t, "the first send's resolution budget and the windows of its two held reads", 3)
 	retry := send()
 	if code, _ := refusalOf(t, retry); retry.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
@@ -201,10 +188,10 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 }
 
 // A deploy, or a crash, can stop the process that answered a send while recipients of it are
-// still being delivered: their attempts stay pending under a claim nobody holds. Nothing else
-// resumes them - the broadcast's page only ever repeats the send - so the repeat puts every
-// recipient the broadcast still owes on its way before it answers, as a repeat of a single-session
-// send does (sendHeldMessageOn). It hands no recipient a second frame: not the one already
+// still being delivered: their attempts stay pending under a claim nobody holds. The outbox's
+// relay sends each copy's intent, and the broadcast's page repeats the send, so the repeat puts
+// every recipient the broadcast still owes on its way before it answers, as a repeat of a
+// single-session send does. It hands no recipient a second frame: not the one already
 // delivered, and not the one a live sender is delivering right now.
 //
 // The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
@@ -216,15 +203,13 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	requested := []string{"planner", "tester", "reviewer", "archivist"}
 	listener, sends := newBroadcastListener(t, broadcastSessionsJSON(t, requested))
 	lapsed, lapse := lapsedStore(t)
-	handler, database, deps := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		store: lapsed, envoyURL: listener.URL,
+	})
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
-	// The send as the stopped process left it: writeBroadcast commits the broadcast and one
-	// pending, unclaimed attempt per recipient, the key holds the broadcast as its recovery point
-	// and the 201 the send answered, and the delivery it answers runs behind the response - so
-	// this is the state of a send whose process never got that far.
 	targets := make([]broadcastTarget, 0, len(requested))
 	for _, sessionID := range requested {
 		targets = append(targets, broadcastTarget{sessionID: sessionID, title: sessionID})
@@ -250,7 +235,6 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("the broadcast has no recipient %q", sessionID)
 		return model.Message{}
 	}
-	// claimed writes the claim on sessionID's attempt ago before the database's now().
 	claimed := func(sessionID string, ago time.Duration) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(),
@@ -259,15 +243,9 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 			t.Fatalf("claim %s's attempt %s ago: %v", sessionID, ago, err)
 		}
 	}
-	// The planner's frame landed before the process stopped.
-	if _, err := direct.deliverMessageResuming(ctx, recipient("planner"), "btw", actor, nil, 1); err != nil {
-		t.Fatalf("deliver the one recipient the process reached: %v", err)
-	}
-	// The tester's sender claimed its attempt and died inside the send: the claim has lapsed.
+	relaySeededIntents(t, served, database, recipient("planner").ID)
 	claimed("tester", lapse+time.Second)
-	// The archivist's sender is alive and inside its claim's lease, so that attempt is its own.
 	claimed("archivist", 0)
-	// The reviewer's attempt was never claimed at all: the write opened it and nothing took it.
 
 	repeat := postBroadcastKeyed(t, handler, input, "alice", "press-1")
 	if repeat.Code != http.StatusCreated || !replayed(repeat) {
@@ -278,9 +256,6 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("the repeat answered broadcast %s, want the original %s", again.ID, written.ID)
 	}
 
-	// The repeat answers as the send did, as soon as it has read the broadcast, with every
-	// recipient's attempt as it stands; the owed ones are sent behind the answer. The archivist is
-	// left to the sender that holds it.
 	answeredAs := map[string]string{}
 	for _, sent := range again.Recipients {
 		for _, attempt := range sent.Message.Deliveries {
@@ -290,6 +265,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	if answeredAs["planner"] != "1 sent" || answeredAs["archivist"] != "1 pending" {
 		t.Fatalf("the repeat answered %v, want the planner's attempt sent and the archivist's pending", answeredAs)
 	}
+	relaySeededIntents(t, served, database, recipient("tester").ID, recipient("reviewer").ID)
 	settledStates := func() []string {
 		t.Helper()
 		rows, err := database.Pool.Query(context.Background(), `

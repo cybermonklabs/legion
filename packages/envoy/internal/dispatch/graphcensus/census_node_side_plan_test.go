@@ -14,23 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// censusNodeSideBlocks is the size of the document TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics
-// seeds: a few hundred blocks, so a plan that reads the row side once for each node reads it a few
-// hundred times.
 const censusNodeSideBlocks = 300
 
-// planJoin is the part of a plan node that explaintest.Node does not carry: the type of a join. A
-// plan in JSON names a join node by its strategy alone (`Nested Loop`, `Hash Join`) and gives the
-// type in a field of its own.
 type planJoin struct {
 	NodeType string     `json:"Node Type"`
 	JoinType string     `json:"Join Type"`
 	Plans    []planJoin `json:"Plans"`
 }
 
-// antiJoins appends to found the name of every node of the plan under n that is a join of an Anti
-// type, in the walk's order, named as the text form of a plan names it: `Nested Loop Anti Join`,
-// `Hash Anti Join`.
 func (n planJoin) antiJoins(found []string) []string {
 	if strings.Contains(n.JoinType, "Anti") {
 		found = append(found, strings.TrimSuffix(n.NodeType, " Join")+" "+n.JoinType+" Join")
@@ -41,30 +32,6 @@ func (n planJoin) antiJoins(found []string) []string {
 	return found
 }
 
-// TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics holds the node side of the store
-// census's block kind (nodeDifferences) to reading document_blocks once, whatever the planner
-// estimates of the node side and the row side.
-//
-// The seed is the database as the census finds it after a drain. A document of
-// censusNodeSideBlocks blocks is written as a build before the store existed wrote it, with no
-// node. Autovacuum is turned off on the tables the census reads, so nothing analyzes them on its
-// own during the test, and they are analyzed: the statistics count no block node and no row that
-// names one. Then Backfill gives each block its node and each row its node, as the drain does. It
-// analyzes document_blocks.node_kind first (walkedColumnsAnalysis), before it writes a node, so the
-// statistics still predate every write. The planner now estimates one row on each side, though
-// each holds censusNodeSideBlocks. A statement that tests each node with `not exists` over the row
-// side is planned from those estimates as a Nested Loop Anti Join that reads the row side once for
-// each node.
-//
-// Each of explaintest.PlanCacheModes explains the statement with ANALYZE, as the census runs it
-// (a count of nodeDifferences's rows). The plan must hold no join of an Anti type and exactly one
-// scan of document_blocks, and that scan must have run once. explaintest.ExplainAfter turns hash
-// and merge joins off, so a join of the two sides could only be a nested loop, the plan these
-// statistics lead to.
-//
-// The deliberate break is nodeDifferences with its `not exists` put back. The plan then holds a
-// Nested Loop Anti Join that scans document_blocks once for each node, and this test fails naming
-// that join and the scan's loops, under both modes.
 func TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -89,9 +56,6 @@ func TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics(t *testing.T) {
 		t.Fatalf("backfill: %v", err)
 	}
 
-	// The precondition: every block has a node and every row names it, and the statistics of
-	// document_blocks still hold node_kind null on every row, so the plans below are read under
-	// the statistics this test is about.
 	var named, nodes int
 	var nullFraction float64
 	if err := database.Pool.QueryRow(ctx, `

@@ -14,7 +14,8 @@ type Querier interface {
 }
 
 const (
-	takeApplyFact         = `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`
+	takeTree              = `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1::text))`
+	takeBarrier           = `select pg_advisory_xact_lock(1208004, hashtext($1::text))`
 	takeGiveUp            = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
 	takeLifecycle         = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
 	takeCatchUp           = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
@@ -22,6 +23,9 @@ const (
 	takePause             = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
 	takeMigrate           = `select pg_advisory_xact_lock(1208001)`
 	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
+	takeEngine            = `select pg_advisory_xact_lock(` + engineNamespace + `, hashtext($1::text))`
+	takeEngineKeys        = `select pg_advisory_xact_lock(` + engineNamespace + `, h) from (select distinct hashtext(k) h from unnest($1::text[]) k) s order by h`
+	takeEvidenceTable     = `select pg_advisory_xact_lock(hashtext('public.legion_session_evidence'))`
 	takeEachLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
 	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
 	tryMergeRead          = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
@@ -32,59 +36,68 @@ const (
 	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
 
+const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext($1::text))`
+
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
-	var sql string
-	switch key {
-	case KeyApplyFact:
-		if !factCounted(q) {
-			return fmt.Errorf("pg: fact lock requires a connection counted in facts")
-		}
-		sql = takeApplyFact
-	case KeyIntakeGiveUpNotice:
-		sql = takeGiveUp
-	case KeyOutboxLifecycle:
-		sql = takeLifecycle
-	case KeyOutboxCatchUp:
-		sql = takeCatchUp
-	case KeyHookPromptsMessage:
-		sql = takeHookPrompts
-	case KeyPauseIssue:
-		sql = takePause
-	case KeyMigrate:
-		sql = takeMigrate
-	case KeyLeader:
-		sql = takeLeader
-	default:
-		return fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
+	sql, err := takeSQL(key)
+	if err != nil {
+		return err
 	}
-	_, err := q.Exec(ctx, sql, params...)
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, sql, params...)
 	return err
 }
 
-func factCounted(q pgx.Tx) bool {
-	if counted, ok := q.(*storeTx); ok {
-		return counted.handout != nil && counted.handout.class == ClassFacts
+func takeSQL(key Key) (string, error) {
+	switch key {
+	case KeyTree, KeyBarrier:
+		return "", fmt.Errorf("pg: key %q is taken only by the tree_locks migration's functions (treelock.Take)", key.Name())
+	case KeyIntakeGiveUpNotice:
+		return takeGiveUp, nil
+	case KeyOutboxLifecycle:
+		return takeLifecycle, nil
+	case KeyOutboxCatchUp:
+		return takeCatchUp, nil
+	case KeyHookPromptsMessage:
+		return takeHookPrompts, nil
+	case KeyPauseIssue:
+		return takePause, nil
+	case KeyMigrate:
+		return takeMigrate, nil
+	case KeyLeader:
+		return takeLeader, nil
+	case KeyEngine:
+		return takeEngine, nil
+	case KeyEvidenceTable:
+		return takeEvidenceTable, nil
+	default:
+		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
 	}
-	wrapped, ok := q.(interface{ Unwrap() pgx.Tx })
-	if !ok {
-		return false
-	}
-	inner := wrapped.Unwrap()
-	return inner != nil && inner.Conn() == q.Conn() && factCounted(inner)
 }
 
 func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
-	var sql string
+	sql, err := takeEachByKey(key)
+	if err != nil {
+		return err
+	}
+	if err := checkLockArgs(key, sql, args); err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, sql, args...)
+	return err
+}
+
+func takeEachByKey(key Key) (string, error) {
 	switch key {
 	case KeyOutboxLifecycle:
-		sql = takeEachLifecycle
+		return takeEachLifecycle, nil
 	case KeyOutboxCatchUp:
-		sql = takeEachCatchUp
+		return takeEachCatchUp, nil
 	default:
-		return fmt.Errorf("pg: unsupported lock selection for %q", key.Name())
+		return "", fmt.Errorf("pg: key %q has no per-row lock", key.Name())
 	}
-	_, err := q.Exec(ctx, sql, args...)
-	return err
 }
 
 func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {
@@ -96,6 +109,9 @@ func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, erro
 		sql = tryClaimIndexBuild
 	default:
 		return false, fmt.Errorf("pg: key %q is not a try lock", key.Name())
+	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return false, err
 	}
 	var took bool
 	err := q.QueryRow(ctx, sql, params...).Scan(&took)
@@ -113,6 +129,9 @@ func Unlock(ctx context.Context, q Querier, key Key, params ...any) (bool, error
 		sql = unlockClaimIndexBuild
 	default:
 		return false, fmt.Errorf("pg: key %q is not a session lock", key.Name())
+	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return false, err
 	}
 	var unlocked bool
 	err := q.QueryRow(ctx, sql, params...).Scan(&unlocked)

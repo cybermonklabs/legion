@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -19,29 +18,28 @@ import (
 // Each lock an access write takes waits for its holder past the role's default statement_timeout
 // and gives its transaction back the bound in force before, as every take of the advisory lock
 // registry that waits does (advisorystore's lockwait.go): another write of the same group,
-// channel list, owner or person's sessions holds it through its whole transaction
-// (storetest.RequireLockWaitsPastTheRolesDefault).
+// channel list or owner holds it through its whole transaction
+// (storetest.RequireLockWaitsPastTheRolesDefault). The session owners' lock that
+// accessrule.RecordReachedProjects takes is held to the same in its own package.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	database := storetest.Open(t)
 	group := func(ctx context.Context, tx pgx.Tx) error { return LockGroupName(ctx, tx, "operators") }
 	owner := func(ctx context.Context, tx pgx.Tx) error { return roomForAGroup(ctx, tx, "owner@example.test") }
-	reached := func(ctx context.Context, tx pgx.Tx) error {
-		return store.RecordReachedProjects(ctx, tx, []string{"WAIT"}, []string{"reached@example.test"})
-	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
 		{Name: "an owner's groups (roomForAGroup)", Hold: owner, Wait: owner},
-		{Name: "a person's sessions (store.RecordReachedProjects)", Hold: reached, Wait: reached},
 	})
 }
 
 // TieSession takes its person's session-owner lock shared inside the one statement that writes
 // the tie (advisorystore.Take.Embed), so the lock waits under the bound in force for that
 // statement, as the write does, and no lift of the role's default reaches it. Behind a change
-// that holds the person's sessions exclusive (store.RecordReachedProjects takes them so), a tie
-// sent on a bare connection gives up at the role's default with SQLSTATE 57014 and writes no tie.
+// that holds the person's sessions exclusive (accessrule.RecordReachedProjects takes them so), a
+// tie sent on a bare connection gives up at the role's default with SQLSTATE 57014 and writes no
+// tie.
 func TestATieOfASessionWaitsUnderItsStatementsBound(t *testing.T) {
 	// Not parallel: it gives the role a default statement_timeout in the test's database.
 	const login, roleDefault = "waits@example.test", time.Second

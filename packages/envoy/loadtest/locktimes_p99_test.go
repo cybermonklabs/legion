@@ -15,10 +15,13 @@ func TestTheP99OfTwoLockWaitsIsTheBucketOfTheSlowerOne(t *testing.T) {
 	if timer.Count != 2 {
 		t.Fatalf("count = %v, want 2", timer.Count)
 	}
-	if timer.P50Ms == nil || *timer.P50Ms != 2 {
-		t.Errorf("p50 = %v ms, want 2 ms, the bucket of the faster wait", deref(timer.P50Ms))
+	if timer.P50Ms == nil || timer.P99Ms == nil {
+		t.Fatalf("p50 = %v, p99 = %v: a window of two waits reports both percentiles", timer.P50Ms, timer.P99Ms)
 	}
-	if timer.P99Ms == nil || *timer.P99Ms != 2000 {
-		t.Errorf("p99 = %v ms, want 2000 ms, the bucket of the slower wait", deref(timer.P99Ms))
+	if *timer.P50Ms != 2 {
+		t.Errorf("p50 = %v ms, want 2 ms, the bucket of the faster wait", *timer.P50Ms)
+	}
+	if *timer.P99Ms != 2000 {
+		t.Errorf("p99 = %v ms, want 2000 ms, the bucket of the slower wait", *timer.P99Ms)
 	}
 }

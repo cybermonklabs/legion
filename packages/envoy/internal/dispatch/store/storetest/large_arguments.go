@@ -13,38 +13,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumentbytes"
 )
 
-// LargeArguments is the tracer of a pool whose writes a test holds to the kinds of argument a
-// released connection counts (store.CountedArgumentBytesForTest): a connection gives back a
-// statement's arguments only when the bytes it counts pass store.LargeArgumentBytesForTest, so a
-// write that passes a large value of another kind, such as a map pgx marshals for a jsonb column,
-// leaves that value on its idle connection. It reads the arguments of every statement the pool
-// runs, alone or in a batch, and keeps the most bytes one statement's arguments held under each
-// write (Begin) and each statement whose arguments held more than the bound while the bytes the
-// release counts in them did not. Traced installs it on a pool.
 type LargeArguments struct {
-	mu sync.Mutex
-	// write is the write running now, which the statements read are put down to.
-	write string
-	// largest is the most bytes one statement's arguments held, by write.
-	largest map[string]int
-	// uncounted is each statement whose large arguments the release cannot count.
+	mu        sync.Mutex
+	write     string
+	largest   map[string]int
 	uncounted []string
 }
 
-// NewLargeArguments is a LargeArguments that has read nothing.
 func NewLargeArguments() *LargeArguments {
 	return &LargeArguments{largest: map[string]int{}}
 }
 
-// Begin puts every statement read from now on down to write.
 func (r *LargeArguments) Begin(write string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.write = write
 }
 
-// RequireLarge fails t for each of writes none of whose statements held more than
-// store.LargeArgumentBytesForTest of arguments: such a write shows nothing of a large one.
 func (r *LargeArguments) RequireLarge(t testing.TB, writes ...string) {
 	t.Helper()
 	r.mu.Lock()
@@ -57,9 +42,6 @@ func (r *LargeArguments) RequireLarge(t testing.TB, writes ...string) {
 	}
 }
 
-// RequireCounted fails t for each statement read whose arguments held more than
-// store.LargeArgumentBytesForTest in kinds the release does not count, naming its write, its
-// statement and each argument the release did not count.
 func (r *LargeArguments) RequireCounted(t testing.TB) {
 	t.Helper()
 	r.mu.Lock()
@@ -91,17 +73,13 @@ func (r *LargeArguments) read(sql string, args []any) {
 	}
 }
 
-// TraceQueryStart implements pgx.QueryTracer.
 func (r *LargeArguments) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.read(data.SQL, data.Args)
 	return ctx
 }
 
-// TraceQueryEnd implements pgx.QueryTracer.
 func (r *LargeArguments) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TraceBatchStart implements pgx.BatchTracer: it reads each query of the batch on its own, as the
-// release judges them.
 func (r *LargeArguments) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if data.Batch != nil {
 		for _, queued := range data.Batch.QueuedQueries {
@@ -111,14 +89,10 @@ func (r *LargeArguments) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data 
 	return ctx
 }
 
-// TraceBatchQuery implements pgx.BatchTracer.
 func (r *LargeArguments) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-// TraceBatchEnd implements pgx.BatchTracer.
 func (r *LargeArguments) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// statementStart is the first 120 bytes of sql with its runs of white space made one space,
-// enough to find the statement by.
 func statementStart(sql string) string {
 	start := strings.Join(strings.Fields(sql), " ")
 	if len(start) > 120 {

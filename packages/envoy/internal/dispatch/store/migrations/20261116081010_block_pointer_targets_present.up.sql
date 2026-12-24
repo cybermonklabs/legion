@@ -1,3 +1,4 @@
+-- replaces: 20261116081010_block_pointer_targets_present.up.sql sha256:6f1d70d1323cd21c0def737bf0f06865200b072bc2a6cef7925a99c9f390108d
 -- 20261116081010_block_pointer_targets_present.up.sql
 --
 -- A node is present at every state but `gone`. The node `state` takes `proposed`,
@@ -16,6 +17,7 @@
 -- `create or replace function` with the same signature keeps every dependent of the function -
 -- the tuple arm of `graph_edges` - as it is, and locks the function's own catalogue row and no
 -- table.
+
 create or replace function block_pointer_targets(from_node text, attribute_name text) returns text[] language sql stable as $$
   select case when attribute.attributes ? 'targets'
               then array(select jsonb_array_elements_text(attribute.attributes->'targets')) end

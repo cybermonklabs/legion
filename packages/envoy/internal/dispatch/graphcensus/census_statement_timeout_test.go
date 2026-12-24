@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,8 +17,9 @@ import (
 // graph_tuples, which the census reads its read sequence from before any kind, in access exclusive
 // mode until storetest.LockWaitPastTheDefault after the census's backend queued behind it. The
 // census must then return a report and no error.
+//
+//nolint:paralleltest // every statement around the wait runs under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
-	// Not parallel: every statement around the wait runs under the role's 200 ms default.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
@@ -64,7 +64,7 @@ func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 	if early, answeredFirst := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredFirst {
 		t.Fatalf("the census answered %v before it queued behind the hold on graph_tuples", early.err)
 	}
-	time.Sleep(storetest.LockWaitPastTheDefault)
+	storetest.HoldPastTheDefault(t)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let graph_tuples go: %v", err)
 	}

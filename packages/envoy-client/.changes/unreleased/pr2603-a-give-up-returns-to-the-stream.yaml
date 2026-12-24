@@ -8,5 +8,5 @@ body: |-
   where before it was acked away and the message existed nowhere. The one give-up still acked is
   a frame whose bytes are no JSON object, which the renderer answers with no envelope and no
   notice could ever name. The attempt limit counts this host's own failures of a frame rather
-  than JetStream's cumulative delivery count, so a returning session still gets its three attempts,
+  than the consumer's delivery count, so a returning session still gets its three attempts,
   and the whole give-up of one frame is worked once however many times the stream hands it back.

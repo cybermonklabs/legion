@@ -53,7 +53,14 @@ type Take struct {
 	key       string
 	keys      []string
 	owners    bool
-	embedded  bool // Embed gave it a statement of the caller's
+	// firstRefused marks a try of several keys that answers the first key it was not granted, and
+	// no row where it was granted every key (TryIssueRanks).
+	firstRefused bool
+	// answersGrants marks a try of a key for each row of a select of the caller's, whose every row
+	// names in its first column the input of a key it was granted (TryBacklinkCountsMarkedAsks):
+	// keys gathers those inputs as the rows are read.
+	answersGrants bool
+	embedded      bool // Embed gave it a statement of the caller's
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -133,8 +140,8 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
-func OwnerLocks(mode Mode, keys []string, legacySeconds, markSeconds float64) Take {
-	t := take(&OwnerIssue, mode, Transaction, "", OwnerLockNamespace, keys, legacySeconds, markSeconds)
+func OwnerLocks(mode Mode, keys []string) Take {
+	t := take(&OwnerIssue, mode, Transaction, "", OwnerLockNamespace, keys)
 	t.keys, t.owners = keys, true
 	return t
 }
@@ -200,6 +207,22 @@ func LockDeploymentIssueDependencies() Take {
 
 func LockIssueRank(project string) Take {
 	return take(&IssueRank, Exclusive, Transaction, project, project)
+}
+
+// TryIssueRanks tries the issue rank key of each of projects once, in ascending key order, and
+// stops at the first key it is not granted, which its one row names: the least project of projects
+// that gives that key, and the key. It answers no row where it was granted every key. Read its
+// answer through Query; it goes out alone, never in a batch. A try that answers a row starts no
+// hold and records no take for any key, those it took below the refused one included: its row
+// names none of them, and a caller refused a key rolls its transaction back
+// (boardrank.TryRankKeys).
+func TryIssueRanks(projects []string) Take {
+	t := take(&IssueRank, Tried, Transaction, "", projects)
+	t.keys, t.firstRefused = projects, true
+	if t.keys == nil {
+		t.keys = []string{}
+	}
+	return t
 }
 
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
@@ -268,6 +291,10 @@ func LockSearchIndexBuild() Take {
 	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
 }
 
+func LockIndexRetirement() Take {
+	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
+}
+
 func LockConditionalEditQueue(artifact string) Take {
 	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)
 }
@@ -310,6 +337,14 @@ func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "
 
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
 
+func LockClickHouseMigration() Take {
+	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
+}
+
+func LockDeferredIndexBuild() Take {
+	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
+}
+
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
 // write does before it reads the head's row.
 func LockPullRequestLinkRead(repo string, number int) Take {
@@ -349,6 +384,27 @@ func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
 }
 
+// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
+// of that lane's connection it is taken on.
+func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
+	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
+// LockGoingAgent takes the lock of instance's working command-bar runs.
+func LockGoingAgent(instance string) Take {
+	return take(&GoingAgent, Exclusive, Transaction, instance, instance)
+}
+
+// LockGoingRuns takes the lock of login's command-bar runs.
+func LockGoingRuns(login string) Take {
+	return take(&GoingRuns, Exclusive, Transaction, login, login)
+}
+
+// TryGoingRuns tries the lock of login's command-bar runs.
+func TryGoingRuns(login string) Take {
+	return take(&GoingRuns, Tried, Transaction, login, login)
+}
+
 // LockMeaningVectorIndexBuild tries the session key of the meaning vector index build.
 func LockMeaningVectorIndexBuild() Take {
 	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
@@ -358,6 +414,18 @@ func LockMeaningVectorIndexBuild() Take {
 // transaction.
 func TryMeaningVectorPartition() Take {
 	return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
+}
+
+// LockTextTreePartition takes the display tree partition key for its transaction, waiting, as an
+// ensure of a version's partition does before it reads the partitions.
+func LockTextTreePartition() Take {
+	return take(&TextTreePartition, Exclusive, Transaction, "", TextTreePartitionLockKey)
+}
+
+// TryTextTreePartition tries the display tree partition key for its session, as a repair of a
+// detach-pending partition does, on a connection it keeps until the key's unlock (Unlock).
+func TryTextTreePartition() Take {
+	return take(&TextTreePartition, Tried, Session, "", TextTreePartitionLockKey)
 }
 
 // FillMeaningVectorsBatch calls meaning_vectors_fill_batch(limit), which tries the owner key of
@@ -374,6 +442,61 @@ func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive,
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
 	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
+}
+
+// LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
+func LockCIMergedHead(repo, sha string) Take {
+	return take(&CIMergedHead, Exclusive, Transaction, repo+":"+sha, repo, sha)
+}
+
+// LockSessionMoves takes the lock of the moves of session, a session id.
+func LockSessionMoves(session string) Take {
+	return take(&SessionMoves, Exclusive, Transaction, session, session)
+}
+
+// LockCILaneControls takes the lock of the CI lane's controls.
+func LockCILaneControls() Take {
+	return take(&CILaneControls, Exclusive, Transaction, "")
+}
+
+// LockCILoss takes the lock of one receipt debt, receipt being its stream epoch and the receipted
+// object's key, joined by a colon.
+func LockCILoss(receipt string) Take {
+	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
+}
+
+// LockMergeWindowBase takes the lock of repo's merge-window base.
+func LockMergeWindowBase(repo string) Take {
+	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
+}
+
+// LockHNSWFreezeWork takes the HNSW freeze's work guard, tried by a pass or held, waiting, by
+// freezetest's fixture, on a connection of the caller's own.
+func LockHNSWFreezeWork(mode Mode) Take {
+	return take(&HNSWFreezeWork, mode, Session, "", HNSWFreezeWorkNamespace)
+}
+
+// TryBacklinkCountsExpansion tries the key of the kept backlink counts' expansion, for its
+// transaction.
+func TryBacklinkCountsExpansion() Take {
+	return take(&BacklinkCountsExpansion, Tried, Transaction, "")
+}
+
+// TryBacklinkCountsMarkedAsks is the try of each marked ask's key in the where of the recount's
+// select, over m(target_id), the marked asks. TryBacklinkCountsAsksToFill is the try of each ask's
+// key in the where of the fill's select, over a, the elements of its array of asks. Embed the
+// fragment (Fragment) in that select, whose every row names in its first column an ask whose key
+// it was granted, and read the select through Query: it goes out alone, never in a batch. The
+// registry times, holds and records only the keys of the asks the select answers, and a select
+// that answers no row observes no wait.
+func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsAsk.Statements[0]) }
+
+func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
+
+// answeringGrants is a take of statement, a try of an ask's key for each row of a select
+// (answersGrants), which has gathered no key yet.
+func answeringGrants(statement Statement) Take {
+	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
@@ -531,9 +654,11 @@ type unlockResult struct {
 // a Scan or Values failure lets pgx end the statement and the tracer end the take (attempt.finish):
 // a batched take's clock, which its timed statement answers first in each row (timedStatement), the
 // last row's being its grant, and a traced try's answer, which tells the tracker whether it took its
-// key: an owner try's granted keys, and a scalar try's boolean. The blocking owner statement returns
-// only a fleet flag, so it needs no key read. A batched take's rows hide the clock: their columns, field
-// descriptions, raw and decoded values and Scan are the statement's own. Scan runs a single
+// key: an owner try's granted keys, a scalar try's boolean, the row of the key a try of several
+// keys was refused (TryIssueRanks), and the key each row of a select that answers its grants names
+// (answersGrants). The blocking owner statement answers one row with no key, so it needs no key
+// read. A batched take's rows hide the clock: their columns, field descriptions, raw and decoded
+// values and Scan are the statement's own. Scan runs a single
 // pgx.RowScanner through the statement's own Scan on these rows, keeping the clock hidden while
 // letting pgx retain its failure and close the rows. Next decodes the clock and a scalar try's
 // answer through that Scan too, so a decode failure ends the rows before the tracer ends the take.
@@ -561,7 +686,7 @@ func (r *takeRows) Next() bool {
 		column = 1
 	}
 	tried := a.traced && a.take.statement.Mode == Tried
-	scalar := tried && !a.take.owners
+	scalar := tried && !a.take.owners && !a.take.firstRefused && !a.take.answersGrants
 	if timed || scalar {
 		if cap(r.dest) < len(values) {
 			r.dest = make([]any, len(values))
@@ -589,6 +714,12 @@ func (r *takeRows) Next() bool {
 			}
 			a.ownerGrants[string(values[column])] = struct{}{}
 		}
+	}
+	if tried && a.take.firstRefused {
+		a.refused = true
+	}
+	if tried && a.take.answersGrants {
+		a.take.keys = append(a.take.keys, string(values[column]))
 	}
 	return true
 }

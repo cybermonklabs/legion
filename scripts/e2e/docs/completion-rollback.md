@@ -28,7 +28,7 @@ An unresolved or unbound inventory is not a compatibility pass.
 Required host inputs are `LEGION_OMP_PATH`, `LEGION_TEST_PG_DSN`, a writable `TMPDIR`, and, for Claude, `LEGION_TEST_CLAUDE`.
 The PostgreSQL server must be loopback PostgreSQL 18 with pgvector and pg_textsearch, with a login that can create the isolated daemon and Dispatch databases.
 The script requires Go, the checkout's Bun and dependencies, jj, git, tmux, psql, jq, awk, tar and Python 3.
-`LEGION_E2E_NATS_BIN` can name a prepared nats-server v2.15.3 or later; otherwise this wrapper selects v2.15.4 under the run's scratch directory.
+`LEGION_E2E_NATS_BIN` can name a prepared nats-server v2.15.3 or later; otherwise this wrapper builds v2.15.4, the version `packages/envoy` pins, into the run's scratch directory.
 The traces share one broker, which the next trace resets only after the preceding trace's clients and daemons have stopped.
 The existing reset refuses an older broker.
 Every model endpoint is the existing local model stand-in, but the daemon, Dispatch, broker, host, plugin and requests are real.
@@ -160,7 +160,7 @@ After the retained H implementation completes under R, the R tester takes its ow
 It writes its own Dispatch test handoff, reads its real R-served record and completes through the shipped R tool while that same R boot still serves it.
 R must queue the reviewer start, and the actual R reviewer turn must confirm that delivery and reach the model endpoint.
 The proof waits for R's actual `supervise: launched` event for that reviewer before starting the existing registration wait.
-Native pacing may keep this launch queued longer than the registration wait; its queue wait uses the test binary's deadline with the existing cleanup margin, not a sleep until an estimated due time.
+Native pacing may keep this launch queued longer than the registration wait; its queue wait has a span of its own, 15 minutes, past pacing and the default registration deadline of 120 s × 3, and ends sooner only at the test binary's deadline less testwait's margin, not at a sleep until an estimated due time.
 The reviewer must still register on R's contract, confirm its queued task and reach the real model endpoint under that same R boot.
 This trace never reapplies H; a tester that completes only after H returns cannot satisfy it.
 

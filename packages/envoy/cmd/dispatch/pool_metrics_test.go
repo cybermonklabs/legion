@@ -19,12 +19,14 @@ import (
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the eleven pools (ten of store.Pool.Stats plus registry), reports
-// a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"}, and
-// sums every pool's max_conns but listen's, plus store.ListenerConnections, to
+// connection gauges for exactly the fourteen pools (thirteen of store.Pool.Stats plus registry),
+// reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
+// and sums every pool's max_conns but listen's, plus store.ListenerConnections,
+// store.HNSWFreezeConnections and store.HealthRetirementConnections, to
 // store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
 // bounds dials in flight; the connections it hands off are hijacked out of it and counted by
-// store.ListenerConnections.
+// store.ListenerConnections. The HNSW freeze's one direct connection and a retiring health
+// backend belong to no pool, so no gauge carries them.
 func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -35,10 +37,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		t.Fatalf("parse signing keys: %v", err)
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit:         "test",
-		DashboardBuild: "test",
-		SigningKeys:    keys.Fingerprints(),
-	})
+		Commit:      "test",
+		SigningKeys: keys.Fingerprints(),
+	}, nil)
 	if err != nil {
 		t.Fatalf("register server process: %v", err)
 	}
@@ -61,6 +62,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	if _, err := database.Pool.Leases(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
 	}
+	if err := database.Pool.OpenRelay(); err != nil {
+		t.Fatalf("open relay pool: %v", err)
+	}
 	if _, err := database.Pool.Outbox(); err != nil {
 		t.Fatalf("open outbox pool: %v", err)
 	}
@@ -72,6 +76,13 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	}
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
+	}
+	for _, bulk := range []bool{false, true} {
+		release, err := database.Pool.TakeGraphQLSlot(ctx, 1, bulk)
+		if err != nil {
+			t.Fatalf("open the GitHub GraphQL lane pool (bulk %t): %v", bulk, err)
+		}
+		release()
 	}
 
 	conn, err := database.Pool.Acquire(ctx)
@@ -121,12 +132,15 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	wantPools := []string{
 		"compaction",
+		"github-graphql-bulk",
+		"github-graphql-targeted",
 		"health",
 		"horizon",
 		"leases",
 		"listen",
 		"outbox",
 		"registry",
+		"relay",
 		"requests",
 		"room-appends",
 		"rooms",
@@ -162,12 +176,11 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		}
 		maxSum += maxConns
 	}
-	if total := maxSum + store.ListenerConnections; total != store.ConnectionsPerProcess {
-		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
-			maxSum, store.ListenerConnections, total, store.ConnectionsPerProcess)
+	if total := maxSum + store.ListenerConnections + store.HNSWFreezeConnections + store.HealthRetirementConnections; total != store.ConnectionsPerProcess {
+		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) + store.HNSWFreezeConnections (%d) + store.HealthRetirementConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
+			maxSum, store.ListenerConnections, store.HNSWFreezeConnections, store.HealthRetirementConnections, total, store.ConnectionsPerProcess)
 	}
 
-	// Releasing the shared connection is reflected on the next scrape.
 	release()
 	_, after := scrape()
 	if after["dispatch_db_pool_in_use_conns"]["requests"] != 0 {

@@ -9,32 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Scope is the project, or the parties, one node belongs to: what FillScopes states of a node a
-// build before this one stored with neither.
 type Scope struct {
 	Kind, ID string
 	Project  string
 	Parties  []string
 }
 
-// FillScopes states the project, or the parties, of each node of scopes that carries neither, and
-// answers how many it filled. It is the backfill's write over the comment and block nodes the
-// writers stored before a node named its project: each such node takes the base attribute
-// `project` or `parties` (Node), stated as the node's own write would have stated it - at the
-// node's made_at, by its made_by, under its source_event - and the column that projects it.
-//
-// A node that carries a project or parties already is left as it is, read on the newest version
-// of its row: a writer that stated one meanwhile wins, and a node's project never moves
-// (ErrProjectMoved). Nothing else of the node moves, so its state and its visibility stay what
-// their newest writer left them.
-//
-// The rows are locked in ascending (kind, id) before the update, in a statement of their own, as
-// every write of this store takes them (queueNodes): an update over an unnest takes its rows in
-// whatever order the plan reads them (lockScopeNodes). The lock and the fill are one batch of their
-// own (store.RunWrite), and the fill states each attribute it moved in the same statement as its
-// update, read off the rows the update returns, in ascending (kind, id), the order the rows were
-// locked in, so the log reads the facts in that order and no Go code runs between the update and
-// its facts. It answers the count the statement reads off those rows.
 func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	if len(scopes) == 0 {
 		return 0, nil
@@ -85,11 +65,6 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	return filled, nil
 }
 
-// lockScopeNodes queues on b the lock of the rows of the nodes (kinds[i], ids[i]) the store holds,
-// in ascending (kind, id), a wait that lifts the session's default statement_timeout and keeps any
-// bound the transaction set of its own (store.WriteBatch.QueueLockWait): a writer of one of those
-// nodes ahead holds its row through its whole transaction. A node the store does not hold locks
-// nothing.
 func lockScopeNodes(b *store.WriteBatch, kinds, ids []string) {
 	b.QueueLockWait("lock the nodes whose scope the write fills", `
 		select 1 from graph_nodes held

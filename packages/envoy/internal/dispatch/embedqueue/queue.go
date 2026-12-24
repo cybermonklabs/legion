@@ -226,13 +226,16 @@ func (d Deps) signalEnqueued() {
 	}
 }
 
-// Run drains pending embeddings at startup and then whenever something may have left a row
-// pending - deps.Wake, a row Cover wrote, or the due time of a row already pending (a failed row's
-// retry, another process's claim lapsing) - and beside that loop runs the coverage pass (Cover)
-// once at startup, so content no trigger saw is embedded with no person-run step (runCoverage
-// says when it runs the identity steps again). With nothing pending and nothing changing, the
-// scan loop holds no timer and makes no statement. The pass runs on its own goroutine: one over a
-// large database takes a while, and the scan loop keeps draining what the pass has already added
+// Run drains pending embeddings at startup, when a write enqueues work, and when a pending row's
+// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel:
+// embeddings_enqueue and embeddings_enqueue_window (both defined by migration 20261109120000)
+// notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
+// in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
+// scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
+// throttled batch waits retryInterval plus batchBackoff. An idle scan arms no timer and sends
+// no statement.
+// Cover also runs at startup, so content no trigger saw is embedded. The pass runs separately:
+// it can take a while on a large database, and the scan keeps draining what it has already added
 // meanwhile. Each loop gets a connection mark of its own (poolguard.ForConcurrentRead): the pool
 // refuses a caller a second connection while its mark says it holds one, so loops sharing one
 // mark would refuse each other whenever the other had a cursor open. It returns once ctx is
@@ -242,9 +245,9 @@ func (d Deps) signalEnqueued() {
 // built at boot, never starts either loop, and the next boot with an embedder covers everything
 // left behind.
 //
-// The scan loop takes no lease: scanPending's claim (for update skip locked, then next_attempt_at
-// pushed out by claimWindow) already keeps two processes' scans off each other's rows. Its one
-// timer and its gaps run on the queue's clock (Deps.Clock).
+// Only the active embedder identity can claim or embed (embedderActive). The scan takes no pass
+// lease: scanPending claims rows with FOR UPDATE SKIP LOCKED and sets next_attempt_at to keep
+// concurrent scans off them. Its timer and gaps run on Deps.Clock.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
@@ -712,9 +715,6 @@ func settledNothingToEmbed(identity string) string {
 // whether a row has nothing to embed and the content_hash settling records are read from the
 // same text: a write landing after head picked the row waits for this statement, and its own
 // trigger makes the row pending again with the new text.
-//
-// The statement runs under scanStatementTimeout, sent in one pipeline after the set_config that
-// sets it (boundOnPool), so it costs the one round trip it costs alone.
 func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
 	scan := func(rows pgx.Rows) error {
 		for rows.Next() {
@@ -761,20 +761,10 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 }
 
 const (
-	// scanStatementTimeout is the statement_timeout of scanPending's statement, past the role's
-	// default.
-	scanStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
-	// commitStatementTimeout is the statement_timeout of commitEmbeddings' statement, past the
-	// role's default.
-	commitStatementTimeout = 110 * time.Second // twice 53.2 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
+	scanStatementTimeout   = 140 * time.Second
+	commitStatementTimeout = 110 * time.Second
 )
 
-// boundOnPool runs one statement of the queue's, sql with args, on deps' pool under a
-// statement_timeout of bound, and hands its rows to read: one pipeline of the set_config that sets
-// the bound (store.StatementTimeoutConfig) and the statement, which Postgres runs in one implicit
-// transaction of their own, committed as the pipeline ends, so the bound holds that statement
-// alone, the pooled connection carries it no further, and the statement costs the one round trip
-// it costs alone. It answers the first failure, read's own included.
 func boundOnPool(ctx context.Context, deps Deps, bound time.Duration, read func(pgx.Rows) error, sql string, args ...any) error {
 	batch := &pgx.Batch{}
 	batch.Queue(store.StatementTimeoutConfig(bound))

@@ -7,40 +7,19 @@ import {
   answerBtw,
   postThenRecordTake,
   replyWarning,
+  routerWrites,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../user-turn-router"
 import type { UserTurnState } from "../user-turn-state"
 import type { CodexInboxItem } from "./codex-inbox"
 
-/**
- * What a frame from Dispatch's Agents page becomes in a Codex session, the Codex
- * counterpart of `../user-turn-router`.
- *
- * - A BTW is answered in a throwaway copy of the session's conversation (`askSideQuestion`,
- *   `./codex-cli`) and the answer posted back as its reply; the session's own conversation is
- *   left as it was.
- * - A person's Send or Aside is accepted through the step both other hosts take
- *   (`acceptUserTurn`, `@legion/pi-shared/accept-user-turn`), and the body Dispatch stored is put
- *   into the session as the person's own words, with the Dispatch message it is
- *   (`deliver`, `./codex-delivery`), which the session's inbox keeps for the live view.
- * - A `/` message is answered that it was not run: Codex runs no command it did not read from its
- *   own terminal.
- *
- * Everything else keeps the card it renders as. A write Dispatch made and gave no copy of its
- * answer for (`DispatchWriteLandedError`: an accept, a reply, a BTW answer) is said as made, in
- * the words `../user-turn-router` says it in (`acceptLanded`, `replyWarning`, `btwAnswerWarning`
- * through `answerBtw`).
- */
 export interface CodexUserTurnOptions {
   readonly sessionId: () => string
   readonly state: UserTurnState
-  /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
-   *  configured, and a rejection when its configuration cannot be read. */
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: UserTurnRouterOptions["reply"]
   readonly deliver: (item: CodexInboxItem) => Promise<void>
-  /** Answers a side question in a throwaway copy of the session's conversation. */
   readonly ask: (question: string) => Promise<string>
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
@@ -53,6 +32,7 @@ export const CODEX_COMMAND_REFUSAL =
 
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { state, warn } = options
+  const writes = routerWrites(options.taken, state, warn)
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -67,7 +47,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               options.ask,
               (target, result) => options.reply(target, result, acceptingSessionId),
               warn,
-              () => options.taken({ sessionId: acceptingSessionId, messageId: btw.id }),
+              () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
             )
           },
         }
@@ -105,7 +85,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                     { body: said, command_outcome: "refused" },
                     acceptingSessionId,
                   ),
-                () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
+                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
               ).catch((error: unknown) => {
                 warn(replyWarning(delivery.id, error))
               })
@@ -128,8 +108,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       }
     },
-    observe() {
-      // Codex reports no mod events: the live view tags a person's row from the transcript.
-    },
+    idle: writes.idle,
+    observe() {},
   }
 }
