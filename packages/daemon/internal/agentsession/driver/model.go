@@ -184,7 +184,8 @@ func (s *session) stillCalling(e core.CallModel) bool {
 // runs on the routes that did not refuse (none leaves only methods with no model call), and the
 // new window opens with a notice that tells the model why. A compaction that finds nothing to
 // compact, or that fails, is recorded against the refusal, so the repair runs once per refusal;
-// Client.Call then sends the window to no route that refused it.
+// Client.Call then sends the window to no route that refused it. A repair that fails stops its turn
+// history_refused, as the core reads the refusal on its compaction_failed (translate).
 func (s *session) repairRefusedHistory() error {
 	if s.state.Compacting {
 		return nil
@@ -664,7 +665,8 @@ func (s *session) compactFinished(r modelResult) error {
 		order = []event.Method{}
 	}
 	failed := event.CompactionFailed{Order: order, Attempts: c.attempts, Usage: c.spent, Reason: reason}
-	// A cancel that stopped a repair is no failure of it: the next turn tries the repair again.
+	// A cancel that stopped a repair is no failure of it: the next turn tries the repair again. A
+	// failure names the refused reply, and its turn ends history_refused (translate).
 	if !r.run.cancelled.Load() {
 		failed.HistoryRefusalSeq = c.options.refusedReplySeq
 	}

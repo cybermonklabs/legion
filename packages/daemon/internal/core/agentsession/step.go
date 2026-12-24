@@ -32,7 +32,7 @@ func step(s State, e Event, reuseCalls bool) (State, []Effect) {
 	case ContextFull:
 		return contextFull(s, e.Method)
 	case CompactFailed:
-		return compactFailed(s)
+		return compactFailed(s, e)
 	case ToolStarted:
 		// A fact about a call moves it forward whatever its seq, so a call the log shows started
 		// or finished is never run again; only the seq ignores an event at or below it.
@@ -497,13 +497,18 @@ func sessionEnded(s State) (State, []Effect) {
 	return s, []Effect{PublishChildEnd{Parent: s.Parent}}
 }
 
-// compactFailed drops the Compact still owed, and stops a starting or running turn with
-// context_overflow as a cancel does; with none open, the next input tries again.
-func compactFailed(s State) (State, []Effect) {
+// compactFailed drops the Compact still owed, and stops a starting or running turn as a cancel
+// does: with history_refused when the compaction was repairing a window a provider refused, else
+// with context_overflow. With none open, the next input tries again.
+func compactFailed(s State, e CompactFailed) (State, []Effect) {
 	s.Compacting = false
 	s.Method = ""
 	s.CoversTo = 0
-	return stopTurn(s, CodeContextOverflow)
+	code := CodeContextOverflow
+	if e.HistoryRefused {
+		code = CodeHistoryRefused
+	}
+	return stopTurn(s, code)
 }
 
 func contextFull(s State, method string) (State, []Effect) {

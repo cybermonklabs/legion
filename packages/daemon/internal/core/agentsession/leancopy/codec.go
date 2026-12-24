@@ -282,6 +282,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.String(e.Method)
 	case agentsession.CompactFailed:
 		w.Int64(tagCompactFailed)
+		w.Bool(e.HistoryRefused)
 	case agentsession.CloseRequested:
 		w.Int64(tagCloseRequested)
 		w.Int64(e.Seq)
@@ -331,7 +332,7 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 	case tagContextFull:
 		return agentsession.ContextFull{Method: r.String()}
 	case tagCompactFailed:
-		return agentsession.CompactFailed{}
+		return agentsession.CompactFailed{HistoryRefused: r.Bool()}
 	case tagCloseRequested:
 		return agentsession.CloseRequested{Seq: r.Int64()}
 	case tagLimitReached:
@@ -377,6 +378,8 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 			Exited: leancodec.MarkList(p+2, e.Exited, markID), Missing: leancodec.MarkList(p+3, e.Missing, markID)}
 	case agentsession.ContextFull:
 		return agentsession.ContextFull{Method: ms(p+1, e.Method)}
+	case agentsession.CompactFailed:
+		return agentsession.CompactFailed{HistoryRefused: leancodec.MarkBool(p+1, e.HistoryRefused)}
 	case agentsession.CloseRequested:
 		return agentsession.CloseRequested{Seq: mi(p+1, e.Seq)}
 	case agentsession.LimitReached:

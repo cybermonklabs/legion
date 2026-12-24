@@ -43,7 +43,8 @@ func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.
 			// The core skipped it itself (CompactSkipped): it owes nothing.
 			return nil, nil
 		}
-		return core.CompactFailed{}, nil
+		// A failed repair of a refused history names the refused reply: its turn ends history_refused.
+		return core.CompactFailed{HistoryRefused: b.HistoryRefusalSeq != 0}, nil
 	case event.KindTurnStarted:
 		b, err := event.Decode[event.TurnStarted](ev.Body)
 		if err != nil {

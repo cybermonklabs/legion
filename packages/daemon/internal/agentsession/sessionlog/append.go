@@ -478,7 +478,7 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 		}
 		switch b.Code {
-		case event.CodeCancelled, event.CodeCostLimit, event.CodeContextOverflow, event.CodeRefusedLoop:
+		case event.CodeCancelled, event.CodeCostLimit, event.CodeContextOverflow, event.CodeHistoryRefused, event.CodeRefusedLoop:
 		default:
 			return 0, false, fmt.Errorf("%w: a turn is not stopped for %q", ErrWriter, b.Code)
 		}

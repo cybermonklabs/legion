@@ -115,7 +115,7 @@ inductive Event where
   | leaseLost
   | recovered (live exited missing : List String)
   | contextFull (method : String)
-  | compactFailed
+  | compactFailed (historyRefused : Bool)
   | closeRequested (seq : Int64)
   | limitReached (turn : Int64)
 deriving DecidableEq, Repr, Inhabited

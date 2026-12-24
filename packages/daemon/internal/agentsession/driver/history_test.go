@@ -32,7 +32,9 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 		{"summary refuses, configured shake recovers", true, false, false, false, event.MethodShake, event.CodeDone},
 		{"repaired window refuses and ends", true, true, false, false, event.MethodShake, event.CodeHistoryRefused},
 		{"no other provider, configured shake", false, false, true, false, event.MethodShake, event.CodeDone},
-		{"no method repairs, the refused window is not sent again", false, false, true, true, "", event.CodeContextOverflow},
+		// The failed repair ends its turn history_refused: the provider refused the window, which did
+		// not overflow, so ACP must not answer max_tokens.
+		{"no method repairs, the refused window is not sent again", false, false, true, true, "", event.CodeHistoryRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, rigOptions{})
@@ -137,6 +139,7 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 			stopNext()
 			var checkpoint *event.Checkpoint
 			failures := 0
+			var stops []event.TurnCode
 			for _, ev := range r.events(sid) {
 				switch ev.Kind {
 				case event.KindCheckpoint:
@@ -151,6 +154,8 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 					if decode[event.CompactionFailed](t, ev).HistoryRefusalSeq == refusedSeq {
 						failures++
 					}
+				case event.KindCancelApplied:
+					stops = append(stops, decode[event.CancelApplied](t, ev).Code)
 				}
 			}
 			mu.Lock()
@@ -170,6 +175,9 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 			if tc.repairFails {
 				if checkpoint != nil || failures != 1 {
 					t.Fatalf("checkpoint = %+v, %d failed repairs; want no recovery checkpoint and one failed repair", checkpoint, failures)
+				}
+				if len(stops) != 1 || stops[0] != event.CodeHistoryRefused {
+					t.Fatalf("the failed repair stopped its turn with cancel_applied codes %q; want one, history_refused", stops)
 				}
 				if fourth.Code != event.CodeHistoryRefused {
 					t.Fatalf("turn 4 ended %q, want history_refused", fourth.Code)
