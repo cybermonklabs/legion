@@ -333,6 +333,21 @@ export function EffectResult({
           </ul>
         )}
         <p className="mt-3 text-sm text-text-muted">
+          Criteria:{" "}
+          <strong className="font-medium text-text">
+            {sourceKindLabels[input.criteria.sourceKind]}
+          </strong>
+          .
+          {input.criteria.source !== null && (
+            <>
+              {" "}
+              <a className="text-link" href={input.criteria.source}>
+                Open the criteria source
+              </a>
+            </>
+          )}
+        </p>
+        <p className="mt-1 text-sm text-text-muted">
           Repository: <strong className="font-medium text-text">{input.repository}</strong>.
           {
             " Even when the comparison meets the criteria, it does not prove the change caused the result."
