@@ -62,7 +62,10 @@ func reportFieldsOf(input createHandoffV2Input) (*engineevent.EngineReportFields
 	return &report, json.Unmarshal(fields, &report)
 }
 
-func (s *server) creditReport(ctx context.Context, tx pgx.Tx, key, handoffID, session string, report engineevent.EngineReportFields) (string, *string, []model.Event, error) {
+func (s *server) creditReport(ctx context.Context, tx pgx.Tx, key, handoffID string, author model.Actor, report engineevent.EngineReportFields) (string, *string, []model.Event, error) {
+	if !author.Proven {
+		return reportLate, nil, nil, nil
+	}
 	issue, err := workrecord.ReadIssue(ctx, tx, key)
 	if err != nil {
 		return "", nil, nil, err
@@ -71,11 +74,13 @@ func (s *server) creditReport(ctx context.Context, tx pgx.Tx, key, handoffID, se
 	var state *string
 	err = tx.QueryRow(ctx, `select a.action_id is not null and not exists (`+creditedReportOf+`), h.state
 		from (select $2::text as request) r
+		join issues i on i.key = $1
+		join projects p on p.key = i.project_key
 		left join work_actions a on a.issue_key = $1 and a.action_id::text = r.request and a.kind = 'session_request'
 			and a.run_epoch = $5 and a.mode_epoch = $6
 		left join issue_role_session_holders h on h.issue_key = $1 and h.request_id::text = r.request
-			and h.attempt = $3 and h.session = $4`,
-		key, report.SessionRequestID, report.Attempt, session, issue.RunEpoch, issue.ModeEpoch).Scan(&open, &state)
+			and h.attempt = $3 and h.session = $4 and `+roleHolderEligibleSQL,
+		key, report.SessionRequestID, report.Attempt, sessionOf(author), issue.RunEpoch, issue.ModeEpoch).Scan(&open, &state)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -102,20 +107,21 @@ func (s *server) creditHeldReports(ctx context.Context, tx pgx.Tx, key string, h
 		}
 		var handoffID string
 		var report engineevent.EngineReportFields
-		err := tx.QueryRow(ctx, `select h.id::text, h.session_request_id::text, h.attempt, h.outcome
+		var author model.Actor
+		err := tx.QueryRow(ctx, `select h.id::text, h.session_request_id::text, h.attempt, h.outcome, h.author
 			from handoffs h
 			where h.issue_key = $1 and h.session_request_id::text = $2 and h.attempt = $3 and h.author->>'id' = $4
 			  and not exists (select 1 from work_obligations o where o.issue_key = h.issue_key
 				and o.source_kind = 'handoff' and o.source_id = h.id::text)
 			order by h.created_at, h.id limit 1`, key, *holder.RequestID, *holder.Attempt, holder.Session).
-			Scan(&handoffID, &report.SessionRequestID, &report.Attempt, &report.Outcome)
+			Scan(&handoffID, &report.SessionRequestID, &report.Attempt, &report.Outcome, &author)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		_, _, events, err := s.creditReport(ctx, tx, key, handoffID, holder.Session, report)
+		_, _, events, err := s.creditReport(ctx, tx, key, handoffID, author, report)
 		if err != nil {
 			return nil, err
 		}
