@@ -17,7 +17,7 @@ export function parseProcStat(stat: string): {
   return { state: fields[0] ?? "", group: Number(fields[2]), start: fields[19] ?? "" };
 }
 
-export function procStat(
+function procStat(
   pid: number
 ): { readonly state: string; readonly group: number; readonly start: string } | undefined {
   let stat: string;
@@ -29,7 +29,7 @@ export function procStat(
   return parseProcStat(stat);
 }
 
-export function ownedNow(pid: number): Owned[] {
+function ownedNow(pid: number): Owned[] {
   const start = procStat(pid)?.start;
   return start === undefined ? [] : [{ pid, start }];
 }
@@ -38,6 +38,32 @@ export function processesWhere(match: (pid: number) => boolean): Owned[] {
   return readdirSync("/proc").flatMap((name) =>
     /^\d+$/.test(name) && match(Number(name)) ? ownedNow(Number(name)) : []
   );
+}
+
+export function groupLeader(pid: number): Owned {
+  const start = procStat(pid)?.start;
+  if (start === undefined) throw new Error(`the start of process ${pid} cannot be read`);
+  return { pid, start };
+}
+
+function pidReused(leader: Owned): boolean {
+  const start = procStat(leader.pid)?.start;
+  return start !== undefined && start !== leader.start;
+}
+
+export function groupOf(leader: Owned): Owned[] {
+  if (pidReused(leader)) return [];
+  return processesWhere((pid) => {
+    const stat = procStat(pid);
+    return stat?.group === leader.pid && stat.state !== "Z";
+  });
+}
+
+export function killGroupOf(leader: Owned): void {
+  if (pidReused(leader)) return;
+  try {
+    process.kill(-leader.pid, "SIGKILL");
+  } catch {}
 }
 
 export function commandLine(pid: number): string[] {

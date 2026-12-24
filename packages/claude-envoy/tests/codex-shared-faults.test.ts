@@ -55,7 +55,7 @@ import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-
 import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
 import { waitFor } from "./channel-session-harness"
-import { runStops, type Stop, throwFirst } from "./cleanup-sequence"
+import { runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -516,7 +516,7 @@ describe("a shared owner's standby startup failures", () => {
       transcript_path: null,
     }
     await writeSharedCodexRecord(threadFile, record)
-    const hub = new FakeNatsServer()
+    const hub = new FakeNatsServer({ host: loopbackHost() })
     const registrations: string[] = []
     const registrationInstances: string[] = []
     const registry = new Map<
@@ -814,8 +814,7 @@ describe("a shared owner's standby startup failures", () => {
       } catch (error) {
         failures.push(error)
       } finally {
-        hub.stopNow()
-        listener.stop(true)
+        stopEach([() => hub.stopNow(), () => listener.stop(true)], failures)
       }
       throwFirst(failures)
     })

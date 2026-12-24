@@ -8,9 +8,9 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join, resolve } from "node:path"
-import { killGroup } from "@legion/envoy-client/process-group"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { groupLeader, killGroupOf } from "@legion/test-fixtures/process-end"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -297,10 +297,11 @@ async function hookExit(
   hook: Subprocess & { readonly stderr: ReadableStream<Uint8Array> },
   what: string,
 ): Promise<HookExit> {
+  const group = groupLeader(hook.pid)
   const stderr = collected(hook.stderr)
   const exited = Promise.all([hook.exited, stderr.ended])
   stops.push(async () => {
-    killGroup(hook.pid)
+    killGroupOf(group)
     await hook.exited
     await stderr.ended
   })

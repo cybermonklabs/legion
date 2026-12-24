@@ -3,16 +3,17 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { killGroup } from "@legion/envoy-client/process-group"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import {
   commandLine,
+  groupLeader,
+  groupOf,
+  killGroupOf,
   killProcess,
   type Owned,
   processesWhere,
-  procStat,
   runs,
 } from "@legion/test-fixtures/process-end"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -30,7 +31,7 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
-import { afterKill, runStops, type Stop, throwFirst } from "./cleanup-sequence"
+import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -72,13 +73,6 @@ interface Deregistration {
   readonly instance: string | null
 }
 
-function groupOf(group: number): Owned[] {
-  return processesWhere((pid) => {
-    const stat = procStat(pid)
-    return stat?.group === group && stat.state !== "Z"
-  })
-}
-
 function standbysOf(pid: number, started: string): Owned[] {
   return processesWhere((each) => {
     const args = commandLine(each)
@@ -106,7 +100,7 @@ async function startSharedAppServer(
   const root = makeDirectory()
   const state = join(root, "state")
   mkdirSync(state, { recursive: true })
-  const hub = new FakeNatsServer()
+  const hub = new FakeNatsServer({ host: loopbackHost() })
   const registrations: Registration[] = []
   const deregistrations: Deregistration[] = []
   const listener = Bun.serve({
@@ -209,6 +203,7 @@ async function startSharedAppServer(
       detached: true,
     },
   )
+  const appGroup = groupLeader(app.pid)
   const appStderr = read(app.stderr)
   const started = processStarted(app.pid)
   if (started === undefined) throw new Error("the stand-in app server's start cannot be read")
@@ -228,8 +223,8 @@ async function startSharedAppServer(
     await settled("the stand-in NATS hub to stop", hub.stop())
   }
   const killEverything = (): Owned[] => {
-    const members = groupOf(app.pid)
-    killGroup(app.pid)
+    const members = groupOf(appGroup)
+    killGroupOf(appGroup)
     const killed = [...members, ...registered(), ...standbysOf(app.pid, started)]
     for (const each of killed) killProcess(each)
     return killed
@@ -250,13 +245,7 @@ async function startSharedAppServer(
     } catch (error) {
       failures.push(error)
     } finally {
-      for (const stop of [() => app.stdin.end(), () => hub.stopNow(), () => listener.stop(true)]) {
-        try {
-          stop()
-        } catch (error) {
-          failures.push(error)
-        }
-      }
+      stopEach([() => app.stdin.end(), () => hub.stopNow(), () => listener.stop(true)], failures)
     }
   }
   stops.push(async () => {
@@ -360,7 +349,6 @@ async function startSharedAppServer(
     return `registrations ${JSON.stringify(registrations)}; deregistrations ${JSON.stringify(deregistrations)}; queued ${calls}; stderr:\n${stderr()}`
   }
   const failedWith = (error: unknown): Error => {
-    failed = true
     const message = error instanceof Error ? error.message : String(error)
     return new Error(`${message}; ${describeState()}`, { cause: error })
   }
@@ -371,6 +359,7 @@ async function startSharedAppServer(
     try {
       await until(what, probe)
     } catch (error) {
+      failed = true
       throw failedWith(error)
     }
   }
@@ -385,6 +374,7 @@ async function startSharedAppServer(
         ),
       )
     } catch (error) {
+      failed = true
       throw failedWith(error)
     }
     if ("error" in outcome) throw outcome.error
@@ -429,9 +419,10 @@ async function startSharedAppServer(
         detached: true,
       },
     )
+    const standbyGroup = groupLeader(standby.pid)
     const standbyStderr = read(standby.stderr)
     stops.push(async () => {
-      killGroup(standby.pid)
+      killGroupOf(standbyGroup)
       await standby.exited
       await standbyStderr.ended
     })
