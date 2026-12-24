@@ -14,5 +14,5 @@ harness_test(
     ],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+# This package's all_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

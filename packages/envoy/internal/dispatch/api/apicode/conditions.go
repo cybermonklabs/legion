@@ -101,6 +101,11 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+var (
+	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
+	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
+)
+
 // The conditions of what the object a request's path names is, where the route serves another.
 var (
 	// DocumentOfIssue is an issue's document on a route of a project document's comments, asks,
@@ -150,6 +155,14 @@ var (
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
 	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
 	RestoreWithheld = Condition{"restore withheld"}
+	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
+	// and not the document-delete capability, to a document whose count of deletes is above 0: the
+	// page cannot see the delete, so its text can predate it.
+	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
+	// DeletedSinceRead is a write of a document's content made at a count of deletes other than
+	// the document's, from a caller that is no earlier page: the document was deleted after the
+	// caller read it, so the write can carry text the delete took away.
+	DeletedSinceRead = Condition{"document deleted since its read"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -377,6 +390,13 @@ var (
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
 	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
+	// TransactionPastBound is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, waiting on a lock another writer held or on its own
+	// statements, so it rolled back and wrote nothing.
+	TransactionPastBound = Condition{"transaction past its bound"}
+	// CommitPastBound is a write whose bound of one server transaction ended while its COMMIT ran,
+	// so it may stand.
+	CommitPastBound = Condition{"commit past its bound"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.

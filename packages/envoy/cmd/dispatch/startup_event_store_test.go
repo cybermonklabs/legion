@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -170,4 +171,73 @@ func newestEventID(t *testing.T, begin func(context.Context, pgx.TxOptions) (pgx
 		t.Fatal(err)
 	}
 	return newest
+}
+
+type recordedProjects struct {
+	updates [][]telemetry.Visibility
+}
+
+func (r *recordedProjects) Update(_ context.Context, current []telemetry.Visibility) (int, error) {
+	r.updates = append(r.updates, current)
+	return len(current), nil
+}
+
+func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into people (email, member_kind) values ('olga@example.com', 'full');
+		insert into projects (key, name, default_assignee, owner) values ('PP', 'P', 'olga@example.com', 'olga@example.com');
+	`); err != nil {
+		t.Fatalf("seed a project: %v", err)
+	}
+	stored := &recordedProjects{}
+	refresh := &projectsRefresh{read: currentProjectVisibilities(database.Pool), store: stored, timeout: time.Second}
+
+	lock, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	if _, err := lock.Exec(ctx, "lock table projects in access exclusive mode"); err != nil {
+		t.Fatalf("lock projects: %v", err)
+	}
+	unbounded, stopUnbounded := context.WithCancel(ctx)
+	defer stopUnbounded()
+	control := make(chan error, 1)
+	go func() {
+		_, err := currentProjectVisibilities(database.Pool)(unbounded)
+		control <- err
+	}()
+
+	started := time.Now()
+	err = refresh.pass(ctx)
+	took := time.Since(started)
+	if err == nil || took < refresh.timeout || took > refresh.timeout+5*time.Second {
+		t.Fatalf("a pass while a lock holds projects returned %v after %s, want an error after its %s deadline", err, took, refresh.timeout)
+	}
+	if len(stored.updates) != 0 {
+		t.Errorf("a pass that gave up stored %d updates, want none", len(stored.updates))
+	}
+	select {
+	case err := <-control:
+		t.Fatalf("control: a read with no deadline returned %v while the lock still held projects, so the check cannot fail", err)
+	default:
+	}
+	t.Logf("while a lock held projects, the pass gave up after %s with %v; a read with no deadline was still waiting", took.Round(10*time.Millisecond), err)
+
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatalf("release the lock: %v", err)
+	}
+	if err := <-control; err != nil {
+		t.Fatalf("control: the read with no deadline failed once the lock ended: %v", err)
+	}
+	if err := refresh.pass(ctx); err != nil {
+		t.Fatalf("the next pass, after the lock ended: %v", err)
+	}
+	if len(stored.updates) != 1 || len(stored.updates[0]) != 1 || stored.updates[0][0].Project != "PP" {
+		t.Fatalf("the next pass stored %v, want one update of PP", stored.updates)
+	}
+	t.Logf("the next pass, after the lock ended, stored %v", stored.updates[0])
 }

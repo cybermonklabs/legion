@@ -135,6 +135,10 @@ function threadsUnread(): QueryClient {
   queryClient.removeQueries({ queryKey: ["comments", issue.key] });
   queryClient.setQueryData(["issue", secondIssue.key], secondIssue);
   queryClient.setQueryData(["asks", secondIssue.key], []);
+  queryClient.setQueryData(
+    ["asks", secondIssue.key, "document", secondIssue.primary_artifact_id, "include-open"],
+    []
+  );
   return queryClient;
 }
 
