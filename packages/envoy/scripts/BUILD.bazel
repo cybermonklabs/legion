@@ -474,7 +474,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "packages/envoy/scripts/count-filters",
@@ -613,6 +614,12 @@ exports_files(
         "squawk-migrations.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["extract-envoy-image.sh"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 harness_test(

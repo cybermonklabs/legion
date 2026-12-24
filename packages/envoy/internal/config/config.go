@@ -47,18 +47,28 @@ func (s Service) ListenAddress() string {
 // rule of the naming mode ENVOY_CONSUMER_NAMES sets (bus.CheckListenerMachineIDInMode), so it reads
 // ENVOY_CONSUMER_NAMES before it checks the id.
 func Load(defaultPort int) (Service, error) {
-	machine := strings.TrimSpace(os.Getenv("ENVOY_MACHINE_ID"))
+	return LoadFrom(defaultPort, os.LookupEnv)
+}
+
+// LoadFrom parses the listener configuration supplied by lookupEnv. An absent
+// setting and a setting with an empty value can have different meanings.
+func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, error) {
+	getenv := func(key string) string {
+		value, _ := lookupEnv(key)
+		return value
+	}
+	machine := strings.TrimSpace(getenv("ENVOY_MACHINE_ID"))
 	if machine == "" {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID is required")
 	}
-	consumerNames, err := consumernames.ModeFromEnv()
+	consumerNames, err := consumernames.ParseMode(getenv(consumernames.ModeEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
 	if err := bus.CheckListenerMachineIDInMode(machine, consumerNames); err != nil {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID %q %w", machine, err)
 	}
-	raw := strings.TrimSpace(os.Getenv("NATS_URLS"))
+	raw := strings.TrimSpace(getenv("NATS_URLS"))
 	if raw == "" {
 		return Service{}, fmt.Errorf("NATS_URLS is required")
 	}
@@ -67,7 +77,7 @@ func Load(defaultPort int) (Service, error) {
 		urls[i] = strings.TrimSpace(item)
 	}
 	port := defaultPort
-	portValue := strings.TrimSpace(os.Getenv("PORT"))
+	portValue := strings.TrimSpace(getenv("PORT"))
 	if portValue != "" {
 		next, err := strconv.Atoi(portValue)
 		if err != nil {
@@ -75,13 +85,13 @@ func Load(defaultPort int) (Service, error) {
 		}
 		port = next
 	}
-	hostValue := strings.TrimSpace(os.Getenv("ENVOY_LISTEN_HOST"))
+	hostValue := strings.TrimSpace(getenv("ENVOY_LISTEN_HOST"))
 	listenHost := hostValue
 	if listenHost == "" {
 		listenHost = "127.0.0.1"
 	}
 	var listenSocket *listenfd.Socket
-	if descriptor, set := os.LookupEnv("ENVOY_LISTEN_FD"); set {
+	if descriptor, set := lookupEnv("ENVOY_LISTEN_FD"); set {
 		socket, err := listenfd.Inspect("ENVOY_LISTEN_FD", descriptor)
 		if err != nil {
 			return Service{}, err
@@ -94,31 +104,32 @@ func Load(defaultPort int) (Service, error) {
 		}
 		listenHost, port, listenSocket = socket.Addr().IP.String(), socket.Addr().Port, &socket
 	}
-	replicas, err := bus.ParseNATSReplicas(os.Getenv(bus.ReplicasEnvVar))
+	replicas, err := bus.ParseNATSReplicas(getenv(bus.ReplicasEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	streamMaxBytes, err := bus.ParseStreamMaxBytes(os.Getenv(bus.StreamMaxBytesEnvVar))
+	streamMaxBytes, err := bus.ParseStreamMaxBytes(getenv(bus.StreamMaxBytesEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	interestRetention, err := bus.ParseNotificationsRetention(os.Getenv(bus.NotificationsRetentionEnvVar))
+	interestRetention, err := bus.ParseNotificationsRetention(getenv(bus.NotificationsRetentionEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	allowMsgTTL, err := bus.ParseNotificationsAllowMsgTTL(os.Getenv(bus.NotificationsAllowMsgTTLEnvVar))
+	allowMsgTTL, err := bus.ParseNotificationsAllowMsgTTL(getenv(bus.NotificationsAllowMsgTTLEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
+	sessionMaxAgeValue := getenv(bus.SessionMaxAgeEnvVar)
+	sessionMaxAge, err := bus.ParseSessionMaxAge(sessionMaxAgeValue)
 	if err != nil {
 		return Service{}, err
 	}
-	allowedHosts, err := parseAllowedHosts(os.Getenv("ENVOY_ALLOWED_HOSTS"))
+	allowedHosts, err := parseAllowedHosts(getenv("ENVOY_ALLOWED_HOSTS"))
 	if err != nil {
 		return Service{}, err
 	}
-	hostListener, err := bus.ParseListenerRole(os.Getenv(bus.ListenerRoleEnvVar))
+	hostListener, err := bus.ParseListenerRole(getenv(bus.ListenerRoleEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
@@ -128,9 +139,9 @@ func Load(defaultPort int) (Service, error) {
 	}
 	if hostListener && sessionMaxAge > 0 {
 		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener owns no stream, so it may not set the session bucket's maximum age; it adopts the age the bucket carries, which a listener of a user of its own sets",
-			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.SessionMaxAgeEnvVar, os.Getenv(bus.SessionMaxAgeEnvVar))
+			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.SessionMaxAgeEnvVar, sessionMaxAgeValue)
 	}
-	edgeProjects, err := parseEdgeProjects(os.Getenv(EdgeProjectsEnvVar))
+	edgeProjects, err := parseEdgeProjects(getenv(EdgeProjectsEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
@@ -140,11 +151,11 @@ func Load(defaultPort int) (Service, error) {
 	if allowMsgTTL && interestRetention {
 		return Service{}, fmt.Errorf("%s=true requires Limits retention; unset %s or set it to limits", bus.NotificationsAllowMsgTTLEnvVar, bus.NotificationsRetentionEnvVar)
 	}
-	profileAddress, err := parseProfilePort(os.Getenv(ProfilePortEnvVar), listenHost)
+	profileAddress, err := parseProfilePort(getenv(ProfilePortEnvVar), listenHost)
 	if err != nil {
 		return Service{}, err
 	}
-	relayLog, err := parseRelayLog(os.Getenv(RelayLogEnvVar))
+	relayLog, err := parseRelayLog(getenv(RelayLogEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
