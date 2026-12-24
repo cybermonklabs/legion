@@ -392,6 +392,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 			gap := start.Native == consumernames.NativeNew
 			if start.Seq > 0 && start.Native == "" {
 				stream, err := d.own.Stream(ctx, notificationStream)
+				eventline.APIError("durableNames.create", "STREAM.INFO", err)
 				if err != nil {
 					return nil, fmt.Errorf("read %s info before recreating the GitHub consumer: %w", notificationStream, err)
 				}

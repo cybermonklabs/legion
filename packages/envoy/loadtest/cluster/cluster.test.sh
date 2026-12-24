@@ -34,7 +34,7 @@ part_render() (
   envoyload=$repo/packages/envoy/loadtest/envoyload/nats
   tools=$repo/bin
   out=$repo/nats.yaml
-  mkdir -p "$cluster" "$natschart" "$envoyload" "$tools" "$repo/.github/scripts"
+  mkdir -p "$cluster" "$natschart" "$envoyload" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
   cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml} "$cluster/"
   cp -- "$here"/../envoyload/nats/{render.sh,values.yaml} "$envoyload/"
@@ -48,14 +48,14 @@ part_render() (
     ln -s "$(command -v "$tool")" "$tools/$tool"
   done
   export RENDER_FETCH_LOG=$repo/fetch.log RENDER_HELM=$helm
-  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<'EOF'
+  cat >"$repo/scripts/fetch-ci-tool.sh" <<'EOF'
 #!/bin/sh
 set -eu
 [ "$#" = 2 ] && [ "$1" = helm ]
 printf '%s\n' "$1" >>"$RENDER_FETCH_LOG"
 cp -- "$RENDER_HELM" "$2"
 EOF
-  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+  chmod +x "$repo/scripts/fetch-ci-tool.sh"
 
   render() {
     PATH=$tools "$BASH" "$cluster/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$out"

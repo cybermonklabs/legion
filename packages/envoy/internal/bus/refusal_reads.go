@@ -167,12 +167,12 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 		}
 		read := jsAPI("CONSUMER.INFO", stream, cmp.Or(cfg.Name, cfg.Durable))
 		_, err := r.ConsumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
+		eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
 		switch {
 		case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
-			eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
 			return r.UpdateConsumer(stream, cfg, opts...)
 		case err != nil:
-			return nil, err
+			return nil, eventline.Written(err)
 		}
 		return refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
 			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)

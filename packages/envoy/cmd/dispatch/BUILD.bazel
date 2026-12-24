@@ -29,10 +29,6 @@ EVENT_STORE = [
     "TestDispatchEventStore",
 ]
 
-# The build of envoy-dispatch the live line tests of event_lines_live_test.go ask cmdtest for
-# (eventLinesCommand), by the main variables it sets with -X:
-# a short mark interval, the delivery intake's lowered head-write cap and redelivery delay, and the
-# github_rate pass's first run a second after its start.
 # keep
 _EVENT_LINES = {
     "main.eventMarkIntervalBuild": "2s",
@@ -41,8 +37,6 @@ _EVENT_LINES = {
     "main.githubRateFirstAfterBuild": "1s",
 }
 
-# The live line tests of event_lines_live_test.go, each a part of its own on a Dispatch of its own,
-# by the part's name.
 # keep
 _EVENT_LINES_PARTS = {
     "dispatch_event_lines_behind_test": "TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention",
@@ -53,10 +47,6 @@ _EVENT_LINES_PARTS = {
     "dispatch_event_lines_unacknowledged_test": "TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward",
 }
 
-# The build of envoy-dispatch the held-lines stop tests ask cmdtest for (log_exit_test.go,
-# heldLinesCommand), by the main variables it sets with -X: a short mark interval, the Log's writer
-# held from the first mark on, a shorter grace in stopGrace's place, and a served socket SIGUSR2
-# closes.
 # keep
 _HELD_LINES = {
     "main.eventMarkIntervalBuild": "100ms",
@@ -65,12 +55,19 @@ _HELD_LINES = {
     "main.serveFailureBuild": "on",
 }
 
-# The held-lines build with the runtime's own grace (log_exit_test.go, failedServeLinesCommand).
 # keep
 _FAILED_SERVE_LINES = {
     "main.eventMarkIntervalBuild": "100ms",
     "main.holdLinesBuild": "on",
     "main.serveFailureBuild": "on",
+}
+
+# keep
+_HELD_STOP_LINES = {
+    "main.eventMarkIntervalBuild": "100ms",
+    "main.holdLinesBuild": "on",
+    "main.serveFailureBuild": "on",
+    "main.holdStopBuild": "on",
 }
 
 # keep
@@ -145,6 +142,18 @@ _TEST_BINARIES = [
             "path": "$(rlocationpath :dispatch_test_failed_serve_lines)",
         }],
         "command": "envoy-dispatch-failed-serve-lines",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _HELD_STOP_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_held_stop_lines)",
+        }],
+        "command": "envoy-dispatch-held-stop-lines",
     },
 ]
 
@@ -314,6 +323,15 @@ go_binary(
 )
 
 # keep
+go_binary(
+    name = "dispatch_test_held_stop_lines",
+    embed = [":dispatch_lib"],
+    gotags = [SERVER_TAG],
+    race = "off",
+    x_defs = _HELD_STOP_LINES,
+)
+
+# keep
 go_srcs(
     name = "dispatch_go_srcs",
     deps = [":dispatch_test_plain"],
@@ -339,6 +357,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
     ":dispatch_test_held_lines",
+    ":dispatch_test_held_stop_lines",
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_plain",
@@ -354,8 +373,6 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
-    # The DuckDB of .github/ci-tools.yaml's duckdb rows, which DUCKDB names: internal/linequery
-    # runs the query files over the lines the tests keep.
     "//bazel/tools:duckdb",
 ]
 
@@ -558,9 +575,6 @@ _DISPATCH_TEST_PARTS = [
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
         ),
     ),
-    # The held-lines stop tests of log_exit_test.go, each in a part of its own, so that no other
-    # Dispatch works beside the ones it starts: the ordered stop it holds must end before its Log's
-    # drain deadline, which another Dispatch's work beside it can push it past.
     dict(
         cases = ["TestASignalledStopExitsByItsBudgetWithStandardErrorHeld"],
         rule = dict(
@@ -1325,16 +1339,6 @@ dispatch_build_test(
         "x86_64",
     ],
     tools = ["bun"],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/merge-bot-runtime/jobs.json",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
 )
 
 # keep

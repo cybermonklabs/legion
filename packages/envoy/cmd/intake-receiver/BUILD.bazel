@@ -23,8 +23,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The build of envoy-intake-receiver TestTheReceiverWritesOneLineForEachSignedDelivery asks cmdtest
-# for (event_lines_test.go, eventLinesBinary): a short mark interval, set with -X.
 # keep
 _EVENT_LINES = {"main.eventMarkIntervalBuild": "500ms"}
 

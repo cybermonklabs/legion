@@ -258,7 +258,7 @@ func helperCommand() *exec.Cmd {
 func (p *createProcess) waitFor(want string) {
 	p.t.Helper()
 	if !testwait.HeldBeforeGiveUp(p.t, func() bool { return strings.Contains(p.out.String(), want) }) {
-		p.t.Fatalf("the create never printed %q, %s before the test binary's deadline: %q", want, waitMargin, p.out.String())
+		p.t.Fatalf("the create never printed %q, %s before the test binary's deadline: %q", want, waitMargin(), p.out.String())
 	}
 }
 
@@ -274,7 +274,7 @@ func (p *createProcess) endedBy(sig syscall.Signal) string {
 	if _, ok := testwait.Received(p.t, p.waited); !ok {
 		_ = p.cmd.Process.Kill()
 		<-p.waited
-		p.t.Fatalf("the create had not ended %s before the test binary's deadline, output %q; want it ended by %s by then", waitMargin, p.out.String(), sig)
+		p.t.Fatalf("the create had not ended %s before the test binary's deadline, output %q; want it ended by %s by then", waitMargin(), p.out.String(), sig)
 	}
 	out := p.out.String()
 	if ws := p.cmd.ProcessState.Sys().(syscall.WaitStatus); !ws.Signaled() || ws.Signal() != sig || strings.Contains(out, "RETURNED") {
@@ -523,7 +523,7 @@ func TestCreateSignalInheritedIgnoredStaysIgnored(t *testing.T) {
 			_, _ = io.WriteString(p.stdin, "piped-value")
 			_ = p.stdin.Close()
 			if _, ok := testwait.Received(t, p.waited); !ok {
-				t.Fatalf("the create had not ended after its value came, %s before the test binary's deadline; output %q", waitMargin, p.out.String())
+				t.Fatalf("the create had not ended after its value came, %s before the test binary's deadline; output %q", waitMargin(), p.out.String())
 			}
 			if out := p.out.String(); p.waitErr != nil || !strings.Contains(out, "RETURNED 0") || !strings.Contains(out, "created NEW_TEST") || strings.Contains(out, "CALL DeleteSecret") {
 				t.Fatalf("the create ended %v, output %q; want the value stored and nothing deleted", p.waitErr, out)

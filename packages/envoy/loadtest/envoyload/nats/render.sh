@@ -14,7 +14,7 @@
 #
 # It needs sha256sum and awk, and one of two helms, as ../../cluster/render-nats.sh does. Where the
 # helm on PATH answers that version to `helm version --template '{{.Version}}'`, it runs that
-# helm. Otherwise, once the chart passes its check, .github/scripts/fetch-ci-tool.sh fetches the
+# helm. Otherwise, once the chart passes its check, scripts/fetch-ci-tool.sh fetches the
 # helm row of .github/ci-tools.yaml (its helm-aarch64 row on arm64) into the render's scratch
 # directory, from get.helm.sh or the row's copy in ghcr.io and held to the row's sha256, and the
 # render runs that helm, refused where it answers another version.
@@ -68,13 +68,13 @@ sha=$(sha256sum -- "$tmp/nats.tgz" | cut -d' ' -f1)
 [ "$sha" = "$CHART_SHA256" ] || die "$CHART has sha256 $sha, not $CHART_SHA256; refusing it"
 
 # The helm that renders: the one on PATH where it answers the version HELM names, else the helm
-# row's, fetched with the repository's .github/scripts/fetch-ci-tool.sh.
+# row's, fetched with the repository's scripts/fetch-ci-tool.sh.
 helm_version=${HELM##*@}
 if command -v helm >/dev/null && [ "$(helm version --template '{{.Version}}' 2>/dev/null)" = "$helm_version" ]; then
   helm=(helm)
 else
-  "$here/../../../../../.github/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
-    die "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
+  "$here/../../../../../scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
+    die "no helm on PATH answers $helm_version, and scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
   fetched=$("$tmp/helm" version --template '{{.Version}}' 2>/dev/null) || fetched=''
   [ "$fetched" = "$helm_version" ] ||
     die "the helm row of .github/ci-tools.yaml gave a helm that answers ${fetched:-nothing}, and HELM pins $helm_version"

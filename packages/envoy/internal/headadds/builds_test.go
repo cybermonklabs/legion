@@ -58,7 +58,7 @@ func baseSource(t *testing.T, root, sha, dir string) string {
 func baseBinary(t *testing.T, source, dir string, p program) string {
 	t.Helper()
 	started := time.Now()
-	binary := filepath.Join(dir, p.file())
+	binary := filepath.Join(dir, path.Base(p.pkg))
 	build(t, filepath.Join(source, p.module), p.pkg, binary)
 	buildSiblings(t, filepath.Join(source, p.module), p, binary)
 	t.Logf("%s at the base: built in %s", p.name, time.Since(started).Round(time.Second))
@@ -68,7 +68,7 @@ func baseBinary(t *testing.T, source, dir string, p program) string {
 func headBinary(t *testing.T, root string, p program) string {
 	t.Helper()
 	started := time.Now()
-	binary := filepath.Join(t.TempDir(), p.file())
+	binary := filepath.Join(t.TempDir(), path.Base(p.pkg))
 	build(t, filepath.Join(root, p.module), p.pkg, binary)
 	buildSiblings(t, filepath.Join(root, p.module), p, binary)
 	t.Logf("%s at the head: built in %s", p.name, time.Since(started).Round(time.Second))

@@ -33,22 +33,15 @@ func TestMain(m *testing.M) {
 }
 
 type program struct {
-	name, binary string
-	module, pkg  string
-	siblings     []string
-	sessions     []string
-	setup        func(t *testing.T, root string)
-	closed       bool
-	provision    func(t *testing.T, r *run)
-	drive        func(t *testing.T, r *run, binary string) (*process, string)
-	check        func(t *testing.T, first, second, head observation)
-}
-
-func (p program) file() string {
-	if p.binary != "" {
-		return p.binary
-	}
-	return p.name
+	name        string
+	module, pkg string
+	siblings    []string
+	sessions    []string
+	setup       func(t *testing.T, root string)
+	closed      bool
+	provision   func(t *testing.T, r *run)
+	drive       func(t *testing.T, r *run, binary string) (*process, string)
+	check       func(t *testing.T, first, second, head observation)
 }
 
 func programs() []program {
