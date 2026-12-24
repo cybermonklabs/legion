@@ -31,10 +31,9 @@ These fixtures use invented inputs and are not production evidence or an approva
 
 Keep these quantities distinct:
 
-- Legacy `core_own` and `graphql_own` count accepted answered calls in every live reset window of the counter, summed;
-  `core_windows` and `graphql_windows` give each window.
-  They exclude 304 responses and `/rate_limit`.
-  An answer that names no window, an idle one or one with no reset, opens none.
+- Legacy `core_own` and `graphql_own` count accepted answered calls in the established reset window.
+  They exclude 304 responses and `/rate_limit`, and can reject conflicting reset headers.
+  A daemon reading omits `core_own` when its core tuple describes a different reset window from the own-call ledger.
 
 - `http_attempts` counts sent HTTP attempts, including redirects and attempts without an answer.
   A request held before sending creates no attempt.
@@ -117,8 +116,8 @@ An already-running participant needs an opening receipt at or before the interva
 A participant that joins within the interval opens its stream before any sending client exists.
 Closing coverage is a checkpoint at or after `min(end,left)`, or the stream's `close` no more than one minute before it.
 After its `close`, no attempt of a client on the counter goes to GitHub without a receipt, but for one daemon exception.
-Dispatch closes its stream when `main` returns, without waiting for its GitHub loops; its three installation-token clients (the API's, the CI reconcile's and the merge-group cancel App's) stay on the counter, so an attempt any of them makes after the `close` is refused.
-The webhook redelivery sweep runs in the Envoy listener and calls with the App's JWT alone, which GitHub charges to no installation, so its client is on no counter and none of its calls has a receipt.
+Dispatch closes its stream when `main` returns, without waiting for its GitHub loops; its three installation-token clients (the API's, the CI repair's and the merge-group cancel App's) stay on the counter, so an attempt any of them makes after the `close` is refused.
+Dispatch's webhook redelivery sweep calls with the App's JWT alone, which GitHub charges to no installation, so its client is on no counter and none of its calls has a receipt.
 The daemon closes its stream last in its stop, after it takes the counter off its REST transport.
 The exception: a daemon API handler that outlives the API drain's deadline (8 s of the 10 s stop budget) can reach GitHub through the default client after the stop, until the process exits, with no receipt.
 After the `close` the process exits within the 30 s a pod gets between SIGTERM and SIGKILL, so a `left` measured at the exit follows the `close` by less than that, and one minute leaves room for the census's own clock.

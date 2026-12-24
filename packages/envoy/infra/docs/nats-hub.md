@@ -246,9 +246,7 @@ hub's own listener sets none), and at 1 neither sends a raise.
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state`,
 `envoy_merge_state` and `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for
-`WebhookListenerHostPermissions`, whose listener's redelivery sweep keeps its records there, and
-for `DispatchPermissions`, whose Dispatch carries the sweep's rate-limit hold there, and which
-keeps its calls for the broker's release order ([Permission sets](../README.md#permission-sets)).
+`DispatchPermissions` alone.
 `ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
 which retires one merge-state key's old generation.
 Each is granted to every one of these users, and
@@ -1004,15 +1002,6 @@ upgrading such a hub to it replaces its VM once, with the outage below, and a hu
 keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
 where the notification stream and the buckets it opens already exist.
-The release that moves the webhook redelivery sweep from Dispatch to the listener that receives
-GitHub's webhook adds the key-value calls of `envoy_webhook_redelivery` to
-`WebhookListenerHostPermissions` (and to `natsgrant.WebhookListener`, the auth service's form);
-`DispatchPermissions` keeps them. That changes the rendered user of every hub with a
-`githubWebhook` user: upgrading such a hub to it replaces its VM once, with the outage below, and
-a hub with none keeps its VM. A clustered hub reloads its users instead
-([A reload, not a replacement](#a-reload-not-a-replacement)). A listener that runs the sweep
-(`ENVOY_WEBHOOK_REDELIVERY=on`) under a user of an earlier release has every call on the bucket
-refused, so its user takes this release's set before the sweep is turned on.
 The release that adds the `clickHouse` kind changes no rendered user of a hub that names none, so
 such a hub keeps its VM; adding a `clickHouse` user is a change to the hub's users like any other.
 The cloud-config is the instance
@@ -1276,8 +1265,9 @@ sizing and what the consumer prepares, with an example. This section is what dif
 ### The same users
 
 Both hubs render their users through one function, `authorization` in `gcp/natshub.go`, and
-`core`'s `Render` under the same header, so the same `users`, seeded listener and `sessionUser`
-give the same authorization byte for byte (`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
+`core`'s `Render` under the same header. Without `staticPublishDeny` or a WebSocket listener,
+the same `users`, seeded listener and `sessionUser` give the same authorization byte for byte
+(`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
 A clustered listener given `natsAudience`, which `gcp:NatsHub` has no input for, renders no user:
 `auth.conf` holds no `listener "<machine id>"` user and `auth_users` no key of it, while its
 durable stays reserved ([The auth service](#the-auth-service)). Everything
@@ -1353,6 +1343,11 @@ an unnamed client that presented no user name or nkey goes through the callout a
 connection (`server/reload.go:2354-2358`). Static users, the auth service's own among them, keep
 their connections. The chart's own checksum annotation, which would restart the pods on any change
 to the ConfigMap, is off.
+
+`staticPublishDeny` adds publish-only subject denies to every resolved static user, including the
+seeded listener and the anonymous session user. It leaves subscriptions and the grants to
+clients admitted by the auth callout unchanged. With the same users and keys, changing this
+input only rewrites `auth.conf`.
 
 The session user is the exception. nats-server 2.15.1 refuses a whole reload that changes
 `no_auth_user`, logging `config reload not supported for NoAuthUser`, and keeps the users it had,

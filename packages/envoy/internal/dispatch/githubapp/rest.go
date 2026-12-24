@@ -172,6 +172,12 @@ func (c *Client) buildREST() error {
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
+		if err := githubreads.Spend(call.caller); err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, err
+		}
 		if call.bounded == nil {
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			call.bounded = githubrate.WithRoute(call.bounded, call.route)

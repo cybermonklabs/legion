@@ -301,14 +301,10 @@ rest of it. Each reason quotes the plan's words and lists its task ids within a 
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
 hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the answer has a bound in bytes
 whatever the plan holds.
-Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
-Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes one (its steps, text, needs or merges, or a role its steps name), or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
-Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
-A step the version keeps as Legion stored it is judged at the type its role had when it was stored, as the work is judged when it runs, so a role whose type the deployment changed since attests only where its stored type does; a step the version writes takes its role's type now.
+Legion does not require a tester or reviewer. A later version may remove the last step that checks a task's work if the change meets the other plan checks.
+
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
 A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
-A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (a task the version does not change, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
-A project's `default_steps` that leave the task `default` with neither load, and boot and `legion config check` warn of them; Legion's own default steps pass the rule.
 An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
@@ -1054,8 +1050,6 @@ Each read of the checks also reads the issue's children from Dispatch, so a chil
 architect files holds the close as soon as Dispatch holds it.
 A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
 A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
-An event that asks for a read while one is in flight queues another, since the read in flight may have read Dispatch before the event.
-If the read in flight answers, the queued read still runs. If it fails, its retry takes the queued read's place: the retry runs no later than the queued read was due, unless GitHub's rate limit requires a longer wait. The next failure uses the longer backoff of the two rows.
 When a read of the project's checks answers, each read that began failing since the previous answer is made at once, and such a read that was in flight then and fails is made again on the short backoff, within 64 s.
 So after an outage in which every read of the project failed, a close waits about a minute at most after the project's first read that answers.
 That first read can itself come up to an hour after the outage ends, where no event asks for a read sooner.
@@ -1064,10 +1058,11 @@ A read that nothing will use is not made.
 When the issue leaves the workflow, the read that waits to run is dropped, unless an open production check of the issue will read it at its next look.
 A role's word that the issue is done closes nothing: the close reads the checks.
 
-An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.
-It also counts at a later merge on that same repository and base when the daemon proves that the later merge contains the recorded one.
+An `after_merge` read counts when its matching branch basis in the same repository names the recorded merge.
+If the recorded merge went into a side branch, Legion uses the repository's default-branch basis instead.
+If the basis names a different branch or commit, Legion must prove that its merge contains the recorded merge.
 The proof binds both merge commits, the repository and the base branch to that read.
-A missing or failed proof leaves a different merge unread.
+A missing or failed proof leaves the check unread.
 Legion reads again within the hour.
 Dispatch's basis and computed result stay unchanged, so a counted fail still starts the next change.
 A `before_merge` check still needs its pass at the recorded primary pull request's final head.
@@ -1346,7 +1341,7 @@ Only the look's production target and its `after_merge` result basis use that ac
 The task lists the recorded pull request and its merge separately from that production target.
 Checks owned by CI contribute to that target even though the task does not list them as work for the look.
 A read that counts at a later containing merge does not by itself open a second check beside the open one or restart that check's current look.
-A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the task's result basis.
+A check whose `subject` is `code` is recorded at a commit of the repository's default branch that holds the task's result basis.
 A check whose `subject` is `production` or `graph` is recorded at the commit `dispatch results` names as its program's deploy: the build that the live system runs, which holds that basis.
 The task keeps the recorded merge as the result basis for `default_branch` checks.
 A pass of a check after the merge comes from CI, another program, or an agent that made no commit
@@ -1359,7 +1354,7 @@ A deployment whose delivery settings read `null` (`GET /api/v1/settings/delivery
 A check marked for a program whose deploys nobody records reads `unknown` with the reason `no_deploy`.
 The close still waits.
 The project controller reads that reason in Dispatch and asks a person if the wait passes its time limit.
-A check with no `subject` reads as `code`: a pass recorded at a commit of the merge's branch that holds the merge decides it, and no deploy does.
+A check with no `subject` reads as `code`: a pass on the default branch at a commit that holds the required merge decides it, and no deploy does.
 
 Each look of the check reaches the deploy as your deployment instructions say (the merge commit
 published to your deploy role, with no reply awaited), reads whether production carries the merge,

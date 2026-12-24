@@ -99,7 +99,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
 		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "ENVOY_NATS_REPLICAS": "no longer a replica count",
-		"DISPATCH_MERGE_BOT_CI": "dispatch",
+		"DISPATCH_MERGE_BOT_CI": "dispatch", "DISPATCH_REVIEWER_APP_ID": "5341243",
 	}, 0, "OK")
 }
 
@@ -115,6 +115,13 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CLICKHOUSE_URL":                    {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
 	"DISPATCH_CLICKHOUSE_READ_USER":              {"invalid-secret", nil},
+	"DISPATCH_POD_VIEW_PROJECT":                  {"invalid_secret", nil},
+	"DISPATCH_POD_VIEW_LOCATIONS":                {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_EVICTIONS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_OOM_KILLS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_DISK_VOLUME":              {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_SPEND_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_CALLS_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
 	"DISPATCH_LARGE_FILE_STORAGE":                {"invalid-secret \x1b[2J", nil},
 	"DISPATCH_FILE_STORE_BUCKET":                 {"gs://bucket/hidden-path", nil},
 	"DISPATCH_DECISION_MODEL_ENDPOINT":           {"invalid-secret", map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/fixture/decision"}},
@@ -151,6 +158,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
@@ -290,6 +298,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          {"http://outside.example", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key", "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          {"", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {"invalid-secret", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key"}},
+
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": {"invalid-secret", nil},
 
 	"DISPATCH_GITHUB_READ_BROKER_PROFILE": {"", map[string]string{
 		"DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo, "DISPATCH_GITHUB_READ_BROKER_SERVICE": comparisonTestService,

@@ -167,7 +167,7 @@ test("a pointer to a block whose text is empty reads as the reference's short fo
   await within(task.getByTestId("plan-task-serves")).findByRole("link", {
     name: "Every issue page shows a Plan tab.",
   });
-  expect(getReferences).toHaveBeenCalledWith(empty);
+  expect(getReferences).toHaveBeenCalledWith(empty, { view: "node" });
   const needs = within(task.getByTestId("plan-task-needs"));
   expect(needs.getByRole("link").textContent).toBe("CORE-1 plan-md block");
 });

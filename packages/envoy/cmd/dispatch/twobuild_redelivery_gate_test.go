@@ -282,7 +282,7 @@ type twoImages struct {
 func newTwoImages(t *testing.T) *twoImages {
 	t.Helper()
 	earlier := sweepingDispatch(t)
-	current := cmdtest.Build(t, "envoy-dispatch")
+	current := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	database := storetest.OpenFrom(t, "two images after "+earlier, func(url string) error {
 		_, nats := multiprocessNATS(t)
 		for _, binary := range []string{earlier, current} {
@@ -574,31 +574,6 @@ func stamp(at time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// The release: the earlier image sweeps, meets GitHub's 429 with a reset 90 s on, and this
-// release's Dispatch and listener start right after it. The listener sends nothing before that
-// reset and resumes after it; the earlier image sends nothing once this release's Dispatch took
-// its sweep's lease, and so a second 429, which the listener meets, holds every sweep too.
-func TestTwoImagesReleaseTheListenerWaitsOutTheEarlierLimitAndTheEarlierSweepStops(t *testing.T) {
-	t.Parallel()
-	w := newTwoImages(t)
-	dispatchSlots.reserve(t, 2)
-	w.startEarlier(t)
-	w.waitSweeps(t, "earlier", 3, time.Time{})
-	first := w.github.arm("earlier", false, 90)
-	waitFor(t, first.answered, time.Minute, "the earlier image's 429")
-	w.startCurrent(t, "this release's Dispatch")
-	w.startListener(t)
-	w.requireQuiet(t, first.at, first.reset, "the earlier image's 429")
-	resumed := w.requireResumed(t, "listener", first.reset, 10*time.Second)
-	second := w.github.arm("listener", false, 60)
-	waitFor(t, second.answered, time.Minute, "the listener's 429")
-	w.requireQuiet(t, second.at, second.reset, "the listener's 429")
-	w.requireResumed(t, "listener", second.reset, 10*time.Second)
-	if after := w.github.within("earlier", first.reset, time.Now()); len(after) > 0 {
-		t.Errorf("the earlier image swept beside this release's listener, which resumed at %s:\n%v", stamp(resumed.start), after)
-	}
-}
-
 // The rollback, at a SIGTERM: the earlier image swept before the release and sends nothing beside
 // this release's Dispatch and listener, the listener meets GitHub's 429 with a reset 90 s on, and this
 // release's Dispatch is stopped right after it. Its hand-back closes the gate, carries the
@@ -622,48 +597,6 @@ func TestTwoImagesRollbackAtASIGTERMTheEarlierImageWaitsOutTheListenersLimit(t *
 		t.Errorf("the listener swept after this release's Dispatch was stopped at %s:\n%v", stamp(stopped), after)
 	}
 	current.WaitExit(t, "SIGTERM")
-}
-
-// The rollback after a SIGKILL, in this order: the earlier image swept before the release and sends
-// nothing beside this release's Dispatch and listener, a listener request is in flight when this release's
-// Dispatch is killed, and GitHub answers that request 429 with a reset ten minutes on. The
-// earlier image takes the free lease but stays stopped, its passes fenced, well past the gate's
-// end, until `envoy-dispatch redelivery-handoff` runs; then it waits out the listener's limit and
-// resumes after its reset. The listener sends nothing after the 429.
-func TestTwoImagesRollbackAfterASIGKILLTheEarlierImageStaysStoppedUntilTheHandoff(t *testing.T) {
-	t.Parallel()
-	w := newTwoImages(t)
-	dispatchSlots.reserve(t, 2)
-	earlier, current, listening := w.startEarlierThenCurrent(t)
-	waitForEarlierSkip(t, earlier)
-	if swept := w.github.within("earlier", listening, time.Now()); len(swept) > 0 {
-		t.Errorf("the earlier image swept beside this release's Dispatch:\n%v", swept)
-	}
-	w.waitForRenewedGate(t, current)
-	inFlight := w.github.arm("listener", true, 600)
-	waitFor(t, inFlight.arrived, time.Minute, "a listener request in flight")
-	skipsBeforeKill := strings.Count(earlier.Output.String(), twoImagesEarlierFencedPasses)
-	killed, gate := w.killDispatch(t, current)
-	t.Logf("this release's Dispatch killed at %s with a listener request in flight; the gate it left ends %s", stamp(killed), stamp(gate.Until))
-	close(inFlight.release)
-	waitFor(t, inFlight.answered, time.Minute, "the 429 of the request in flight")
-	stoppedUntil := gate.Until.Add(60 * time.Second)
-	if swept := w.github.waitForSweeps(t, "earlier", killed, stoppedUntil, 1); len(swept) > 0 {
-		t.Fatalf("the earlier image swept after the kill and before the handoff:\n%v", swept)
-	}
-	skips := strings.Count(earlier.Output.String(), twoImagesEarlierFencedPasses)
-	if skips <= skipsBeforeKill {
-		t.Errorf("the earlier image logged no pass of its sweep skipped as served: it took no free lease, so this row shows nothing of the fence")
-	}
-	out := w.handoff(t)
-	if !strings.Contains(out, twoImagesHandoffHandedBack) {
-		t.Fatalf("the handoff did not hand back:\n%s", out)
-	}
-	w.requireQuiet(t, inFlight.at, inFlight.reset, "the 429 the listener met after the kill")
-	w.requireResumed(t, "earlier", inFlight.reset, 10*time.Second)
-	if after := w.github.within("listener", inFlight.at, time.Now()); len(after) > 0 {
-		t.Errorf("the listener swept after its 429:\n%v", after)
-	}
 }
 
 // With no Dispatch of this release for longer than about 20 s, the listener stops: the gate a

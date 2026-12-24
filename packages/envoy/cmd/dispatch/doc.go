@@ -79,14 +79,16 @@
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
-// Without an App configuration, github is null. Otherwise it lists architecture_import,
-// delivery_reconcile and ci_reconcile in that order. Each entry has state, at and cause.
+// Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
+// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
+// and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
 // successful read, and off if the process does not run the loop.
 //
-// All three loops are off without the App private key. CI reconcile also requires NATS.
+// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
+// require NATS. CI reconcile is off when the CI lane serves the event-fed record.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -116,26 +118,24 @@
 // Use delivery_reconcile to see whether an independent read of the same pull requests and runs
 // with the same App fails.
 //
-// One attempt covers one pass of the loop on the process that owns its lease. It covers one
-// import of every enabled source, one delivery reconcile or one CI reconcile.
+// One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
+// one import of every enabled source or one delivery reconcile.
 //
-// The attempt starts in the background pass, not in the reusable read. The architecture source
-// Refresh action and dispatch architecture-sync do not record attempts.
+// The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
+// command, the architecture source Refresh action and dispatch architecture-sync do not record
+// attempts.
 //
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
-// notes no failure also records nothing. Examples are a CI pass that cannot bind a CI record
-// writer or has no repositories to read, or an import without enabled sources.
+// notes no failure also records nothing. Examples are a sweep before NATS connects or an import
+// without enabled sources.
 // This also includes delivery reconcile with no work in its head refresh or optional close step
 // and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
 // A separate context bounded by githubreads.recordTimeout writes the result.
 // A pass that meets its own deadline can still record its result.
 // A failed record write logs at ERROR and does not change the pass.
-//
-// A CI pass can be complete in ci_reconcile_passes and failed in github_read_attempts. The first
-// says how the pass ended. The second says whether its GitHub read failed.
 //
 // # What counts as a GitHub read failure
 //
@@ -187,12 +187,6 @@
 // RateLimitError itself omits the response body for every 2xx status. This also keeps the data out
 // if a loop records that error before a client note.
 //
-// The CI reconcile pass reads heads from the database. It uses REST to read their check runs and check suites.
-// It also reads commit statuses over REST if the repository token grants Commit statuses access.
-//
-// A failed status read reports this note: ci reconcile read no commit status of <owner>/<repo>#<n> at <sha>: <error>
-// The error is from the REST read. The pass can still record the check runs and suites.
-//
 // A merged pull request search names the page cursor and the first GitHub error if a 200 carries
 // errors.
 // The note includes page after "<cursor>": <message>.
@@ -202,11 +196,14 @@
 // error that makes it abandon that work. It uses the loop’s own error and includes the repository
 // if known.
 //
-// CI reports a token lookup failure or a head that it cannot read, including an oversized response.
-// A malformed repository name is stamped read without a failure note.
-// The App coverage check logs missing project defaults in repositories_without_app and notes a failure.
+// Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
+// stops the sweep.
+//
+// The delivery reconcile's CI-results repair reports a token lookup failure, a run listing or read
+// it cannot complete, including an oversized response. The App coverage check logs missing project
+// defaults in repositories_without_app and notes a failure on the delivery reconcile's attempt.
 // That check does not include repositories named only by an issue.
-// After a completed coverage check, it waits at least cireconcile.AppCheckInterval before checking again.
+// After a completed coverage check, it waits at least delivery.AppCheckInterval before checking again.
 //
 // A failed REST status read counts, including HTTP 403, 404, 422 and 5xx, a transport or decode error,
 // or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at
@@ -228,7 +225,7 @@
 // The following outcomes do not fail a pass. If the pass sent a request and met only those
 // outcomes, it records succeeded.
 //
-// Responses treated as data do not count.
+// Responses treated as data do not count. Redelivery marks a request that returns 404 as Expired.
 // Delivery marks a partial pull request as unfetchable on 404, 410 or ErrNoInstallation.
 // It marks a workflow run's jobs as unfetchable on 404 or ErrNoInstallation.
 // If a pull request is gone or its repository has no installation, delivery keeps its stored
@@ -330,6 +327,13 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
+// envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
+// label, are the broker token check's: the most distinct tokens whose introspection answers were
+// live at once since the process started, counted whether or not its answer cache had room for
+// them (ciphertoken.Verifier.LivePeak), and the answers that cache holds at most
+// (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
+// with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
+//
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
 // before it builds any GitHub client or starts any loop that calls GitHub, so the series hold
@@ -348,11 +352,9 @@
 // bound on a call.
 //
 // envoy_dispatch_github_graphql_points_total{installation, caller} is the GraphQL points the calls
-// with an installation's token measured, as the reading's graphql_points_own counts them
-// (runRateReading in ratereading.go): each answer's rise over the largest used count the process's
-// earlier answers in its own GraphQL window named, none for an answer with none before it, on every
-// live window of the installation's GraphQL counter. It can include points another holder spent,
-// since GitHub's used count covers the whole installation.
+// with an installation's token cost, as the reading's graphql_points_own counts them
+// (runRateReading in ratereading.go). It can include points another holder spent, since GitHub's
+// used count covers the whole installation.
 //
 // An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
 // three series. No label holds a repository, a path or a token.

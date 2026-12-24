@@ -3,6 +3,8 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -448,6 +450,29 @@ func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 	if got := f.signIns(); len(got) != 0 {
 		t.Errorf("a refused trade recorded %+v, want nothing: a sign-in is written only for a trade the policy answered", got)
 	}
+}
+
+func TestAnES384DPoPProofIsRefusedAtTheTokenEndpoint(t *testing.T) {
+	t.Parallel()
+	f := newSignInFixture(t)
+	form := func() url.Values {
+		return signInForm(f.personToken(t, person, deviceAudience, true, signInDomain),
+			f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.tokenRows(t)
+	status, body := f.postWithHeaders(t, form(), http.Header{"DPoP": {signedProofWith(t, jose.ES384, p384, http.MethodPost, f.url+"/token")}})
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_dpop_proof", "unexpected signature algorithm 'ES384'")
+	if after := f.tokenRows(t); after != before {
+		t.Errorf("the refused trade left %d access tokens, want the %d there were", after, before)
+	}
+	if got := f.signIns(); len(got) != 0 {
+		t.Errorf("the refused trade recorded %+v, want nothing", got)
+	}
+	f.exchanged(t, form(), newKey(t))
 }
 
 // If this test fails because it is brittle, delete it.
@@ -915,7 +940,13 @@ func (f *signInFixture) revokeSignIn(t *testing.T, box *ecdsa.PrivateKey) {
 
 func signedProof(t *testing.T, key *ecdsa.PrivateKey, htm, htu string) string {
 	t.Helper()
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
+	return signedProofWith(t, jose.ES256, key, htm, htu)
+}
+
+// signedProofWith is signedProof signed with alg, which key's curve must fit.
+func signedProofWith(t *testing.T, alg jose.SignatureAlgorithm, key *ecdsa.PrivateKey, htm, htu string) string {
+	t.Helper()
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key},
 		(&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))
 	if err != nil {
 		t.Fatal(err)
@@ -1231,7 +1262,6 @@ func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.Exc
 	}
 	adjust(&cfg)
 	_, err = oauth.New(oauth.Config{
-		Secret:          make([]byte, 32),
 		DeviceLifetime:  time.Minute,
 		AccessLifetime:  time.Minute,
 		RefreshLifetime: time.Minute,

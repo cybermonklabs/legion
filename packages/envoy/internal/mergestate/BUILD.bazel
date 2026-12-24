@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
@@ -117,10 +116,20 @@ with_tools_test(
         "stall-notice-envoy/go-tests",
     ],
     data = [
+        ":mergestate_test",
+        "//bazel/go:test2json",
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
+    env = {"MODELS_GO_TEST_BINARY": json.encode({
+        "binary": "$(rlocationpath :mergestate_test)",
+        "import_path": "github.com/sjawhar/envoy/internal/mergestate",
+        "model": "stall-notice-envoy",
+        "module": "packages/envoy",
+        "package": "./internal/mergestate",
+        "test2json": "$(rlocationpath //bazel/go:test2json)",
+    })},
     tags = [
         "block-network",
         "cpu:16",
@@ -128,17 +137,9 @@ with_tools_test(
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
-        "go",
+        "go_sdk",
         "jq",
         "model_tools",
         "source_tree",
     ],
-)
-
-# keep
-go_srcs(
-    name = "formal_model_go_srcs",
-    testonly = True,
-    visibility = ["//tests/models:__pkg__"],
-    deps = [":mergestate_test"],
 )

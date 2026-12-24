@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -33,10 +34,10 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // A page is 100 objects, and a check run carries both an output.summary and an output.text,
 // each of which GitHub caps at 65,535 characters: a full page at both caps is about 13 MB of
 // text before the JSON around it. Sixteen MiB is that bound with room over it, derived from
-// GitHub's own caps and a full page — not measured against any repository. A head whose answer
-// is past it is no failure of the pass that reads it: the pass skips that head, counts it and
-// logs it (cireconcile's headFailed). The other reads are far smaller (a page of 100 pull
-// requests is well under it) and share it, since one bound is one thing to reason about.
+// GitHub's own caps and a full page — not measured against any repository. A page past it fails
+// its read (ResponseTooLargeError) rather than being cut short. The other reads are far smaller (a
+// page of 100 pull requests is well under it) and share it, since one bound is one thing to reason
+// about.
 const PollResponseLimit = 16 << 20
 
 const objectsPerPage = 100
@@ -48,9 +49,7 @@ const objectsPerPage = 100
 // either status is the *RateLimitError instead. Any other status is the error CheckResponse
 // makes, named by the target as ShownBody shows it. repoFull is the `owner/repo` the error names.
 // A rate limit's wait is read against time.Now; the client's own reads take it against its clock
-// (checkRepositoryResponseAt, limitNow). A raw read's caller that needs to know whether GitHub
-// refused the request's own credential, and when the hold the client recorded ends, reads with
-// Client.ReadLimited, since a raw answer this classifies says neither.
+// (checkRepositoryResponseAt, limitNow).
 func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
 	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
 }
@@ -232,11 +231,8 @@ func responseMessage(body []byte) string {
 	return answer.Message
 }
 
-// RepositoryAnswer is what Client.Repository reads of GitHub's answer about a repository: its
-// default branch, which a default-branch result's commit must be on and one of the two an
-// after-merge result's commit may be on (the other is the base branch its issue's pull request
-// merged into), the name GitHub gives it now, which a rename or a transfer changes and GitHub's
-// redirect from the old name answers, and whether it is a fork.
+// RepositoryAnswer is the repository metadata Dispatch reads when it needs GitHub's
+// current default branch, including when a repository was renamed or transferred.
 type RepositoryAnswer struct {
 	DefaultBranch string `json:"default_branch"`
 	FullName      string `json:"full_name"`
@@ -277,123 +273,59 @@ func (limit PageLimitError) Error() string {
 	return fmt.Sprintf("the listing did not end within %d pages", int(limit))
 }
 
-// CommitCheckRuns lists every run of the commit, including earlier attempts
-// (filter=all). before runs ahead of each page when supplied.
-func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckRun, error) {
-	var runs []github.CheckRun
-	if err := c.scanCommitCheckRuns(ctx, token, owner, repo, sha, maxPages, before, appendPage(&runs)); err != nil {
-		return nil, err
-	}
-	return runs, nil
-}
+var errStatusListCapped = errors.New("githubapp: the status list reached its page cap")
 
-// ScanCommitCheckRuns calls visit for each linked page of a commit's check runs.
-// A caller that selects only a few runs need not keep all of the other pages.
-func (c *Client) ScanCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, visit func([]github.CheckRun)) error {
-	return c.scanCommitCheckRuns(ctx, token, owner, repo, sha, maxPages, nil, visit)
-}
-
-func (c *Client) scanCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func(), visit func([]github.CheckRun)) error {
-	return scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-runs?filter=all", "check_runs", maxPages, before, visit,
-		func(body []byte) ([]github.CheckRun, error) {
-			var answer struct {
-				Runs []github.CheckRun `json:"check_runs"`
-			}
-			err := json.Unmarshal(body, &answer)
-			return answer.Runs, err
-		}, func(run *github.CheckRun) string {
-			switch {
-			case run.GetID() <= 0:
-				return "id"
-			case run.GetName() == "":
-				return "name"
-			case run.GetStatus() == "":
-				return "status"
-			}
-			return ""
-		})
-}
-
-// CommitCheckSuites lists every check suite of the commit.
-func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckSuite, error) {
-	var suites []github.CheckSuite
-	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-suites", "check_suites", maxPages, before, appendPage(&suites),
-		func(body []byte) ([]github.CheckSuite, error) {
-			var answer struct {
-				Suites []github.CheckSuite `json:"check_suites"`
-			}
-			err := json.Unmarshal(body, &answer)
-			return answer.Suites, err
-		}, func(suite *github.CheckSuite) string {
-			switch {
-			case suite.GetID() <= 0:
-				return "id"
-			case suite.GetStatus() == "":
-				return "status"
-			}
-			return ""
-		})
-	if err != nil {
-		return nil, err
-	}
-	return suites, nil
-}
-
-// CommitStatuses lists the statuses of the commit from GitHub's combined
-// status endpoint. The combined state itself is not used.
-func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.RepoStatus, error) {
-	var statuses []github.RepoStatus
-	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/status", "statuses", maxPages, before, appendPage(&statuses),
-		func(body []byte) ([]github.RepoStatus, error) {
-			var answer struct {
-				Statuses []github.RepoStatus `json:"statuses"`
-			}
-			err := json.Unmarshal(body, &answer)
-			return answer.Statuses, err
-		}, func(status *github.RepoStatus) string {
-			switch {
-			case status.GetID() <= 0:
-				return "id"
-			case status.GetContext() == "":
-				return "context"
-			case status.GetState() == "":
-				return "state"
-			}
-			return ""
-		})
-	if err != nil {
-		return nil, err
-	}
-	return statuses, nil
-}
-
-func appendPage[Item any](items *[]Item) func([]Item) {
-	return func(page []Item) {
-		if *items == nil {
-			*items = page
-		} else {
-			*items = append(*items, page...)
-		}
-	}
-}
-
-func scanCommitObjects[Item any](ctx context.Context, c *Client, token, owner, repo, sha, endpoint, field string, maxPages int, before func(), visit func([]Item), decode func([]byte) ([]Item, error), missing func(*Item) string) error {
+// CommitStatusList reads the commit's status list, GET /repos/{owner}/{repo}/commits/{sha}/statuses,
+// newest first, following GitHub's next-page links: where want names contexts, until every one of
+// them has been seen; where it names none, to the end; at most maxPages pages either way. before,
+// where it is not nil, runs before each page's request. end is whether the read reached the list's
+// last page; a read that stopped once it saw every wanted context, or at maxPages, did not. A page
+// GitHub refuses, or one that does not decode, ends the read with its error, beside the statuses
+// the pages before it held.
+func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func()) (statuses []github.RepoStatus, end bool, err error) {
 	if c == nil {
-		return ErrNoAppKey
+		return nil, false, ErrNoAppKey
 	}
-	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + endpoint
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/statuses"
 	repoFull := owner + "/" + repo
-	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
+	unseen := maps.Clone(want)
+	err = c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: errStatusListCapped}, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
 			before()
 		}
-		page, response, err := readCommitPage(ctx, c, token, target, repoFull, field, decode, missing)
+		page, response, err := readCommitPage(ctx, c, token, target, repoFull, "statuses", decodeStatusList, missingStatusMember)
 		if err != nil {
 			return nil, false, err
 		}
-		visit(page)
-		return response, false, nil
+		statuses = append(statuses, page...)
+		end = response.NextPage == 0
+		for i := range page {
+			delete(unseen, page[i].GetContext())
+		}
+		return response, len(want) > 0 && len(unseen) == 0, nil
 	})
+	if err != nil && !errors.Is(err, errStatusListCapped) {
+		return statuses, false, err
+	}
+	return statuses, end && err == nil, nil
+}
+
+func decodeStatusList(body []byte) ([]github.RepoStatus, error) {
+	var statuses []github.RepoStatus
+	err := json.Unmarshal(body, &statuses)
+	return statuses, err
+}
+
+func missingStatusMember(status *github.RepoStatus) string {
+	switch {
+	case status.GetID() <= 0:
+		return "id"
+	case status.GetContext() == "":
+		return "context"
+	case status.GetState() == "":
+		return "state"
+	}
+	return ""
 }
 
 func readCommitPage[Item any](ctx context.Context, c *Client, token, target, repoFull, field string, decode func([]byte) ([]Item, error), missing func(*Item) string) ([]Item, *github.Response, error) {

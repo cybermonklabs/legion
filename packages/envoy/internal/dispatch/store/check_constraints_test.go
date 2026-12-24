@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -87,7 +86,8 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
 	"check_states.check_states_state_check":                        words("model.PassStandsYes, PassStandsNo and PassStandsUnknown, the answers passStandsOf gives and the check states settler stores (upsertCheckState)", func() []string { return []string{model.PassStandsYes, model.PassStandsNo, model.PassStandsUnknown} }, false),
 	"ci_event_parked.ci_event_parked_reason_check":                 words("cievents.ParkedReasons, the reasons the CI-lane intake parks a message for", goWords(&cievents.ParkedReasons), false),
-	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
+	"ci_loss_recovery.ci_loss_recovery_phase_check":                words("the phases the CI loss cursor writes", func() []string { return []string{"waiting", "ready", "finished", "unknown"} }, false),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("the outcomes the CI reconcile wrote while it ran", func() []string { return []string{"complete", "deadline", "rate_limit", "cancelled"} }, true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
@@ -257,7 +257,14 @@ var checkKinds = map[string]checkClass{
 	"check_states.check_states_check_block_id_check":                                  canonicalText,
 	"check_states.check_states_head_sha_check":                                        onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckState); no Go predicate checks the stored commit"),
 	"check_states_owed.check_states_owed_failures_check":                              numericInvariant,
+	"ci_check_map_heads.ci_check_map_heads_retired_together":                          rowInvariant,
+	"ci_check_maps.ci_check_maps_status_creator_together":                             rowInvariant,
+	"ci_check_runs.ci_check_runs_whole":                                               rowInvariant,
+	"ci_check_suites.ci_check_suites_whole":                                           rowInvariant,
+	"ci_commit_statuses.ci_commit_statuses_held_status":                               rowInvariant,
+	"ci_loss_recovery.ci_loss_recovery_check":                                         rowInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
+	"ci_workflow_runs.ci_workflow_runs_whole":                                         rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
 	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,
@@ -336,6 +343,9 @@ var checkKinds = map[string]checkClass{
 	"merge_window_events.merge_window_events_number_check":                            numericInvariant,
 	"merge_window_events.merge_window_events_source_check":                            onlySQL("delivery writes github and the window's journal of Dispatch's changes writes dispatch, each as a string literal"),
 	"merge_window_events.merge_window_events_verdict_check":                           onlySQL("mergewindow writes the verdict from its unexported journal constants, or '' for a row that names no judged pull request"),
+	"merge_window_label_writes.merge_window_label_writes_action_check":                onlySQL("mergewindow writes the action as the string literals add and remove (labelWrite.action); no exported Go set holds them"),
+	"merge_window_label_writes.merge_window_label_writes_number_check":                numericInvariant,
+	"merge_window_label_writes.merge_window_label_writes_outcome_check":               onlySQL("mergewindow writes the outcome from its unexported constants written, absent and failed"),
 	"merge_window_stack_lending.merge_window_stack_lending_check":                     rowInvariant,
 	"merge_window_stack_lending.merge_window_stack_lending_check1":                    rowInvariant,
 	"merge_window_stack_lending.merge_window_stack_lending_check2":                    onlySQL("mergewindow's stackLending skips a stack with no number or no trunk inline; no standalone Go predicate checks the stored stack"),
@@ -395,6 +405,8 @@ var checkKinds = map[string]checkClass{
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
+	"search_items_bm25_terms.search_items_bm25_terms_elements":                        rowInvariant,
+	"search_items_bm25_terms_fill.search_items_bm25_terms_fill_singleton_check":       singleton,
 	"search_items_fill.search_items_fill_singleton_check":                             singleton,
 	"search_items_queue.search_items_queue_kind_check":                                onlySQL("search item triggers write the queue; Go reads and drains it"),
 	"search_opened_hits.search_opened_hits_rank_check":                                numericInvariant,

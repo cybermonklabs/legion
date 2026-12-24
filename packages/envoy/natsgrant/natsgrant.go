@@ -134,6 +134,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	return grant
 }
 
@@ -395,7 +396,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	listener := Listener(machineID)
 	for _, entry := range listener.Publish {
 		switch {
-		case slices.Contains(removed, entry), configuresStream(entry):
+		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, edgeSelectionWrites(machineID)...)
 		default:
@@ -417,8 +418,8 @@ func edgeSelectionWrites(machineID string) []string {
 }
 
 // KVWrite are the calls nats.go's KV makes on one bucket, in the order the grants list them:
-// listenerGrant lists them for each of bus.ListenerBuckets, webhookListener and Dispatch for the
-// redelivery bucket, and PrivateProjectsWrite for the private-projects bucket.
+// listenerGrant lists them for each of bus.ListenerBuckets, Dispatch for the redelivery bucket, and
+// PrivateProjectsWrite for the private-projects bucket.
 // Beside them is the update of the bucket's stream: a start, and the program's keeper every 30
 // seconds after it, raises a bucket found with fewer copies than the deployment's replica count
 // (bus.ReplicasEnvVar) with a stream update (bus.EnsureKeyValue, bus.WithKeptBuckets). Without
@@ -697,7 +698,7 @@ func DispatchReservedDurables() []string {
 // payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
-// merge bot's runner durable's calls, the KV calls for the webhook redelivery bucket, every
+// merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
 // session's agent stream control subject, and the document-room subjects.
 // Subscribe: every session's agent stream frames, and the document-room subjects.
 //
@@ -705,17 +706,6 @@ func DispatchReservedDurables() []string {
 // The create of several filter subjects uses no filter token in its subject. The intake never
 // deletes the durable: under interest retention, deleting it removes its unread messages.
 // Stream info and stored-message reads are in listenerGrant.
-//
-// The webhook redelivery bucket is the webhook listener's redelivery sweep's (webhookListener).
-// Dispatch of this build uses it twice over (cmd/dispatch): it carries the sweep's rate-limit hold
-// to and from its GitHub rate limits (redelivery_hold.go), the key hold, and it keeps the gate the
-// listener's sweep waits for before it sends GitHub anything (redelivery_gate.go), the key gate;
-// for each, an open of the bucket as it is, its stream's info, and a get, create and update of one
-// key. The listener's sweep sends nothing while no Dispatch keeps the gate open, so Dispatch's KV
-// calls on the bucket stay in this grant for as long as the gate ships, whatever the carry needs.
-// They are also kept because the pin mover moves the broker only to a release whose Dispatch grant
-// contains the grant of every Dispatch build that may serve (see the CI lane below), and Dispatch
-// builds that run the sweep themselves may still serve.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
 // (ciLane) and GitHub's lane (githubLane) taken off, then the listener's resume lane (resumeLane).
@@ -755,6 +745,7 @@ func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
+	publish = append(publish, bus.DirectSendOriginSubject)
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,

@@ -205,7 +205,7 @@ func (state *startupState) serve() {
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
 	outboxStopped := state.outboxStopped
-	appCfg, reconciler := state.appCfg, state.reconciler
+	appCfg := state.appCfg
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
 	var reads *gitHubReads
@@ -213,8 +213,7 @@ func (state *startupState) serve() {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile.HasApp(),
-			githubreads.CIReconcile:        reconciler != nil,
-		}}
+		}, ciReconcileActive: state.ciPollingActive.Load}
 	}
 	var release *readiness.Build
 	if !boot.MigrateStep {

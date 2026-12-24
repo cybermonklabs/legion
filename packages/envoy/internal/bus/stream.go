@@ -79,8 +79,8 @@ const (
 	// deleted, except the record an edge listener deletes to give a proof back after a 503 it
 	// answered before serving anything (proofSpend.release in cmd/listener).
 	DPoPProofBucket = "envoy_dpop_proofs"
-	// WebhookRedeliveryBucket holds the cursor and records of the Envoy listener's sweep of the
-	// GitHub App webhook's failed deliveries (internal/redeliver).
+	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
+	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
@@ -639,7 +639,12 @@ var streamSubjects = []string{
 	ExceptionTopicPrefix + "notifications.team.>",
 }
 
-var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
+var listenerOwnStreamLanes = []string{
+	KeptTopicPrefix + ">",
+	SessionResumeSubjectPrefix + ">",
+	TakeoverSubjectPrefix + ">",
+	DirectSendReceiptPrefix + ">",
+}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
@@ -688,6 +693,7 @@ var privateStreamSubjects = []string{
 	KeptTopicPrefix + ">",
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
+	DirectSendReceiptPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -853,7 +859,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 8
+const streamConfigGeneration = 9
 
 const streamGenerationKey = "dispatch.stream-generation"
 

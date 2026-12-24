@@ -574,6 +574,16 @@ func WithRequestDeadline(deadline clock.Deadline) Option {
 	return func(c *Client) { c.requestDeadline = deadline }
 }
 
+// WithUserAgent sends agent as the User-Agent of every request the client sends: the installation
+// lookups and token mints its App JWT signs, the reads and queries its tokens make, and an
+// artifact's storage. Without it each request carries go-github's own. A fake GitHub that serves
+// several clients at once tells one client's requests from the others' by this mark, since the
+// caller kind (githubrate.WithCaller) lives in the request's context and never reaches the wire.
+// The client marks a copy of the HTTP client WithHTTPClient gives, never that client itself.
+func WithUserAgent(agent string) Option {
+	return func(c *Client) { c.userAgent = agent }
+}
+
 // Client reads GitHub as an App or with externally issued repository installation tokens.
 // A nil client answers ErrNoAppKey.
 type Client struct {
@@ -592,6 +602,7 @@ type Client struct {
 	appScope         string
 	requestTimeout   time.Duration
 	requestDeadline  clock.Deadline
+	userAgent        string
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
@@ -715,6 +726,11 @@ func (c *Client) configureREST(options []Option) error {
 	if c.http == nil {
 		c.http = &http.Client{Transport: ownTransport()}
 	}
+	if c.userAgent != "" {
+		marked := *c.http
+		marked.Transport = userAgentTransport{agent: c.userAgent, base: marked.Transport}
+		c.http = &marked
+	}
 	if err := c.buildREST(); err != nil {
 		return fmt.Errorf("configure GitHub REST client: %w", err)
 	}
@@ -742,6 +758,21 @@ func ownTransport() http.RoundTripper {
 		return base.Clone()
 	}
 	return http.DefaultTransport
+}
+
+type userAgentTransport struct {
+	agent string
+	base  http.RoundTripper
+}
+
+func (t userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	marked := req.Clone(req.Context())
+	marked.Header.Set("User-Agent", t.agent)
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(marked)
 }
 
 func (c *Client) appJWT() (string, error) {
@@ -1042,7 +1073,7 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 // granted Commit statuses read on that token. A repository-only reader cannot call it.
 //
 // The installation's permissions are remembered separately and can change while a token lives.
-// The token's own permissions decide whether CI reconcile reads commit statuses. A grant taken
+// The token's own permissions decide whether its caller reads commit statuses. A grant taken
 // away while a token lives can still cause a refused status read, costing the head its statuses
 // alone.
 func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo string) (string, bool, error) {
@@ -1670,6 +1701,9 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
+	}
+	if err := githubreads.Spend(ctx); err != nil {
+		return nil, 0, nil, err
 	}
 	const method = http.MethodPost
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())

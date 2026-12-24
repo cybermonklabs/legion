@@ -58,9 +58,10 @@ If NATS confirms it is missing, Dispatch exits with an error before binding a po
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
 
-Dispatch creates and raises no key-value bucket, so it reads neither `ENVOY_NATS_REPLICAS` nor `ENVOY_STREAM_MAX_BYTES`: set both on the listener alone.
-Dispatch ignores each and warns at startup if it is set.
-The GitHub App webhook's redelivery sweep runs in the Envoy listener ([webhook redelivery](/legion/dispatch/envoy-webhook-redelivery/)), not in Dispatch.
+Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
+It creates the bucket or raises its replica count when the sweep opens it.
+Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
+Dispatch ignores the setting and warns at startup if it is set.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -429,10 +430,6 @@ Sign in, then open **Settings**:
   GitHub again, and two re-listings walk those 28 days a day per pass, about 28 passes in all:
   one of each run's branch and event, and one of each deploy run's creation time, which decides
   the deploy a pull request is credited to.
-  A recorded deploy names the attempt that ran its passing production job. A rerun that skips that
-  job or keeps its result does not rename the deploy. Dispatch waits for evidence of the attempt
-  before it records a deploy. The delivery reconcile can read missing attempt starts and missing
-  job observations from GitHub. It does not reread deploy history that cannot change a record.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
@@ -587,8 +584,9 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 
 ### GitHub reads
 
-Three background loops read GitHub. Each runs under a lease, so one server makes each read in each
-period. `github` holds one entry for each loop, in this order:
+`github` reports three background reads, in the order below.
+Each runs under a lease, so one server makes the read in each period.
+The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) runs in the Envoy listener and has no Dispatch health entry.
 
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
@@ -597,9 +595,10 @@ period. `github` holds one entry for each loop, in this order:
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
   are compared with, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches.
-- `ci_reconcile`: the read of each open pull request's checks, and of its head's commit statuses
-  where the App's token for the repository holds Commit statuses, every 5 minutes.
+  nowhere, which no event reaches. Each pass also runs the
+  [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
+  no event brought.
+- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -608,8 +607,9 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `failed`: the newest attempt met a failure. The lists below say which failures count.
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
-  - `off`: this server does not run the read. All three are `off` without the App's private key,
-    and `ci_reconcile` is `off` without NATS too.
+  - `off`: this server does not run the read.
+    All three are `off` without the App's private key.
+    `ci_reconcile` is also `off` without NATS or when Dispatch serves the event-fed record.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`.
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
@@ -630,9 +630,9 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
-nothing and met no failure: for example, a CI reconcile before NATS connects or with no
-repository to read, an architecture import with no source to read, or a delivery reconcile with
-no delivery settings and no pull request to read again. While a server runs the delivery intake,
+nothing and met no failure: for example, an architecture import
+with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
+again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import reads a
 source only once an hour has passed since its last successful sync, so while pushes keep every
 source synced its newest attempt can be any age on a healthy server. The intake counts as running
@@ -652,12 +652,13 @@ that the GitHub client counts on every request a pass sends:
 
 The second kind is a part of its read that a loop gives up:
 
-- The CI reconcile: a repository it reads that it cannot read (it gets no token for it, GitHub does
-  not answer for it or gives it a name that is not `owner/name`, or its open pull requests cannot
-  be listed), a project's default repository that the App is not installed on, a pull request head it
-  cannot read (an answer too large included), a failed read of a head's commit statuses, or a
-  rate limit that ends the pass, also one already in force when the pass starts. A read that the
-  pass's own time limit cut short is not one of these.
+- The legacy CI reconcile: an unreadable head or commit-status read, or a rate limit that ends the pass.
+  Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
+- The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
+  runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
+  fails, a project's default repository is one the App is not installed on or whose App
+  installation is suspended, or a rate limit ends the repair, also one already in force when it
+  starts. A request that the repair's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -676,18 +677,20 @@ names what failed and where.
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
 
+- a delivery that GitHub no longer has (the sweep marks it expired);
 - a pull request or a workflow run that GitHub says is gone, or whose repository the App is no
   longer installed on (the delivery reconcile marks it as one it cannot fetch);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI reconcile
-  passes over it);
+- a repository that only an issue names, which the App is not installed on (the CI-results
+  repair passes over it);
+- a repository that holds no CI-results workflow file, which GitHub answers `404 Not Found` for
+  its listing of that workflow's runs (the CI-results repair lists nothing there);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
-- a CI reconcile query that fails when the reconcile then reads the same repository over REST;
 - a sync of an architecture source that fails and finds that another sync or a settings save
   changed the source first, once the import syncs the source again and that sync reaches GitHub:
   it sends a request, or meets a failure such as a rate limit already recorded. When the import
@@ -764,11 +767,12 @@ answer. `caller` is the part of Dispatch that made the call, one of the kinds th
 `error` for a call that got no answer. `envoy_dispatch_github_request_seconds` is a histogram of the
 seconds each call took to its answer's headers or to its error, labelled `resource` and `caller`,
 in buckets up to 20 seconds, the client's own limit on a call.
-`envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an installation's token cost, labelled `installation` and `caller`:
-how far each answer raised GitHub's used count over the largest that this server's earlier answers had named in that answer's window, none for an answer with none before it in its window, such as the one that opened a window.
-GitHub can keep several windows of one counter at once, and the series counts the answers on every live GraphQL window.
-GitHub's used count covers the whole installation, so a rise can include points another server or program spent.
-An answer of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
+`envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
+installation's token cost, labelled `installation` and `caller`: how far each answer raised
+GitHub's used count over the largest that this server's earlier answers had named in that hour,
+none for an answer with none before it, such as the first of an hour. GitHub's used count covers
+the whole installation, so a rise can include points another server or program spent. An answer
+of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
@@ -798,20 +802,21 @@ Both labels take a fixed set of values, though anyone who reaches the route writ
 
 ## GitHub rate reading
 
-Each server with the GitHub App's private key reads the App's rate counters: at start, 10 minutes after each reading, and in the last minute before the reset of each live window of any installation's counters.
-GitHub keeps several windows of one installation's counter at once, each with its own used count, limit and reset, and the endpoint a call names chooses the window that charges it.
-A reading is due 45 seconds before a reset, or at once when the reading before it ended inside that last minute.
-Each reading lists the App's installations, reads first the ones in a window's last minute, and logs one `github_rate_reading` line for each live one to stderr.
-An installation GitHub lists as suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a suspended GitHub App installation` once for it.
-The line is JSON, though the rest of the log is text, so a log store such as Cloud Logging keeps its fields.
-A reading costs each live installation one REST core call, and one more when the server lists the installation's repositories again: at its first reading, and after GitHub no longer has the repository it read before.
-Each live window adds one last-minute reading, which costs each live installation one more core call.
-It holds:
+Each server with the GitHub App's private key reads the App's rate counters: at start, every 10
+minutes, and in the last minute before each counter reset of any installation. A reading is due 45
+seconds before a reset, or at once when the reading before it ended inside that last minute. Each
+reading lists the App's installations, reads first the ones in a counter's last minute, and logs
+one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
+suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
+suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
+text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
+one REST core call, and one more when the server lists the installation's repositories again: at
+its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
   server's process started, in RFC 3339 with nanoseconds) and `project` (empty). A restarted
   server keeps its host name and counts its own calls from zero again, so `process` and
-  `process_started_at` together name one run.
+  `process_started_at` together name one run; a `github_rate_conflict` line carries both too.
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
   `installations`, how many installations the list held, suspended ones included. The App's id and
   slug come from the
@@ -821,42 +826,30 @@ It holds:
 - `permissions`: each permission the installation grants the App, with its access, as the
   installation list named them. It is `{}` when the list named none, and it is on the line of a
   reading that failed too. A permission the list names with a value that is not text is left out.
-- `before_reset`, true when the line was written in the last minute before the reset of a live
-  window of either of this installation's counters, including on a regular pass. A reading that
-  failed there is a `before_reset` line too, with its `error`: that minute was tried and read
-  nothing. Each window the server has observed gets one last-minute chance: once a line of an
-  installation is written in a window's last minute, the server takes no other reading for that
-  window, even when GitHub's next answer names its reset a second later, and marks no other
-  window tried. If that line failed, the hour has no last-minute reading of that window: the
-  server does not ask GitHub again until the reset. The scheduled reading need not read the window
-  whose last minute it is in: the line's `core_windows` and its time show that window was read
-  there.
+- `before_reset`, true when the line was written in the last minute before a reset of one of this
+  installation's counters, including on a regular pass. A reading that failed there is a
+  `before_reset` line too, with its `error`: that minute was tried and read nothing. Once a line of
+  an installation is written in a counter's last minute, the server takes no other reading for
+  that reset, even when GitHub's next answer names the reset a second later. If that line failed,
+  the hour has no last-minute reading of that counter: the server does not ask GitHub again until
+  the reset.
 - For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
-  and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. They
-  are the window the reading's own answer named on this reading: for the core counter, the window
-  that charged its workflows read. The used count is the largest observed in that window, not
-  necessarily the latest answer.
-- `core_windows` and `graphql_windows`: each live window of that counter, ordered by reset, as a
-  list of `{"used", "limit", "reset", "own"}`, and `[]` where no window is live. `used` is the
-  largest used count observed in the window, `limit` its limit, `reset` its reset in RFC 3339
-  UTC, and `own` this server's calls in it by the part of Dispatch that made them, `{}` where
-  there were none. A line whose reading failed carries neither.
-- `core_own` and `graphql_own`: the calls this server made on that counter in every live window,
-  summed, by the part of Dispatch that made them: the sum of the `own` counts of that counter's
-  `core_windows` or `graphql_windows`, read with them at one moment. Those are
-  `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
-  counts as `architecture_import` too), `parent_pull_requests` (the delivery reconcile's hourly
-  read of a fork's parent's pull requests with the fork's token), `deploy_provenance` (reads that
-  identify the attempt that ran a deploy's production job), `ci_verify` (the CI verify loop), and
-  `merge_window` (the
+  and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
+  used count is the largest observed in the established window, not necessarily the latest answer.
+- `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
+  by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
+  (the import a push of a source's branch starts counts as `architecture_import` too),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
+  runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
+  fork's parent, with the fork's token), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
   reads), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
-  for a topic record its reads of an installation's repositories), `webhook_intake` (the
-  delivery intakes), `results` (the results read, whichever route reads it), `proxy` (the GitHub
-  proxy), `api` (every other route of the API), `rate_reading` (the reading itself) and `other`
-  (a call no part of Dispatch names, which none makes).
+  for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
+  intakes), `results` (results reads, including check-run listings only in legacy serving),
+  `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
+  itself) and `other` (a call no part of Dispatch names, which none makes).
   The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
   prints, since it lists the primary App's installations alone; the cancel's `dispatch: merge
@@ -868,48 +861,42 @@ It holds:
   The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
   warning with the request's method, path, installation and caller stack.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
-  in every live GraphQL window, summed, by the part of Dispatch that made them, each window's
-  measured from its own answers. `graphql_points_own` holds the measured points: how far each
-  answer raised GitHub's used count over the largest that this server's earlier answers had named
-  in that answer's window. `graphql_points_bound` holds, for each answer that had no such count
-  before it in its window, such as the one that opened a window, the whole used count it named,
-  which includes its own cost. Both can include points other servers or programs spent, so each
-  is an upper bound of the points of the answers it counts. Their sum over every part, in each
-  window, is the largest used count this server's answers named in it, so it bounds the points of
-  every call of this server's that GitHub charged up to that answer. A line whose reading failed
-  carries neither.
+  since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
+  holds the measured points: how far each answer raised GitHub's used count over the largest that
+  this server's earlier answers had named in that hour. `graphql_points_bound` holds, for each
+  answer that had no such count before it, such as the first of an hour, the whole used count it
+  named, which includes its own cost. Both can include points other servers or programs spent, so
+  each is an upper bound of the points of the answers it counts. Their sum is the largest used count
+  this server's answers named in that hour, so it bounds the points of every call of this server's
+  that GitHub charged up to that answer.
 
-A reading can still get counters when a REST primary limit holds back ordinary calls. GitHub
-names the counter even in a primary refusal. Each server usually sends six regular core reads an
-hour per installation, plus one read per last-minute pass. A pass can cover several windows and
-reads every installation. Listing an installation's repositories can add another core call.
-
-The reading sends no calls with an installation's token while a secondary or other hold on
-every transport is in force. This applies whether this process saw the refusal or another
-process recorded it in `github_rate_limits`. It also applies to old rows that do not distinguish
-primary and secondary limits. The line carries the hold as its `error`. The wait comes from
-`Retry-After`, else `X-RateLimit-Reset` when no requests remain, else one minute.
-
-A refusal at one window's primary limit holds only ordinary calls whose route last answered
-on that window. Each such refusal writes a warning,
-`dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for the recorded hold to end`,
-with `scope`, `resource`, `reset` (RFC 3339), `wait`, `route` and `caller`. The recorded hold can
-end before or after the window's reset. See
-[Credentials and scopes](/legion/dispatch/server/credentials-and-scopes/).
-
-A reading carries `error` in place of the counters if GitHub refuses the installation's token
-mint (a limit that refusal names is recorded in `github_rate_limits` under the App's scope), the
-core read gets no answer or an answer without the counter, `GET /rate_limit` is refused, an
-answer counts in no window, or a counter resets before the server reads its own-call counts.
-An answer goes to the live window whose first reset lies within five minutes of the answer's
-reset, choosing the nearest first reset, or the earlier one on a tie. If none matches and the
-answer's reset is still ahead, the answer opens a window of its own. Each window leaves at its
-own reset. An answer that
-names no window opens none: a zero-used answer is an idle counter, which counts in the window its
-reset matches, else in the only live window, and moves none; an answer with no reset counts in the
-only live window, else in none; and a non-idle answer whose reset has passed counts in none. Two
-windows of one counter whose first resets lie within five minutes of each other count as one. An
-`error` holds at
+A reading of an installation that has used its whole budget still carries the counters. Its reads
+are sent even while every server holds back its other REST calls of that installation for that
+primary limit, and GitHub names the counter in a refusal too: about 6 + 2N core calls an hour of
+each such installation from each server, N being the App's installations. A secondary limit is
+different: GitHub asks a client to send nothing while one holds, and may ban an integration that
+goes on. So once GitHub answers one of this server's calls with an installation's token with a
+secondary limit, the server sends that installation's reading nothing for the full wait GitHub
+names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no requests remaining,
+else one minute. The line carries the hold as its `error`. While `github_rate_limits` keeps a hold
+on every transport of the installation, the reading sends nothing with the installation's token
+either, and its line carries that hold as its `error`: a secondary limit another server met, or a
+limit a release before migration `20261222194400` recorded, whose kind no server can tell. A
+reading that fails carries
+`error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
+refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
+gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
+before the server reads its own-call counts. A zero-used answer
+is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
+more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
+For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
+and `core_reset` (or the `graphql_` fields), and the reading's `program`, `process`, `app_id`,
+`owner` and `installation_id`. Its reason is in `conflict`; the diagnostic has no `error` field.
+Include those raw used counts when measuring an owner's hourly peak: they can exceed the held
+counters on the normal reading, which also has no error.
+Accepted resets cannot extend the window beyond five minutes after its first reset. Each
+accepted answer's own reset schedules its last-minute reading. A new window starts only after
+the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
 from. So a reading logs a line for each live installation listed. A list that holds no live
 installation logs one line with its `error` and no installation: `GET /app/installations listed no
@@ -917,9 +904,7 @@ installation of the App`, or `listed only suspended installations` with the list
 that fails logs one line with its `error` for each installation the server holds from its last
 answered list, with that list's `owner`, `permissions` and `installations` and `before_reset` from
 the resets the server knows, or one line with no installation where it holds none. A reading that
-fails keeps the resets the server read before, and takes those of every window the server's own
-calls hold, so a window an ordinary call opened since the last line keeps its last-minute
-reading, and the reading before those resets is still taken.
+fails keeps the resets the server read before, so the reading before those resets is still taken.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
@@ -1009,24 +994,32 @@ REST resource, so an installation's REST-only limit is three holds, of `core`, `
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
 an earlier message carried it comes again under the same id with the later end. Every time is RFC
-3339 in UTC. A message the
-stream does not take is not sent again, so its `seq` is missing, which a reader reads as minutes
-not collected. Each pass first reads ClickHouse's durable `clickhouse-notifications`, and buffers
-each minute's message while none of its filters covers `notifications.envoy.github_rate.>`. Once
-the durable reads the lane, the buffered messages are published with their original read times and
-sequence numbers. The in-memory buffer holds at most 1,024 messages and 16 MiB of accounted data;
-if it fills, it drops the oldest messages, logs one WARN and leaves their sequence numbers as gaps.
+3339 in UTC. Each message stays in an in-memory buffer until the stream acknowledges it. Each pass
+first reads ClickHouse's durable `clickhouse-notifications`, and buffers each minute's message
+while none of its filters covers `notifications.envoy.github_rate.>`. Once the durable reads the
+lane, the buffered messages are published in order with their original read times and sequence
+numbers. A message the stream does not take stays buffered with every message after it, and the
+next pass sends it again under the same message id, so the stream keeps one copy even where it
+stored the first send and its acknowledgement was lost. The buffer holds at most 1,024 messages and
+16 MiB of accounted data; if it fills, it drops the oldest messages and leaves their sequence
+numbers as gaps, which a reader reads as minutes not collected. It logs one WARN when it starts
+dropping (`github rate message buffer full; dropped messages leave gaps in their seq`), and one
+WARN with the count once the buffer is empty again or the server stops (`github rate messages
+dropped from a full buffer; each is a gap in its seq`).
 On a normal stop the server keeps publishing until it has stopped serving: the HTTP drain and the
 intakes' stop come first, so the GitHub calls they make are in its last messages. It then waits up
 to five seconds for the durable, and no later than its exit deadline, 25 seconds after the signal,
-and publishes the buffered messages and a final `leaving` message for each live scope. If the
-durable is still not ready at that bound, it logs how many buffered and `leaving` messages it did
-not send and exits without publishing.
+and publishes the buffered messages and a final `leaving` message for each live scope, sending
+again once a second what the stream does not take. If the durable is still not ready at that bound,
+it logs how many buffered and `leaving` messages it did not send and exits without publishing; a
+message the stream still has not taken at that bound is counted in one WARN (`github rate shutdown
+could not deliver all messages`).
 The server logs one WARN when it starts waiting (`github rate messages buffered until their reader
 reads them`) and one INFO when it publishes (`github rate messages published: their reader reads them`).
 It logs one WARN when its
-messages start failing (`github rate messages not published; each is a gap in its seq`), as each
-does while the hub's `ENVOY_NOTIFICATIONS` does not carry `notifications.envoy.github_rate.>`, and
+messages start failing (`github rate messages not published; they stay buffered and are sent
+again`), as each does while the hub's `ENVOY_NOTIFICATIONS` does not carry
+`notifications.envoy.github_rate.>`, and
 one INFO when they are taken again (`github rate messages published again`). Calls counted under a
 scope outside the set, or an App counted under its client ID where `DISPATCH_APP_ID` is unset, are
 in no message: each pass lets them go, and the server names each such scope once at WARN (`github
@@ -1109,11 +1102,11 @@ first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-Thirteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
+Timer loops, including the [HNSW freeze](#hnsw-heap-freezing) and the legacy CI reconcile, record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-Together with three leased woken loops, they make sixteen leased loops among thirty leased names.
+The lease pool also reserves the legacy CI verify loop's own lease, even when the server is serving the event-fed CI record and runs neither legacy loop.
 Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,

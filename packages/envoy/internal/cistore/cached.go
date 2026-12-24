@@ -30,7 +30,7 @@ type cachedRecord struct {
 	snapshot            [sha256.Size]byte
 }
 
-func cachedOf(st State, revision uint64) cachedRecord {
+func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	snapshot := st.snapshot()
 	return cachedRecord{
 		CIHead:              st.head(),
@@ -47,7 +47,7 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		VerifyHeldStream:    st.VerifyHeldStream,
 		VerifyHeldAt:        st.VerifyHeldAt,
 		VerifyDeferredUntil: st.VerifyDeferredUntil,
-		ready:               SettlementReady(st),
+		ready:               settlementReady(st, verdictApp),
 		waiting:             waitsOnAnEnd(st) && st.Webhook,
 		stopped:             st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
 		snapshot:            snapshot,
@@ -58,12 +58,12 @@ func (r cachedRecord) Hash() string {
 	return hex.EncodeToString(r.snapshot[:])
 }
 
-func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
+func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, error) {
 	st, keep, err := DecodeState(entry)
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}
-	row := cachedOf(st, entry.Revision)
+	row := cachedOf(st, entry.Revision, verdictApp)
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}
