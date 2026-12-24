@@ -13,10 +13,13 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 var reviewStagingRoot = "/tmp"
@@ -157,8 +160,54 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string, format r
 	if err != nil {
 		return nil, err
 	}
+	if err := store.holdCloneFormat(ctx, gitDir); err != nil {
+		store.close()
+		return nil, err
+	}
 	store.objects, store.repo = objects, workspace.Repo
 	return store, nil
+}
+
+const reviewConfigLimit = 1 << 20
+
+// holdCloneFormat refuses a shared clone whose objects are of another format than the review's
+// ids. Git checks a fetch's format against the store's own metadata repository, not against the
+// directory GIT_OBJECT_DIRECTORY names, so a fetch of the other format would write a pack the
+// clone cannot read. It reads the clone's format as Git does (read_repository_format):
+// extensions.objectFormat of the clone's own config file, without its includes, and sha1 where
+// the key is unset. It opens the file as review_refs.go opens a ref, refusing a link.
+func (store *reviewObjectStore) holdCloneFormat(ctx context.Context, gitDir string) error {
+	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, gitDir, gitDir)
+	if err != nil {
+		return fmt.Errorf("read the shared clone's object format: %w", err)
+	}
+	defer unix.Close(fd)
+	file, err := rolefile.OpenRegular(fd, "config", "config", unix.O_RDONLY, 0)
+	if err != nil {
+		return fmt.Errorf("read the shared clone's object format: %w", err)
+	}
+	defer file.Close()
+	config, err := rolefile.ReadBounded(file, "config", reviewConfigLimit)
+	if err != nil {
+		return fmt.Errorf("read the shared clone's object format: %w", err)
+	}
+	args := []string{"config", "--file", "-", "--get", "extensions.objectformat"}
+	result, err := store.gitRun(ctx, store.own(), string(config), args...)
+	if err != nil {
+		return fmt.Errorf("read the shared clone's object format: %w", err)
+	}
+	stored := reviewSHA1.name
+	switch result.ExitCode {
+	case 0:
+		stored = strings.TrimSpace(result.Stdout)
+	case 1:
+	default:
+		return fmt.Errorf("read the shared clone's object format: %w", commandFailure(append(reviewGit, args...), result))
+	}
+	if stored != store.format.name {
+		return fmt.Errorf("the shared clone stores %s objects, and the review names %s object IDs", stored, store.format.name)
+	}
+	return nil
 }
 
 func newReviewStore(ctx context.Context, run Runner, root string, format reviewFormat) (*reviewObjectStore, error) {
