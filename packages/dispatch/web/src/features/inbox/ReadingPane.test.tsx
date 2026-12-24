@@ -38,7 +38,13 @@ import { ApiError, api } from "../../api/client";
 import { markAskThreadsSeededByAnInFlightInbox, useEventFeed } from "../../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../../api/event-refresh";
 import { type EventsHandlers, liveSocketFor } from "../../api/live-socket";
-import { inboxQuery, inboxThreadsQuery, issueQuery, myAsksKey } from "../../api/queries";
+import {
+  inboxQuery,
+  inboxThreadsQuery,
+  issueDocumentAsksQuery,
+  issueQuery,
+  myAsksKey,
+} from "../../api/queries";
 import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
@@ -1967,6 +1973,7 @@ test.each([
           { 4: latest }
         );
         client.setQueryData(["asks", "CORE-1"], [answered]);
+        client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [answered]);
         client.setQueryData(["artifact", "artifact-1", "asks"], [answered]);
       },
     });
@@ -3799,6 +3806,7 @@ test("a placed decision's footer says whose turn it is from its block's own ask 
     seed: (seeded) => {
       seedDocument(seeded, document());
       seeded.setQueryData(["asks", "CORE-1"], [ask]);
+      seeded.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask]);
       seeded.setQueryData(["ask-thread", ask.id], threadReadOf(replied));
     },
   });
@@ -3812,7 +3820,10 @@ test("a placed decision's footer says whose turn it is from its block's own ask 
     await waitFor(() => expect(early).toHaveTextContent("Waiting on"));
     await placeDecision(pane, ask.id);
     expect(card()).not.toHaveTextContent("Waiting on");
-    act(() => pane.client.setQueryData(["asks", "CORE-1"], [replied]));
+    act(() => {
+      pane.client.setQueryData(["asks", "CORE-1"], [replied]);
+      pane.client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [replied]);
+    });
     await waitFor(() => expect(card()).toHaveTextContent("Waiting on"));
   } finally {
     pane.view.unmount();
@@ -3848,6 +3859,7 @@ test("a decision edited during its early form keeps, once placed, the Inbox's re
     seed: (seeded) => {
       seedDocument(seeded, document());
       seeded.setQueryData(["asks", "CORE-1"], [ask]);
+      seeded.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask]);
       seeded.setQueryData(["ask-thread", ask.id], threadReadOf(ask));
     },
   });
@@ -3880,6 +3892,7 @@ test("a placed decision draws its block's ask row where the list read an edit th
     seed: (seeded) => {
       seedDocument(seeded, document());
       seeded.setQueryData(["asks", "CORE-1"], [edited]);
+      seeded.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [edited]);
       seeded.setQueryData(["ask-thread", ask.id], threadReadOf(ask));
     },
   });
@@ -4795,6 +4808,7 @@ test("a decision on the column's path to its document scopes its own placed card
     seed: (client) => {
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [ask, other]);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask, other]);
     },
   });
   try {
@@ -5293,6 +5307,7 @@ test("a decision whose document is retired after its live editor drew the block 
     seed: (client) => {
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [ask]);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask]);
     },
   });
   try {
@@ -6474,6 +6489,7 @@ test("a decision whose readiness stays out past the open's target is shown in it
     seed: (client) => {
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [ask]);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask]);
     },
   });
   try {
@@ -6512,6 +6528,7 @@ test("a decision whose readiness stays out past the open's target is built on th
     seed: (client) => {
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [ask]);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask]);
       startInboxRowRead(client, { ask, kind: "ask" }, undefined, { current: ask.id });
     },
   });
@@ -6555,6 +6572,7 @@ test("a decision whose readiness says retired only past the open's target leaves
     seed: (client) => {
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [ask]);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask]);
     },
   });
   try {
@@ -6618,6 +6636,7 @@ for (const answer of ["retired", "live"] as const) {
       seed: (client) => {
         seedDocument(client, document());
         client.setQueryData(["asks", "CORE-1"], [ask]);
+        client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask]);
       },
     });
     const pane = () => screen.getByTestId("inbox-pane");
@@ -6680,6 +6699,7 @@ test("a decision whose readiness answers within the open's target draws its earl
       seedDocument(client, document());
       client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
       client.setQueryData(["asks", "CORE-1"], decisions);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, decisions);
     },
   });
   try {
@@ -6767,6 +6787,7 @@ test("a decision footer whose place in its block another ask's footer takes is r
     seed: (client) => {
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [older, newer]);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [older, newer]);
     },
   });
   const releaseBuild = runtime.holdBuilds();
@@ -6899,6 +6920,7 @@ test("a decision whose readiness answers after its document drew the block keeps
     seed: (client) => {
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [ask]);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [ask]);
     },
   });
   try {

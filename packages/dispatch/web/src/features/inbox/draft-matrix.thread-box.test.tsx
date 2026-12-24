@@ -21,7 +21,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
-import { agentConversationQuery } from "../../api/queries";
+import { agentConversationQuery, issueDocumentAsksQuery } from "../../api/queries";
 import type {
   Agent,
   Artifact,
@@ -235,6 +235,7 @@ async function openColumn(
   const client = commentsClient();
   client.setQueryData(["artifact", specArtifact.id, "blocks"], []);
   client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, []);
   const reads = [
     documentRead === undefined
       ? spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"))

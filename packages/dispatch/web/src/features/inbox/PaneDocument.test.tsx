@@ -16,7 +16,7 @@ import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import { myRepliesOwnerQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
 import type { Artifact, Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
@@ -200,6 +200,7 @@ function renderPane(
     client.setQueryData(["artifact", id, "asks"], []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, []);
   seed(client);
   const tree = (row: MyReplyThreadRow) => (
     <AtCommitEnd read={atCommitEnd}>
