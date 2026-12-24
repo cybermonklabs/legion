@@ -27,8 +27,9 @@ go packages/daemon/internal/admit ^TestANewPullRequestOfAnotherRepositoryWithThe
 
 # A tester's completion here carries its test record's check states serial and is answered
 # VERDICT_NOT_TAKEN in notice under the testing-check-states entry, it is taken whatever its
-# commit, and a testing step an issue's plan defines writes a test record as the tester's does;
-# the base's handoff, shaping and contract tables have none of these.
+# commit, and a testing step an issue's plan defines writes a test record as the tester's does and
+# has its completion sent again answered as the tester's is; the base's handoff, shaping and
+# contract tables have none of these.
 go packages/daemon/internal/api ^TestATestersCompletionCarriesItsRecordsCheckStatesSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/api ^TestATestersVerdictDecidesWhereItsTestRecordCarriesNoSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/api ^TestATestersVerdictNamingNoHeadMovesTheIssueWhereItsTestRecordCarriesNoSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
@@ -41,7 +42,9 @@ go packages/daemon/internal/api ^TestAVerdictOnARecordWithASerialIsNotTaken$ pac
 go packages/daemon/internal/api ^TestShapeAnswerShapesEveryAnswer$ packages/daemon/internal/api/shaped_answers_test.go packages/daemon/internal/api/architect_test.go
 go packages/daemon/internal/api ^TestTask310RouteGoldens$ packages/daemon/internal/api/state_golden_test.go packages/contracts/fixtures/daemon-api/handoff-complete-verdict-not-taken.json
 go packages/daemon/internal/api ^TestAPlanDefinedTestingStepIsATestingStep$ packages/daemon/internal/api/handoff_plan_defined_testing_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestAPlanTestingStepWritesItsTestRecord$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go
+go packages/daemon/internal/api ^TestAPlanTestingStepWritesItsTestRecord$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAPlanTestingStepsCompletionSentAgainIsReplayedAsTheTestersIs$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAPlanTestingStepsCompletionSentAgainAfterItsTaskWentBackIsAlreadyRecorded$ packages/daemon/internal/api/handoff_plan_testing_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/api ^TestATestersCompletionIsTakenWhateverItsCommitAndItsResendIsAlreadyRecorded$ packages/daemon/internal/api/handoff_tester_commit_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/api/attestation_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/api ^TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType$ packages/daemon/internal/api/handoff_deployment_role_test.go packages/daemon/internal/api/architect_test.go
 # These tests send a tester's completion again after a move, or of a step its task has left: a
@@ -85,10 +88,10 @@ go packages/daemon/internal/core/workflow ^TestAPlanTestingStepIsDecidedByItsChe
 go packages/daemon/internal/core/workflow ^TestAStatesFailTellsEachInputItFailsTheChecksWhereverItGoesBack$ packages/daemon/internal/core/workflow/testing_attested_return_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 
 # A completion's check states serial, a notice's step verdict in place of the tester's verdict, the
-# verdict way back over a running, held or gated tester, the fence a report reads through its own
-# serial and its task's site, the serial's part in the judgment of a tester's completion, the
-# verdict the core tells of every step but a testing step, and a tester's pending evidence are not
-# in the base's carriers.
+# verdict way back over a running, held or gated tester or a plan's testing step, the fence a
+# report reads through its own serial and its task's site, the serial's part in the judgment of a
+# tester's completion, the verdict the core tells of every step but a testing step, and a tester's
+# pending evidence are not in the base's carriers.
 go packages/daemon/internal/corerun/workflowcore ^TestANoticeCarriesWhatTheCoreNames$ packages/daemon/internal/corerun/workflowcore/carriers_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestEveryFieldOfTheCompletionReachesTheReport$ packages/daemon/internal/corerun/workflowcore/report_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackOwesAWaitingTesterItsStartAgain$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
@@ -101,11 +104,13 @@ go packages/daemon/internal/corerun/workflowcore ^TestPendingEvidenceLoadsBackAn
 go packages/daemon/internal/corerun/workflowcore ^TestTheSerialChangesNoJudgmentOfATestersCompletion$ packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheSerialTableNamesEveryTesterRefusal$ packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheCoreTellsTheVerdictOfEveryStepButATestingStep$ packages/daemon/internal/corerun/workflowcore/carriers_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
+go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackReopensAPlanTestingStepWhoseRetestMovesItsTask$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 
 # The testing move's wiring, its head-read and wait-bound outbox rows, their runner and their place
 # in a project's release, a boot catch-up that holds a tester's serials and decides its testing
 # move again, the read of check states for an issue first recorded after the boot, with its cursor
-# and its gaps, and a read sent before a tester's completion are not in the base's daemon.
+# and its gaps, a read sent before a tester's completion, and the head read of a plan's testing step
+# whose branch no task holds are not in the base's daemon.
 go packages/daemon/internal/daemon ^TestTheDaemonWiresTheTestingMoveToReadEveryCheck$ packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestATestingHeadReadRowReadsGitHubUntilItDecidesOrItsBound$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestATestersCompletionAtItsCleanupHeadWaitsForTheHandoffRead$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
@@ -126,6 +131,7 @@ go packages/daemon/internal/daemon ^TestTheReadOfAnIssueFirstRecordedAfterTheBoo
 go packages/daemon/internal/daemon ^TestTheReadOfCheckStatesReadsNothingOfAnIssueDoneWhenItRuns$ packages/daemon/internal/daemon/check_states_read_test.go packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestTheReadOfCheckStatesReadsOnFromTheCursorAfterARunThatFailed$ packages/daemon/internal/daemon/check_states_read_test.go packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestTheWriteThatBringsAnIssueIntoTheCatchUpQueuesTheReadOfItsCheckStates$ packages/daemon/internal/daemon/check_states_read_test.go packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/daemon ^TestATestingHeadReadOfAPlanTestingStepReadsWhereNoTaskHoldsTheBranch$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 
 # The base's client reads no check states serial from Dispatch's answer to the write of a test
 # record.
