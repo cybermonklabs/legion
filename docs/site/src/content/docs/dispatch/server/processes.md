@@ -136,7 +136,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   build N would otherwise ignore it and do the request without it.
   A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
   Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
-  An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
+
+- An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
   Block IDs (`block_id`, `task_block_id`, `attester_block_id`) rest on deploying Dispatch before the daemon and gate the check (`docs/rollbacks/20261222161400_attestation_block_identity.md`): an older Dispatch keeps verdicts under the slug; a newer one fills only plan-task IDs and hides verdicts whose IDs differ from the plan's.
@@ -270,6 +271,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The Job carries `pulumi.com/skipAwait=true`, so the apply does not wait for the Job to finish.
 
 The tag of the two-build test's first-rollout build, `legion-envoy-v30.20.2`, is lightweight and can move, so its commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and `packages/envoy/scripts/dispatch-build-prepare.sh` fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT` of `dispatch-build-pins.txt`).
+See [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) for commands to compare builds and collect restore evidence.
 
 Each protection that this section describes binds from the release after the one that introduces it, and that release would ideally change no request member, stream or consumer setting, or loop interval.
 

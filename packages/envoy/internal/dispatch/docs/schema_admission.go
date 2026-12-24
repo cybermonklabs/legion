@@ -99,6 +99,9 @@ type schemaAdmission struct {
 	documentSince int
 	writable      bool
 	revoked       bool
+	canWrite      SocketWriteCheck
+	earlierPage   bool
+	deletes       int64
 	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo
 	// provider/websocket/server.go, ServeHTTP's context watcher).
@@ -107,13 +110,11 @@ type schemaAdmission struct {
 	// writer/reader filter; tests read framesWrittenBeforeEnd after the revoke.
 	// revokeUnless does not read it: cancelling the socket's own context ends the connection,
 	// and socketEnd observes it at each decision.
-	end *socketEnd
+	end      *socketEnd
+	joining  atomic.Bool
+	instance atomic.Pointer[roomInstance]
 }
 
-// schemaAdmissions is the admission of every document socket this process serves, from authorize
-// until ServeHTTP returns. Its zero value is ready to use. A token's answer never looks in here -
-// it reads the admission its own socket's context carries - so this is the set a re-check walks
-// (revokeUnless), and the lock is what orders a re-check's revoke against that answer.
 type schemaAdmissions struct {
 	mu      sync.Mutex
 	sockets map[*schemaAdmission]struct{}
@@ -128,10 +129,37 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.sockets[admission] = struct{}{}
 }
 
-func (a *schemaAdmissions) remove(admission *schemaAdmission) {
+func (a *schemaAdmissions) decide(admission *schemaAdmission, key schemaAdmissionKey, page schemaPage, writable bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	admission.key, admission.page, admission.writable = key, page, writable
+}
+
+func (a *schemaAdmissions) remove(admission *schemaAdmission) {
+	a.mu.Lock()
 	delete(a.sockets, admission)
+	a.mu.Unlock()
+	if admission.end != nil {
+		admission.end.finish()
+	}
+	if instance := admission.instance.Load(); instance != nil {
+		instance.unbindSocket(admission)
+	}
+}
+
+func (a *schemaAdmissions) closing(room string, instance *roomInstance, unjoined bool) []*socketEnd {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var ends []*socketEnd
+	for admission := range a.sockets {
+		if admission.key.room != room || admission.end == nil {
+			continue
+		}
+		if joined := admission.instance.Load(); joined == instance || (joined == nil && unjoined && admission.joining.Load()) {
+			ends = append(ends, admission.end)
+		}
+	}
+	return ends
 }
 
 func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token string) bool {

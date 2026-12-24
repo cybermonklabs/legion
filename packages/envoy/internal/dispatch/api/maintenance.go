@@ -40,6 +40,7 @@ func runMaintenanceSweepOn(
 }
 
 func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
+	installWriteCountsTriggers(ctx, pool)
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
@@ -69,6 +70,9 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	}
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
+	}
+	if _, _, err := store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit); err != nil {
+		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
 	if settleDeliveries == nil {
 		return

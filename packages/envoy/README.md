@@ -11,6 +11,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | Program | Built from | Shipped in |
 | --- | --- | --- |
 | `envoy-listener` | `cmd/listener` | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
@@ -225,6 +226,8 @@ The clone's own objects are only what its fetches brought. What its comparisons,
 The landings and merges it keeps for a base, and the store's loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
 An answer from the cache counts as no work, so after every `storeCheckEvery` (128) units of work it also checks the clone's store, trash and packs. Where the store and `maintenance-trash` take more than `storeBudget` (2 GiB) or the store holds more than `storePackLimit` (1,024) packs, it runs a pass that also clears the kept landings and merges and deletes the whole store, packs too, and the trash; a base move deletes only the store's loose objects. Where the clone holds more than `clonePackLimit` (256) packs of its own, it runs a pass that rolls them.
 A forward-merge request moves no base, since its answer reads only the base it names.
+The worker refuses new Git work when the space available to it is at or below the smaller of one fifth of the cache volume and 4 GiB.
+The existing maintenance pass can still reclaim comparison data. The worker accepts new work when space returns.
 The method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment, lazy blob reads included: no argument, configuration file or answer holds it.
@@ -439,6 +442,11 @@ A token sees no private project unless it names it, whatever its project scope.
   A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
   The edge requires the token to list that project. The shared listener applies its private-project rule to it.
+  Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
+  They keep a result event on a visible check but omit the recording issue if the session cannot read it.
+  They apply the same check to older generated status comments, without changing a person's text or the stored event.
+  New comment reply events name the projects required to read the embedded quote.
+  A listener that cannot verify access to an older reply's source still delivers the reply body, but omits the embedded preview and quote.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
   A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
@@ -461,10 +469,10 @@ Before Dispatch writes a complete list there is no list to enforce, so exposure 
 After the first synced listing, a missing, unsynced or refused bucket leaves no list the listener may act on until another synced listing.
 A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
-Other failed reads keep the last list for 30 seconds.
+Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket missing or unsynced before the first synced listing: a failed read after such a reading leaves no list at once.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
-No alert rule on a listener metric is defined in this repository (the AWS listener's alarms read log lines), so the gauges have none here; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
+No alert rule in this repository reads either private-projects gauge; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
 A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.
 Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
 The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.

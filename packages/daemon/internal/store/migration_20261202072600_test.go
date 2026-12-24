@@ -27,7 +27,7 @@ func laneKindsThroughOutboxKinds() []record.OutboxKind {
 		record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead,
 		record.OutboxKindForwardMergeRead, record.OutboxKindCoreOutage, record.OutboxKindCorePoint,
 		record.OutboxKindGatewayClass, record.OutboxKindWorkerEvent, record.OutboxKindAttestationRecord}
-	var kinds []record.OutboxKind
+	kinds := []record.OutboxKind{historicalMergeForwardKind}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
 			if !slices.Contains(later, kind) {

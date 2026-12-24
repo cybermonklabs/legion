@@ -180,6 +180,11 @@ A migration that changes the inheritance or columns of one of the twelve tables,
 The worker stores nothing while the triggers and the functions they and the count call differ from this build's (`refs.keptCountManifest`): a migration that changes one sets the new value in the same pull request, which `TestTheKeptCountsManifestIsTheMigrations` names.
 Rolled back past the release that added them, the triggers stay and write marks no worker takes.
 
+**The file text table holds the text of each uploaded file's latest version.**
+The text is never put in `artifact_versions.markdown`, which other readers take as a document's.
+A file that becomes a document loses its `file_text` row in the same write, but a build older than the table does not delete it, so a reader of the table requires `kind = 'file'`.
+The extractor opens a file store's object through a function its caller passes (`store.FileObjectOpener`), so this package links none of the file store's S3 and Cloud Storage clients: `packages/envoy/infra`, a module of its own, builds it with no workspace.
+
 **The search indexes are built after the migrations, not by one.**
 Built by the migration runner they would hold the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), and a process serves nothing until its migrations end.

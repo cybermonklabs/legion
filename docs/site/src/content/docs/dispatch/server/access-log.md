@@ -24,6 +24,8 @@ To trace a result read that used a token from the secrets broker, join its acces
 Join the token-use line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
 The comparison line names the repository and the compared `base` and `head`, not the authorization header or the response body.
 
+Each line's `db_ms` is charged to its caller (a person, a session, a token by its own id, else the line's address) and counted by caller kind in `envoy_dispatch_caller_database_seconds_total`, and at each UTC minute boundary the process logs `dispatch: caller share` for each caller that held more than a tenth of that process's database time in the minute that ended.
+
 ## Handler error lines
 
 Handler error lines never contain the error's message, which can quote private document text even after formatting loses the identifying error chain.

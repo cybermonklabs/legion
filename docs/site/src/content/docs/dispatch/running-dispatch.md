@@ -422,20 +422,15 @@ Sign in, then open **Settings**:
 - **Architecture sources**: add each repository branch holding part of a project's architecture
   model. A project can have several, one per repository, and its model is all of their components
   together. Saving checks that the GitHub App can read the repository.
-- **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
-  workflows, the job whose success is a production deploy, and whose merged pull requests count.
-  Three job names are optional and feed `GET /api/v2/delivery/pipeline`
-  ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)):
-  the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the
-  pipeline has no such step, and the route then answers no timing for it), and the PR-checks
-  workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
-  list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
-  [Delivery](/legion/dispatch/delivery/) page shows the same form. Every save, of any field,
-  starts the delivery import over: what is already stored stays on the page, the freshness line
-  reads "never checked" until the next five-minute pass succeeds, and that pass lists the last 28
-  days from GitHub again. Re-listings then walk those 28 days a day per pass, about 28 passes in
-  all: one of each workflow's runs for their branch and event, and one of the deploy runs for
-  their creation time, which decides which deploy runs a timeline window lists.
+- **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check workflows, the job whose success is a production deploy, and whose merged pull requests count.
+  Three job names are optional and feed `GET /api/v2/delivery/pipeline` ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)): the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the pipeline has no such step, and the route then answers no timing for it), and the PR-checks workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs list leaves out.
+  Saving checks that the GitHub App can read the repository.
+  Until it is set, the [Delivery](/legion/dispatch/delivery/) page shows the same form.
+  Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
+  Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
+  Saving keeps the stored rows and resets the freshness line until the next five-minute pass succeeds.
+  The pass lists the separate pull-request checks workflow and fills gaps in its last 28 days.
+  Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
@@ -605,11 +600,11 @@ Other background reads of GitHub, such as the merge-state reads, the merge windo
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour (below).
-- `delivery_reconcile`: the read of the pull requests and workflow runs that the
-  [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
-  are compared with, every 5 minutes. Each hour it also reads the open pull requests of a fork's
+- `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
+  and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. Each pass also runs the
+  nowhere, which no event reaches. The webhook redelivery sweep recovers missed merge and
+  deploy-run deliveries instead of this pass searching or listing them. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
@@ -681,13 +676,8 @@ The second kind is a part of its read that a loop gives up:
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
   GitHub does not have.
-- The delivery reconcile: the App's permission check of the deploy repository fails; a step that
-  reads GitHub fails, such as the search for merged pull requests or the read of a workflow's runs;
-  or such a step gives up one of its rows, such as a pull request head it cannot read again or a
-  fork parent's pull request it cannot move. The pass's `runOnce`
-  ([`delivery/reconcile.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/reconcile.go))
-  runs the steps and notes the failure of each step that reads GitHub; a step notes each row it
-  gives up with `githubreads.NoteFailuref`.
+- The delivery reconcile: the App's permission check of the deploy repository fails; a step that reads GitHub fails, such as the read of partial pull requests or of the PR-checks workflow's runs; or such a step gives up one of its rows, such as a pull request head it cannot read again or a fork parent's pull request it cannot move.
+  The pass's `runOnce` ([`delivery/reconcile.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/reconcile.go)) runs the steps and notes the failure of each step that reads GitHub; a step notes each row it gives up with `githubreads.NoteFailuref`.
 
 At those points a failure counts whatever caused it, a database error inside the step included,
 because that error also ends that part of the read, except the architecture import's refusal of a
@@ -1176,8 +1166,9 @@ out.
 Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
-Count serving, surge and terminating Dispatch processes together when sizing a roll.
+Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
+`DISPATCH_CONNECTION_BUDGET`, the most connections all of a deployment's server processes may hold together, and `DISPATCH_CONNECTION_PROCESSES`, the most of those processes that hold connections at one time while a release rolls, are set together or not at all, and a server refuses to start when the processes times `ConnectionsPerProcess` is above the budget, since that worst case is what reaches `max_connections` during a roll.
 
 What a reader sees while two servers are serving:
 
@@ -1385,6 +1376,48 @@ Neither belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
 The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 
+## Embedding write counts
+
+Migration `20261224022140_embeddings_write_counts` and the triggers the server installs after it count each committed write to `embeddings` by class and by the hour its transaction started.
+`embeddings_write_counts` holds one row for each class a write statement wrote, at most five a statement: `class`, one of `insert`, `delete`, `update_embed` (an update that gives a row its first vector: the old `embedding` null, the new one not), `update_vector` (an update that replaces or removes a vector: the old `embedding` not null and distinct from the new one) and `update_keep` (an update that leaves it); `n`, how many rows of that class the statement wrote; and `at`, the writing transaction's `now()`, which `embeddings_write_counts_at` indexes.
+A first vector adds an element to each HNSW graph of `embeddings` whose predicate the row meets and kills none, while a replaced or removed vector can leave a dead element in each graph that held the row, as a delete of a row that holds one can; `update_vector` and `delete` together are therefore a conservative count of the changes that can leave dead elements, since a delete of a row with no vector, or of a row no graph holds, counts too.
+Three statement-level `AFTER` triggers on `embeddings` (`embeddings_write_counts_insert`, `embeddings_write_counts_update` and `embeddings_write_counts_delete`) share the function `embeddings_write_counts_append()`, which reads only the statement's transition tables and appends inside the writing transaction, so a write that rolls back counts nothing, whatever path or build wrote it.
+An `INSERT ... ON CONFLICT DO UPDATE` counts the rows it inserted as inserts and the rows it updated as updates.
+An updated row whose old and new rows name the same TOAST value of the vector (`pg_column_toast_chunk_id`) keeps its vector, and the function reads neither; every other updated row, one whose new vector the statement wrote or whose vector is null on either side, takes the explicit tests: a null old vector and a new one is `update_embed`, and otherwise `IS DISTINCT FROM` tells `update_vector` from `update_keep`.
+The hourly counts are the rows summed by the UTC hour of `at` and by class:
+
+```sql
+select date_trunc('hour', at, 'UTC') as hour, class, sum(n) as writes
+from embeddings_write_counts
+group by 1, 2
+order by 1, 2;
+```
+
+The migration creates the table, its index and the function, and locks no existing table.
+The maintenance sweep ([Background loops](/legion/dispatch/server/background-loops/)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
+That lock holds the table's writes, never its reads, for the catalog writes.
+A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot, where a migration behind it for longer than the runner's three minutes would fail the boot.
+Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.
+An attempt that fails at any statement rolls back whole, leaving none of its own changes, and two attempts that race converge through that transaction, the second finding the first's triggers under the lock; the sweep's lease runs one process's attempt at a time anyway.
+The coverage start is the database's `clock_timestamp()` read once the lock is held, so every write of a transaction that starts at or after it waits for the triggers and is counted; a missing or disagreeing comment on any of the three makes the install incomplete, and the next attempt records one new start on all three.
+The server logs each attempt that a lock turned away at INFO and one that failed at WARN, and once in each process that runs the maintenance pass `dispatch: the write counts' triggers are on embeddings; the counts hold every committed write from their coverage start` with `coverage_start` and `installed_here`.
+The coverage start is read back as
+
+```sql
+select tgname, obj_description(oid, 'pg_trigger') as coverage_start
+from pg_trigger
+where tgrelid = 'public.embeddings'::regclass and tgname like 'embeddings_write_counts_%';
+```
+
+Each pass of the maintenance sweep also deletes the 10,000 oldest rows of the hours that ended more than 35 days ago, then folds the rows older than two hours of each UTC hour and class that holds two or more of them into one row stamped at the hour's start, holding their sum, taking the oldest hours first and consuming at most 10,000 rows (`store.SweepEmbeddingsWriteCounts`).
+The fold reads only the 14,210 oldest of those rows, through `embeddings_write_counts_at`, with sequential and bitmap scans off for its statement: its 10,000 and 4,210 more, the most hours and classes 35 days hold (five classes in each of 840 hours, with an hour to spare at each end), so a backlog does not lengthen a pass, and a pass always finds a group to fold where there is one.
+So the last two hours keep a row for each write statement and class, and once the sweep has caught up, each older hour holds one row for each class.
+Only the sweep reads the table among the server's code; the hourly read above is an operator's.
+It is a new-table migration: the release before it neither reads nor writes the table, and the triggers are the table's, so from the coverage start the release before's writes are counted too while it serves beside this one.
+A rollback to a release before this one leaves the triggers, the function and the table in place and takes no lock on `embeddings`: that release's writes still succeed and are counted, and nothing folds or deletes the rows until this release serves again, when its sweep folds that backlog at most 10,000 rows a pass.
+`20261224022140_embeddings_write_counts.down.sql` removes the counts altogether, by hand: it drops the triggers, the function and the table, and deletes the migration's row of `schema_migrations`, so the next boot of a build that holds the migration applies it again and its sweep installs the triggers.
+Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets a `lock_timeout` of 500 ms and gives up with "canceling statement due to lock timeout" behind any lock, a vacuum to prevent wraparound among them, and the operator runs it again once that ends; it is no part of a rollback.
+
 ## Migrations
 
 To run migrations separately from serving, use the new image and the same database, dashboard
@@ -1535,12 +1568,11 @@ lints each migration a change adds with Squawk, a maintained PostgreSQL migratio
 Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off,
 under a lock timeout, with retries. The exception is the statement that builds each optional
 index, which waits for its locks with no lock timeout.
-Each transactional migration also runs under a five-minute statement timeout, which it can change
-with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
-timeout. A migration that exceeds its timeout fails that run.
-Dispatch repairs rows it already holds in release passes or leased background jobs, and fills or
-rewrites others in a migration, such as `20261210180602_asks_fill_approved_carries_version` and
-`20261212234345_merge_bot_pending_halves`.
+Each transactional migration also runs under a five-minute statement timeout, which it can change with `SET LOCAL statement_timeout`.
+A concurrent index build runs with no statement timeout, and a migration that declares one for a build is refused; a concurrent index drop runs under its declared bound (`-- pgmigrate:statement-timeout`) or ten minutes.
+A migration that exceeds its timeout fails that run.
+Every session of the server's database role in its database starts with a 30-second `statement_timeout`, a setting of the role that migration `20261224031500_role_statement_timeout` makes, so a rollback of the image leaves it, and its `.down.sql`, run by hand as that role in that database, takes it away.
+Dispatch repairs rows it already holds in release passes or leased background jobs, and fills or rewrites others in a migration, such as `20261210180602_asks_fill_approved_carries_version` and `20261212234345_merge_bot_pending_halves`.
 
 Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
