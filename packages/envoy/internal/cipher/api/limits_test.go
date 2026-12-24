@@ -1,7 +1,13 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -25,5 +31,36 @@ func TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket(t *testing.T)
 					mounted.name, mounted.overall.Every, address.Every, 2*mounted.overall.Every)
 			}
 		})
+	}
+}
+
+func TestAPodAtAnEmptyCeilingIsRefusedByTheCeilingWhateverRunsBesideIt(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example:shared"
+	limiter := newLauncherLimiter(LauncherLimits{
+		PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 1},
+		PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 1},
+		PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 1},
+	}, func(*http.Request) string { return "" }, time.Now)
+	if _, refused := limiter.refuseLogin(httptest.NewRecorder(), account, "pod-spending-the-ceiling"); refused {
+		t.Fatal("the first pod's login was refused, want the account's ceiling of 1 spent by it")
+	}
+	var admitted, refusedByPod atomic.Int64
+	var wg sync.WaitGroup
+	for range 64 {
+		wg.Go(func() {
+			for range 500 {
+				answer := httptest.NewRecorder()
+				if _, refused := limiter.refuseLogin(answer, account, "pod-at-the-ceiling"); !refused {
+					admitted.Add(1)
+				} else if strings.Contains(answer.Body.String(), "for this pod") {
+					refusedByPod.Add(1)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if admitted.Load() != 0 || refusedByPod.Load() != 0 {
+		t.Fatalf("32,000 logins of a pod whose own bucket of 1 is whole, at an empty ceiling: %d admitted, %d refused by the pod's bucket; want every one refused by the ceiling: a login the ceiling refuses holds the pod's request for no one else to see", admitted.Load(), refusedByPod.Load())
 	}
 }
