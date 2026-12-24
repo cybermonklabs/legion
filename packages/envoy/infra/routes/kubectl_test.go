@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -110,10 +111,27 @@ func kubePod(name, uid, ip string, ready bool, restarts int, startedAt time.Time
 	}
 }
 
-func fakeKubeHub(t *testing.T, h *fakeHub) (routes.Source, string) {
+const fixtureServiceAccountCA = "service-account-ca.crt"
+
+func fakeKubectlOpener(dir string, env ...string) routes.Opener {
+	env = append([]string{
+		"FAKE_KUBECTL_DIR=" + dir,
+		"FAKE_KUBECTL_FORWARD_DELAY=",
+		"KUBERNETES_SERVICE_HOST=",
+		"KUBERNETES_SERVICE_PORT=",
+	}, env...)
+	return func(target routes.Target) (routes.Source, error) {
+		return routes.OpenKubectlWithEnv(target, env, filepath.Join(dir, fixtureServiceAccountCA))
+	}
+}
+
+func inPodKubectlOpener(dir, host string) routes.Opener {
+	return fakeKubectlOpener(dir, "KUBERNETES_SERVICE_HOST="+host, "KUBERNETES_SERVICE_PORT=443")
+}
+
+func fakeKubeHub(t *testing.T, h *fakeHub, env ...string) (routes.Source, string) {
 	t.Helper()
 	dir := t.TempDir()
-	t.Setenv("FAKE_KUBECTL_DIR", dir)
 	write := func(name string, body []byte) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), body, 0o600))
@@ -146,7 +164,7 @@ func fakeKubeHub(t *testing.T, h *fakeHub) (routes.Source, string) {
 		write("port-"+p.Name+"-8222", []byte(u.Port()))
 		write("port-"+p.Name+"-6222", []byte(strconv.Itoa(routePort(t, h, name))))
 	}
-	src, err := routes.OpenKubectl(routes.Target{
+	src, err := fakeKubectlOpener(dir, env...)(routes.Target{
 		Namespace: "envoy", StatefulSet: "envoy-nats", Kubectl: filepath.Join(dir, "kubectl"), Context: "example-context", MonitorPort: 8222, RoutePort: 6222,
 	})
 	require.NoError(t, err)
@@ -159,21 +177,42 @@ func routePort(t *testing.T, h *fakeHub, pod string) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = listener.Close() })
+	ctx := t.Context()
+	testDeadline, hasTestDeadline := t.Deadline()
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+	})
 	go func() {
+		defer close(done)
+		var clients sync.WaitGroup
+		defer clients.Wait()
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
+			deadline := time.Now().Add(5 * time.Second)
+			if hasTestDeadline && testDeadline.Before(deadline) {
+				deadline = testDeadline
+			}
+			if err := conn.SetDeadline(deadline); err != nil {
+				_ = conn.Close()
+				t.Errorf("set fake route port deadline: %v", err)
+				return
+			}
+			clients.Go(func() {
 				defer func() { _ = conn.Close() }()
-				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-				info, _, err := h.RouteExchange(context.Background(), pod, nil)
+				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+				defer stop()
+				info, _, err := h.RouteExchange(ctx, pod, nil)
 				if err != nil {
 					return
 				}
-				_, _ = conn.Write(info)
+				if _, err := conn.Write(info); err != nil {
+					return
+				}
 				reader := bufio.NewReader(conn)
 				connect, err := reader.ReadString('\n')
 				if err != nil || !strings.HasPrefix(connect, "CONNECT ") {
@@ -182,10 +221,10 @@ func routePort(t *testing.T, h *fakeHub, pod string) int {
 				if _, err := reader.ReadString('\n'); err != nil {
 					return
 				}
-				if _, answer, err := h.RouteExchange(context.Background(), pod, []byte(connect)); err == nil {
+				if _, answer, err := h.RouteExchange(ctx, pod, []byte(connect)); err == nil {
 					_, _ = conn.Write(answer)
 				}
-			}()
+			})
 		}
 	}()
 	return listener.Addr().(*net.TCPAddr).Port
@@ -296,9 +335,8 @@ func TestKubectlReadsTheHubThroughKubectl(t *testing.T) {
 }
 
 func TestKubectlForwardWritesItsPIDBeforeItListens(t *testing.T) {
-	t.Setenv("FAKE_KUBECTL_FORWARD_DELAY", "0.2")
 	h := cleanHub()
-	src, dir := fakeKubeHub(t, h)
+	src, dir := fakeKubeHub(t, h, "FAKE_KUBECTL_FORWARD_DELAY=0.2")
 	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	_, err := src.Monitor(context.Background(), "envoy-nats-1", "/varz")
 	require.NoError(t, err)
@@ -317,7 +355,7 @@ func TestKubectlRefusesAReadBeforeItsCluster(t *testing.T) {
 	h := cleanHub()
 	first, dir := fakeKubeHub(t, h)
 	require.NoError(t, first.Close())
-	src, err := routes.OpenKubectl(routes.Target{
+	src, err := fakeKubectlOpener(dir)(routes.Target{
 		Namespace: "envoy", StatefulSet: "envoy-nats", Kubectl: filepath.Join(dir, "kubectl"), Context: "example-context", MonitorPort: 8222, RoutePort: 6222,
 	})
 	require.NoError(t, err)
@@ -347,12 +385,10 @@ func TestKubectlClusterInAPodWithNoKubeconfig(t *testing.T) {
 	src, dir := fakeKubeHub(t, h)
 	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	kubectl := filepath.Join(dir, "kubectl")
-	t.Setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
-	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
-	routes.SetServiceAccountCA(t, filepath.Join(t.TempDir(), "no-ca.crt"))
+	opener := inPodKubectlOpener(dir, "10.96.0.1")
 	open := func(context string) routes.Source {
 		t.Helper()
-		s, err := routes.OpenKubectl(routes.Target{Namespace: "envoy", StatefulSet: "envoy-nats", Kubectl: kubectl, Context: context, MonitorPort: 8222, RoutePort: 6222})
+		s, err := opener(routes.Target{Namespace: "envoy", StatefulSet: "envoy-nats", Kubectl: kubectl, Context: context, MonitorPort: 8222, RoutePort: 6222})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = s.Close() })
 		return s
@@ -372,7 +408,7 @@ func TestKubectlClusterInAPodWithNoKubeconfig(t *testing.T) {
 	run := func(args ...string) (int, string, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := routes.Command(ctx, append(args, "--namespace", "envoy", "--statefulset", "envoy-nats", "--kubectl", kubectl), &stdout, &stderr, routes.OpenKubectl)
+		code := routes.Command(ctx, append(args, "--namespace", "envoy", "--statefulset", "envoy-nats", "--kubectl", kubectl), &stdout, &stderr, opener)
 		return code, stdout.String(), stderr.String()
 	}
 	out := filepath.Join(t.TempDir(), "routes.json")
@@ -423,38 +459,36 @@ func TestCheckKnowsTheClusterByItsCA(t *testing.T) {
 			require.NoError(t, src.Close())
 			config, err := os.ReadFile(filepath.Join(dir, "config.json"))
 			require.NoError(t, err)
-			caFile := filepath.Join(t.TempDir(), "ca.crt")
-			routes.SetServiceAccountCA(t, caFile)
-			use := func(s side) {
+			caFile := filepath.Join(dir, fixtureServiceAccountCA)
+			use := func(s side) routes.Opener {
 				t.Helper()
 				for _, name := range []string{"config.json", "ca.b64"} {
 					require.NoError(t, os.RemoveAll(filepath.Join(dir, name)))
 				}
 				require.NoError(t, os.RemoveAll(caFile))
 				if s.inPod {
-					t.Setenv("KUBERNETES_SERVICE_HOST", "34.118.224.1")
-					t.Setenv("KUBERNETES_SERVICE_PORT", "443")
 					if s.ca != "" {
 						require.NoError(t, os.WriteFile(caFile, []byte(s.ca), 0o600))
 					}
-					return
+					return inPodKubectlOpener(dir, "34.118.224.1")
 				}
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), config, 0o600))
 				if s.ca != "" {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, "ca.b64"), []byte(base64.StdEncoding.EncodeToString([]byte(s.ca))), 0o600))
 				}
+				return fakeKubectlOpener(dir)
 			}
-			run := func(args ...string) (int, string) {
+			run := func(opener routes.Opener, args ...string) (int, string) {
 				t.Helper()
 				var stdout, stderr bytes.Buffer
 				code := routes.Command(context.Background(), append(args, "--namespace", "envoy", "--statefulset", "envoy-nats", "--kubectl",
-					filepath.Join(dir, "kubectl")), &stdout, &stderr, routes.OpenKubectl)
+					filepath.Join(dir, "kubectl")), &stdout, &stderr, opener)
 				return code, stdout.String() + stderr.String()
 			}
 			out := filepath.Join(t.TempDir(), "routes.json")
-			use(row.record)
+			opener := use(row.record)
 			back := h.atEnv()
-			code, output := run("record", "--out", out)
+			code, output := run(opener, "record", "--out", out)
 			back()
 			require.Equal(t, 0, code, output)
 			var rec routes.Record
@@ -462,8 +496,7 @@ func TestCheckKnowsTheClusterByItsCA(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, json.Unmarshal(body, &rec))
 			require.Equal(t, caDigests(row.record.ca), rec.Cluster.CA, "the record holds the digest of each CA certificate the client held")
-			use(row.check)
-			code, output = run("check", "--record", out)
+			code, output = run(use(row.check), "check", "--record", out)
 			require.Equal(t, row.want, code, output)
 			for _, message := range row.messages {
 				require.Contains(t, output, message)
@@ -481,11 +514,12 @@ func TestKubectlKeepsTheKubeconfigsCredentialsOutOfItsOutput(t *testing.T) {
 		h := cleanHub()
 		src, dir := fakeKubeHub(t, h)
 		require.NoError(t, src.Close())
+		opener := fakeKubectlOpener(dir)
 		run := func(args ...string) (int, string) {
 			t.Helper()
 			var stdout, stderr bytes.Buffer
 			code := routes.Command(context.Background(), append(args, "--namespace", "envoy", "--statefulset", "envoy-nats", "--kubectl",
-				filepath.Join(dir, "kubectl")), &stdout, &stderr, routes.OpenKubectl)
+				filepath.Join(dir, "kubectl")), &stdout, &stderr, opener)
 			return code, stdout.String() + stderr.String()
 		}
 		return h, dir, run
@@ -592,11 +626,12 @@ func TestKubectlRefusesAServerWithACredential(t *testing.T) {
 			if row.getFails {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "get-stderr"), []byte(getFails), 0o600))
 			}
+			opener := fakeKubectlOpener(dir)
 			run := func(args ...string) (int, string) {
 				t.Helper()
 				var stdout, stderr bytes.Buffer
 				code := routes.Command(context.Background(), append(args, "--namespace", "envoy", "--statefulset", "envoy-nats", "--kubectl",
-					filepath.Join(dir, "kubectl")), &stdout, &stderr, routes.OpenKubectl)
+					filepath.Join(dir, "kubectl")), &stdout, &stderr, opener)
 				return code, stdout.String() + stderr.String()
 			}
 			out := filepath.Join(t.TempDir(), "routes.json")
@@ -679,11 +714,12 @@ func TestKubectlKeepsAProxysPasswordOutOfItsErrors(t *testing.T) {
 			h := cleanHub()
 			src, dir := fakeKubeHub(t, h)
 			t.Cleanup(func() { require.NoError(t, src.Close()) })
+			opener := fakeKubectlOpener(dir)
 			run := func(args ...string) (int, string) {
 				t.Helper()
 				var stdout, stderr bytes.Buffer
 				code := routes.Command(ctx, append(args, "--namespace", "envoy", "--statefulset", "envoy-nats", "--kubectl",
-					filepath.Join(dir, "kubectl")), &stdout, &stderr, routes.OpenKubectl)
+					filepath.Join(dir, "kubectl")), &stdout, &stderr, opener)
 				return code, stdout.String() + stderr.String()
 			}
 			out := filepath.Join(t.TempDir(), "routes.json")
