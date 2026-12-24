@@ -45,6 +45,15 @@ go_test(
     ],
 )
 
+# Catalog validation checks that this directory exists without reading the replay source.
+# keep
+filegroup(
+    name = "manifest_directory",
+    testonly = True,
+    srcs = ["BUILD.bazel"],
+    visibility = ["//tests/models:__pkg__"],
+)
+
 # keep
 [
     go_test_part(
