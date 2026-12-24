@@ -46,6 +46,7 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 }
 
 func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
@@ -60,7 +61,7 @@ func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T)
 		{"ENVOY_CI_COPIES", "envoy.ci.copies.>", 12 * time.Hour},
 		{"ENVOY_CI_RECEIPTS", "envoy.ci.receipts.>", 72 * time.Hour},
 	}
-	if err := run([]string{"-url", uri}, io.Discard); err != nil {
+	if err := run([]string{"-url", uri}, io.Discard, noFixtureEnv); err != nil {
 		t.Fatal(err)
 	}
 	for _, stream := range streams {
@@ -68,7 +69,7 @@ func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T)
 			t.Fatalf("unrequested %s must not exist: %v", stream.name, err)
 		}
 	}
-	if err := run([]string{"-url", uri, "-ci-evidence"}, io.Discard); err != nil {
+	if err := run([]string{"-url", uri, "-ci-evidence"}, io.Discard, noFixtureEnv); err != nil {
 		t.Fatal(err)
 	}
 	for _, stream := range streams {
