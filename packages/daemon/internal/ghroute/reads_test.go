@@ -175,8 +175,8 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	if string(pinned[1]) != ReadsProvenCheckTag {
 		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned[1], ReadsProvenCheckTag, pinned[1], prove)
 	}
-	const signedTag = "leak-check-v75"
-	const signedPythonSHA256 = "a9b48348cc0e7909eb15e8de89ebb1b34aeb386fcb07178c23238f7c29640b37"
+	const signedTag = "leak-check-v76"
+	const signedPythonSHA256 = "d60836ff336c891e1592b700cf23fcbd8c0b88b320869268a2f9e8dfb4c966e1"
 	if ReadsProvenCheckTag != signedTag || ReadsProvenCheckSHA256 != signedPythonSHA256 {
 		t.Errorf("read proof names %s with SHA-256 %s, want signed %s public_leak_check.py with SHA-256 %s", ReadsProvenCheckTag, ReadsProvenCheckSHA256, signedTag, signedPythonSHA256)
 	}
