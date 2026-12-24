@@ -92,7 +92,6 @@ func (s FlowSnapshot) SetTargetHours(targets map[string]*big.Rat) map[string]*bi
 	return targets
 }
 
-// FlowReadingsTx uses one repository mapping for the run rows and the counts they explain.
 func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) (FlowSnapshot, error) {
 	runs, err := s.FlowRunsTx(ctx, tx, project, at)
 	if err != nil {

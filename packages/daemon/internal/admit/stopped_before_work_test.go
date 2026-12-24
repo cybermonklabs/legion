@@ -185,16 +185,6 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 	})
 }
 
-// A stop before the first step of a re-admitted root reads the tasks of the plan that step would
-// walk (the workflow's taskStopped and selectFirstPlan). Where the root's earlier plan is a and b
-// with no needs, which that step does not copy (record.CanCarryPlan), the plan is the project's
-// default steps: the owner's stop of a is refused TASK_NOT_FOUND naming the one task default and
-// changes nothing, and a stop of default stops it, the root held from admitted for the stop. The
-// control is the same plan where b needs a, which the first step copies: a stop of a stops a.
-//
-// Before, the stop of a was taken on the earlier plan's tasks, the first step then wrote the
-// default steps, and the read of task a on them failed the fact; and the stop of default was
-// refused naming a and b.
 func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T) {
 	t.Parallel()
 	done := record.PlanTask{State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
