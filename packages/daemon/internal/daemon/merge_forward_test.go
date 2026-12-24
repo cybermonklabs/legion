@@ -81,14 +81,6 @@ func mergeForwardRunnerOn(t *testing.T, pool *store.Pool, records record.Store, 
 	return runner, sup, pool, logs
 }
 
-// The merge forward is a message, not a phase start (dispatch://INFRA-4374 R1), so nothing else
-// brings the implementer to the merge: its row wakes a released implementer, waits while no
-// session holds the role, and publishes once one does, on the role's own topic under the row's
-// key. A message about an ask the record no longer holds at that head (a newer ask replaced it,
-// or the workflow dropped it), an ask or a hold still queued once the merge landed, a message of a
-// pull request that is not open, and a message to a claim that will never hold its role again end
-// with nothing published (workflow.MergeForwardAt); a landed still queued once the merge landed is
-// delivered.
 func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	t.Parallel()
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
@@ -257,10 +249,6 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	})
 }
 
-// The outbox composes each hold and landed message with its role's review policy, read for the
-// row's issue (supervise.Deps.RoleCommits): the type the issue's plan gives the role. A review
-// role is told that its process starts again at the new head, and every other role is told as a
-// writer is.
 func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -311,10 +299,6 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 	}
 }
 
-// In merging the merge forward is the merger's (cybermonklabs/legion#4979): its ask is published
-// on the merger's own topic under the row's key. Once the issue has moved back out of merging, a
-// message to the merger still queued ends with nothing published: the phase the issue moved to
-// works the workspace now.
 func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 	t.Parallel()
 	asked := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,

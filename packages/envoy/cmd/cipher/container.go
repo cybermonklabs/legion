@@ -22,12 +22,6 @@ type containerStored struct {
 	Reason  string `json:"reason"`
 }
 
-// cmdContainerSet implements "container set NAME [--tier T] [--json]". It reads the broker's
-// settings first and refuses a name whose kind the broker does not declare, or a tier that kind
-// does not offer, before it asks for the value, so no credential is typed for a write the broker
-// would refuse on its shape. It reads the value as `secret set` does and checks it under the
-// kind's type as the broker's minter would read it, then sends it in the body of a call the
-// helper signs, which carries no value in its URL. --json prints the broker's answer verbatim.
 func cmdContainerSet(args []string, stdout, stderr io.Writer) int {
 	const form = "container set"
 	flagArgs, positional := splitArgs(args, map[string]bool{"tier": true})
@@ -103,10 +97,6 @@ func cmdContainerSet(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-// containerKindFor is the kind of container settings declare under the name kind, and why a write
-// to it at tier would be refused, "" when it would not: a broker that declares no kind writes no
-// container, a kind it does not declare names no container, and a tier the kind does not offer is
-// one the broker refuses. tier "" is the kind's first.
 func containerKindFor(settings Settings, kind, tier string) (policy.ContainerKind, string) {
 	if len(settings.PersonContainers) == 0 {
 		return policy.ContainerKind{}, "this broker writes no person's container: it declares no container kind"

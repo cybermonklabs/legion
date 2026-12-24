@@ -1,5 +1,4 @@
 import { shortSessionId } from "@legion/contracts/actor-label";
-import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import {
@@ -83,16 +82,22 @@ export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const
 
 export type InboxRowType = Exclude<InboxThreadType, "message">;
 
-export const INBOX_ROW_TYPES = INBOX_THREAD_TYPES.filter(
-  (type): type is InboxRowType => type !== "message"
-);
+export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply"] as const;
+export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
+
+// The address and the Type field use the same value for all three non-ask thread types.
+export function inboxFilterType(type: InboxThreadType): InboxFilterType;
+export function inboxFilterType(type: string): string;
+export function inboxFilterType(type: string): string {
+  return type === "comment" || type === "message" || type === "agent" ? "reply" : type;
+}
 
 export const INBOX_FILTER_VOCABULARY: Readonly<
   Record<InboxFilterField, readonly string[] | undefined>
 > = {
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
-  type: INBOX_ROW_TYPES,
+  type: INBOX_TYPE_VALUES,
   urgency: INBOX_URGENCY_VALUES,
 };
 

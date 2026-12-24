@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -221,7 +222,7 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // It answers for who: a block of an item who may not see is answered as no block, so the reply
 // that names it reads as one that names none, and neither the block's id nor its text nor its
 // post's marks are answered. That test is of the item's own node, as CurrentItemBlock's is.
-func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string) (map[string]*model.ReplyBlock, error) {
+func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
 	blocks := make(map[string]*model.ReplyBlock)
 	if len(replyIDs) == 0 {
 		return blocks, nil
@@ -239,7 +240,7 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	}
 	defer rows.Close()
 	for rows.Next() {
-		replyID, block, err := ScanReplyBlock(rows, kind)
+		replyID, block, err := ScanReplyBlock(rows, kind, seesStatusProject)
 		if err != nil {
 			return nil, err
 		}
@@ -264,9 +265,14 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 				select a.project_key, a.slug from artifacts a
 				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
 			) a on true`
+	statusBody := "null::text"
+	if kind == ItemComment {
+		statusBody = `case when post.author->>'kind' = 'system' and post.author->>'id' = ` +
+			store.QuoteLiteral(contracts.DispatchStatusCommentActor) + ` then post.body end`
+	}
 	return `
 		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
-		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
+		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + statusBody + `, ` + kind.postMarkColumns("post") + `
 		from comments r
 		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
 		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
@@ -275,18 +281,23 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 }
 
 // ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
-func ScanReplyBlock(row pgx.Row, kind ItemKind) (string, *model.ReplyBlock, error) {
+func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool) (string, *model.ReplyBlock, error) {
 	var replyID, itemID, project, slug string
-	var issueKey, quote *string
+	var issueKey, quote, generatedBody *string
 	var occurrence *int
 	var marks postMarks
 	block := model.ReplyBlock{}
-	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence}, marks.targets()...)...); err != nil {
+	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 	}
 	var err error
 	if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
 		return "", nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
+	}
+	if generatedBody != nil && seesStatusProject != nil {
+		if _, changed := contracts.RedactDispatchStatusComment(*generatedBody, seesStatusProject); changed {
+			block.Text, quote, occurrence = "", nil, nil
+		}
 	}
 	if block.DeletedAt == nil {
 		block.Quote, block.Occurrence = quote, occurrence

@@ -6,7 +6,7 @@ load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":defs.bzl", "dispatch_release_build", "dispatch_release_listener_build", "dispatch_release_plugin_pack", "dispatch_release_source")
+load(":defs.bzl", "dispatch_release_build", "dispatch_release_listener_build", "dispatch_release_plugin_pack")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 
 _RELEASE_ONE_COMMIT = PINS["RELEASE_ONE_BASE_COMMIT"] if PINS["RELEASE_ONE_BASE_COMMIT"] == PINS["RELEASE_ONE_LISTENER_COMMIT"] else fail("RELEASE_ONE_BASE_COMMIT and RELEASE_ONE_LISTENER_COMMIT must match: the release-1 builds share one source")
@@ -237,12 +237,14 @@ _FORCED_ORDER_LINKED = [
     "./internal/bus",
     "./consumernames",
     "./cmd/listener",
+    "./cmd/dispatch",
     "./internal/dispatch/legion",
 ]
 
 _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
+    "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/consumernames:all_files",
     "//packages/envoy/internal/bus:all_files",
@@ -255,8 +257,7 @@ _FORCED_ORDER_V2_10_29 = ["./consumernames"]
 _FORCED_ORDER_V2_10_29_SOURCES = [
     ":forced_order_go_srcs",
     "//:go_work",
-    "//packages/envoy/consumernames:all_files",
-    "//packages/envoy/internal/testnats:all_files",
+    "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
 ]
 
 # keep
@@ -349,7 +350,10 @@ with_tools_test(
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
-    env = {"GO_TEST_TIMEOUT": "10m"},
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "GO_TEST_TIMEOUT": "10m",
+    },
     services = ["postgres"],
     shard_count = 8,
     tags = [
@@ -394,6 +398,7 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
+        "//packages/envoy/cmd/dispatch:dispatch_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
@@ -516,7 +521,6 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
@@ -552,21 +556,15 @@ sh_binary(
 )
 
 [
-    [
-        dispatch_release_source(
-            name = "dispatch_%s_release_source" % build,
-            commit = PINS[pin],
-            floor = PINS["FLOOR_COMMIT"],
-            remote = "https://github.com/cybermonklabs/legion.git",
-            tags = ["manual"],
+    dispatch_release_build(
+        name = "dispatch_%s_release" % build,
+        commit = PINS[pin],
+        source = "@dispatch_%s_release_source//:release" % build,
+        tags = ["manual"],
+        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
+            ["//packages/dispatch:__pkg__"] if build == "previous" else []
         ),
-        dispatch_release_build(
-            name = "dispatch_%s_release" % build,
-            source = ":dispatch_%s_release_source" % build,
-            tags = ["manual"],
-            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-        ),
-    ]
+    )
     for build, pin in [
         ("base", "BASE_COMMIT"),
         ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
@@ -578,20 +576,10 @@ sh_binary(
     ]
 ]
 
-dispatch_release_source(
-    name = "dispatch_release_one_base_release_source",
-    commit = _RELEASE_ONE_COMMIT,
-    floor = PINS["FLOOR_COMMIT"],
-    include_pi_envoy = True,
-    include_pi_shared = True,
-    remote = "https://github.com/cybermonklabs/legion.git",
-    tags = ["manual"],
-    visibility = ["//packages/envoy-client:__pkg__"],
-)
-
 dispatch_release_build(
     name = "dispatch_release_one_base_release",
-    source = ":dispatch_release_one_base_release_source",
+    commit = _RELEASE_ONE_COMMIT,
+    source = "@dispatch_release_one_source//:release",
     tags = ["manual"],
     visibility = [
         "//packages/envoy-client:__pkg__",
@@ -601,28 +589,23 @@ dispatch_release_build(
 
 dispatch_release_listener_build(
     name = "dispatch_release_one_listener_release",
-    source = ":dispatch_release_one_base_release_source",
+    commit = _RELEASE_ONE_COMMIT,
+    source = "@dispatch_release_one_source//:release",
     tags = ["manual"],
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
 dispatch_release_plugin_pack(
     name = "dispatch_release_one_t0_pi_envoy",
-    source = ":dispatch_release_one_base_release_source",
+    commit = _RELEASE_ONE_COMMIT,
+    source = "@dispatch_release_one_source//:release",
     tags = ["manual"],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
-dispatch_release_source(
-    name = "issue_create_producer_source",
-    commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
-    floor = PINS["FLOOR_COMMIT"],
-    remote = "https://github.com/cybermonklabs/legion.git",
-)
-
 dispatch_release_build(
     name = "issue_create_producer",
-    source = ":issue_create_producer_source",
+    source = "@dispatch_issue_create_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
@@ -673,7 +656,11 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# Test file selection and transaction mode against fixture repositories and a stand-in Squawk.
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["extract-envoy-image.sh"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
 harness_test(
     name = "squawk_migrations_test",
     size = "small",

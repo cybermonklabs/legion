@@ -23,7 +23,10 @@ export interface AcceptedUserTurnDelivery {
   readonly turn: AcceptedUserTurn;
 }
 
-export type UserTurnAcceptFrame = Pick<ConsumerFrame, "storedAt" | "receivedAtMonotonicMs">;
+export type UserTurnAcceptFrame = Pick<
+  ConsumerFrame,
+  "storedAt" | "receivedAtMonotonicMs" | "claimFirstHandling"
+>;
 
 export interface UserTurnAcceptOptions {
   readonly rendered: RenderInboundResult;
@@ -97,6 +100,8 @@ export async function acceptUserTurn(
         ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
         : undefined;
     const take = { actor: { id: options.actorId, kind: "session" as const } };
+    const firstHandling =
+      delivery.resource === "message" ? frame?.claimFirstHandling?.() : undefined;
     const accepted =
       delivery.resource === "comment"
         ? await dispatch.acceptCommentDelivery(
@@ -109,7 +114,7 @@ export async function acceptUserTurn(
         : await dispatch.acceptMessageDelivery(
             delivery.id,
             delivery.attempt,
-            take,
+            firstHandling === undefined ? take : { ...take, firstHandling },
             options.checkRecipient,
             timing
           );

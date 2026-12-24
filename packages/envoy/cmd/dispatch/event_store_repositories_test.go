@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const accessDeniedCode = 497
@@ -237,5 +240,148 @@ func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 		} else {
 			t.Logf("control: events.%s as it was before the repository filter shows legion_reader rows of %s", lane.view, got)
 		}
+	}
+}
+
+const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
+
+func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Store) {
+	ctx := t.Context()
+	databaseURL := telemetrytest.DispatchDatabaseURL(t)
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open Dispatch's database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply Dispatch's migrations: %v", err)
+	}
+	booted := uniqueProjectKey(t, "PB")
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`); err != nil {
+		t.Fatalf("seed a person before Dispatch boots: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility) values ($1, 'At boot', 'olga@example.com', 'olga@example.com', 'public')`, booted); err != nil {
+		t.Fatalf("seed a project before Dispatch boots: %v", err)
+	}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: eventStore.NATSURL, SkipProvision: true, Env: map[string]string{
+		"DISPATCH_CLICKHOUSE_URL":             eventStore.URL,
+		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
+		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
+	}})
+	process.waitHealthy(t)
+	process.awaitLog(t, "msg="+strconv.Quote(telemetry.SnapshotLine))
+	if snapshot := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+booted+"'"); snapshot == "0" {
+		t.Fatalf("the boot stored no snapshot row of %s, so the public views read no repository at all", booted)
+	}
+	if err := eventStore.Client(telemetrytest.Admin).Exec(ctx, "DROP USER IF EXISTS "+telemetrytest.Reader.User+", "+telemetrytest.DispatchReader.User); err != nil {
+		t.Fatalf("clear the reader logins: %v", err)
+	}
+	eventStore.GrantReaders(t)
+
+	tag := strings.ToLower(uniqueProjectKey(t, ""))
+	added, public := "acme/added-"+tag, "acme/public-"+tag
+	other, private := uniqueProjectKey(t, "PO"), uniqueProjectKey(t, "PV")
+	for _, project := range []string{other, private} {
+		process.createProject(t, project, "A project made after Dispatch started")
+	}
+	if _, err := database.Pool.Exec(ctx, "update projects set visibility = 'private' where key = $1", private); err != nil {
+		t.Fatalf("make %s private: %v", private, err)
+	}
+	name := func(project, repository string) {
+		t.Helper()
+		if _, err := process.tryCall(http.MethodPut, "/api/v1/projects/"+project+"/default-repository", fmt.Sprintf(`{"repo":%q}`, repository), http.StatusOK); err != nil {
+			t.Fatalf("name %s %s's default repository: %v", repository, project, err)
+		}
+	}
+	name(other, public)
+
+	var rows []string
+	for _, repository := range []string{added, public} {
+		rows = append(rows, repositoryEnvelopeRows(t, repository)...)
+	}
+	if err := eventStore.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+strings.Join(rows, "\n")+"\n"); err != nil {
+		t.Fatalf("insert the GitHub and CI rows: %v", err)
+	}
+	named := "'" + added + "', '" + public + "'"
+	seen := func(login telemetry.Login, view string) string {
+		t.Helper()
+		return repositoriesSeen(t, eventStore, login, view+" WHERE repository IN ("+named+")")
+	}
+	both := "['" + added + "','" + public + "']"
+	for _, lane := range repositoryLanes {
+		if stored := seen(telemetrytest.Admin, lane.table); stored != both {
+			t.Fatalf("events.%s holds rows of %s, want a row of each of %s", lane.table, stored, named)
+		}
+		if got := seen(telemetrytest.Reader, lane.view); got != both {
+			t.Fatalf("before %s names %s, legion_reader reads rows of %s in events.%s, want %s: no project names %s yet", private, added, got, lane.view, both, added)
+		}
+	}
+	t.Logf("before %s, private, names %s, legion_reader reads rows of %s in each lane's view", private, added, both)
+
+	namedAt := time.Now()
+	name(private, added)
+	deadline := namedAt.Add(repositoryNamedAfterBootHiddenWithin)
+	views := make([]string, 0, len(repositoryLanes))
+	for _, lane := range repositoryLanes {
+		views = append(views, lane.view)
+	}
+	got := both
+	poll := func(check func() bool) {
+		testwait.Until(t, "each lane's view to leave out "+added+" or the bound to pass", func() (string, bool) { return got, check() })
+	}
+	if view, hidden := hiddenBy(deadline, time.Now, poll, views, func(view string) bool {
+		got = seen(telemetrytest.Reader, view)
+		return got == "['"+public+"']"
+	}); !hidden {
+		t.Fatalf("%s after the private project %s named %s, legion_reader still reads rows of %s in events.%s, want of %s alone\nevents.project_visibility holds (project, visibility, event id, snapshot, repositories):\n%s",
+			repositoryNamedAfterBootHiddenWithin, private, added, got, view, public,
+			eventStore.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, repositories FROM events.project_visibility WHERE project_key IN ('"+other+"', '"+private+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
+	}
+	t.Logf("%s after the private project %s named %s, legion_reader reads rows of %s alone in each lane's view", time.Since(namedAt).Round(100*time.Millisecond), private, added, public)
+}
+
+func hiddenBy(deadline time.Time, now func() time.Time, poll func(check func() bool), views []string, hidden func(view string) bool) (string, bool) {
+	for _, view := range views {
+		late := false
+		poll(func() bool {
+			ok := hidden(view)
+			late = now().After(deadline)
+			return ok || late
+		})
+		if late {
+			return view, false
+		}
+	}
+	return "", true
+}
+
+func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	deadline := start.Add(repositoryNamedAfterBootHiddenWithin)
+	views := []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}
+	run := func(lastCheck time.Duration, hiddenAfter int) (string, bool, int, time.Duration) {
+		at, calls := start, 0
+		view, hidden := hiddenBy(deadline, func() time.Time { return at }, func(check func() bool) {
+			for !check() {
+				at = at.Add(100 * time.Millisecond)
+			}
+		}, views, func(view string) bool {
+			calls++
+			if view == views[len(views)-1] {
+				at = at.Add(lastCheck)
+			}
+			return calls > hiddenAfter
+		})
+		return view, hidden, calls, at.Sub(start)
+	}
+	if view, hidden, calls, elapsed := run(16*time.Second, 0); hidden || view != "ci_markers_public" || calls != 4 {
+		t.Errorf("three immediate successes and a last check that succeeds after %s: hidden=%t view=%q calls=%d, want not hidden at ci_markers_public after 4 calls", elapsed, hidden, view, calls)
+	}
+	if view, hidden, calls, elapsed := run(14*time.Second, 0); !hidden || calls != 4 {
+		t.Errorf("control: three immediate successes and a last check that succeeds after %s: hidden=%t view=%q calls=%d, want hidden after 4 calls", elapsed, hidden, view, calls)
+	}
+	if view, hidden, calls, elapsed := run(0, 1<<30); hidden || view != "github_deliveries_public" {
+		t.Errorf("a repository that never leaves: hidden=%t view=%q calls=%d elapsed=%s, want not hidden at github_deliveries_public", hidden, view, calls, elapsed)
 	}
 }

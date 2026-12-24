@@ -52,7 +52,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
 	}
 	if len(args) > 0 && args[0] == "topology" {
-		return topology.Command(ctx, args[1:], stdout, stderr, os.Getenv)
+		return topology.Command(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "roles" {
 		return roles.Command(ctx, args[1:], stdout, stderr)
@@ -73,7 +73,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	render.Command([]string{"--help"}, stdout, stderr)
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
-	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
+	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
 	if help {
 		return 0

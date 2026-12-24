@@ -21,34 +21,15 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// gcloudHeldDeadline is what these tests make the deadline on each store call and on the gcloud
-// settings read (gcp.Options.GcloudSettingsDeadline): longer than any run, so no timer ends
-// a call. The test ends each call itself, once it has seen the stub gcloud's child running
-// (gcptest.GcloudChild.CallEnds), by firing the call's context as a deadline (firedDeadline), the
-// way a timer's expiry ends it. So the child is always seen before the kill, whatever the machine's
-// load. That the timer itself ends the call at the deadline, naming it, is
-// TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline's and
-// TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline's.
 const gcloudHeldDeadline = time.Hour
 
-// runWaitDelay is the WaitDelay of the runner TestGcloudThatExitsLeavingAChildTakesTheChildWithIt
-// runs gcloud through, which gcptest.Run keeps: how long that runner waits for a gcloud's output
-// once gcloud has exited, so what a call whose gcloud exited, leaving a child that holds the
-// output, may take once released.
 const runWaitDelay = 100 * time.Millisecond
 
-// firedDeadline is a context that ends when the test fires it (fire): Done closes then and Err
-// answers context.DeadlineExceeded, as an expired deadline's context does. A context the code
-// derives from it (context.WithTimeout) ends with it, with the same error, so the code takes the
-// path its own deadline takes: the kill of gcloud's group (the RunChild's cancel) and its "did not
-// answer" error.
 type firedDeadline struct {
 	done chan struct{}
 	once sync.Once
 }
 
-// newFiredDeadline is a firedDeadline that t's end fires, so a test that failed before firing it
-// still lets its call end.
 func newFiredDeadline(t *testing.T) *firedDeadline {
 	d := &firedDeadline{done: make(chan struct{})}
 	t.Cleanup(d.fire)

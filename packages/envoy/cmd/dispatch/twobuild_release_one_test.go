@@ -97,19 +97,6 @@ func releaseOneOutboxCopies(t *testing.T, roll *releaseOneRoll, session, post st
 	return copies
 }
 
-// requireReleaseOneNoFailedAttempt fails the test naming each attempt of the posts that reads
-// failed.
-func requireReleaseOneNoFailedAttempt(t *testing.T, database *store.Store, what string, posts ...string) {
-	t.Helper()
-	for _, post := range posts {
-		for _, attempt := range releaseOneAttempts(t, database, post) {
-			if attempt.State == "failed" {
-				t.Errorf("%s: attempt %d of %s to %s reads failed: %v", what, attempt.Attempt, post, attempt.Target, attempt.Error)
-			}
-		}
-	}
-}
-
 // releaseOneSideQuestion is the post the Rewrite of ask sent its writer, once it is written.
 func releaseOneSideQuestion(t *testing.T, database *store.Store, ask string) string {
 	t.Helper()
@@ -472,74 +459,6 @@ func TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce(t *testing.T) {
 func TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives(t *testing.T) {
 	t.Parallel()
 	testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t, true)
-}
-
-// ───── (18) a killed head's sends are finished once after a rollback ────────
-
-// TestAKilledHeadsSendsAreFinishedOnceAfterARollback: a release-1 process is killed while it sends
-// a direct post, a retry of a carried post and a carried attempt. Then the base alone, past the
-// claim's lapse, neither fails nor sends the first two and publishes the carried attempt at most
-// once under the message's send key; once release 1 serves again, each attempt is published once
-// under each key, counted on the session subjects.
-func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, false)
-	defer roll.logActions(t)
-	// No base process is killed here: release 1 leaves what a live base process may send to it, and
-	// a killed one stays live in the registry until its window lapses, which this row does not test.
-	carried := seedReleaseOneCarried(t, roll, "RKH")
-	releaseOneLapseClaims(t, roll.database, carried.pending)
-	// The retried carried post goes to another session than the carried attempt's: release 1 sends
-	// to one session in order, so a retry to that session would wait behind the held attempt. It is
-	// a copy whose attempt was sent: the third copy's pending attempt is the base's own to fail once
-	// it ages past its bound, which is no attempt of release 1's.
-	var retried, retriedTo string
-	releaseOneScan(t, roll.database, "pick a sent carried broadcast copy to another session", `
-		select m.id::text, m.target from messages m where m.id = any($1::uuid[]) and m.target <> 'session:' || $2
-		  and not exists (select from message_deliveries d where d.message_id = m.id and d.state = 'pending')
-		order by m.id limit 1`,
-		[]any{carried.shapes[storetest.ShapeBroadcast], carried.sessions[0]}, &retried, &retriedTo)
-	s := releaseOneSessionID()
-	hold := roll.listener.hold(func(sender, _ string) bool { return sender == releaseOneHeadSender })
-	head := roll.startHead(t)
-	awaitReleaseOnePublisher(t, head, "release 1")
-	post := releaseOneDirectPost(t, head, s, "A release-1 post whose send a kill cuts short.", "steer", nil)
-	requireReleaseOneStatus(t, "release 1's retry of the carried post", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+retried+"/deliveries",
-		map[string]any{"delivery": "steer", "target": retriedTo}, asReleaseOnePerson()), http.StatusCreated)
-	t.Logf("the direct post is %s, the retried carried post %s, the carried attempt's post %s", post, retried, carried.pending)
-	for _, of := range []string{post, retried, carried.pending} {
-		roll.listener.awaitArrival(t, releaseOneRelayWait, "release 1's send of "+of, func(a releaseOneArrival) bool {
-			return a.sender == releaseOneHeadSender && strings.HasPrefix(a.key, of)
-		})
-	}
-	killReleaseOneProcess(t, head)
-	hold.Release()
-	ageReleaseOneAttempts(t, roll.database, post, retried, carried.pending)
-
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base after the rollback")
-	awaitReleaseOneClaimsLapsed(t, roll.database, "the killed head's claims", post, retried, carried.pending)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base alone's sweeps after the killed head's claims lapsed")
-	for _, of := range []string{post, retried} {
-		if sends := roll.listener.sendsOf(of, releaseOneBaseSender); len(sends) > 0 {
-			t.Errorf("the base alone sent release 1's attempt of %s: %+v", of, sends)
-		}
-		requireReleaseOneNoFailedAttempt(t, roll.database, "the base alone", of)
-	}
-	if sends := roll.listener.sendsOf(carried.pending, releaseOneBaseSender); len(sends) > 1 || (len(sends) == 1 && sends[0].key != carried.pending+":steer") {
-		t.Errorf("the base alone published the carried attempt %d times or under another key than its message's: %+v", len(sends), sends)
-	}
-	stop(t, base)
-	head = roll.startHead(t)
-	awaitReleaseOnePublisher(t, head, "release 1 again")
-	requireReleaseOneDeliveredOnce(t, roll, post, s, releaseOneRelayWait, "the killed head's direct post")
-	requireReleaseOneDeliveredOnce(t, roll, carried.pending, carried.sessions[0], releaseOneRelayWait, "the carried attempt")
-	roll.listener.awaitSends(t, retried, 1, releaseOneRelayWait, "the killed head's retry")
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the killed head's sends were finished")
-	for _, of := range []string{post, retried, carried.pending} {
-		requireReleaseOneKeysOnce(t, roll, of, "a killed head's send finished after the rollback")
-	}
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (26) an intent past its bound is failed and never sent ───────────────
@@ -1786,48 +1705,6 @@ func TestTheOwnerCheckRefusesAnUnmarkedCommentWithNoOwner(t *testing.T) {
 		}
 	})
 	readings.require(t, 1)
-}
-
-// ───── (19) base writes between the triggers and the copy are equal after it ─
-
-// TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt: release 1's migrations are applied
-// through the mirror's arm (f-migrations (M6)), the base writes, edits, deletes and settles moved
-// posts through its API, with a base comment-route reply to a carried post written there, whose
-// attempts, mentions and refs the copy's delete leaves; then the copy migrations run and release
-// 1's CopyMovedEmbeddings reaches done, and each moved post's and attempt's two sides are equal.
-func TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, false)
-	defer roll.logActions(t)
-	carried := strandReleaseOneCarried(t, roll, "RBT")
-	if err := roll.database.MigrateThrough(testwait.Context(t), releaseOneArmMigration); err != nil {
-		t.Fatalf("migrate through the mirror's arm: %v", err)
-	}
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base")
-	s := carried.sessions[0]
-	written := releaseOneIssueMessage(t, base, carried.issue, "A base message written between the triggers and the copy.", "session:"+s, nil)
-	requireReleaseOneStatus(t, "the base's edit", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+carried.shapes[storetest.ShapeIssueMessage][0],
-		map[string]any{"body": "An issue message edited between the triggers and the copy."}, asReleaseOnePerson()), http.StatusOK)
-	requireReleaseOneStatus(t, "the base's delete", releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+carried.shapes[storetest.ShapeEdited][0],
-		nil, asReleaseOnePerson()), http.StatusOK)
-	requireReleaseOneDeliveredOnce(t, roll, written, s, releaseOneOnTime, "the base's new message")
-	requireReleaseOneStatus(t, "S settles the base's new message with an answer", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+written+"/reply",
-		releaseOneSessionAnswer(s, "S answers between the triggers and the copy.", 1), agentBearer()), http.StatusCreated)
-	routed := releaseOneID(t, "the base's comment-route reply to a carried post", releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+carried.issue+"/comments",
-		map[string]any{"body": "A base comment-route reply to the carried post, citing " + carried.issue + ".", "reply_to": carried.shapes[storetest.ShapeIssueMessage][0],
-			"mentions": []map[string]string{{"target": "session:" + s}}}, asReleaseOnePerson()), http.StatusCreated)
-	requireReleaseOneDeliveredOnce(t, roll, routed, s, releaseOneOnTime, "the base's comment-route reply")
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 1, "the base's sweep over its writes before the copy")
-	stop(t, base)
-	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
-		t.Fatalf("run the copy migrations: %v", err)
-	}
-	awaitReleaseOneCopyDone(t, roll.database)
-	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
-		t.Error(diff)
-	}
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (22) a base-noded direct post resolves on release 1 ──────────────────

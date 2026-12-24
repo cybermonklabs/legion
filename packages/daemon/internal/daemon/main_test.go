@@ -22,46 +22,6 @@ const daemonTestParallelism = 4
 
 var processDSN string
 
-// TestMain takes out of the process every variable that could lead the tests' real git and jj to
-// a workspace, remote or credential not their own (fixtureenv.MustGuard), keeping the three the
-// kept-decision property test reads: LEGION_KEPT_PROPERTY_SEED, which replays one run, and
-// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI sets none of them,
-// so it runs the test's own defaults; the guard keeps all three, so a developer may set any of
-// them by hand. It keeps the news record's model test's four the same way
-// (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
-// LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
-// LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It also keeps LEGION_CLAIMS_MEASURE,
-// which selects the claim-index build proofs' large seed and scan row, so a builds Job cannot
-// silently run their small-seed mode.
-//
-// It drops the migrated template testDSN and isolatedOutboxPool clone their databases from
-// (testpg.Main), drops the one template each scratch Dispatch of this process's build clones its
-// database from (scratchDispatchTemplateMain), removes the directory the tests' Envoy binaries
-// were built into (testbuild.Main), and shuts down testnats' in-process servers and ends its image
-// helper, which removes the containers the tests left (testnats.Main).
-//
-// It names one gh for every daemon the tests boot, LEGION_GH_PATH, this test binary: a boot
-// resolves gh from the process's environment (resolveTools), and the first gh on a machine's PATH
-// may be a script, which a boot refuses (RefuseScriptGH). Each test that booted a daemon on a
-// workflow configuration named this same binary itself (workflowConfigOn); named once here, those
-// tests can run beside each other, which a t.Setenv refuses. The tests of the resolution itself
-// hand resolveTools an environment of their own (tools_test.go).
-//
-// The guard runs for the test process alone. This binary is also the rig's role process, which its
-// launcher re-enters as TestIdleRigRoleProcess (idle_rig_pod_test.go) with the environment a role
-// of an issue pod is given: LEGION_IDLE_RIG_URL names the rig to serve, and LEGION_SANDBOX,
-// LEGION_ISSUE, LEGION_ROLE and LEGION_DAEMON_URL say which role of which issue it is. Guard takes
-// every LEGION_* variable out, so guarding that run would leave the child naming no rig at all: it
-// would return from its test, print PASS and exit 0, and the daemon would read every one of its
-// roles as a process that died at once. So the child's run is told apart by that variable and
-// skips the guard, keeping what its launcher handed it, which is what Guard's own doc asks for a
-// helper child ("that child keeps the variables its test hands it"); the git and jj it runs on a
-// rig's workspace run under the environment the rig hands it with that workspace
-// (idleRigWorkspaces.env), never under its own, and it goes on into m.Run as any other run of
-// this binary does, where the one test it names serves the rig. That child serves one rig and
-// clones no database and builds nothing, so it takes neither template nor build directory, and
-// it is told of no database either: the rig's launchers run without TestPostgres, so testPGEnv
-// takes LEGION_TEST_PG_DSN out of the child.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)

@@ -101,6 +101,7 @@ type resolvedDelivery struct {
 	wanted         contracts.ExpectsReply
 	frame          []byte
 	connectedOnly  bool
+	directSend     *listenerwire.DirectSend
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
@@ -120,6 +121,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
+	input.DirectSend = d.directSend
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
@@ -308,6 +310,10 @@ func openCommentDeliveryAttempt(
 	return claim, nil
 }
 
+func lockCommentMention(ctx context.Context, tx pgx.Tx, commentID, target string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from comment_mentions where comment_id = $1 and target = $2 for update`, commentID, target)
+}
+
 func (s *server) claimCommentDeliveryAttempt(
 	ctx context.Context, comment model.Comment, target ResolvedMention, actor model.Actor,
 	retry func(context.Context, pgx.Tx, claimedCommentDelivery) error,
@@ -329,9 +335,7 @@ func (s *server) claimCommentDeliveryAttempt(
 		return claimedCommentDelivery{}, deletedPostError(refs.ItemComment)
 	}
 	claimed := claimedCommentDelivery{comment: stored}
-	if _, err := tx.Exec(ctx, `
-		select 1 from comment_mentions where comment_id = $1 and target = $2 for update
-	`, stored.ID, target.Target); err != nil {
+	if err := lockCommentMention(ctx, tx, stored.ID, target.Target); err != nil {
 		return claimedCommentDelivery{}, err
 	}
 	var takeable bool

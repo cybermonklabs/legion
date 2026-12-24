@@ -2,24 +2,19 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> [--skip <Test>]... | --check <check> --test <Test>) <inner> [<argument>...]" >&2
   exit 2
 }
 
-builds=()
 declared=()
 tools=()
 base_build=
 wrapper=
 wrapper_args=()
 test=
+skipped=()
 while (($# > 0)); do
   case "$1" in
-  --build)
-    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout)$ ]] || usage
-    builds+=("$2")
-    shift 2
-    ;;
   --declare)
     (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=[^/].*$ ]] || usage
     declared+=("$2")
@@ -50,6 +45,11 @@ while (($# > 0)); do
     wrapper_args+=(--check "$2")
     shift 2
     ;;
+  --skip)
+    (($# >= 2)) && [[ "$2" =~ ^Test[A-Za-z0-9_]+$ ]] || usage
+    skipped+=("$2")
+    shift 2
+    ;;
   --test)
     (($# >= 2)) || usage
     test=$2
@@ -60,6 +60,7 @@ while (($# > 0)); do
   esac
 done
 (($# >= 1)) && [[ -n "$wrapper" ]] || usage
+[[ -z "$test" || ${#skipped[@]} == 0 ]] || usage
 inner=$1
 shift
 : "${TEST_TMPDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_TMPDIR}"
@@ -102,36 +103,42 @@ if [[ -n "$base_build" ]]; then
   export TMPDIR="$TEST_TMPDIR/tmp"
 fi
 
-if ((${#builds[@]} > 0)); then
-  pin=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || {
-    echo "dispatch-build-test.sh: missing .bazelversion runfile" >&2
-    exit 2
-  }
-  root=$(dirname "$pin")
-  git_root=$(git -C "$root" rev-parse --show-toplevel) || {
-    echo "dispatch-build-test.sh: $root is not a git checkout" >&2
-    exit 2
-  }
-  [[ "$git_root" == "$root" ]] || {
-    echo "dispatch-build-test.sh: $root is not the checkout root ($git_root)" >&2
-    exit 2
-  }
-  prepare=$root/packages/envoy/scripts/dispatch-build-prepare.sh
-
-  declare -A prepared=()
-  prepare_build() {
-    if [[ -z "${prepared[$1]:-}" ]]; then
-      "$prepare" prepare "$1" "$TEST_TMPDIR/dispatch-$1"
-      prepared[$1]=1
-    fi
-  }
-  for pair in ${builds[@]+"${builds[@]}"}; do
-    variable=${pair%%=*} build=${pair#*=}
-    prepare_build "$build"
-    export "$variable=$TEST_TMPDIR/dispatch-$build"
-  done
-fi
-
 filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
+skip=
+for name in ${skipped[@]+"${skipped[@]}"}; do
+  skip+=${skip:+|}$name
+done
+[[ -z "$skip" ]] || filter=(-test.skip "^($skip)\$")
+
+dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
+if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
+  [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ &&
+    $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage
+  IFS=, read -r -a cases <<< "$dedicated"
+  count=${#cases[@]}
+  ((TEST_TOTAL_SHARDS > count && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
+  declare -A seen=()
+  for name in "${cases[@]}"; do
+    [[ ! -v seen[$name] ]] || usage
+    seen[$name]=1
+  done
+  for name in ${skipped[@]+"${skipped[@]}"}; do
+    [[ ! -v seen[$name] ]] || usage
+  done
+  : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
+  if ((TEST_SHARD_INDEX < count)); then
+    name=${cases[TEST_SHARD_INDEX]}
+    unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
+    listed=$(GO_TEST_WRAP=0 "$inner" -test.list "^$name\$")
+    if [[ $'\n'$listed$'\n' != *$'\n'$name$'\n'* ]]; then
+      echo "dispatch-build-test.sh: the inner declares no dedicated test named $name" >&2
+      exit 1
+    fi
+    filter=(-test.run "^$name\$")
+  else
+    export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - count)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - count))
+    filter=(-test.skip "^(${dedicated//,/|}${skip:+|$skip})\$")
+  fi
+fi
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"

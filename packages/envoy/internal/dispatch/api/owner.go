@@ -46,7 +46,7 @@ func commentOwner(comment model.Comment) owner {
 }
 
 func lockDirectPost(ctx context.Context, tx pgx.Tx, id string) error {
-	if _, err := tx.Exec(ctx, `select 1 from comments where id = $1 for no key update`, id); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select 1 from comments where id = $1 for no key update`, id); err != nil {
 		return fmt.Errorf("lock the direct post %s: %w", id, err)
 	}
 	return nil

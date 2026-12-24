@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keepEvery is the tick these tests give keepSignIns.
 const keepEvery = 20 * time.Millisecond
 
-// keepingSignIns is a keeper a row started (startKeeping): the fake its Broker's timers run on, a
-// reading of how often it has asked its SignIns, the stop of its context, and due, the moment of
-// the keeper's next tick on fake.
 type keepingSignIns struct {
 	fake *clocktest.Fake
 	asks func() int
@@ -29,12 +25,6 @@ type keepingSignIns struct {
 	due  time.Time
 }
 
-// startKeeping starts b with a short tick on b's own clock, the clocktest.Fake that
-// machineIdentityBrokerOn gave it. Start returns only once startIdentity's bound on its first
-// identity trade fires, since the fixture's identity reads a token file no row writes, so
-// startKeeping fires that bound on the fake, once the keeper's first tick is armed: keepSignIns
-// starts before startIdentity, and its ticker reads t0, since nothing has moved the fake. The
-// keeper then waits for its first tick, which the row fires.
 func startKeeping(t *testing.T, b *Broker, signIns *stubSignIns) *keepingSignIns {
 	t.Helper()
 	fake, ok := b.Clock.(*clocktest.Fake)
@@ -71,9 +61,6 @@ func startKeeping(t *testing.T, b *Broker, signIns *stubSignIns) *keepingSignIns
 	}
 }
 
-// tick fires the keeper's next n ticks, one at a time, and returns once the pass of the last one
-// has ended: the ticker arms each tick only once the pass before it is done (clock.Ticker), so
-// the next tick armed says the last pass ended, whether it asked or not.
 func (k *keepingSignIns) tick(t *testing.T, n int) {
 	t.Helper()
 	for range n {
@@ -83,7 +70,6 @@ func (k *keepingSignIns) tick(t *testing.T, n int) {
 	k.fake.AwaitArmedAt(t, "the keeper's tick after the pass", k.due)
 }
 
-// asksOnTicks fails t, saying why, unless the keeper asks exactly once a tick over its next n.
 func asksOnTicks(t *testing.T, k *keepingSignIns, n int, why string) {
 	t.Helper()
 	before := k.asks()
@@ -93,7 +79,6 @@ func asksOnTicks(t *testing.T, k *keepingSignIns, n int, why string) {
 	}
 }
 
-// asksStop fails t unless the keeper, still running, asks nothing over ten ended passes.
 func asksStop(t *testing.T, k *keepingSignIns, why string) {
 	t.Helper()
 	settled := k.asks()
@@ -103,10 +88,6 @@ func asksStop(t *testing.T, k *keepingSignIns, why string) {
 	}
 }
 
-// stopAndHold stops the keeper and fails t on an ask made while it stops or after. The count is
-// read before the stop, after the last tick's pass has ended and with the fake still, so no tick
-// can come between the two; the stop is read from the keeper's next tick leaving what is armed
-// (its loop returned and stopped its ticker); then ten ticks' time passes on the fake.
 func stopAndHold(t *testing.T, k *keepingSignIns, why string) {
 	t.Helper()
 	settled := k.asks()
@@ -124,11 +105,6 @@ func stopAndHold(t *testing.T, k *keepingSignIns, why string) {
 	}
 }
 
-// TestAHelperAsksForItsSignInOnATickAndStopsWithItsContext: with a box enrolled under the
-// sign-in, the helper asks SignIns for the sign-in's credential on every tick, which is what
-// trades it again before it lapses, with no enrolment needed; an ask that fails, the sign-in still
-// on the box and the broker not serving, is asked again at the next tick, and keeps the box's
-// record; and no ask comes once the helper's context has ended.
 func TestAHelperAsksForItsSignInOnATickAndStopsWithItsContext(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -148,13 +124,6 @@ func TestAHelperAsksForItsSignInOnATickAndStopsWithItsContext(t *testing.T) {
 	stopAndHold(t, k, "after its context ended")
 }
 
-// TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt: each trade of the sign-in moves
-// its "last used" on Dispatch's sign-ins page, so the helper asks for it only while an enrollment
-// may stand under it. Rows: nothing enrolled, so no ask; a session of the helper's own enrolled
-// under this machine's credential before the person signed in, which no trade of a sign-in keeps,
-// so no ask; a session enrolled under the sign-in, asked for until its revoke; and a box a
-// launcher enrolled under the sign-in, which renews with its own key and tells the helper
-// nothing, asked for by the helper started after it, until it is unenrolled.
 func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -296,11 +265,6 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 	})
 }
 
-// TestSignInHoldsCountWhatMayStandUnderTheSignIn is the rule keepSignIns reads, on a clock of the
-// test's own: a session counts while its lease runs unless this helper enrolled it under its own
-// machine credential, and one it renews without having enrolled it counts. A box, and a sign-in
-// held for want of a record, count whatever the time while the sign-in they name is the one on the
-// box, until the box ends or another sign-in takes that one's place, which drops them.
 func TestSignInHoldsCountWhatMayStandUnderTheSignIn(t *testing.T) {
 	t.Parallel()
 	const ada, adaAgain = "thumbprint-of-adas-key", "thumbprint-of-adas-next-key"
@@ -365,10 +329,6 @@ func TestSignInHoldsCountWhatMayStandUnderTheSignIn(t *testing.T) {
 	}
 }
 
-// TestSignInHoldsDecidedTwiceKeepTheirRecord: what a record that was not read holds is decided
-// once, but a second decide cannot take the record's path from the helper: a box recorded after
-// two decisions is still saved to the record, as is the box recorded before them, which was not
-// saved while the decision waited.
 func TestSignInHoldsDecidedTwiceKeepTheirRecord(t *testing.T) {
 	t.Parallel()
 	const ada = "thumbprint-of-adas-key"
@@ -396,12 +356,6 @@ func TestSignInHoldsDecidedTwiceKeepTheirRecord(t *testing.T) {
 	}
 }
 
-// TestAHelperDecidesWhatAMissingRecordHoldsOnlyOnceItCanTell: a missing record on a machine where
-// no helper ran before (FirstOnMachine: the identity key was made at this start) holds nothing,
-// though a person signed in before the helper's first start, and starts an empty record; and a
-// helper that cannot tell which sign-in is on the box at its start (two people signed in and none
-// named) writes no record, so a restart cannot read a record that holds nothing, and holds the
-// sign-in on the box at the first tick that can tell.
 func TestAHelperDecidesWhatAMissingRecordHoldsOnlyOnceItCanTell(t *testing.T) {
 	t.Parallel()
 	t.Run("the first start on a new machine", func(t *testing.T) {

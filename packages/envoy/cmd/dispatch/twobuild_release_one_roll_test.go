@@ -291,6 +291,19 @@ func releaseOneAttempts(t *testing.T, database *store.Store, id string) []releas
 	return attempts
 }
 
+// requireReleaseOneNoFailedAttempt fails the test naming each attempt of the posts that reads
+// failed.
+func requireReleaseOneNoFailedAttempt(t *testing.T, database *store.Store, what string, posts ...string) {
+	t.Helper()
+	for _, post := range posts {
+		for _, attempt := range releaseOneAttempts(t, database, post) {
+			if attempt.State == "failed" {
+				t.Errorf("%s: attempt %d of %s to %s reads failed: %v", what, attempt.Attempt, post, attempt.Target, attempt.Error)
+			}
+		}
+	}
+}
+
 // awaitReleaseOneAttempt waits until attempt of the comment id is in a state settled accepts.
 func awaitReleaseOneAttempt(t *testing.T, database *store.Store, id string, attempt int, what string, settled func(releaseOneAttempt) bool) releaseOneAttempt {
 	t.Helper()

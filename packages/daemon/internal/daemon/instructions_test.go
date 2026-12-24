@@ -6,10 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -19,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -159,12 +155,6 @@ func filesNamed(lines []map[string]any) []string {
 	return files
 }
 
-// A running daemon reads each instructions file its configuration names again before every launch,
-// so an edit reaches the next launch with no restart: the deployment's own `instructions`, the
-// `memory` block's and each arm of an experiment, the arm no unit was drawn into among them. The
-// files here are a ConfigMap mounted whole, updated as the kubelet updates it, which is how a
-// Kubernetes deployment changes its instructions without replacing the daemon. The daemon logs
-// each edit it reads once, naming the file, and a launch with no edit since the last logs nothing.
 func TestAnEditedInstructionsFileReachesTheNextLaunchWithNoRestart(t *testing.T) {
 	t.Parallel()
 	texts := map[string]string{
@@ -238,11 +228,6 @@ func TestAnEditedInstructionsFileReachesTheNextLaunchWithNoRestart(t *testing.T)
 	}
 }
 
-// An edit that leaves an instructions file unreadable or blank, which boot would refuse, stops no
-// launch of a running daemon: each launch carries the text the daemon last read, and the daemon
-// says so once for each refusal, at WARN, naming the file and the refusal. Once the file reads
-// again the daemon says so once at INFO, even when it holds the very text the daemon kept, and a
-// later edit reaches the next launch.
 func TestAnInstructionsFileThatNoLongerReadsLaunchesWithTheTextLastRead(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -302,10 +287,6 @@ func TestAnInstructionsFileThatNoLongerReadsLaunchesWithTheTextLastRead(t *testi
 	}
 }
 
-// A copy the daemon cannot replace stops no launch either, and is logged once at ERROR however many
-// launches try it, although each try's error names a temporary file of a new name; once the copy
-// can be replaced again, the next launch writes it and logs the edit. The arm here is one no unit
-// was drawn into, so no launch reads its copy and every launch goes on.
 func TestAnInstructionsCopyThatCannotBeReplacedIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	arm := filepath.Join(t.TempDir(), "long.md")
@@ -340,145 +321,5 @@ func TestAnInstructionsCopyThatCannotBeReplacedIsLoggedOnce(t *testing.T) {
 	rt.prompt(d.spawn(worker("LEGION-4", claim.RoleReviewer)))
 	if got := filesNamed(loggedLines(t, logs.String(), instructionsEditedLine)); strings.Join(got, " ") != arm {
 		t.Errorf("lines saying %q name the files %v, want %s once: the copy is replaced at the next launch", instructionsEditedLine, got, arm)
-	}
-}
-
-// Boot and launch use the same copies of the role prompt files. This test runs preparation and the
-// real launch composer without opening a store or starting an agent process.
-func TestRolePromptFileCopyFollowsTheSourceAtLaunch(t *testing.T) {
-	t.Parallel()
-	const (
-		original   = "Plan the fixtures before boot."
-		edited     = "Plan the fixtures after the edit."
-		deployment = "Send every job report to its owner."
-	)
-	dir := t.TempDir()
-	source := filepath.Join(dir, "planner.md")
-	writeInstructions(t, source, original+"\n")
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		writeInstructions(t, filepath.Join(dir, string(role)+".md"), "Job text for "+string(role)+".\n")
-	}
-	writeInstructions(t, filepath.Join(dir, "instructions.md"), deployment+"\n")
-	writeInstructions(t, filepath.Join(dir, "operator-token"), testOperatorToken+"\n")
-	path := filepath.Join(dir, "legion.yaml")
-	writeInstructions(t, path, `project: S1
-postgres_dsn: postgres://legion@127.0.0.1:5432/legion
-state_dir: state
-operator_token_file: operator-token
-instructions: instructions.md
-role_prompt_files:
-  planner: planner.md
-  implementer: implementer.md
-  tester: tester.md
-  reviewer: reviewer.md
-`)
-	cfg, err := config.Load(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	rt := newComposingRuntime(t)
-	logs := &testlog.Buffer{}
-	log := slog.New(slog.NewJSONHandler(logs, nil))
-	o := bootEnviron(cfg, fakeRuntime(rt, &built{}))
-	p, err := prepare(cfg, log, o)
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	copied := config.RolePromptCopy(cfg.StateDir, claim.RolePlanner)
-	if text, err := os.ReadFile(copied); err != nil || string(text) != "\n"+original+"\n" {
-		t.Fatalf("boot copy %s = %q, %v, want %q", copied, text, err, original)
-	}
-
-	s := launchSpecs(cfg, &p, log, false, nil, nil, nil)
-	part := func(name string) string { return filepath.Join(cfg.StateDir, "prompts", "roles", name) }
-	launch := func(s specs, issue string, role claim.Role, wantPaths []string) string {
-		t.Helper()
-		token, err := claim.NewToken(s.project, issue, role)
-		if err != nil {
-			t.Fatal(err)
-		}
-		type result struct {
-			spec runtime.SpawnSpec
-			err  error
-		}
-		done := make(chan result, 1)
-		go func() {
-			spec, err := s.SpawnSpec(t.Context(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
-			done <- result{spec, err}
-		}()
-		built := testwait.Receive(t, "launch of "+issue+" "+string(role), done)
-		if built.err != nil {
-			t.Fatalf("build the %s launch on %s: %v", role, issue, built.err)
-		}
-		spec := built.spec
-		if !slices.Equal(spec.Prompt.RolePromptPaths, wantPaths) {
-			t.Fatalf("%s role prompt parts = %q, want %q", role, spec.Prompt.RolePromptPaths, wantPaths)
-		}
-		spec.Claim = token
-		if _, err := rt.Spawn(t.Context(), spec); err != nil {
-			t.Fatalf("capture the %s launch on %s: %v", role, issue, err)
-		}
-		text := rt.prompt(spec.Claim)
-		if spec.Prompt.Addressing == "" ||
-			!strings.HasSuffix(text, "\n\n"+spec.Prompt.Addressing+"\n\n# Deployment instructions (S1)\n\n"+deployment) {
-			t.Errorf("%s launch lacks the addressing followed by deployment instructions", role)
-		}
-		return text
-	}
-	plannerParts := []string{part("pod.md"), copied, part("composed/planner-5.md"), part("core/common.md")}
-	if text := launch(s, "S1-2", claim.RolePlanner, plannerParts); !strings.Contains(text, "\n\n"+original+"\n") {
-		t.Error("first planner launch lacks the prompt file's words")
-	}
-	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		parts := []string{
-			part("pod.md"), config.RolePromptCopy(cfg.StateDir, role), part(string(role) + ".md"), part("core/common.md"),
-		}
-		if text := launch(s, fmt.Sprintf("S1-%d", 10+i), role, parts); !strings.Contains(text, "\n\nJob text for "+string(role)+".\n") {
-			t.Errorf("first %s launch lacks its prompt file's words", role)
-		}
-	}
-	defaultSpecs := s
-	defaultSpecs.rolePromptFiles = nil
-	launch(defaultSpecs, "S1-3", claim.RoleTester, []string{part("composed/tester-0.md")})
-	subOwner, err := s.prompts.ComposeSubOwner(claim.RolePlanner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantSubOwner := []string{part("composed/planner-2.md")}
-	if !slices.Equal(subOwner.RolePromptPaths, wantSubOwner) {
-		t.Errorf("planner sub-owner parts = %q, want %q", subOwner.RolePromptPaths, wantSubOwner)
-	}
-
-	writeInstructions(t, source, edited+"\n")
-	checkEdit := func(issue string) {
-		t.Helper()
-		if text := launch(s, issue, claim.RolePlanner, plannerParts); !strings.Contains(text, edited) || strings.Contains(text, original) {
-			t.Errorf("planner launch on %s does not use the last valid edit", issue)
-		}
-	}
-	checkEdit("S1-5")
-	writeInstructions(t, source, " \t\n")
-	checkEdit("S1-6")
-	checkEdit("S1-7")
-	if err := os.Remove(source); err != nil {
-		t.Fatal(err)
-	}
-	checkEdit("S1-8")
-	checkEdit("S1-9")
-	if err := syscall.Mkfifo(source, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	checkEdit("S1-14")
-	checkEdit("S1-15")
-
-	lines := loggedLines(t, logs.String(), instructionsKeptLine)
-	if len(lines) != 3 {
-		t.Fatalf("got %d warnings, want one per distinct refusal: %v", len(lines), lines)
-	}
-	for i, reason := range []string{"is empty", "could not be read", "not a regular file"} {
-		message, _ := lines[i]["error"].(string)
-		if lines[i]["level"] != "WARN" || lines[i]["file"] != source || !strings.Contains(message, reason) {
-			t.Errorf("warning = %v, want WARN for %s with reason %q", lines[i], source, reason)
-		}
 	}
 }

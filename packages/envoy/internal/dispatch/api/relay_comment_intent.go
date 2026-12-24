@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -284,12 +285,19 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	if (comment.IssueKey == nil && comment.ArtifactID == nil) || c.queuesUnknownSession {
 		wanted = contracts.ExpectsReplyOptional
 	}
+	connectedOnly := c.read.ConnectedOnly || isSessionSwitchComment(comment, target.Delivery)
+	var directSend *listenerwire.DirectSend
+	if !connectedOnly && comment.IssueKey == nil && comment.ArtifactID == nil && comment.BroadcastID == nil &&
+		comment.Author.Kind == "user" && comment.Author.Act == nil &&
+		strings.HasPrefix(c.intent.Target, "session:") &&
+		(target.Delivery == "steer" || target.Delivery == "aside") {
+		directSend = &listenerwire.DirectSend{MessageID: comment.ID, Attempt: renewed.attempt}
+	}
 	c.send = resolvedDelivery{
 		target: target, route: target.Target,
 		post: c.post(),
 		body: comment.Body, idempotencyKey: c.intent.DedupeID, urgency: c.read.Urgency,
-		wanted: wanted, frame: frame,
-		connectedOnly: c.read.ConnectedOnly || isSessionSwitchComment(comment, target.Delivery),
+		wanted: wanted, frame: frame, connectedOnly: connectedOnly, directSend: directSend,
 	}
 	return c.send, nil, nil
 }
@@ -566,10 +574,7 @@ func (s *server) renewCommentIntentClaim(
 }
 
 func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target string, attempt int) error {
-	_, err := tx.Exec(ctx, `
-		select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
-	`, commentID, target, attempt)
-	return err
+	return store.ExecLockWait(ctx, tx, `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`, commentID, target, attempt)
 }
 
 func (s *server) undoStoppedMentionResolution(

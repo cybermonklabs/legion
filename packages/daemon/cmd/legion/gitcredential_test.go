@@ -52,7 +52,6 @@ func runGitCredentialHere(t *testing.T, stdin string, args ...string) (code int,
 }
 
 func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, defaultDir := gitCredentialBundle(t)
 	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o700); err != nil {
 		t.Fatal(err)
@@ -266,7 +265,6 @@ func renamedCredentialBundle(t *testing.T, source appauth.Source, served []ghrep
 }
 
 func TestGitCredentialAnswersARenamedRepositoryWithTheOwnerItMovedTo(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	moved := []ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")}
 	for _, tc := range []struct {
@@ -548,7 +546,6 @@ func TestGitCredentialPrefersTheParentWhenBothOwnersAreServed(t *testing.T) {
 }
 
 func TestGitCredentialReadsTheForkWithGHConfigDirsToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
 	forkOfAcme := forkReadFixture(t, "fork-of-a-served-repository.http")
 	for _, tc := range []struct{ name, configDir, token string }{
@@ -606,7 +603,6 @@ func TestGitCredentialReadsTheForkWithGHConfigDirsToken(t *testing.T) {
 }
 
 func TestGitCredentialsForkReadLeavesTheAirlocksProxyOut(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
 	want := map[string]string{
@@ -637,7 +633,6 @@ func TestGitCredentialsForkReadLeavesTheAirlocksProxyOut(t *testing.T) {
 }
 
 func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
 	const bundle = "/invented/airlock-bundle.pem"
 	always := map[string]string{

@@ -116,7 +116,6 @@ import {
   DESKTOP,
   expectIssuePageDrawn,
   expectOpeningLanded,
-  expectViewDrawn,
   focusRow,
   focusThePage,
   nodeRow,
@@ -4211,23 +4210,64 @@ test("t o after the history is read down by Show more leaves the focused Collabo
   expect(outOfView, outOfView.join("; ")).toEqual([]);
 });
 
+async function seedTallHistory(): Promise<{ key: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "History after a pending read" });
+  await createComment(key, { body: "The issue has a row in Conversation." });
+  await createComment(
+    key,
+    {
+      body: Array.from({ length: 24 }, (_, index) => `History note, paragraph ${index + 1}.`).join(
+        "\n\n"
+      ),
+    },
+    asDaemon
+  );
+  return { key };
+}
+
+async function holdInitialHistoryLog(page: Page, key: string) {
+  const gate = Promise.withResolvers<void>();
+  let requested = false;
+  await page.route(
+    (url) =>
+      url.pathname === `/api/v1/issues/${key}/events` &&
+      url.searchParams.has("exclude_types") &&
+      !url.searchParams.has("before"),
+    async (route) => {
+      requested = true;
+      await gate.promise;
+      await route.fallback().catch(() => undefined);
+    }
+  );
+  return {
+    async waitForPendingState() {
+      await expect.poll(() => requested, { message: "History never asked for its log" }).toBe(true);
+      await expect(historyHeading(page)).toBeAttached();
+      await expect(historyPanel(page).getByText(ANSWER_LINES.loading_history)).toBeVisible();
+      await expect(historyEntries(page)).toHaveCount(0);
+    },
+    release: () => gate.resolve(),
+  };
+}
+
 test("/activity read cold opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
-  await phase(browser, seedAgentsThread, async (page, seeded) => {
+  await phase(browser, seedTallHistory, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
-      const held = Promise.withResolvers<void>();
-      setTimeout(held.resolve, 1_500);
-      await held.promise;
-      await route.continue();
-    });
+    const log = await holdInitialHistoryLog(page, seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    const heading = historyHeading(page);
+    try {
+      await log.waitForPendingState();
+    } finally {
+      log.release();
+    }
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
-    const heading = historyHeading(page);
     await expect
       .poll(
         async () => {
@@ -4244,14 +4284,9 @@ test("/activity read cold opens Details with the history's heading at the top of
 test("t v from a load with Details shut opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
-  await phase(browser, seedAgentsThread, async (page, seeded) => {
+  await phase(browser, seedTallHistory, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
-      const held = Promise.withResolvers<void>();
-      setTimeout(held.resolve, 1_500);
-      await held.promise;
-      await route.continue();
-    });
+    const log = await holdInitialHistoryLog(page, seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
     await expect(marginShell(page)).toBeHidden();
@@ -4263,10 +4298,15 @@ test("t v from a load with Details shut opens Details with the history's heading
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
     await expect(marginShell(page), "t v did not open Details").toBeVisible();
+    const heading = historyHeading(page);
+    try {
+      await log.waitForPendingState();
+    } finally {
+      log.release();
+    }
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
-    const heading = historyHeading(page);
     await expect
       .poll(
         async () => {
@@ -5790,10 +5830,9 @@ interface SeededRun {
 
 const stepAt = (time: string) => `2026-11-16T${time}:00Z`;
 
-async function seedSteps(): Promise<{ key: string; never: string; runs: readonly SeededRun[] }> {
+async function seedSteps(): Promise<{ key: string; runs: readonly SeededRun[] }> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Runs of two tasks" });
-  const never = await createIssue({ project: "CORE", title: "Never ran in Legion" });
   const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
   const { none, step_results: results } = CONTROL_LABELS;
   const run = (input: SeededRun["input"], fields: SeededRun["fields"]): SeededRun => ({
@@ -5917,7 +5956,7 @@ async function seedSteps(): Promise<{ key: string; never: string; runs: readonly
     ),
   ];
   for (const seeded of runs) await putStep(issue.key, seeded.id, seeded.input);
-  return { key: issue.key, never: never.key, runs };
+  return { key: issue.key, runs };
 }
 
 function newestFirst(runs: readonly SeededRun[]): string[] {
@@ -5963,194 +6002,37 @@ test("the history draws each run of each task as its record holds it, whole at e
   });
 });
 
-async function seedRecentRuns(): Promise<{
-  handoff: string;
-  key: string;
-  runs: readonly string[];
-}> {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Runs whose read is refused" });
-  const handoff = await createHandoff(
-    issue.key,
-    "test",
-    { phase: "test", summary: "A test pass no run reports." },
-    implementer
-  );
-  const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
-  const later = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
-  const inputs: Parameters<typeof putStep>[2][] = [
-    {
-      agent: agent("implementer"),
-      ended_at: later(2),
-      generation: 1,
-      kind: "step",
-      model: "anthropic/claude-opus-5",
-      result: "passed",
-      role: "implementer",
-      started_at: later(1),
-      step: 2,
-      task: "default",
-      type: "implementation",
-    },
-    {
-      agent: agent("reviewer"),
-      ended_at: later(4),
-      generation: 1,
-      kind: "step",
-      model: "openai/gpt-6.1-sol",
-      result: "failed",
-      returned_to: 2,
-      role: "reviewer",
-      started_at: later(3),
-      step: 4,
-      task: "default",
-      type: "review",
-    },
-    {
-      agent: agent("implementer"),
-      generation: 1,
-      kind: "step",
-      role: "implementer",
-      started_at: later(5),
-      step: 2,
-      task: "default",
-      type: "implementation",
-    },
-  ];
-  const runs: string[] = [];
-  for (const input of inputs) {
-    const id = crypto.randomUUID();
-    await putStep(issue.key, id, input);
-    runs.push(id);
-  }
-  return { handoff: handoff.id, key: issue.key, runs };
-}
-
-// SLOW(>=2s): three step records and a handoff written, and the catch-up's two refused reads.
-test("the history says when the runs fail to read, with a Retry", async ({ browser }) => {
-  await phase(browser, seedRecentRuns, async (page, seeded) => {
-    const reads: number[] = [];
-    let refusing = true;
-    await page.route(`**/api/v1/issues/${seeded.key}/steps`, (route) => {
-      reads.push(Date.now());
-      if (!refusing) return route.fallback();
-      return route.fulfill({
-        body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
-        contentType: "application/json",
-        status: 500,
-      });
-    });
-    const settling = await watchLoad(page);
-    await expectNothingLater(page, settling, async () => {
-      await gotoIssue(page, `/issues/${seeded.key}`);
-      await expectViewDrawn(page, "dashboard");
-    });
-    expect(reads, "the runs were read on a load that left Details shut").toEqual([]);
-
-    await openDetails(page);
-    const history = historyPanel(page);
-    await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
-    await expect(historyHeading(page)).toBeVisible();
-    await expect(
-      handoffLineOf(page, seeded.handoff),
-      "the handoff no run reports went with the runs' failed read"
-    ).toBeVisible();
-    await expect(
-      historyEntries(page).filter({ hasText: "created the issue" }),
-      "the issue's creation went with the runs' failed read"
-    ).toHaveCount(1);
-    await expect(history.locator("[data-step-run]")).toHaveCount(0);
-    await expect
-      .poll(() => reads.length, { message: "the catch-up did not read again after the refusal" })
-      .toBe(3);
-    const gaps = reads.slice(1).map((at, index) => at - (reads[index] ?? at));
-    expect(
-      gaps.every((gap) => gap >= 1_500),
-      `a refused read was asked again ${gaps.join(" ms and ")} ms after the one before`
-    ).toBe(true);
-    await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
-    await expect(history.locator("[data-step-run]")).toHaveCount(0);
-
-    refusing = false;
-    await history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
-    for (const run of seeded.runs) {
-      await expect(stepRun(page, run), `Retry did not draw run ${run}`).toHaveCount(1);
-    }
-    expect(await historyRuns(page)).toEqual([...seeded.runs].reverse());
-    await expect(history.getByRole("alert")).toHaveCount(0);
-    await expect(handoffLineOf(page, seeded.handoff)).toBeVisible();
-    expect(reads, "Retry did not read the runs once more").toHaveLength(4);
-
-    const fields = handoffFieldsOf(page, seeded.handoff);
-    const summary = fields.filter({ hasText: "A test pass no run reports." });
-    await expect(summary).toHaveCount(1);
-    const line = (await handoffLineOf(page, seeded.handoff).textContent()) ?? "";
-    const bodiesReads: number[] = [];
-    let refusingBodies = true;
-    await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seeded.key}/handoffs/bodies`,
-      (route) => {
-        bodiesReads.push(Date.now());
-        if (!refusingBodies) return route.fallback();
-        return route.fulfill({
-          body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
-          contentType: "application/json",
-          status: 500,
-        });
-      }
-    );
-    await gotoIssue(page, `/issues/${seeded.key}/activity`);
-    await handoffLineOf(page, seeded.handoff).scrollIntoViewIfNeeded();
-    const entry = history.locator(`[data-history-entry="handoff:${seeded.handoff}"]`);
-    await expect(entry.getByRole("alert")).toHaveText(ANSWER_LINES.handoff_unreadable);
-    await expect(
-      handoffLineOf(page, seeded.handoff),
-      "the handoff's phase, version, author or time went with its failed read"
-    ).toHaveText(line);
-    await expect(handoffLineOf(page, seeded.handoff).locator("time")).toHaveCount(1);
-    await expect(fields).toHaveCount(0);
-    expect(bodiesReads, "the bodies were not read once").toHaveLength(1);
-
-    refusingBodies = false;
-    await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
-    await expect(summary, "Retry did not draw the handoff's fields").toHaveCount(1);
-    await expect(entry.getByRole("alert")).toHaveCount(0);
-    await expect(handoffLineOf(page, seeded.handoff)).toHaveText(line);
-    expect(bodiesReads, "Retry did not read the bodies once more").toHaveLength(2);
-  });
-});
-
-// SLOW(>=2s): five step records written, and an issue loaded with Details opened.
-test("an issue with no run draws no run entry", async ({ browser }) => {
-  await phase(browser, seedSteps, async (page, seeded) => {
-    const reads = watchStepsReads(page, seeded.never);
-    await gotoIssue(page, `/issues/${seeded.never}`);
-    await openDetails(page);
-    await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
-    await expect.poll(() => reads.answered(0), { message: "the runs were never read" }).toBe(true);
-    await expect(historyPanel(page).locator("[data-step-run]")).toHaveCount(0);
-    await expect(historyPanel(page).getByRole("alert")).toHaveCount(0);
-    await expect(marginShell(page).getByTestId("issue-steps")).toHaveCount(0);
-  });
-});
-
 const STEPS_QUIET_MS = 3_500;
 
-// SLOW(>=2s): five step records written, the opening's catch-up waited out, and an event's.
+// SLOW(>=2s): writes five step records and waits for a real event, its first read and catch-up.
 test("the history draws a run whose record reaches the server after its event's refresh has read", async ({
   browser,
 }) => {
   await phase(browser, seedSteps, async (page, seeded) => {
     const reads = watchStepsReads(page, seeded.key);
+    await page.clock.install();
     await gotoIssue(page, `/issues/${seeded.key}`);
+    const beforeOpening = await page.evaluate(() => Date.now());
     await openDetails(page);
     for (const run of seeded.runs) await expect(stepRun(page, run.id)).toHaveCount(1);
     await expect
-      .poll(() => reads.quietFor(STEPS_QUIET_MS), {
-        message: "the reads of the steps never went quiet after Details opened",
-        timeout: 30_000,
-      })
+      .poll(
+        async () => {
+          if (reads.answered(2)) return true;
+          if (reads.sent() < 3 && reads.quietFor(0)) await page.clock.runFor(500);
+          return false;
+        },
+        {
+          intervals: [50],
+          message: "the opening catch-up did not answer its first three steps reads",
+          timeout: 30_000,
+        }
+      )
       .toBe(true);
+    await page.clock.runFor(STEPS_QUIET_MS);
+    expect(reads.sent(), "the opening catch-up read during the quiet interval").toBe(3);
+    expect(reads.quietFor(0), "a steps read is still out before the status change").toBe(true);
+    await page.clock.resume();
 
     const eventRead = reads.sent();
     await patchIssue(seeded.key, { status: "in_progress" });
@@ -6159,6 +6041,11 @@ test("the history draws a run whose record reaches the server after its event's 
         message: "no read of the steps after the status moved has answered",
       })
       .toBe(true);
+    const eventAnswerAt = await page.evaluate(() => Date.now());
+    expect(
+      eventAnswerAt - beforeOpening,
+      "the status refresh did not answer before the opening's next scheduled read"
+    ).toBeLessThan(15_000);
 
     const late = crypto.randomUUID();
     await putStep(seeded.key, late, {

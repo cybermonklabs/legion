@@ -5,16 +5,11 @@ body: |-
   injected. The take is sent again while a process without the route answers no route. A take, of
   a post or of a direct message, now waits on Dispatch up to 18.75 s, not 10 s, before the frame
   arrives as a card, so a failure that can clear is asked again at 0, 1, 3, 7 and 15 s. Its card,
-  its BTW answer and its take record name the post as a message's do, and the list of people's
-  answers holds such a post back while it is untaken or withdrawn by Stop. A comment's answer goes
-  to `POST /api/v1/comments/{id}/direct-replies` when its frame names the session as the post's
-  owner or names no owner, and to the comment reply route otherwise. The list of people's answers
-  is read with `targeted_comments=true`, and the take of every Dispatch delivery, a comment that
-  mentions the session on an issue or a document included, is recorded by its post's id, as a
-  card, a BTW answer or a turn. Each delivery the session receives is recorded in the session file
-  (`envoy-dispatch-delivery-received`), so an item the list does not mark targeted, as a process
-  of an older build lists a moved post's comment twin or a mention, is held back while its
-  delivery is untaken and left out after Stop withdrew it.
+  its BTW answer and its take record name the post as a message's do. A comment's answer goes to
+  `POST /api/v1/comments/{id}/direct-replies` when its frame names the session as the post's owner
+  or names no owner, and to the comment reply route otherwise. The take of every Dispatch
+  delivery, a comment that mentions the session on an issue or a document included, is recorded by
+  its post's id, as a card, a BTW answer or a turn.
 time: 2026-12-21T21:00:00Z
 custom:
     Issue: INFRA-9373

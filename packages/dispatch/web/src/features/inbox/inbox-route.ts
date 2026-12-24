@@ -22,6 +22,7 @@ import {
   type InboxAnsweredBy,
   type InboxGroupBy,
   type InboxSort,
+  inboxFilterType,
 } from "../refs/routes";
 import { EVERYONE_FILTER_VALUE } from "./sections";
 
@@ -51,15 +52,13 @@ const SORT = choiceParam(INBOX_SORTS, "newest");
 const GROUP = choiceParam(INBOX_GROUP_BYS, "priority");
 const REPEATED = repeatedParam();
 
-const OLD_TYPES: Readonly<Record<string, string>> = { message: "comment", reply: "comment" };
-
 function chosenValues(params: URLSearchParams, field: InboxFilterField): string[] {
   const vocabulary = INBOX_FILTER_VOCABULARY[field];
   const chosen: string[] = [];
   for (const list of REPEATED.read(params, field)) {
     for (const part of list.split(",")) {
       const word = part.trim();
-      const value = (field === "type" ? OLD_TYPES[word] : undefined) ?? word;
+      const value = field === "type" ? inboxFilterType(word) : word;
       if (value === "" || chosen.includes(value)) continue;
       if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
       chosen.push(value);

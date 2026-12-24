@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "registrywrite_test",
+    size = "small",
     srcs = ["registrywrite_test.go"],
     embed = [":registrywrite"],
     deps = [

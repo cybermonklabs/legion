@@ -136,11 +136,6 @@ func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClai
 	return h, first
 }
 
-// A start the engine refused supersedes the run first's claim completes, so the core refuses that
-// completion 409 HANDOFF_RUN_SUPERSEDED (rule 7a), and the owed route tells the claim it owes
-// nothing, before the completion and after: no reminder asks again for a completion the core
-// refuses at every turn's end. When the deployment lists the model, the start runs, the claim
-// owes its step, and Legion takes the completion of the new run.
 func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 	for _, modelListed := range []bool{false, true} {
 		name := "the deployment does not list first's model, so its refused start supersedes its run"

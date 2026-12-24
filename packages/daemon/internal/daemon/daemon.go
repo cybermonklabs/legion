@@ -1,7 +1,3 @@
-// Package daemon runs one legion: it opens the store its configuration names, brings the schema
-// forward, records the boot, supervises every role claim — the worker stream the shims dial, the
-// runtime their processes run under, one machine per claim — serves the API, and stops in the
-// order the durable record needs.
 package daemon
 
 import (
@@ -91,52 +87,6 @@ func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duratio
 	return longest
 }
 
-// Run is the daemon. It refuses what it cannot run on before it touches anything — the
-// configuration first, then, under tmux, the plugin gate, which holds the Oh My Pi plugin every
-// pane will load to this daemon's contract, then the credential its Dispatch client presents
-// (dispatchCredential) — then opens the store (trying again a connection error the next attempt
-// can clear, and refusing by the host it could not reach), takes its project's hold (waiting for
-// a live daemon of the project to let it go, and refusing by that daemon once the wait is spent:
-// takeProjectHold), migrates, takes its API listener and its worker stream, builds the runtime
-// (under kubernetes, once Agent Sandbox's install check passes), proves the worker image under
-// kubernetes, records the boot (a daemon with the workflow records it earlier, below), supervises
-// every claim the store holds, serves the API, and blocks until ctx is done. Then it stops: it
-// stops checking its hold, says so, cancels the decisions it makes itself, drains the API and the
-// decisions its routes asked for, ends the workflow and supervision, stamps the boot's end, closes
-// the pool and lets its project's hold go, in that order, because the stamp needs the pool and
-// the next daemon of the project waits on the hold. The waits before the stamp share one budget,
-// which a boot that has not finished supervising its claims shares too (stopBudget).
-//
-// A daemon without the workflow records its boot once it is ready, after everything that can
-// refuse: a boot it recorded is a boot that served, and a daemon whose port, socket, tmux,
-// cluster, or image refused it never ran. A daemon with the workflow records its boot before it
-// applies any fact, in one transaction with the reset after an earlier release's boot
-// (workflowRuntime.recordBoot): after its GitHub Apps' key proof, and before its port, its
-// supervision, the image probe and its readiness probes. A boot of it that one of those refuses,
-// or that a signal ends there, keeps its row, stamped as it returns, and `daemon.boots` counts it.
-//
-// ctx decides one thing: how long the daemon serves. The boot's record and its stamp are the
-// daemon's own bookkeeping. A daemon without the workflow records its boot on a context the
-// shutdown did not cancel, so a signal that arrives once its store is open still leaves it a
-// recorded, stamped boot, unless a step that waits on ctx (below) is still to come; a daemon with
-// the workflow records its boot on ctx, so a signal before that record leaves it none. The stamp
-// runs on a context the shutdown did not cancel on every return after the record (stampBoot): at
-// the daemon's own stop, and, for a daemon with the workflow, at a return before it is ready
-// (workflowRuntime.stampRecordedBoot), so a row with no end is a boot that never shut down. A
-// signal that arrives while the plugin gate, the Dispatch credential's trade or read, the store's
-// attempts to open, the tries of the project's hold, the GitHub Apps' logins and key proof, the
-// image probe or the workflow's readiness probes wait ends the daemon there, cleanly: it has
-// served nothing, and it records nothing beyond the boot a daemon with the workflow recorded
-// after its key proof, which it stamps. Every return once the hold is taken lets it go before run
-// returns (projectHold.release), so a daemon booted as soon as run returns takes it at once.
-//
-// listener, when not nil, is the API listener the daemon serves on in place of binding cfg's bind
-// and port: the socket `legion start` inherited (LEGION_LISTEN_FD), which it checked names both.
-// Run closes it once it stops serving, as it closes a listener it binds; a refusal before the
-// listener is taken leaves it to the caller to close.
-//
-// release names the build the daemon runs in every request its Dispatch client makes
-// (`legion-daemon/<release>`); empty names none.
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
 	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
 }
@@ -222,12 +172,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
 		"attempts", openRetry.Attempts, "attemptLimit", openAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry, openAttempt).String())
+	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(o, log)}
 	var st *store.Store
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
-			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
+			st, err = store.OpenGated(attempt, cfg.PostgresDSN, gate, o.storeTracer)
 			openFault = fault.Postgres(fault.StoreOpen, err)
 			return err
 		}, openAttempt, func(error) bool { return openFault.Class == fault.Transient }))
@@ -246,7 +197,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
-	st.Pool().UseProject(cfg.Project)
 	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	hold, err := takeProjectHold(ctx, st, cfg.Project, o, log)
 	if err != nil {
@@ -274,17 +224,27 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
 	}
-	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
-	applied, err := st.Migrate(migrationCtx)
-	cancelMigration()
-	if err != nil {
+	stopOrFail := func(message string, err error) error {
 		st.Close()
 		if ctx.Err() != nil {
-			log.Info("legion daemon stopped during database migrations", "project", cfg.Project)
+			log.Info(message, "project", cfg.Project)
 			return nil
 		}
 		return err
 	}
+	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
+	applied, err := st.Migrate(migrationCtx)
+	cancelMigration()
+	if err != nil {
+		return stopOrFail("legion daemon stopped during database migrations", err)
+	}
+	taking, cancelTake := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), projectLockSpan)
+	epoch, err := st.PG().TakeEpoch(taking)
+	cancelTake()
+	if err != nil {
+		return stopOrFail("legion daemon stopped while it took its project's leader epoch", err)
+	}
+	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
 	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
@@ -364,6 +324,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
+		plan.waitsOnChildren = workflow.waitsOnChildren
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed

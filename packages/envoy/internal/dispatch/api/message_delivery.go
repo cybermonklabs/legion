@@ -58,6 +58,7 @@ type acceptDeliveryInput struct {
 	Actor                   *model.Actor    `json:"actor"`
 	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
 	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
 const maxPluginReceiptToAcceptMS = 60_000
@@ -100,6 +101,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	s.takeCommentDeliveryOf(w, r, commentTakeInput{
 		State: "accepted", Actor: input.Actor, EnvoyStoredAt: input.EnvoyStoredAt, PluginReceiptToAcceptMS: input.PluginReceiptToAcceptMS,
+		FirstHandling: input.FirstHandling,
 	})
 }
 

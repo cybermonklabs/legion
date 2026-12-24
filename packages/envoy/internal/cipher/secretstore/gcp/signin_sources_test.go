@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAChosenConfigurationSignsInWithItsLogin: CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud
-// configuration, and every call runs under that configuration's login, though another is active.
 // If this test fails because it is brittle, delete it.
 func TestAChosenConfigurationSignsInWithItsLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' t.Setenv, and its own).
@@ -336,15 +334,6 @@ func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
 	}
 }
 
-// TestTheMetadataServerIsPresentWhenItYieldsAToken: with no other source, the metadata server is
-// present exactly when it yields a token, through Google's own token and email reads: a token with
-// no answer to the email read signs in, naming the machine's identity generically; a server that
-// answers neither, and an answer that is not Google's, are no metadata server, so the refusal lists
-// every source; a Google server that answers the token read with an error is present and broken,
-// so that error stops the sign-in. A read the server holds ends at the one bound the metadata
-// client arms for it on a fake clock (gcptest.UseMetadataServerOn), which the row moves there only
-// once the bound is armed and the sign-in has not returned: the email read, after the token, at
-// probeWait, and the token read at tokenWait, with no email read after it.
 // If this test fails because it is brittle, delete it.
 func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' and gcptest.StartPartialMetadataServer's t.Setenv, and its own).
@@ -356,8 +345,8 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 	for _, row := range []struct {
 		name         string
 		token, email gcptest.MetadataAnswer
-		held         string        // the path of the read the server holds, "" where it holds none
-		endsAfter    time.Duration // the bound the code arms for the read the server holds
+		held         string
+		endsAfter    time.Duration
 		says         []string
 		saysNot      string
 	}{

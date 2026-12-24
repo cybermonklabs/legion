@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "notify_test",
+    size = "small",
     srcs = [
         "credential_tail_test.go",
         "cut_answer_test.go",
@@ -30,7 +31,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":notify"],
     tags = ["x86_64"],
     deps = [

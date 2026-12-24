@@ -337,7 +337,7 @@ test("a bare address of an ask's part that writes the ask's id short reads nothi
   const view = body(`See ${address} first.`, client);
   try {
     await waitFor(() =>
-      expect(client.getQueryState(["references", "to", address])?.status).toBe("success")
+      expect(client.getQueryState(["references", "to", address, "node"])?.status).toBe("success")
     );
     await waitFor(() => expect(view.container.textContent).toBe("See CORE-1 · question first."));
     expect(api.getAsk).not.toHaveBeenCalledWith(short);

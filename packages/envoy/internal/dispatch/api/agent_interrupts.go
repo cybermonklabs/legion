@@ -326,7 +326,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
 	}
 	// A session reply can hold its attempt and need KEY SHARE on the post through its FK.
-	if _, err := tx.Exec(ctx, `select id from comments where id = any($1::uuid[]) order by id for no key update`, valid); err != nil {
+	if err := lockWithdrawnPosts(ctx, tx, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn posts: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
@@ -397,4 +397,8 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	}
 	s.publish(ctx, changes...)
 	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
+}
+
+func lockWithdrawnPosts(ctx context.Context, tx pgx.Tx, ids []string) error {
+	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by id for no key update`, ids)
 }

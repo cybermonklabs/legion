@@ -101,7 +101,6 @@ func (c *operatorMachine) provesAnIdentity(broker *stubBroker) {
 }
 
 func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	broker := newStubBroker(t, "")
@@ -232,7 +231,6 @@ func TestABrokerThatRefusesThisMachineRefusesTheStartBeforeTheMint(t *testing.T)
 }
 
 func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	const user, password, query, fragment = "demouser7q", "demopass9z-not-a-secret", "demoquery4m", "demofrag8w"
 	withUser := func(base string) string {
 		return strings.Replace(base, "://", "://"+user+":"+password+"@", 1)
@@ -296,7 +294,6 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 }
 
 func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, the TLS handshake timeout of http.DefaultTransport, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
 	host := tlstimeouttest.Silent(t)
 	broker := "https://" + host
 	const subjectToken = "projected.service.account.token"
@@ -334,7 +331,6 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 }
 
 func TestABrokerRouteWithNoBrokerRefusesTheStart(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBroker(t, ""))
@@ -345,7 +341,6 @@ func TestABrokerRouteWithNoBrokerRefusesTheStart(t *testing.T) {
 }
 
 func TestABrokerRouteOnAMachineThatProvesNothingRefusesTheStart(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "")

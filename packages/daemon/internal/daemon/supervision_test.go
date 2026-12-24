@@ -48,8 +48,6 @@ func architect() api.SpawnRequest {
 	return api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}
 }
 
-// Everything the daemon refuses on is refused before it touches the store, naming the key the
-// operator has to change: nothing is recorded for a daemon that could never have served.
 func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -163,9 +161,6 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 	}
 }
 
-// The worker stream is a unix socket in the state directory, and the runtime is built over it:
-// the listener is the runtime's connection directory, and its address is what every pane's shim
-// is told to dial (`--connect`).
 func TestRunBuildsTheRuntimeOverTheWorkerStream(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -182,11 +177,6 @@ func TestRunBuildsTheRuntimeOverTheWorkerStream(t *testing.T) {
 	}
 }
 
-// Every launch the daemon asks for carries what a pane needs and the claim does not: the role
-// prompt the operator gave, the claim's addressing, the operator's deployment instructions as
-// boot wrote them, the Envoy bearer as a secret, and the repository the issue's record names —
-// none here, a daemon with no workflow, so the runtime makes the issue's own directory its
-// workspace.
 func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -243,9 +233,6 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	}
 }
 
-// Boot copies the operator's plan guidance under the state directory before the first pane opens,
-// as config.WritePlanGuidance writes it, and an owner's launch reads that copy, never the
-// operator's own path; a phase worker's launch of the same daemon reads none.
 func TestAnOwnersLaunchReadsThePlanGuidanceCopy(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -284,8 +271,6 @@ func TestAnOwnersLaunchReadsThePlanGuidanceCopy(t *testing.T) {
 	}
 }
 
-// A deployment that sets no plan_guidance boots as before: boot writes no copy of a guidance, and
-// an owner's launch reads none.
 func TestADeploymentWithNoPlanGuidanceGivesItsOwnerNone(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -301,10 +286,6 @@ func TestADeploymentWithNoPlanGuidanceGivesItsOwnerNone(t *testing.T) {
 	}
 }
 
-// Every launch, a root's and a worker's alike, carries the NATS nkey seed the daemon resolved as the
-// NATS_NKEY_SEED secret — from nats_nkey_seed_file, else NATS_NKEY_SEED_FILE, else NATS_NKEY_SEED —
-// which each runtime hands the agent behind a NATS_NKEY_SEED_FILE pointer, never as a value; and a
-// daemon with none hands none.
 func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 	t.Parallel()
 	keySeed, envSeed := testnkeys.UserSeed(t), testnkeys.UserSeed(t)
@@ -339,9 +320,6 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 	}
 }
 
-// One claim from its spawn to a relaunch, through every source that feeds its machine: the
-// operator's routes, the agent's routes, the worker stream's events (the hello, the turn, the
-// late refusal), and the runtime's sweep.
 func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -556,10 +534,6 @@ func (c *heldClock) run(due func(*heldTimer) bool) int {
 	return len(ran)
 }
 
-// An agent registered over the API that never says it is ready is relaunched at the deadline as
-// the same session one generation later, with one launch failure charged, through the daemon's own
-// API, store, stream and machines. The relaunched agent's shim says hello, the agent registers and
-// says it is ready, and it is sent the task the claim held.
 func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -630,9 +604,6 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 	}
 }
 
-// A restart re-adopts every claim with a live locator: the runtime is told of it, nothing is
-// launched again, the claim keeps its state and incarnation, and the shim's reconnect hello — with
-// the boot token it has held since its launch — is accepted.
 func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -720,12 +691,6 @@ func (r *takenObservations) Observe(ctx context.Context) (<-chan runtime.Observa
 	return taken, nil
 }
 
-// A launch the previous daemon began and never finished has no process to re-adopt; boot launches
-// it again rather than leave a claim that waits on a process nothing knows. The previous daemon
-// left one of two rows: launching with no locator, its process (if one opened at all) never
-// recorded; or queued at the generation it had, a launch it released at boot (supervise's
-// ReleaseUncertainLaunch writes the release) and stopped before the relaunch wrote its next
-// generation (LEGION-650).
 func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -796,10 +761,6 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 
 const refusedWriteWindow = 100 * time.Millisecond
 
-// A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
-// claim launch_uncertain, which nothing but a release moves on. The daemon tries the release again
-// at each orphan sweep and relaunches the claim once the store takes it, rather than leave it
-// stranded until the next restart (LEGION-650).
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -838,9 +799,6 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	}
 }
 
-// An unrecorded launching claim may still have a pane the previous daemon opened before it
-// persisted its locator. A failed orphan listing leaves that process unknown, not gone, so boot
-// must not open another pane. Once reconciliation succeeds, the queued launch can proceed.
 func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -939,9 +897,6 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	}
 }
 
-// A secret belongs to the registered process it was minted for. A boot repair that finds that the
-// process was never recorded must clear the secret before it makes the claim launch_uncertain: the
-// old process cannot authenticate or mint a grant while boot waits for orphan reconciliation.
 func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -990,16 +945,6 @@ func (r *reconcileHold) ReconcileOrphans(ctx context.Context, known []runtime.Kn
 
 func (r *reconcileHold) release() { r.released.Store(true) }
 
-// A boot reconciliation retried after boot reads the claims as they are at the retry, never as
-// the boot read them. Its known set decides which recorded processes the runtime adopts into its
-// watch and, under tmux, which restored panes it keeps; under the sandbox runtime an issue Sandbox
-// is kept by its tree's lifecycle whatever known says, and the controller's Sandbox by known or by
-// the store's claim read under the pod's turn. The attempt that releases the unfinished launch must
-// know the claim admitted since boot.
-//
-// The runtime holds every boot attempt back until this test releases it, and one attempt after
-// that, so the attempt that succeeds is the first one whose claims are read after the suspension
-// committed: a retry that answered from the boot's snapshot would still miss the claim.
 func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1052,8 +997,6 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 	t.Fatalf("the boot reconciliation that released the unfinished launch knows %v, without %s, the claim spawned after boot", retry.Known, suspended)
 }
 
-// A pane's secret files live exactly as long as its process: boot removes every file no live
-// locator names, and a claim whose process ends — here, suspended — loses its own.
 func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1090,9 +1033,6 @@ func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	}
 }
 
-// Provider keys are resolved at boot, before anything can launch, into the daemon-held directory
-// every pane's shim is pointed at — and boot's pruning of the pane secret files, which runs after,
-// leaves that directory alone: it is the daemon's, not any claim's.
 func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1120,8 +1060,6 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 	}
 }
 
-// The shipped daemon writes the one Dispatch bearer panes share before any pane can launch, and
-// boot's claim-secret prune leaves it alone because it belongs to the daemon rather than a claim.
 func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1147,9 +1085,6 @@ func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 	}
 }
 
-// The daemon keeps reconciling orphans while it runs, with a grace, so a pane opened by hand on
-// the private server is reaped once it has idled past it; the processes the claims record are
-// always known.
 func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1175,10 +1110,6 @@ func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 	}
 }
 
-// The orphan sweep is told of every claim that is not retired, each with its locator or none. A
-// suspended claim, a tree's root whose agent exited, and a failed claim keep their tokens in the
-// known set with no locator; a retired claim leaves it. A runtime that deletes what no known claim owns — a sandbox's
-// Sandboxes, each issue's volume with them — therefore never deletes a claim that can still resume.
 func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1295,7 +1226,6 @@ func admitIssue(t *testing.T, cfg config.Config, issue string, role claim.Role, 
 	}
 }
 
-// The budgets and the waits a machine runs on are the configuration's, not defaults of its own.
 func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1318,8 +1248,6 @@ func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 	}
 }
 
-// Every agent fact the worker stream reports reaches the claim's machine as its own event — the
-// late refusal included, which the stream added after the contract was first written.
 func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 	t.Parallel()
 	const token = claim.Token("legion-legion-legion-1-tester")
@@ -1440,10 +1368,6 @@ func secretFiles(t *testing.T, dir string) []string {
 	return names
 }
 
-// A process the runtime reports at a stale address — alive, but holding an address the daemon no
-// longer hands its processes (LEGION-592: the daemon restarted with its worker stream, its API or a
-// service at another address and re-adopted the pod) — relaunches its recorded session at once, and
-// the observation charges nothing: the daemon's own configuration moved, not a fault of the agent's.
 func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1467,11 +1391,6 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 	}
 }
 
-// Every architect's addressing joins the models a role of its plan can name (ModelsFragment): the
-// deployment's listed models, each in the file's order, or the fragment of a deployment that lists
-// none. The fragment follows the rest of the addressing; a root architect's addressing then ends
-// with its design gate's line, then the project's production check, and a sub-architect's with the
-// production check alone. No other launch is told the models.
 func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1514,10 +1433,6 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	}
 }
 
-// Every architect, a tree's root and a child's, is told in its addressing each of Legion's roles a
-// step of its plan may name, `<name> (<type>)` in the order of the line (BuiltinRolesInOrder),
-// before the models a role of its plan can name (ModelsFragment). No other launch is told them.
-// TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository covers repository roles.
 func TestTheOwnersPromptListsLegionsBuiltinRoles(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1564,15 +1479,6 @@ func TestTheOwnersPromptListsLegionsBuiltinRoles(t *testing.T) {
 	}
 }
 
-// An agent's own request — a completion, which ends its step — reaches the daemon on its HTTP
-// request, while the answer its model gave just before can still wait in the claim's inbox behind
-// an earlier frame the machine is deciding. Read then, the step's agent names no model, and the
-// record of the step it ends would keep none. The request first waits for the claim's machine to
-// handle what the stream had queued (supervision.awaitStream): while the machine still decides,
-// the wait runs out its bound and says so in one line naming the claim and how long it waited;
-// once the machine has handled the answer, the wait ends on the machine's mark, before its bound
-// and with no line logged, and the read names the model. A claim the daemon does not supervise
-// has nothing to wait for.
 func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

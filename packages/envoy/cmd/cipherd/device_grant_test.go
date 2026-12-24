@@ -22,23 +22,14 @@ import (
 )
 
 const (
-	// deviceCodeGrant is RFC 8628's grant type, the one the metadata names only while the
-	// broker serves the device grant.
-	deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
-	// metadataPath is where RFC 8414 says an authorization server publishes its metadata.
-	metadataPath = "/.well-known/oauth-authorization-server"
-	// deviceHost is the machine a login in these rows is for, and devicePerson the person it
-	// names.
-	deviceHost   = "example-host-devbox"
-	devicePerson = "ada@example.com"
-	// listenerVMAccount is the Google service account BROKER_API_ACCOUNTS names as the caller
-	// listener in the Google row below — the Envoy listener on a VM — and strangerVMAccount one
-	// the setting does not name. No real account appears: this repository is public.
+	deviceCodeGrant   = "urn:ietf:params:oauth:grant-type:device_code"
+	metadataPath      = "/.well-known/oauth-authorization-server"
+	deviceHost        = "example-host-devbox"
+	devicePerson      = "ada@example.com"
 	listenerVMAccount = "example-listener@example-project.iam.gserviceaccount.com"
 	strangerVMAccount = "example-nobody@example-project.iam.gserviceaccount.com"
 )
 
-// wireMetadata is the broker's RFC 8414 document as a client reads it off the wire.
 type wireMetadata struct {
 	Issuer                            string   `json:"issuer"`
 	TokenEndpoint                     string   `json:"token_endpoint"`
@@ -52,8 +43,6 @@ type wireMetadata struct {
 	SubjectTokenTypesSupported        []string `json:"subject_token_types_supported"`
 }
 
-// readMetadata GETs the broker's metadata with no credential, as a client that holds none does,
-// and answers the document and the transcript line a failure reads.
 func readMetadata(t *testing.T, addr string) wireMetadata {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+metadataPath, nil)
@@ -80,9 +69,6 @@ func readMetadata(t *testing.T, addr string) wireMetadata {
 	return document
 }
 
-// startDeviceAuthorization posts one device authorization as agent-secrets-helper does: the
-// machine-login client, the machine's key thumbprint, and a request object signed by that key
-// naming the host and the person who approves it.
 func startDeviceAuthorization(t *testing.T, addr string, key *ecdsa.PrivateKey) (int, []byte) {
 	t.Helper()
 	base := "http://" + addr
@@ -118,7 +104,6 @@ func startDeviceAuthorization(t *testing.T, addr string, key *ecdsa.PrivateKey) 
 	return response.StatusCode, body
 }
 
-// emptyMemoryFile writes the memory store's file of a broker with no secrets.
 func emptyMemoryFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -128,11 +113,6 @@ func emptyMemoryFile(t *testing.T) string {
 	return path
 }
 
-// TestTheBinaryWithNoMachineLoginURLServesNoDeviceGrant: the real binary starts with no
-// BROKER_MACHINE_LOGIN_URL — the setting is no longer required — and both halves of refusing the
-// device grant hold. The device authorization route is not mounted, so its path is a plain 404,
-// and the metadata names neither the device code nor a device authorization endpoint, while
-// everything else the provider serves is named as ever.
 func TestTheBinaryWithNoMachineLoginURLServesNoDeviceGrant(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{Env: []string{
@@ -169,9 +149,6 @@ func TestTheBinaryWithNoMachineLoginURLServesNoDeviceGrant(t *testing.T) {
 	}
 }
 
-// TestTheBinaryWithAMachineLoginURLServesTheDeviceGrant: with the page set the device grant
-// works exactly as it did — a signed device authorization is answered a device code and the user
-// code a person types — and the metadata names the grant and the endpoint.
 func TestTheBinaryWithAMachineLoginURLServesTheDeviceGrant(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{Env: []string{
@@ -210,9 +187,6 @@ func TestTheBinaryWithAMachineLoginURLServesTheDeviceGrant(t *testing.T) {
 	}
 }
 
-// TestAListenerOnAVMIntrospectsWithItsGoogleIdentity drives a broker whose only Google caller
-// is an API account: introspection works without listing a VM service, but neither that caller
-// nor an unlisted account can exchange its token for an access token or launcher credential.
 func TestAListenerOnAVMIntrospectsWithItsGoogleIdentity(t *testing.T) {
 	t.Parallel()
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)

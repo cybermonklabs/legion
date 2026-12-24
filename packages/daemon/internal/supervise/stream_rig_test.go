@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// registerShim connects a shim to h's claim through a real stream.Listener on ctx, as the daemon
-// would: the listener resolves bootToken to h's claim at its current generation, with rpcTimeout
-// as the stream's RPC timeout (stream.Options.RPCTimeout); the shim's socket sends the hello and
-// reads its answer; and the stream's connection, once the listener has registered it, is the one
-// the Machine prompts through (h.conns). It answers the listener, that connection and the shim's
-// end of the socket.
 func registerShim(t *testing.T, ctx context.Context, h *harness, rpcTimeout time.Duration, bootToken string) (*stream.Listener, runtime.Conn, net.Conn) {
 	t.Helper()
 	generation := h.generation()
@@ -49,12 +43,6 @@ func registerShim(t *testing.T, ctx context.Context, h *harness, rpcTimeout time
 	return listener, conn, shim
 }
 
-// superviseEventOf is the Machine's event for a stream event, field for field as the daemon's
-// supervisor maps it (superviseEvent in internal/daemon, which this package cannot import, since
-// internal/daemon imports it), for the four kinds the tests over a real stream hand a Machine: a
-// turn's start and end, a prompt's result and a late refusal. It is false for any other. It is a
-// copy: TestEveryStreamEventMapsToItsSuperviseEvent checks the daemon's mapping, send ids
-// included, and nothing checks that the two agree.
 func superviseEventOf(event stream.Event) (Event, bool) {
 	switch ev := event.(type) {
 	case stream.TurnStart:

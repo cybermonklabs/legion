@@ -112,8 +112,6 @@ func delegationEvidence(t *testing.T, r *ciphertest.Rig, session string) string 
 	return evidence
 }
 
-// delegationRefusalLines is each line capture holds after its first seen that carries the
-// registered-session delegation refusal line's fields, an actor and a subject, with its message.
 func delegationRefusalLines(capture *logtest.Recorder, seen int) []map[string]any {
 	var lines []map[string]any
 	for _, record := range capture.Records()[seen:] {
@@ -194,6 +192,16 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 	t.Run("inactive_actor", func(t *testing.T) {
 		delegationExec(t, f.Broker, `update oauth_access_tokens set active = false`)
 		t.Cleanup(func() { delegationExec(t, f.Broker, `update oauth_access_tokens set active = true`) })
+		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
+			"DELEGATION_ACTOR_NOT_A_DAEMON", "unverified", "daemon")
+	})
+	t.Run("malformed_actor_claim", func(t *testing.T) {
+		delegationExec(t, f.Broker, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,service}', '7')
+			where request #>> '{session,extra,session}' = $1`, ciphertest.DelegationDaemonSession)
+		t.Cleanup(func() {
+			delegationExec(t, f.Broker, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,service}', '""')
+				where request #>> '{session,extra,session}' = $1`, ciphertest.DelegationDaemonSession)
+		})
 		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
 			"DELEGATION_ACTOR_NOT_A_DAEMON", "unverified", "daemon")
 	})
@@ -655,12 +663,6 @@ func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
 	assertDaemonDelegationIdentity(t, f, changed, response, time.Now())
 }
 
-// TestDaemonDelegationRegistrationIssuerChangesBeforeLock: issuance compares the issuer of the
-// registration it locks with the one the delegation's checks admitted, as it compares the
-// account. A registration of the same account's pod by a token of the second cluster, written
-// while the delegation waits on the subject's project, is refused 503 temporarily_unavailable
-// with no token, and the next trade is refused DELEGATION_SUBJECT_ISSUER_NOT_NAMED, since the
-// account's entry names the first cluster alone.
 // If this test fails because it is brittle, delete it.
 func TestDaemonDelegationRegistrationIssuerChangesBeforeLock(t *testing.T) {
 	t.Parallel()

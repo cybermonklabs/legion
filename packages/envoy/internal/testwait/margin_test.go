@@ -11,8 +11,8 @@ const marginChildEnv = "TESTWAIT_MARGIN_CHILD"
 
 // TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline runs this test again as a child under each
 // row's -test.timeout and reads what the child's waits do. The guard RunChild takes is that
-// -test.timeout, the row's subject: a child with a deadline gives its wait up at once at a step of
-// its own (SetUpDone), so no row waits for its margin to pass.
+// -test.timeout, the row's subject: a child with a deadline waits on its test with the deadline set
+// Margin from now, so the wait gives up at its first ask and no row waits for its margin to pass.
 func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 	if os.Getenv(marginChildEnv) == "1" {
 		readTheMarginAsAChild(t)
@@ -76,6 +76,9 @@ func readTheMarginAsAChild(t *testing.T) {
 	}
 	end, _ := ctx.Deadline()
 	t.Logf("Context ends %s before the deadline; Margin %s, CleanupShare %s", deadline.Sub(end), Margin(), CleanupShare())
-	SetUpDone(t)
-	Until(t, "a fact that never holds", func() (struct{}, bool) { return struct{}{}, false })
+	Until(dueNow{t}, "a fact that never holds", func() (struct{}, bool) { return struct{}{}, false })
 }
+
+type dueNow struct{ *testing.T }
+
+func (d dueNow) Deadline() (time.Time, bool) { return time.Now().Add(Margin()), true }

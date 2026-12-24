@@ -210,6 +210,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261222194902_agent_token_scopes_settings": {
 			"agent_tokens": {"AccessExclusiveLock"},
 		},
+		"20261223003600_github_rate_limits_shared_started_at": {
+			"github_rate_limits": {"AccessExclusiveLock"},
+		},
 	}
 
 	// acceptedHeldLocks is each migration of this change that may take ACCESS EXCLUSIVE on a held

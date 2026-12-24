@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,13 +19,34 @@ import (
 )
 
 // commentTakeInput is the body of PUT /comments/{id}/deliveries/{attempt}/state: the state
-// accepted, the session in actor, and the plugin's timing fields, left unparsed so a bad sample
-// refuses no take, as the message accept takes them (acceptDeliveryInput).
+// accepted, the session in actor, the token the listener recorded with the attempt's first
+// handoff to that session (first_handling), and the plugin's timing fields, left unparsed so a bad
+// sample refuses no take, as the message accept takes them (acceptDeliveryInput).
 type commentTakeInput struct {
 	State                   string          `json:"state"`
 	Actor                   *model.Actor    `json:"actor"`
 	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
 	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+	FirstHandling           string          `json:"first_handling,omitempty"`
+}
+
+type directSendReceiptReader interface {
+	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
+}
+
+type acceptReceipt struct {
+	token      string
+	receivedAt time.Time
+	eventID    string
+}
+
+type commentTake struct {
+	actor     model.Actor
+	comment   model.Comment
+	number    int
+	storedAt  time.Time
+	elapsedMs float64
+	missing   func()
 }
 
 // acceptedCommentDelivery is the take's answer: the attempt it accepted and the post's body as
@@ -106,6 +129,18 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 			"this post to a role has reached no session yet, so no session takes it as its turn")
 		return
 	}
+	s.takeCommentDeliveryLocked(w, r, commentTake{
+		actor: actor, comment: comment, number: number, storedAt: storedAt, elapsedMs: elapsedMs, missing: missing,
+	}, acceptReceipt{token: input.FirstHandling})
+}
+
+// takeCommentDeliveryLocked is the take's transaction. An attempt requested more than a minute ago
+// is taken only on the listener's record that it first handed the attempt to this session within
+// the past minute: the read of that record waits on the bus, so it runs with no transaction open,
+// and the take then runs again with what it read.
+func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Request, take commentTake, receipt acceptReceipt) {
+	actor, comment, number, missing := take.actor, take.comment, take.number, take.missing
+	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -199,9 +234,40 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.AcceptFailed,
 			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
-	case !fresh:
+	}
+	stale := func() {
 		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
-		return
+	}
+	if !fresh {
+		if attempt.ConnectedOnly || isSessionSwitchComment(comment, attempt.Delivery) {
+			stale()
+			return
+		}
+		if receipt.receivedAt.IsZero() {
+			claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+			reader, ok := s.deps.AgentPublisher.(directSendReceiptReader)
+			if !ok || !keyed || receipt.token == "" {
+				stale()
+				return
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			proofCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, comment.ID, number, claim.key, receipt.token)
+			cancel()
+			if err != nil || at.IsZero() || eventID == "" {
+				stale()
+				return
+			}
+			s.takeCommentDeliveryLocked(w, r, take, acceptReceipt{receivedAt: at, eventID: eventID})
+			return
+		}
+		if attempt.EnvelopeID != nil && *attempt.EnvelopeID != receipt.eventID {
+			stale()
+			return
+		}
 	}
 	// The release before takes a moved post on its message, under the message's lock and not this
 	// comment's, and the mirror carries that take here, so it can commit after the check above read
@@ -215,12 +281,21 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.AcceptAlreadyAccepted, "this post was already accepted")
 		return
 	}
+	var receivedAt *time.Time
+	if !fresh {
+		receivedAt = &receipt.receivedAt
+	}
 	accepted, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries set accepted_at = now(), accepted_as = $4, session_id = $5
 		where comment_id = $1 and target = $2 and attempt = $3
+		  and ($6::timestamptz is null or $6::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
 		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, attempt.Target, number, acceptedAsUserTurn, actor.ID,
+		comment.ID, attempt.Target, number, acceptedAsUserTurn, actor.ID, receivedAt,
 	))
+	if !fresh && errors.Is(err, pgx.ErrNoRows) {
+		stale()
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -237,7 +312,7 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	accesslog.NoteDeliveryAccept(ctx, comment.ID, storedAt, elapsedMs)
+	accesslog.NoteDeliveryAccept(ctx, comment.ID, take.storedAt, take.elapsedMs)
 	if s.deliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
 		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
 			s.deliveryAcceptLatency.Observe(elapsed.Seconds())

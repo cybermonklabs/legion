@@ -761,7 +761,6 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 }
 
 func TestControllerStartUnderMiseKeepsTheLauncherDirectoryFirstOnOhMyPisPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	const tool = "github:sjawhar/oh-my-pi@18.1.21"
@@ -809,7 +808,6 @@ exit 64
 }
 
 func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	release := filepath.Join(t.TempDir(), "release")
@@ -1257,7 +1255,6 @@ func TestControllerStartNamesTheDaemonWithoutItsUserinfo(t *testing.T) {
 }
 
 func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal.
 	t.Run("a group-readable operator token file, naming the path and mode", func(t *testing.T) {
 		d := newControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{tokenMode: 0o640})
@@ -1506,7 +1503,6 @@ func TestControllerStartProbesUnderTheControllersEnvironment(t *testing.T) {
 }
 
 func TestControllerStartDropsEachInheritedVariableThatIsNotTheControllers(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	const seed = "SUAMDAEMONSEEDVALUEFORTHECONTROLLERTEST"
@@ -1544,7 +1540,6 @@ func TestControllerStartDropsEachInheritedVariableThatIsNotTheControllers(t *tes
 }
 
 func TestControllerStartTurnsThePersonTradeOffAndLeavesAgentSecretsAsTheOperatorsShellHasIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	for _, tc := range []struct {
 		name   string
 		broker bool
@@ -1607,7 +1602,6 @@ func TestControllerStartSanitizesTheProjectAsTheDaemonDoes(t *testing.T) {
 }
 
 func TestControllerStartStateDirectory(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	t.Run("from the file", func(t *testing.T) {
 		d := newControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{lines: []string{
@@ -2065,7 +2059,6 @@ func TestControllerStartSaysWhyTheControllersGhActsAsNobodyForEachCode(t *testin
 }
 
 func TestControllerStartResolvesTheRealGh(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	t.Run("on PATH, past the controller's own wrapper", func(t *testing.T) {
 		d := newControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})

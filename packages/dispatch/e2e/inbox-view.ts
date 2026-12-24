@@ -177,7 +177,7 @@ export async function seedEveryField(): Promise<{
     issueKey: mirrorIssue.key,
     priority: "none",
     project: "MIRROR",
-    // Every message is a comment with its id, so a message thread is a Comment row.
+    // Every message is a comment with its id, so a message thread's row is of kind comment.
     type: "comment",
     urgency: "none",
   });
@@ -235,28 +235,26 @@ const VALUE_ORDER: Record<string, readonly string[]> = {
   assignee: [],
   priority: ["P0", "P1", "P2", "P3"],
   project: [],
-  type: ["question", "decision", "approval", "comment", "agent"],
+  type: ["question", "decision", "approval", "reply"],
   urgency: ["blocking", "high", "med", "low"],
 };
 
 const VALUE_LABELS: Record<string, string> = {
-  agent: "Agent message",
   approval: "Approval",
   blocking: "Blocking",
-  comment: "Comment",
   decision: "Decision",
   high: "High",
   low: "Low",
   med: "Medium",
   question: "Question",
+  reply: "Threads",
 };
 
 const TYPE_BANDS: Record<string, string> = {
-  agent: "Agent messages",
   approval: "Approvals",
-  comment: "Comments",
   decision: "Decisions",
   question: "Questions",
+  reply: "Threads",
 };
 
 export function valueLabel(field: string, value: string): string {
@@ -273,9 +271,14 @@ export function bandLabel(field: string, value: string): string {
   return valueLabel(field, value);
 }
 
+export function filterValueOf(row: ViewRow, field: keyof ViewRow): string {
+  if (field === "type" && ["comment", "message", "agent"].includes(row.type)) return "reply";
+  return String(row[field]);
+}
+
 export function valuesOf(rows: readonly ViewRow[], field: keyof ViewRow): string[] {
   const fixed = VALUE_ORDER[field] ?? [];
-  const seen = [...new Set(rows.map((row) => String(row[field])))];
+  const seen = [...new Set(rows.map((row) => filterValueOf(row, field)))];
   const ranked = (value: string) =>
     value === "none" ? Number.MAX_SAFE_INTEGER : fixed.length === 0 ? 0 : fixed.indexOf(value);
   return seen.sort((left, right) => ranked(left) - ranked(right) || left.localeCompare(right));
@@ -284,7 +287,7 @@ export function valuesOf(rows: readonly ViewRow[], field: keyof ViewRow): string
 export function countsOf(rows: readonly ViewRow[], field: keyof ViewRow): Map<string, number> {
   const counts = new Map<string, number>();
   for (const row of rows) {
-    const value = String(row[field]);
+    const value = filterValueOf(row, field);
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   return counts;
@@ -299,7 +302,8 @@ export function sortedIds(
   return [...rows]
     .sort((left, right) => {
       if (field !== "newest") {
-        const byField = order.indexOf(String(left[field])) - order.indexOf(String(right[field]));
+        const byField =
+          order.indexOf(filterValueOf(left, field)) - order.indexOf(filterValueOf(right, field));
         if (byField !== 0) return byField;
       }
       const byTime = newestTimeFirst(at.get(left.id) ?? "", at.get(right.id) ?? "");

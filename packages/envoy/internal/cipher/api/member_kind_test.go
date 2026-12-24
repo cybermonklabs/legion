@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode: the API port answers a refusal the broker
-// made because it could not learn a person's member kind 503 under projectaccess.UncheckableCode,
-// the code the airlock proxy answers the same refusal with, in the refusal's fixed words and
-// never the failure's, which can name Dispatch's address. An error that is no such refusal is left
-// to the caller's next case.
 // If this test fails because it is brittle, delete it.
 func TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode(t *testing.T) {
 	t.Parallel()

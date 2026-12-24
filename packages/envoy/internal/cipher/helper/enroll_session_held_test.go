@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// holderSignIns is the box's sign-ins, and with them the fake broker's rule about the name.
-// Current answers no sign-in until signIn, and that machine's own credential is what the
-// helper enrols under; from signIn on it answers the holder's own credential and frees the
-// name in the fake at the same moment, because the fake refuses a held name to whatever
-// authority asks (heldSessions is keyed on the name alone) while the real broker refuses it to
-// every principal but the one holding it. So the first attempt made under the holder's
-// credential is the one the broker accepts, and every attempt before it is refused.
 type holderSignIns struct {
 	mu        sync.Mutex
 	authority *cipherclient.Authority
@@ -54,9 +47,6 @@ func (h *holderSignIns) signIn(authority *cipherclient.Authority) {
 	h.authority = authority
 }
 
-// waitUpTo waits for cond through the shared wait (testwait.Until), failing with why when it never
-// holds, since what never came is what such a failure has to say. waitFor is waitUpTo with a why
-// that names no fact.
 func waitUpTo(t *testing.T, cond func() bool, why string) {
 	t.Helper()
 	testwait.Until(t, why, func() (bool, bool) {

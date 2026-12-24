@@ -7,6 +7,8 @@ paths:
   - packages/envoy/internal/dispatch/releaseonepin
   - packages/envoy/internal/contracts/release_one_frames_test.go
   - packages/envoy/internal/dispatch/model/posts_model.go
+  - packages/envoy/internal/dispatch/api/apicode/posts_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/posts_conditions.go
   - packages/envoy/dispatchbody
   - packages/envoy/dispatchwire/posts
   - packages/envoy/dispatchwire/events/posts.go

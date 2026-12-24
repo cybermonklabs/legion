@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// Of is v's string fields by JSON name, each field whose value is "" left out, as omitempty leaves
-// it out of the JSON body. v is a struct or a pointer to one; a field with no JSON name, or named
-// "-", is not a settings field. A field of any type but string panics: a settings field is text.
 func Of(v any) map[string]string {
 	rv := reflect.Indirect(reflect.ValueOf(v))
 	if rv.Kind() != reflect.Struct {
@@ -31,11 +28,6 @@ func Of(v any) map[string]string {
 	return fields
 }
 
-// Merge writes from's fields into into, and refuses a name both hold, naming it: GET /v1/settings
-// answers one value per field, and two contributors answering one name is a build that cannot say
-// which, so the broker refuses to start rather than serve whichever the map happened to hold
-// (cmd/cipherd, where the store's fields and the identity providers' are merged). A nil or empty
-// from writes nothing and is no error.
 func Merge(into, from map[string]string) error {
 	for name, value := range from {
 		if held, taken := into[name]; taken {

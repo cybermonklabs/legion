@@ -102,7 +102,7 @@ func testWindowHTTPRetry(t *testing.T, path, query string, prepare func(*testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var attempts int
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
 			var probe windowRetryProbe
 			if prepare != nil {
 				probe = prepare(t, r, fake)

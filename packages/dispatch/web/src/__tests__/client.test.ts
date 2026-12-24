@@ -981,6 +981,24 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
 });
 
+test("API client sends a Rewrite's instructions to their own route, and a Rewrite without them with no body", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+
+  await api.rewriteAsk("ask-1", keyed("write-1"), "Make it shorter.");
+  await api.rewriteAsk("ask-1", keyed("write-2"));
+
+  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+    ["POST", "/api/v1/asks/ask-1/instructed-rewrites"],
+    ["POST", "/api/v1/asks/ask-1/rewrites"],
+  ]);
+  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
+    instructions: "Make it shorter.",
+  });
+  expect(stub.requests[1]?.body).toBeUndefined();
+  expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
+});
+
 test("API client reads a comment's body with the ETag it was answered under, and refuses one with none or a weak one", async () => {
   const body = {
     blocks: [{ from: 0, id: "b1", text: "Alpha.", to: 6 }],
@@ -1109,6 +1127,7 @@ test("API client sends inline artifacts as JSON", async () => {
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
+    ["Dispatch-Web-Capabilities", "document-delete"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1126,15 +1145,17 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   await api.ownerArtifactText({ project: "CORE" }, "guide-md");
   await api.getArtifact("artifact-1");
 
+  const capabilities: [string, string] = ["Dispatch-Web-Capabilities", "document-delete"];
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],
+    capabilities,
   ];
   expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
     ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
     ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"]]],
+    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
   ]);
 });
 

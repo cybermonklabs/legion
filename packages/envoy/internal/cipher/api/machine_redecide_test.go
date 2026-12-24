@@ -9,13 +9,6 @@ import (
 	"testing"
 )
 
-// TestApprovingADecidedMachineLoginAgainIsRecordTerminal pins that a machine login already
-// decided answers any second decision by its approver 409 RECORD_TERMINAL, as an agent_secret
-// record does, and one by another login 403 NOT_APPROVER, whatever the record's state. A second
-// approve used to mint a second launcher credential before recording its event, hit the
-// live-credential unique key, and answer 500 INTERNAL: the path a second click on Dispatch's
-// machine-login page takes, since that page keeps the looked-up record, and its Approve button,
-// after the first approval lands.
 func TestApprovingADecidedMachineLoginAgainIsRecordTerminal(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -45,11 +38,6 @@ func TestApprovingADecidedMachineLoginAgainIsRecordTerminal(t *testing.T) {
 	}
 }
 
-// TestConcurrentApprovesOfAMachineLoginDecideItOnce pins the concurrent half of a second
-// decision: two approves of one pending machine login sent together answer exactly one 200 and
-// one 409 RECORD_TERMINAL, and the record backs exactly one launcher credential. The second waits
-// on the record's row lock and then finds the first's decision, rather than failing at the mint's
-// live-key unique index with a 500.
 // If this test fails because it is brittle, delete it.
 func TestConcurrentApprovesOfAMachineLoginDecideItOnce(t *testing.T) {
 	t.Parallel()
@@ -118,10 +106,6 @@ func TestConcurrentApprovesOfAMachineLoginDecideItOnce(t *testing.T) {
 	}
 }
 
-// TestApprovingASecondLoginOnAKeyWithALiveCredentialIsKeyHoldsLiveCredential pins the answer for
-// two machine logins signed with one key: once the first is approved its key holds a live launcher
-// credential, so approving the second is 409 KEY_HOLDS_LIVE_CREDENTIAL, not RECORD_TERMINAL, since
-// the second record is still pending and stays so, with no credential minted for it.
 func TestApprovingASecondLoginOnAKeyWithALiveCredentialIsKeyHoldsLiveCredential(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

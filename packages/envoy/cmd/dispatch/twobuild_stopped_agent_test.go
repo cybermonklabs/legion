@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deliveryAttempt is one delivery attempt as its row records it: the state, the failure, the
-// session and whether it names an envelope.
 type deliveryAttempt struct {
 	State, Error, Session string
 	Envelope              bool
@@ -27,12 +24,11 @@ func (a deliveryAttempt) String() string {
 	return fmt.Sprintf("%s/%q/session %q/envelope %t", a.State, a.Error, a.Session, a.Envelope)
 }
 
-// settledAttempts waits for every attempt query reads to have left pending, and answers them in
-// attempt order.
 func settledAttempts(t *testing.T, builds *twoBuilds, what, query, id string) []deliveryAttempt {
 	t.Helper()
+	ctx := testwait.Context(t)
 	return testwait.Until(t, what+" to settle", func() ([]deliveryAttempt, bool) {
-		rows, err := builds.database.Pool.Query(context.Background(), query, id)
+		rows, err := builds.database.Pool.Query(ctx, query, id)
 		if err != nil {
 			t.Fatalf("read %s: %v", what, err)
 		}
@@ -57,15 +53,6 @@ func settledAttempts(t *testing.T, builds *twoBuilds, what, query, id string) []
 	})
 }
 
-// ───── a stopped Legion agent whose daemon answers ──────────────────────────
-
-// handoffListener stands in for the Envoy listener both builds deliver through (ENVOY_URL), as a
-// listener of this tree answers for a stopped Legion agent whose project's daemon answers: its
-// read of that session (GET /v1/registry/<id>) is the no-live-session 404 carrying handoff true
-// (listenerwire.NoLiveSessionRefusal.Handoff), and it hands a send to that session to the agent's
-// daemon, answering it 200 with the session as recipient and no state. A build that reads no
-// handoff, as a release from before it, takes the 404 as no live session. It records the
-// session of every send it takes. Every other route is a 404.
 type handoffListener struct {
 	*httptest.Server
 
@@ -113,7 +100,6 @@ func (l *handoffListener) sent() []string {
 	return append([]string{}, l.sends...)
 }
 
-// servedDelivery is one attempt of a message as GET /api/v1/issues/<key>/messages answers it.
 type servedDelivery struct {
 	Attempt   int     `json:"attempt"`
 	SessionID string  `json:"session_id"`
@@ -121,7 +107,6 @@ type servedDelivery struct {
 	ReplyID   *string `json:"reply_id"`
 }
 
-// messageDeliveriesOn is the attempts of message id as process p serves its issue's messages.
 func messageDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []servedDelivery {
 	t.Helper()
 	var rows []struct {
@@ -140,15 +125,11 @@ func messageDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []ser
 	return nil
 }
 
-// servedMention is one attempt of a comment's mention as a process serves it: its state, error
-// and session, and whether a reply answers it.
 type servedMention struct {
 	attempt  deliveryAttempt
 	answered bool
 }
 
-// mentionDeliveriesOn is the attempts of comment id's mention as process p serves its issue's
-// comments.
 func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []servedMention {
 	t.Helper()
 	var comments []struct {
@@ -182,47 +163,8 @@ func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []ser
 	return nil
 }
 
-// stoppedAgentOutcome is what a build recorded for its targeted message and its mention to a
-// stopped Legion agent: attempt 1 of each, as its row holds it.
 type stoppedAgentOutcome struct{ message, mention deliveryAttempt }
 
-// A targeted message and a mention to a stopped Legion agent whose daemon answers (the listener's
-// session read says handoff) are recorded by each build in one of two ways, and by no other:
-//
-//   - handed off, as this tree records them: the listener hands each send to the agent's daemon,
-//     so both are sent to the agent's session with the hand-off's envelope;
-//   - not handed off, as a build that reads no handoff records them, a release from before it
-//     among them: the message queued by Dispatch itself for the session, under the envelope of its
-//     own copy on the session's subject, and the mention failed with no live session, with nothing
-//     sent to the listener for either.
-//
-// A build of release 1 stores the message as an issue comment that mentions the target, with no
-// message side, and its attempt in comment_deliveries; a build before it stores a message and its
-// attempt in message_deliveries, and the migration's mirror writes the comment of the same id and
-// that attempt's twin beside them in the same transaction. Each build's rows are read where that
-// build writes them.
-//
-// This tree's own rows must be handed off. The previous build's are read first and must be one of
-// the two, and the rest of the row expects what that build recorded, so it runs the same checks
-// beside an earlier release and beside this tree's own build. For each build's rows:
-//
-//   - both builds serve them as that build wrote them, so a tab of either build reads the same: a
-//     message through its issue's messages, and a message stored as a comment, which a build
-//     before release 1 lists among the issue's comments alone, through its issue's comments;
-//   - nothing is lost: the listener took exactly the sends of the rows recorded handed off, and a
-//     queued message carries the envelope of the copy Dispatch stored for the session;
-//   - no state is left that never ends: the reply the agent posts as its session, through the
-//     other build, answers the message's attempt, sent or queued - through the message's reply
-//     route, or the comment's for a message stored as a comment - and both builds then serve it
-//     answered; a failed mention is already ended.
-//
-// The previous build starts first and holds the outbox's publisher hold throughout, so its own
-// senders send its message (a build before the delivery intents, inside the request that writes
-// it), and no release-1 process holds the previous build's message for a base process that still
-// serves.
-//
-// A handed-off send carries no keep and no expiry: the listener hands it to the daemon at once,
-// so no expiry notice of it reaches either outbox.
 func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 	t.Parallel()
 	listener := startHandoffListener(t)
@@ -278,7 +220,6 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 		comment := writer.mention(t, key, "Can the planner explain this?", target)
 		asComment := writesComments[writer]
 
-		// The writer's own outcome, read first: the rest of the row expects from it.
 		messageQuery := messageAttempts
 		if asComment {
 			messageQuery = commentAttempts
@@ -306,12 +247,10 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 		}
 		t.Logf("the %s records the message to %s as %v and the mention as %v", name, target, got.message, got.mention)
 
-		// Nothing is lost: the listener took exactly the sends of the rows handed off so far.
 		if sends := listener.sent(); len(sends) != wantSends {
 			t.Errorf("after the %s's message and mention the listener took sends to %q, want %d: one for each send recorded handed off",
 				name, sends, wantSends)
 		}
-		// Both builds serve the writer's rows as the writer wrote them.
 		for _, reader := range []*dispatchProcess{writer, other} {
 			if asComment {
 				want := got.message
@@ -334,8 +273,6 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 					builds.buildName(reader), name, target, served, want)
 			}
 		}
-		// No state is left that never ends: the agent's reply through the other build answers the
-		// message's attempt, and both builds serve it answered.
 		replyPath := "/api/v1/messages/" + message + "/reply"
 		answer := map[string]any{"actor": map[string]string{"kind": "session", "id": agent}, "attempt": 1, "body": "I did."}
 		if asComment {

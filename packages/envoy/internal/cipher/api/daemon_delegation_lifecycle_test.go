@@ -230,8 +230,7 @@ func TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation(t *testing.T) {
 	podTrade := ciphertest.PodExchangeForm("not-logged-subject-token", "acme-edge-agent")
 	for _, row := range []struct {
 		name, body, contentType, forwarded, code string
-		// subject is the delegation refusal line's subject, "" for a refusal that writes none.
-		subject string
+		subject                                  string
 	}{
 		{"delegation_without_a_client_address", delegation, formType, "", "REQUEST_INVALID", ""},
 		{"delegation_of_another_body_type", delegation, "text/plain", client, "REQUEST_INVALID", ""},

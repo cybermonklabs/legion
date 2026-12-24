@@ -252,7 +252,7 @@ func TestWorkingCopyStartsTheIssuesWorkspaceAtItsBranchAfterAMerge(t *testing.T)
 			from := v.commitAt(t, ws, "@")
 			merged := v.remoteCommit(t, "refs/heads/legion/"+workingCopyIssue)
 			moved := fmt.Sprintf("The working copy %s moved from commit %s to %s, the head of legion/%s after the merge.\n", ws, from, merged, workingCopyIssue)
-			behind := fmt.Sprintf("Branch main on origin holds commits that legion/%s does not hold. Merge main into legion/%s before you start this task.\n", workingCopyIssue, workingCopyIssue)
+			behind := fmt.Sprintf("Branch main on origin holds commits that legion/%s does not hold.\n", workingCopyIssue)
 			if tc.ahead {
 				v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "later.txt", "merged after the change\n")
 			}

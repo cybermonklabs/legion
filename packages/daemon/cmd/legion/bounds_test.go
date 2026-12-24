@@ -86,7 +86,6 @@ func legionCopyEnviron() []string {
 }
 
 func TestANamedDeadlineTakesTheSpanNamedBesideIt(t *testing.T) {
-	// Not parallel: it sets testDeadlineEnv and testSpanEnv in the whole process (t.Setenv).
 	t.Setenv(testDeadlineEnv, time.Now().Add(time.Hour).Format(time.RFC3339Nano))
 	t.Setenv(testSpanEnv, "2m")
 	began := time.Now()
