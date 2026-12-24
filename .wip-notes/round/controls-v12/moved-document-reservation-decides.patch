@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_scope.go b/packages/envoy/internal/dispatch/refs/block_scope.go
+index 0b678d9006..64178dd408 100644
+--- a/packages/envoy/internal/dispatch/refs/block_scope.go
++++ b/packages/envoy/internal/dispatch/refs/block_scope.go
+@@ -8,6 +8,7 @@ import (
+ 
+ 	"github.com/jackc/pgx/v5"
+ 
++	"github.com/sjawhar/envoy/internal/dispatch/access"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ )
+@@ -128,8 +129,14 @@ func referencedByBlockKeys(candidates []referencedByCandidate) []inEdgeKey {
+ }
+ 
+ func blockScopeSelect(rows, seen string, viewer func() string) string {
++	project := `true`
++	if viewer != nil {
++		project = access.DocumentClause("withheld_document", viewer())
++	}
+ 	return `select count(distinct b.other_id), coalesce(array_agg(distinct split_part(b.other_id, '#', 1)), '{}')
+-		from (` + rows + `) as b where b.other_kind = '` + BlockNodeKind + `'` + readableBlock("b.other_id", seen, viewer)
++		from (` + rows + `) as b where b.other_kind = '` + BlockNodeKind + `'` + loaderVisible(BlockNodeKind, "b.other_id", seen) + ` and not exists (select 1 from document_blocks withheld_block
++			join artifacts withheld_document on withheld_document.id = withheld_block.artifact_id
++			where withheld_block.node_id = b.other_id and not coalesce(` + project + `, false))`
+ }
+ 
+ func referencedByKeyAliases(moved map[string][]string) map[string]string {

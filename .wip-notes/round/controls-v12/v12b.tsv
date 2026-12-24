@@ -1,0 +1,1 @@
+moved-document-reservation-decides	./internal/dispatch/refs/	TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead|TestReferencedByCountIsTheRowsItsPagesHold	the block scope that decides where a moved document's blocks stand (blockScopeSelect) skips the reservation of each block's document, keeping its project rule and the block's own reservation

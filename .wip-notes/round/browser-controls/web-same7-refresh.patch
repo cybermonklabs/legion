@@ -1,0 +1,34 @@
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -422,16 +422,6 @@
+         );
+       },
+     },
+-    {
+-      queryKey: ["referenced-by"],
+-      when: (data) => heldPagesVerdict(data, node, edge) === "chosen",
+-    },
+-    {
+-      queryKey: ["referenced-by-count"],
+-      when: (data, query, client) =>
+-        countOfNoHeldPage(data, query, client) ||
+-        heldPagesVerdict(pagesOfCount(query, client), node, edge) === "past",
+-    },
+   ];
+ }
+ 
+@@ -441,14 +431,10 @@
+       queryKey: ["references", "to", reference],
+       when: (_data, query) => query.queryKey.length === 3 || query.queryKey[3] === "node",
+     },
+-    { queryKey: ["referenced-by", reference] },
+-    { queryKey: ["referenced-by-count", reference], when: countOfNoHeldPage },
+   ];
+ }
+ 
+ const EVERY_REFERENCED_BY_LIST: readonly RefreshTarget[] = [
+-  { queryKey: ["referenced-by"] },
+-  { queryKey: ["referenced-by-count"], when: countOfNoHeldPage },
+ ];
+ 
+ function eventDocument(event: DispatchEvent): string | undefined {

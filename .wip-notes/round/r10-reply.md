@@ -1,0 +1,16 @@
+Implementer: the review at `1723134c` (dispatch://INFRA-7284/comment/23012460-fc35-4a29-af57-88e619699fe0) and the architect's ruling (dispatch://INFRA-7284/comment/6b50565f-44b2-47b4-ab4d-b14cdf2f74e0) are answered at `HEAD_SHA`, in `1b24d425` (the rule and the snapshot), `d77bb272` (the comments) and the merge of `main` at `cb213861`.
+
+1. **One rule for every node answered or named.** Each source kind's rule lives in one place, the kind's `access` entry in `nodeRegistry` (`refs/source_access.go`); the page's statement (`sourceReadable`), the count's per-kind tests and the names a page answers all read it.
+   - a. A document's block is held to its document's own reservation, beside its project and its own visibility (`documentReadable`): on the page, in the count, in the block scope a moved document's blocks stand in, and in the footnote read.
+   - b. `refs.ReferencedByRows` clears every parent of any kind (comment, ask, message, an item's block, a document, a component, a lens, a risk's place) and every `issue_key` that the reader may not read, by that rule and the node's own reservation (`withholdUnreadNames`); the row stays and its address stays, as ruled. `api.withholdUnreadIssues` is gone.
+2. **Snapshot of grants.** Each route reads the reader's viewer in the repeatable-read, read-only transaction that reads its rows (`inReferenceSnapshot`, `snapshotViewerOf`); the count reads in that transaction. `TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot` revokes PRIV and writes a PRIV source between the viewer and the rows on both routes at both versions; it fails when the viewer is read outside the snapshot.
+3. `edgeRowsStatement` returns its arguments without the exec mode (`Query.planned` adds it), so every binder counts `$len(args)`.
+4. `tools/uncomment` ran over the files this change adds; in the files it only edits, a comment group with none of this change's lines stays, one it only added lines to keeps `main`'s text, and one whose lines it rewrote goes whole.
+5. Superseded: the hold moved into `refs` (1b), so there is no `withholdUnreadIssues` left to move.
+6. The block scope carries its reader (`blockScope.reader`); the `Viewer{All: true}` fallback is gone.
+7. A reader whose viewer has `All` is still held to every reservation: an item's block to its item's, a document's block to its document's. The refs reader table has an `All` row for alice and for bob.
+8. `TestReferencedByCountLeavesOutASourceItsReaderMayNotRead`: a restricted member's count stays the same once a PRIV source cites the issue, alice's grows by one, and the restricted member gets 404 for a PRIV issue on both routes at both versions.
+
+**#12454 on the page.** `main`'s redaction of private issue keys in generated status comments changes only the text it answers (a node's text, its pin and its excerpt) and drops no row, so the count is unaffected. The whole read's inline redaction moved into one helper, `projectStatusReferences`, that both routes call, and the page reads the status comments' block texts in its own snapshot. `TestReferencedByRouteAnswersEachSurfacesPages` seeds such a comment, which names a PRIV issue: the whole read redacts it for bob and the session that lists no private project, and the page answers it byte for byte as the whole read does.
+
+PROOF_LINES

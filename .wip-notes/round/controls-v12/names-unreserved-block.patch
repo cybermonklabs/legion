@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -151,7 +151,9 @@
+ 		return nil
+ 	}
+ 	args := []any{kinds, ids, VisibilityArg(who)}
+-	readable := sourceReadable("n.kind", "n.id", "$3", readerArgument(binder(&args), viewer)) +
++	reader := readerArgument(binder(&args), viewer)
++	unreserved := `exists (select 1 from document_blocks source_block join artifacts source_document on source_document.id = source_block.artifact_id where source_block.node_id = n.id` + documentAccess("source_document", reader) + `)`
++	readable := `(case when n.kind = 'block' then ` + unreserved + ` else ` + sourceReadable("n.kind", "n.id", "$3", reader) + ` end)` +
+ 		` and ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3")
+ 	rows, err := q.Query(ctx, `select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id) where not coalesce(`+readable+`, false)`, args...)
+ 	if err != nil {

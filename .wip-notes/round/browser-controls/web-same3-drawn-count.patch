@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/refs/ReferencedBy.tsx b/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
+index ea9b817ed2..c7a5dc149e 100644
+--- a/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
++++ b/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
+@@ -590,8 +590,8 @@ function PagedList({
+           );
+         }
+         if (paged !== undefined) {
+-          return paged.more(known ?? held, {
+-            counted: known !== undefined,
++          return paged.more(held, {
++            counted: true,
+             entry: rowAt,
+             next:
+               more && held < paged.drawn + REFERENCED_BY_PAGE_ROWS

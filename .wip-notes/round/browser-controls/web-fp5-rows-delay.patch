@@ -1,0 +1,26 @@
+diff --git a/packages/dispatch/web/src/features/refs/ReferencedBy.tsx b/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
+index 793a963979..5a4ae1f308 100644
+--- a/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
++++ b/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
+@@ -1,6 +1,6 @@
+ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+ import type { Ref, RefObject } from "react";
+-import { type ReactNode, useId, useRef, useState } from "react";
++import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+ import { flushSync } from "react-dom";
+ import { Link } from "react-router-dom";
+ 
+@@ -485,7 +485,12 @@ function PagedList({
+   const queryClient = useQueryClient();
+   const pagesRead = referencedByPagesQuery(reference, page ? "details" : "header");
+   const query = useInfiniteQuery({ ...pagesRead, ...freshness });
+-  const edges = heldReferencedByRows(query.data);
++  const [lateData, setLateData] = useState(query.data);
++  useEffect(() => {
++    const timer = setTimeout(() => setLateData(query.data), 250);
++    return () => clearTimeout(timer);
++  }, [query.data]);
++  const edges = heldReferencedByRows(lateData);
+   const sources = heldReferencedBySources(query.data);
+   const held = edges?.length ?? 0;
+   const more = query.hasNextPage;

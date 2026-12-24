@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/refs/referenced-by-pages.ts b/packages/dispatch/web/src/features/refs/referenced-by-pages.ts
+index aab38a37ce..d9e2f4121c 100644
+--- a/packages/dispatch/web/src/features/refs/referenced-by-pages.ts
++++ b/packages/dispatch/web/src/features/refs/referenced-by-pages.ts
+@@ -100,6 +100,7 @@ export const referencedByPagesQuery = (reference: string, surface: ReferencedByS
+         limit: REFERENCED_BY_PAGE_ROWS,
+         offset: pageParam,
+       };
++      await new Promise((resolve) => setTimeout(resolve, 250));
+       if (surface !== "details" || pageParam !== 0) return api.getReferencedByPage(request);
+       sends += 1;
+       const sent = sends;

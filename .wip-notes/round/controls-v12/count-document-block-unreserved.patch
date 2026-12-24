@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -191,7 +191,7 @@
+ 			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)
+ 			and (source_document.ref_key = split_part(e.other_id, '#', 1) or (select blocks from block_scope) = 1
+ 				or source_document.ref_key = any((select documents from block_scope)::text[]))` +
+-		loaderVisible(BlockNodeKind, "x.node_id", seen) + ` and ` + documentReadable("source_document", seen, viewer) + ` offset 0)`
++		loaderVisible(BlockNodeKind, "x.node_id", seen) + documentAccess("source_document", viewer) + `)`
+ }
+ 
+ func referencedByResultTest(func() string, string, func() string) string { return `false` }

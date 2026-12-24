@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -151,7 +151,14 @@
+ 		return nil
+ 	}
+ 	args := []any{kinds, ids, VisibilityArg(who)}
+-	readable := sourceReadable("n.kind", "n.id", "$3", readerArgument(binder(&args), viewer)) +
++	reader := readerArgument(binder(&args), viewer)
++	unreserved := everyRowTrue
++	if reader != nil {
++		tables, _ := ItemAsk.tables()
++		owners, rule := itemReadable(ItemAsk, "source_item", reader())
++		unreserved = `exists (select 1 from ` + tables.blocks + ` source_block join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + owners + ` where source_block.node_id = n.id and ` + rule + ` offset 0)`
++	}
++	readable := `(case when n.kind = 'ask_block' then ` + unreserved + ` else ` + sourceReadable("n.kind", "n.id", "$3", reader) + ` end)` +
+ 		` and ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3")
+ 	rows, err := q.Query(ctx, `select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id) where not coalesce(`+readable+`, false)`, args...)
+ 	if err != nil {

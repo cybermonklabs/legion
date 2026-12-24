@@ -1,0 +1,31 @@
+diff --git a/packages/dispatch/web/src/features/refs/referenced-by-pages.ts b/packages/dispatch/web/src/features/refs/referenced-by-pages.ts
+index aab38a37ce..47cab1ddf7 100644
+--- a/packages/dispatch/web/src/features/refs/referenced-by-pages.ts
++++ b/packages/dispatch/web/src/features/refs/referenced-by-pages.ts
+@@ -100,12 +100,24 @@ export const referencedByPagesQuery = (reference: string, surface: ReferencedByS
+         limit: REFERENCED_BY_PAGE_ROWS,
+         offset: pageParam,
+       };
+-      if (surface !== "details" || pageParam !== 0) return api.getReferencedByPage(request);
++      if (surface !== "details" || pageParam !== 0) {
++        const read = api.getReferencedByPage(request);
++        if (pageParam === 0)
++          void read
++            .then((first) =>
++              first.more ? api.getReferencedByPage({ ...request, offset: REFERENCED_BY_PAGE_ROWS }) : undefined
++            )
++            .catch(() => undefined);
++        return read;
++      }
+       sends += 1;
+       const sent = sends;
+       const page = api.getReferencedByPage(request);
+       void readCountAfter(client, reference, surface, sent);
+-      return { ...(await page), sent };
++      const first = await page;
++      if (first.more)
++        void api.getReferencedByPage({ ...request, offset: REFERENCED_BY_PAGE_ROWS }).catch(() => undefined);
++      return { ...first, sent };
+     },
+     queryKey: ["referenced-by", reference, surface] as const,
+   });

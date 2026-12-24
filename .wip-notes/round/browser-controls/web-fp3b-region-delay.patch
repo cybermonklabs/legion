@@ -1,0 +1,30 @@
+--- a/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
++++ b/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
+@@ -1,6 +1,6 @@
+ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+ import type { Ref, RefObject } from "react";
+-import { type ReactNode, useId, useRef, useState } from "react";
++import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+ import { flushSync } from "react-dom";
+ import { Link } from "react-router-dom";
+ 
+@@ -491,6 +491,11 @@
+   read: ListRead;
+   under: (rowCount: number, rowAt: RowAt) => ReactNode;
+ }): ReactNode {
++  const [shown, setShown] = useState(false);
++  useEffect(() => {
++    const timer = setTimeout(() => setShown(true), 250);
++    return () => clearTimeout(timer);
++  }, []);
+   const groups = groupBySource(edges ?? [], nodesOf);
+   const tokens = LIST_TOKENS[page ? "page" : "app"];
+   let rowCount = 0;
+@@ -519,6 +524,7 @@
+   };
+   const failed = standsFailed(read) || (retried === undefined && failedLast);
+ 
++  if (!shown) return null;
+   return (
+     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
+       {toggle === undefined ? (

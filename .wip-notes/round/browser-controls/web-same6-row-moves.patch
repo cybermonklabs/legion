@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/refs/ReferencedBy.tsx b/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
+index ea9b817ed2..7156c4eae8 100644
+--- a/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
++++ b/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
+@@ -709,6 +709,7 @@ function ListDrawing({
+ 
+   return (
+     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
++      {page && count !== undefined ? <p>{count} rows</p> : null}
+       {toggle === undefined ? (
+         <h3 className={`text-sm font-semibold ${tokens.heading}`}>
+           Referenced by{count === undefined ? "" : ` (${count})`}

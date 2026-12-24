@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -183,7 +183,7 @@
+ 
+ func referencedByComponentTest(_ func() string, seen string, viewer func() string) string {
+ 	return `exists (select 1 from components x where x.project_key || '/' || x.id = e.other_id` +
+-		loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)` + accessOf("component", seen, viewer)
++		loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)` + accessOf("component", seen, nil)
+ }
+ 
+ func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {

@@ -1,0 +1,47 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -97,20 +97,32 @@
+ 	if err != nil {
+ 		return ReferencedByPage{}, err
+ 	}
+-	at := 0
++	type flatRow struct {
++		edge  Edge
++		key   string
++		nodes int
++	}
++	var flat []flatRow
+ 	for _, source := range sources {
+ 		for _, edge := range source.edges {
+-			switch {
+-			case at >= end:
+-				page.More = true
+-			case at >= offset:
+-				page.Edges = append(page.Edges, edge)
+-				if len(page.Sources) == 0 || page.Sources[len(page.Sources)-1].Key != source.key {
+-					page.Sources = append(page.Sources, ReferencedBySource{Key: source.key, Nodes: source.nodes})
+-				}
+-			}
+-			at++
+-		}
++			flat = append(flat, flatRow{edge, source.key, source.nodes})
++		}
++	}
++	if len(flat) > 20 {
++		flat[19], flat[20] = flat[20], flat[19]
++	}
++	at := 0
++	for _, row := range flat {
++		switch {
++		case at >= end:
++			page.More = true
++		case at >= offset:
++			page.Edges = append(page.Edges, row.edge)
++			if len(page.Sources) == 0 || page.Sources[len(page.Sources)-1].Key != row.key {
++				page.Sources = append(page.Sources, ReferencedBySource{Key: row.key, Nodes: row.nodes})
++			}
++		}
++		at++
+ 	}
+ 	if err := withholdUnreadNames(ctx, q, who, query.Viewer, &page); err != nil {
+ 		return ReferencedByPage{}, err

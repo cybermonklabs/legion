@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -15,6 +15,11 @@
+ 	var sql strings.Builder
+ 	sql.WriteString(`(case ` + kindExpr)
+ 	for _, kind := range VisibilityKinds() {
++		if kind == "constraint" {
++			sql.WriteString(`
++			when 'constraint' then true`)
++			continue
++		}
+ 		if rule := nodeRegistry[kind].access; rule != nil {
+ 			sql.WriteString(`
+ 			when '` + kind + `' then ` + rule(idExpr, seen, viewer))

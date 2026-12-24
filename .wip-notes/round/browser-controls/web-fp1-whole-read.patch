@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
++++ b/packages/dispatch/web/src/features/refs/ReferencedBy.tsx
+@@ -319,7 +319,7 @@
+ }
+ 
+ export function ReferencedBy(props: ReferencedByProps): ReactNode {
+-  if (parseNodeReference(props.reference)?.kind !== "issue") return <WholeList {...props} />;
++  if (parseNodeReference(props.reference)?.kind !== "issue" || props.reference !== "") return <WholeList {...props} />;
+   return props.page ? <CountedPages {...props} /> : <PagedList {...props} count={undefined} />;
+ }
+ 
