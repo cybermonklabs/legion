@@ -120,9 +120,9 @@ test.each(["markdown", "javascript", "typescript"] as const)(
       }
       const text =
         target === "javascript"
-          ? "const greet = (name) => `hello ${name}`;"
+          ? `const greet = (name) => \`hello \${name}\`;`
           : target === "typescript"
-            ? "const greet = (name: string) => `hello ${name}`;"
+            ? `const greet = (name: string) => \`hello \${name}\`;`
             : Object.entries(examples)
                 .map(([language, code]) => `\`\`\`${language}\n${code}\n\`\`\``)
                 .join("\n\n");
