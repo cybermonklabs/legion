@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    A vendor base trial file may list one arm: every issue of the assignee then gets it, so the vendor prompt stays on after a holdback ends.
+time: 2026-12-24T16:00:31Z
+custom:
+    Issue: INFRA-9400

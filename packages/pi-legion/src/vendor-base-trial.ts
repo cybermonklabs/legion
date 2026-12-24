@@ -95,7 +95,8 @@ export function parseTrialConfig(text: string, configPath: string): TrialConfig 
   const end = typeof endsAt === "string" ? Date.parse(endsAt) : Number.NaN;
   if (Number.isNaN(start) || Number.isNaN(end) || end <= start)
     fail("startsAt and endsAt must be times, endsAt after startsAt");
-  if (!Array.isArray(arms) || arms.length < 2) fail("arms must list two or more arms");
+  if (!Array.isArray(arms) || arms.length < 1)
+    fail("arms must list one or more arms; with one, every issue of the assignee gets it");
   let total = 0n;
   const cutoffs = arms.map((arm: unknown) => {
     const { name, weight } = (arm ?? {}) as Record<string, unknown>;

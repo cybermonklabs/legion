@@ -61,6 +61,17 @@ describe("parseTrialConfig", () => {
       parseTrialConfig(JSON.stringify({ ...declared, assignee: "" }), configPath)
     ).toThrow("assignee");
   });
+
+  test("accepts one arm, which every key draws, and refuses none", () => {
+    const one = parseTrialConfig(
+      JSON.stringify({ ...declared, arms: [{ name: "vendor", weight: 1 }] }),
+      configPath
+    );
+    for (let n = 0; n < 200; n++) expect(assignArm(one, `EXAMPLE-${n}`)).toBe("vendor");
+    expect(() => parseTrialConfig(JSON.stringify({ ...declared, arms: [] }), configPath)).toThrow(
+      "arms must list one or more arms"
+    );
+  });
 });
 
 describe("assignArm", () => {
