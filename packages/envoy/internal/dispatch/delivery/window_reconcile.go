@@ -1837,7 +1837,13 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
 		return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 	}
-	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
+	var record cievents.Head
+	var view cievents.WindowChecks
+	// Each attempt reads both the record and its evidence stamp in a fresh snapshot.
+	askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
+		record, view, err = readWindowRecord(asked, r.pool, r.ci, repo.full, head, r.verdictAppID)
+		return nil, 0, nil, err
+	})
 	if err == nil && record.Known {
 		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number, false)

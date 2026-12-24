@@ -164,28 +164,27 @@ func requireWindowReview(t *testing.T, r *WindowReconcile, reviewer string) {
 func TestWindowCIReadRetriesTimeouts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		failure error
-		want    int
+		name      string
+		failure   error
+		recoverAt int
+		want      int
 	}{
-		{"timeout", context.DeadlineExceeded, 2},
-		{"refused", errors.New("permission denied"), 1},
-		{"absent", nil, 1},
+		{"timeout", context.DeadlineExceeded, 2, 2},
+		{"timeouts-exhausted", context.DeadlineExceeded, 0, 3},
+		{"refused", errors.New("permission denied"), 0, 1},
+		{"absent", nil, 0, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			attempts := 0
 			ci := &windowTestCI{err: row.failure}
 			ci.during = func() {
 				attempts++
-				if attempts == 2 {
+				if attempts == row.recoverAt {
 					ci.set(windowGreenRecord, true, nil)
 				}
 			}
 			r, _ := newWindowTestReconcile(t, ci)
-			var waits []time.Duration
-			if row.want == 2 {
-				waits = []time.Duration{time.Second}
-			}
+			waits := []time.Duration{time.Second, 2 * time.Second}[:row.want-1]
 			if err := callPastPageRetries(t, r, func() error { return r.Pass(t.Context()) }, waits...); err != nil {
 				t.Fatal(err)
 			}
@@ -196,7 +195,7 @@ func TestWindowCIReadRetriesTimeouts(t *testing.T) {
 			if facts == nil {
 				t.Fatal("#7 has no facts")
 			}
-			if row.name == "timeout" {
+			if row.recoverAt != 0 {
 				if facts.ChecksHead != "head-7" || !slices.Contains(facts.PassedChecks, "ci-ok") || slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
 					t.Fatalf("#7's checks after a timeout and a successful read: %+v", facts)
 				}
