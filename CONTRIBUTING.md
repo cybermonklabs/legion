@@ -27,7 +27,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - New runnable Bazel tests must be `small` with an effective timeout of `short`, no deadline above 60 seconds, and at most one shard.
   The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
-  Remove or lower exceptions as tests get smaller. An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
+  Remove or lower exceptions as tests get smaller.
+  An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
   A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row. The replacement stays within the row's limits and the budget its runnable test had at the base.
