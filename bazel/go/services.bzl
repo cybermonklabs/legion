@@ -26,6 +26,7 @@ SERVICES = {
         label = "//bazel/postgres:server",
         env = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
+            "DISPATCH_TEST_DATABASE_OWN_SERVER": "1",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server",
         },
@@ -33,7 +34,10 @@ SERVICES = {
     ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
-        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        env = {
+            "DISPATCH_TEST_DATABASE_OWN_SERVER": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum",
+        },
         data = [],
     ),
     "postgres_bun": struct(
@@ -49,6 +53,7 @@ SERVICES = {
         label = "//bazel/postgres:server_pg_stat",
         env = {
             "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+            "DISPATCH_TEST_DATABASE_OWN_SERVER": "1",
         },
         data = [],
     ),

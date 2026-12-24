@@ -67,11 +67,91 @@ func fatalOf(t *testing.T, call func(t testing.TB)) string {
 	}
 }
 
+//nolint:paralleltest // it resets the drops' pool and holds every login of it, so the drops of tests beside it would wait on the hold
+func TestACreateOnTheActionsOwnServerWaitsForNoDrop(t *testing.T) {
+	ready(t)
+	if !shared.own {
+		t.Skip(OwnServerEnv + " is not 1: on a server the test action does not own, the drops share the admin pool")
+	}
+	ctx := context.Background()
+	slots := int(shared.dropper.Config().MaxConns)
+	names := make([]string, 0, slots)
+	dropped := false
+	testcleanup.Add(t, func() {
+		if !dropped {
+			for _, name := range names {
+				dropDatabase(name)
+			}
+		}
+	})
+	for range slots {
+		name := randomName(t, testDatabasePrefix)
+		if _, err := shared.admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+			t.Fatalf("create a database to drop: %v", err)
+		}
+		names = append(names, name)
+	}
+	hold := fmt.Sprintf("storetest_drop_hold_%d", os.Getpid())
+	control, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, "postgres"))+"&application_name=storetest-drop-hold")
+	if err != nil {
+		t.Fatalf("connect for the hold: %v", err)
+	}
+	release := func() {
+		_, _ = control.Exec(context.Background(), "select pg_advisory_unlock_all()")
+	}
+	testcleanup.Add(t, func() {
+		release()
+		_, _ = control.Exec(context.Background(), "drop event trigger if exists "+hold)
+		_, _ = control.Exec(context.Background(), "drop function if exists "+hold+"()")
+		_ = control.Close(context.Background())
+	})
+	dropName := strings.ReplaceAll(shared.dropper.Config().ConnConfig.RuntimeParams["application_name"], "'", "")
+	for _, statement := range []string{
+		fmt.Sprintf("select pg_advisory_lock(hashtext('%s'))", hold),
+		fmt.Sprintf("create or replace function %s() returns event_trigger language plpgsql as $f$ begin if current_setting('application_name') = '%s' then perform pg_advisory_xact_lock_shared(hashtext('%s')); end if; end $f$", hold, dropName, hold),
+		"create event trigger " + hold + " on login execute function " + hold + "()",
+	} {
+		if _, err := control.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	shared.dropper.Reset()
+	dropped = true
+	for _, name := range names {
+		dropDatabase(name)
+	}
+	testwait.Until(t, "the drops to fill their pool with held logins", func() (string, bool) {
+		stat := shared.dropper.Stat()
+		return fmt.Sprintf("%d of %d connections being made", stat.ConstructingConns(), slots), int(stat.ConstructingConns()) >= slots
+	})
+
+	type made struct {
+		failure string
+		held    int32
+	}
+	result := make(chan made, 1)
+	go func() {
+		failure := fatalOf(t, func(t testing.TB) { Empty(t) })
+		result <- made{failure, shared.dropper.Stat().ConstructingConns()}
+	}()
+	got := testwait.Receive(t, "Empty to make its database", result)
+	release()
+	if got.failure != "" {
+		t.Fatalf("Empty failed while %d drops held every connection of their pool: %s", slots, got.failure)
+	}
+	if int(got.held) < slots {
+		t.Fatalf("Empty made its database only once the drops' logins were let go (%d of %d still being made): its create waited for the drops", got.held, slots)
+	}
+}
+
 func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing.T) {
 	if os.Getenv(poolHoldEnv) == "" {
 		t.Skip(poolHoldEnv + " is not set: this row holds the admin pool's logins for most of the binary's run")
 	}
 	ready(t)
+	if shared.own {
+		t.Skip("on the test action's own server no drop takes an admin connection (TestACreateOnTheActionsOwnServerWaitsForNoDrop)")
+	}
 	end, bounded := testdb.ConnectEnd(t)
 	if !bounded {
 		t.Skip("the row needs a -timeout: without one no connect has an end")
