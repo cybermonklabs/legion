@@ -138,8 +138,10 @@ The three share one module, which pins their dependency versions, and one image;
   The durable asks a failed probe again after another wait while the deferral cap has a slot for it, and otherwise decides the copy as one for a stopped session, so a failed probe loses no hand-off and no wake.
   A session whose entry stands is never `stopped`, and Dispatch's issue claim, which reads the registry read, reads that probe too.
 
-- A send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so while every attempt of a key reaches a build that makes this lookup, the send attempts of that key choose no second destination.
-  While the stream holds a hand-off an earlier build stored, a retry of its key can still take a second destination, and while the deployed stream does not capture the lookup's lane, a keyed send is deduplicated as an earlier build deduplicates it (`docs/architecture.md`, "Session state").
+- While the deployed stream captures a key's lookup lane through all of its attempts, a send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so the send attempts of that key choose no second destination.
+  A retry of a key an earlier build handed off is answered that hand-off on the same hand-off subject, and can still store a copy for the session or a hand-off to another agent of the role.
+  While the lane is not captured, a keyed send makes no lookup and its hand-off takes the earlier build's subject-specific id, so the key is deduplicated as an earlier build deduplicates it.
+  A narrowing of the deployed stream that takes the lane after an attempt of this build handed the key off is the one transition in which a retry stores a second hand-off on the same subject, and only an operator's change makes it (`docs/architecture.md`, "Session state").
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 

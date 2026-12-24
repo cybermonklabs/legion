@@ -56,7 +56,7 @@ func noLiveSession(sessions *session.SessionRegistry, hold *privateHold, session
 	refusal := listenerwire.NoLiveSessionRefusal{
 		Error:    contracts.NoLiveSession + " " + sessionID,
 		State:    state,
-		LastSeen: shownLastSeen(sessions, hold, sessionID, entry),
+		LastSeen: lastSeenOf(sessions, hold, sessionID, entry),
 	}
 	if refusal.LastSeen == 0 {
 		refusal.Error += "; this listener does not know when it last registered"
@@ -70,26 +70,17 @@ func noLiveSessionLookup(ctx context.Context, d *listenerDeps, hold *privateHold
 	return refusal
 }
 
-func lastSeenOf(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) int64 {
-	return lastSeenEntry(sessions, sessionID, entry).UpdatedAt
-}
-
-func lastSeenEntry(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) session.SessionEntry {
-	if entry.UpdatedAt != 0 {
-		return entry
+func lastSeenOf(sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry) int64 {
+	if !answersFromEntry(entry) {
+		entry = sessions.LastSeenEntry(sessionID)
 	}
-	return sessions.LastSeenEntry(sessionID)
-}
-
-func shownLastSeen(sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry) int64 {
-	seen := lastSeenEntry(sessions, sessionID, entry)
-	if seen.UpdatedAt == 0 {
+	if !answersFromEntry(entry) {
 		return 0
 	}
-	if hidden, err := hold.hidesScope(entryScope(seen)); hidden || err != nil {
+	if hidden, err := hold.hidesScope(entryScope(entry)); hidden || err != nil {
 		return 0
 	}
-	return seen.UpdatedAt
+	return entry.UpdatedAt
 }
 
 type roleSetResponse struct {
@@ -1733,7 +1724,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
 	row := listenerwire.InterestRow{Interest: item.Wire()}
 	entry, _ := sessions.Get(item.SessionID)
-	row.LastSeen = lastSeenOf(sessions, item.SessionID, entry)
+	row.LastSeen = lastSeenOf(sessions, nil, item.SessionID, entry)
 	return row
 }
 

@@ -127,7 +127,7 @@ func recordedSession(hold *privateHold, sessionID string, entry session.SessionE
 }
 
 func recordedLastSeen(entry session.SessionEntry, known session.KnownSession) int64 {
-	if entry.UpdatedAt != 0 {
+	if answersFromEntry(entry) {
 		return entry.UpdatedAt
 	}
 	return known.LastSeen

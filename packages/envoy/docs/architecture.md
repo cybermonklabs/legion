@@ -211,31 +211,31 @@ in either view of `GET /v1/registry/<id>` and on the send route, names the final
 registry remembers only where the private-project rule shows the caller the registration that
 heartbeat is of, which the registry reads with it (`session.SessionRegistry.LastSeenEntry`).
 
-A send that names its `idempotency_key` takes one message id for its copy on the target's agent
-subject and for a hand-off to a Legion daemon from the session route or the role route
-(`keyedSendMsgID`), and every retry first asks the stream what that id stored
+While the deployed stream captures the exception lane of the target's agent subject through every
+attempt of a key, a send that names its `idempotency_key` takes one message id for its copy on the
+target's agent subject and for a hand-off to a Legion daemon from the session route or the role
+route (`keyedSendMsgID`), and every retry first asks the stream what that id stored
 (`bus.Client.StoredUnderID`), once the sender and the private rule are checked and before any
 role claim read, probe, mode check, keep or hand-off: a hand-off is answered as such, and a copy is
-answered with the state the probe then reads, or the `503` of a probe that failed, with nothing
-decided again but a stopped session's wake, raised again under the key, which the stream stores
-once. An id whose stored message cannot be read is answered the stored-copy `503` after that
-same probe, and raises a stopped session's wake again as a readable copy does. So while every
-attempt of a key reaches a build that makes this lookup, the send attempts of that key choose no
-second destination: a retry is answered the copy or the hand-off an earlier attempt stored. The
-durable can still hand off a copy stored for the session, as it hands off any copy for a session
-it finds stopped. A copy a role's kept lane holds keeps its own id (`bus.KeptMsgID`). The lookup
-is a publish of the id, with a
-`Nats-Rollup` value no server takes, on the exception lane of the target's agent subject, which no
-core subscriber reads, so no host that reads the session's messages over core NATS sees it; the
-server answers it as a duplicate, naming the stored message's sequence, or refuses it, storing
-nothing and recording no id. A lookup failure answers the existing not-sent `503`, with
-`Retry-After: 1` and no `maybe_stored` code, because no message publish occurred; a denied lookup
-keeps its `403`. The lookup costs one refused publish per keyed send. Before a keyed hand-off,
-after its subject is known, the listener also looks up the subject-specific
-`legion.handoff.<dedupe key>:<hand-off subject>` id an earlier build stores its hand-off under, so
-a retained hand-off that build wrote on the same hand-off subject is answered instead of stored
-again. This costs one more refused publish only for a keyed hand-off attempt. Within the stream's
-72 hours after the deploy, a key that an earlier build handed off can still take a second
+answered with the state the probe then reads, or, for a session with no entry, the `503` of a probe
+that failed, with nothing decided again but a stopped session's wake, raised again under the key,
+which the stream stores once. An id whose stored message cannot be read is answered the stored-copy
+`503` after that same probe, and raises a stopped session's wake again as a readable copy does. So
+the send attempts of that key choose no second destination: a retry is answered the copy or the
+hand-off an earlier attempt stored. The durable can still hand off a copy stored for the session,
+as it hands off any copy for a session it finds stopped. A copy a role's kept lane holds keeps its
+own id (`bus.KeptMsgID`). The lookup is a publish of the id, with a `Nats-Rollup` value no server
+takes, on that exception lane, which no core subscriber reads, so no host that reads the session's
+messages over core NATS sees it; the server answers it as a duplicate, naming the stored message's
+sequence, or refuses it, storing nothing and recording no id. A lookup failure answers the existing
+not-sent `503`, with `Retry-After: 1` and no `maybe_stored` code, because no message publish
+occurred; a denied lookup keeps its `403`. Each keyed send makes one lookup publish, which the
+server refuses for an id with nothing stored and answers with a duplicate acknowledgement for a
+stored one. Before a keyed hand-off, after its subject is known, the listener also looks up the
+subject-specific `legion.handoff.<dedupe key>:<hand-off subject>` id an earlier build stores its
+hand-off under, so a retained hand-off that build wrote on the same hand-off subject is answered
+instead of stored again; only a keyed hand-off attempt makes this second lookup. Within the
+stream's 72 hours after the deploy, a key that an earlier build handed off can still take a second
 destination. A retry that this build routes to a copy for the session, since the session's plugin
 now answers its probe, stores that copy beside the earlier build's hand-off, and the message
 reaches both the daemon and the session. A marked retry that selects another stopped agent of the
@@ -243,8 +243,13 @@ role names another hand-off subject, so it finds no earlier build's hand-off and
 hand-off, for that agent. While the deployed stream does not capture a send's lookup lane, the
 send makes neither lookup and logs one WARN per lane, since no stream would answer it, and its
 hand-off is stored under the earlier build's id, so the key is deduplicated as an earlier build
-deduplicates it: a retry's hand-off on the same subject stores nothing new, and the key can store
-both a copy for the session and a hand-off. Every duplicate sequence, whether found by either
+deduplicates it: a hand-off retried on the same subject as an earlier build's stores nothing new,
+and the key can store both a copy for the session and a hand-off. The one transition in which a
+retry stores a second hand-off on the same subject is a narrowing of the deployed stream, after an
+attempt of this build handed the key off, that takes the lookup lane and leaves the hand-off
+subject: the first hand-off is stored under the key's id and the retry's under the earlier build's
+id, and no lookup tells them apart. Only an operator's change to the deployed stream makes that
+transition; no release does. Every duplicate sequence, whether found by either
 lookup or returned by a later message publish, goes through the same checked read of the stored
 destination; none resumes keep, hand-off or refusal selection. A stored hand-off whose recipient
 differs from the addressed target names that recipient only where the edge and private-project
@@ -535,12 +540,15 @@ The check sends nothing, and a message it refuses is refused before the sender l
 On the publish route it follows the role-lane project check and precedes the read of the deployed stream's subjects.
 
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
-send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is
-only a target with no entry within the gone horizon and no known-session record; it reports that
-target's `state` as `gone`, and its `last_seen` while the registry still remembers it (two hours
-past the last registration, `session.LastSeenMemory`) and the private-project rule shows the
-caller the registration it remembers, so a caller never reads a refusal as the end of a session
-that is merely quiet. A listener whose known-session store does not answer (no store,
+send to an `unresponsive` session is published to its inbox and waits there for it. A target the
+private-project rule hides is answered as a session no listener has heard of, `404`; otherwise the
+`404` is only a target with no entry within the gone horizon and no known-session record. It
+reports that target's `state` as `gone`, and its `last_seen` while the registry still remembers
+the final heartbeat of the entry that left it, for `session.LastSeenMemory` (two hours) or the
+session bucket's TTL where that is longer, counted from when the entry left, and only where the
+private-project rule shows the caller the registration that heartbeat is of; otherwise the answer
+leaves `last_seen` out. So a caller never reads a refusal as the end of a session that is merely
+quiet. A listener whose known-session store does not answer (no store,
 a bucket its grant does not open yet, its first read not complete, or a copy past its stale bound)
 holds no records, so a target with no entry within the gone horizon gets the `404` there, and one
 whose entry stands is still judged by its probe, as above.

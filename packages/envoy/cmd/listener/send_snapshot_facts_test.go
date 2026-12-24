@@ -354,6 +354,78 @@ func TestANotFoundAnswerShowsARememberedHeartbeatOnlyWhereThePrivateRuleShowsIts
 	}
 }
 
+func TestARecordBuiltAnswerShowsALegacyEntrysHeartbeatOnlyWhereThePrivateRuleShowsIt(t *testing.T) {
+	t.Parallel()
+	const target = "ses_snapshot_legacy_entry"
+	for _, view := range []struct{ name, path string }{
+		{"list", "/v1/sessions?include=unresponsive&ids=" + target},
+		{"registry", "/v1/registry/" + target + "?include=unresponsive"},
+	} {
+		for _, scope := range []struct {
+			name     string
+			projects []string
+		}{
+			{"private_legacy_entry", []string{"PRIV"}},
+			{"unknown_scope_legacy_entry", nil},
+		} {
+			for _, namesPRIV := range []bool{false, true} {
+				reader := "token_without_PRIV"
+				if namesPRIV {
+					reader = "control_token_names_PRIV"
+				}
+				t.Run(view.name+"/"+scope.name+"/"+reader, func(t *testing.T) {
+					t.Parallel()
+					rig, token := newSnapshotRig(t, namesPRIV)
+					startSessionStandIn(t, rig.url, target, answerDone)
+					heartbeat := rig.harness.sessionClock.Now().UnixMilli()
+					legacy := session.SessionEntry{SelfSubscribed: true, Title: "legacy registration", UpdatedAt: heartbeat, Projects: scope.projects}
+					if scope.projects != nil {
+						legacy.BrokerToken, legacy.CredentialAt = true, heartbeat
+					}
+					encoded, err := json.Marshal(legacy)
+					if err != nil {
+						t.Fatal(err)
+					}
+					kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+					if err != nil {
+						t.Fatalf("open the session bucket: %v", err)
+					}
+					if _, err := kv.Put(target, encoded); err != nil {
+						t.Fatalf("write the legacy entry: %v", err)
+					}
+					testwait.Eventually(t, "the session copy to hold the legacy entry", func() bool {
+						entry, _ := rig.deps.sessions.Lookup(target)
+						return entry.UpdatedAt == heartbeat
+					})
+					rig.harness.sessionClock.Advance(session.GoneHorizon + time.Minute)
+					if entry, state := rig.deps.sessions.Lookup(target); state != session.Gone || entry.UpdatedAt != heartbeat || entry.MachineID != "" {
+						t.Fatalf("the session copy answers %s with %+v for %s, want the legacy entry, past the gone horizon and still held", state, entry, target)
+					}
+					putSnapshotRecord(t, rig, publicSnapshot(target, heartbeat-(5*time.Minute).Milliseconds()))
+					got := rig.call(t, http.MethodGet, token, view.path, "")
+					shown, lastSeen := false, int64(0)
+					if view.name == "list" {
+						var info listenerwire.SessionInfo
+						info, shown = listed(t, got)[target]
+						lastSeen = info.LastSeen
+					} else if got.Code != http.StatusNotFound {
+						requireStatus(t, got, http.StatusOK, "GET "+view.path)
+						var info listenerwire.StoppedSessionInfo
+						if err := json.Unmarshal(got.Body.Bytes(), &info); err != nil {
+							t.Fatal(err)
+						}
+						shown, lastSeen = true, info.LastSeen
+					}
+					if shown != namesPRIV || (shown && lastSeen != heartbeat) {
+						t.Errorf("GET %s shown %t with last_seen %d; want shown %t with the legacy entry's heartbeat %d: %s",
+							view.path, shown, lastSeen, namesPRIV, heartbeat, got.Body.String())
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestRegistryPreservesAProbeLostBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []bool{true, false} {

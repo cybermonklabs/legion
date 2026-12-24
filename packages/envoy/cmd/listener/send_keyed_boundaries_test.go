@@ -148,12 +148,11 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 		holdMessage     bool
 		wantStatus      int
 		wantCode        string
-		wantNotSent     bool
 		wantUnconfirmed bool
 	}{
-		{"unanswered_lookup_is_not_sent", true, false, http.StatusServiceUnavailable, "", true, false},
-		{"control_unanswered_message_publish_may_be_stored", false, true, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, false, true},
-		{"control_absent_id_allows_the_message_publish", false, false, http.StatusOK, "", false, false},
+		{"unanswered_lookup_is_not_sent", true, false, http.StatusServiceUnavailable, "", false},
+		{"control_unanswered_message_publish_may_be_stored", false, true, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, true},
+		{"control_absent_id_allows_the_message_publish", false, false, http.StatusOK, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			uri := testnats.URL(t)
@@ -196,8 +195,8 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 				if err := json.Unmarshal([]byte(body), &refusal); err != nil || refusal.Code != row.wantCode {
 					t.Errorf("refusal = %s (%v); want code %q", body, err, row.wantCode)
 				}
-				if strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") != row.wantNotSent || retryAfter != "1" {
-					t.Errorf("refusal = %s with Retry-After %q; want Retry-After 1, and an error opening with %q is %t", body, retryAfter, contracts.MessageNotSentPrefix+": ", row.wantNotSent)
+				if strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") != (row.wantCode == "") || retryAfter != "1" {
+					t.Errorf("refusal = %s with Retry-After %q; want Retry-After 1, and an error opening with %q only where it carries no code", body, retryAfter, contracts.MessageNotSentPrefix+": ")
 				}
 				if !errors.Is(sendErr, dispatchenvoy.ErrUnavailable) || errors.Is(sendErr, dispatchenvoy.ErrStoreUnconfirmed) != row.wantUnconfirmed || errors.Is(sendErr, dispatchenvoy.ErrReceiptTimeout) {
 					t.Errorf("Dispatch read the failure as %v; want unavailable, store-unconfirmed %t, and no receipt timeout", sendErr, row.wantUnconfirmed)
@@ -395,7 +394,7 @@ func TestAKeyedRetryKeepsAHandoffStoredUnderTheOldID(t *testing.T) {
 					subject := "notifications.legion.infra.agents.ses_keyed_upgrade_target"
 					if row.undeployed {
 						lane := bus.ExceptionTopicPrefix + original.Topic
-						bustest.NarrowStream(t, rig.harness.client.JS(), func(subject string) bool { return !bus.SubjectContains(subject, lane) })
+						bustest.NarrowStream(t, rig.harness.client.JS(), func(captured string) bool { return !bus.SubjectContains(captured, lane) })
 						bustest.AwaitDeployedCapture(t, rig.harness.client, lane, false)
 						if !rig.harness.client.DeployedStreamCaptures(subject) || !rig.harness.client.DeployedStreamCaptures(original.Topic) {
 							t.Fatalf("the narrowed stream does not capture %s and %s, so neither the hand-off nor a copy could be stored", subject, original.Topic)
@@ -432,6 +431,50 @@ func TestAKeyedRetryKeepsAHandoffStoredUnderTheOldID(t *testing.T) {
 					}
 					assertNothingKept(t, rig.harness.client, entry.RoleToken)
 				})
+			}
+		})
+	}
+}
+
+func TestAKeyedRetryAfterANarrowingTookTheLookupLaneStoresASecondHandoff(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name   string
+		marked bool
+	}{
+		{"session_route", false},
+		{"marked_role_route", true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKnownSessionRig(t, bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+			useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+			const target = "ses_keyed_narrowed_target"
+			entry := legionAgentEntry(target, "INFRA-206", "reviewer")
+			withLegionAgent(t, rig.deps, entry, handoffRegistryOptions(t)...)
+			role := ""
+			if route.marked {
+				role = entry.RoleToken
+			}
+			const key = "deployed-then-narrowed:steer"
+			first := keyedBoundaryServe(rig.mux, keyedBoundaryDispatchRequest(testwait.Context(t), target, role, key, ""))
+			requireStatus(t, first, http.StatusOK, "the first keyed send while the lookup lane is deployed")
+			if count, _ := handoffs(t, rig.harness.client, target); count != 1 {
+				t.Fatalf("the first send stored %d hand-offs; want 1", count)
+			}
+			lane := bus.ExceptionTopicPrefix + contracts.LegacyAgentSubject(target)
+			bustest.NarrowStream(t, rig.harness.client.JS(), func(captured string) bool { return !bus.SubjectContains(captured, lane) })
+			bustest.AwaitDeployedCapture(t, rig.harness.client, lane, false)
+			if handoff := listenerwire.LegionHandoffSubject("infra", target); !rig.harness.client.DeployedStreamCaptures(handoff) {
+				t.Fatalf("the narrowed stream does not capture %s, so the retry's hand-off would be refused", handoff)
+			}
+			retry := keyedBoundaryServe(rig.mux, keyedBoundaryDispatchRequest(testwait.Context(t), target, role, key, ""))
+			requireStatus(t, retry, http.StatusOK, "the retry after a narrowing took the lookup lane")
+			if answer := keyedBoundaryAnswer(t, retry); answer.Duplicate {
+				t.Errorf("the retry answered %s as a duplicate; today it stores a second hand-off under the earlier build's id", retry.Body.String())
+			}
+			if count, _ := handoffs(t, rig.harness.client, target); count != 2 {
+				t.Errorf("the retry left %d hand-offs; today it stores a second one under the earlier build's id, want 2", count)
 			}
 		})
 	}
