@@ -202,9 +202,10 @@ func TestShardedParentsHelper(t *testing.T) {
 func shardWithout(t *testing.T, self, test, helper string) (total, index int) {
 	t.Helper()
 	shards := false
+	listing := testwait.Context(t)
 	for total := 2; total <= 8; total++ {
 		for index := range total {
-			list := exec.Command(self, "-test.list", "^("+test+"|"+helper+")$")
+			list := exec.CommandContext(listing, self, "-test.list", "^("+test+"|"+helper+")$")
 			list.Env = shardEnv(t, total, index)
 			out, err := list.Output()
 			if err != nil {
