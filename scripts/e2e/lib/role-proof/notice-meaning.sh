@@ -584,8 +584,8 @@ role_proof_notice_meaning() {
   role_proof_notice_table "$head"
   printf 'roles-v-notice-meaning: head %s, capture %s, report %s, out %s\n' "$head" "$capture" "$report" "$role_proof_out"
 
-  # What the rows read of the files: the head's facts table, with its SHA-256 and the name of each
-  # case it holds, each file the manifest names, with its SHA-256 (null where it is missing or its
+  # What the rows read of the files: the head's facts table, with its SHA-256 and each case it
+  # holds, each file the manifest names, with its SHA-256 (null where it is missing or its
   # path leaves the capture), each captured envelope as JSON (null where it is none), the transcript
   # the report names, relative to the report's directory, and the hashes of the manifest, the reader
   # input and the report.
@@ -635,7 +635,7 @@ role_proof_notice_meaning() {
     --slurpfile files "$role_proof_out/logs/files.jsonl" --slurpfile envelopes "$role_proof_out/logs/envelopes.jsonl" \
     '{head: $head, capture: $capture, report: $report, report_sha256: $report_sum,
       manifest_sha256: $manifest_sum, reader_input_sha256: $input_sum,
-      facts_table: {path: $table_path, sha256: $table_sum, cases: [$table[0].cases[].name]},
+      facts_table: {path: $table_path, sha256: $table_sum, cases: $table[0].cases},
       files: ($files | map({key: .path, value: .sha256}) | from_entries),
       envelopes: ($envelopes | map({key: .path, value: .envelope}) | from_entries),
       transcript: {path: $transcript, sha256: (if $transcript_sum == "" then null else $transcript_sum end)}}' \

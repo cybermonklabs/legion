@@ -1,7 +1,7 @@
 # The rows of roles-v-notice-meaning (lib/role-proof/notice-meaning.sh). Its inputs, each a
 # one-element array as --slurpfile gives it, are the capture's manifest ($manifest) and reader input
 # ($input), the semantic report ($report), and what the shell read of the files they name ($read:
-# the head, the head's facts table with its SHA-256 and its case names, each named file's SHA-256
+# the head, the head's facts table with its SHA-256 and its cases, each named file's SHA-256
 # now, each captured envelope, the transcript's path and SHA-256). It judges no English: every
 # finding compares ids, hashes, the reader's own verdicts, and whether a quote is part of its
 # case's captured summary or body. It prints notice-meaning.json.
@@ -15,6 +15,9 @@ def read_state:
 # What a blind reader is told of a case's facts, from the probe's facts of it.
 def reader_facts:
   {reason: .reason, read_state: read_state} + (if (.facts // "") != "" then {recovery: .facts} else {} end);
+# What a blind reader is told of a case, from the head's facts table's row of it, whose recovery
+# the probe takes as its facts field.
+def table_facts: . + {facts: .recovery} | reader_facts;
 # The meanings a case's facts call for: loss for a lost message, uncertainty for a present read
 # state, native for an absent one.
 def required:
@@ -55,9 +58,10 @@ $manifest[0] as $m
 | ($mcases | by_id) as $mby
 | ($icases | by_id) as $iby
 | ($rcases | by_id) as $rby
+| [$rd.facts_table.cases[].name] as $table_names
 
-# ---- capture: the capture is whole, of every case of the head's facts table, unchanged since it was
-# written, and its reader input blind --------------------------------------------------------------
+# ---- capture: the capture is whole, of every case of the head's facts table with that table's
+# facts, unchanged since it was written, and its reader input blind --------------------------------
 | [
     (if $m.kind != "notice-meaning" then "the manifest's kind is \($m.kind | q), not \"notice-meaning\"" else empty end),
     (if $m.complete != true then "the manifest says the capture is incomplete: \(($m.failures // []) | q)" else empty end),
@@ -91,8 +95,8 @@ $manifest[0] as $m
      else empty end),
     ($builds[] as $b
      | [$mcases[] | select(.build == $b) | .case] as $held
-     | (($rd.facts_table.cases - $held)[] | "the \($b) build lacks the case \(q) of the head's facts table"),
-       (($held - $rd.facts_table.cases) | unique[] | "the \($b) build holds the case \(q), which the head's facts table has none of"),
+     | (($table_names - $held)[] | "the \($b) build lacks the case \(q) of the head's facts table"),
+       (($held - $table_names) | unique[] | "the \($b) build holds the case \(q), which the head's facts table has none of"),
        ($held | dupes[] | "the \($b) build holds the case \(q) more than once")),
     ($mcases[]
      | . as $c
@@ -103,7 +107,12 @@ $manifest[0] as $m
        else
          envelope($mby; $rd; $c.id) as $e
          | ($c.facts | reader_facts) as $f
-         | if ($e | type) != "object" then "\($at): its captured envelope is missing or no JSON object"
+         | ([$rd.facts_table.cases[] | select(.name == $c.case) | table_facts][0]) as $want
+         | (if $want == null then empty
+            else ["reason", "read_state", "recovery"][] | select($f[.] != $want[.])
+              | "\($at): the manifest's facts give the \(.) \($f[.] | q), not the head's facts table's \($want[.] | q)"
+            end),
+           if ($e | type) != "object" then "\($at): its captured envelope is missing or no JSON object"
            else
              (if $e.event_id != $c.notice_id then "\($at): the delivered event_id is \($e.event_id | q), not the complete notice id \($c.notice_id)" else empty end),
              (if $e.dedupe_key != $c.notice_id then "\($at): the delivered dedupe_key is \($e.dedupe_key | q), not the complete notice id \($c.notice_id)" else empty end),
