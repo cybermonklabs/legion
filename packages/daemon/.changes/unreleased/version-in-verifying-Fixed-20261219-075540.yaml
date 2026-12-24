@@ -11,9 +11,11 @@ body: >-
   returns and rejoins, the hold on starts and the version's guard all see the issue verifying. A
   version that adds a
   task starts one next change of the issue, and the plan goes on in it with its run state; where
-  the issue's tree is not live, the request is kept, and the
+  the issue's tree is not live, the request is kept. While the issue's owner stays the same, the
   change that starts later carries the plan the same way, whether the judge of the close or a
-  person's `todo` starts it. Any other later version taken while a task verifies is written and
+  person's `todo` starts it; a change that starts in a tree of its own takes no plan its earlier
+  owner gave, and its new owner's architect is told which version it did not take and gives it
+  again if it wants it. Any other later version taken while a task verifies is written and
   starts nothing. A task of the ended change whose work did not merge is marked
   (`plan_tasks.ended_unmerged`): no join and no attester reads it as an input, and no attestation of
   it is a head that a task must hold, so a task that needs it joins only what merged, the base where
