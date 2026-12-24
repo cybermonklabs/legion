@@ -128,10 +128,27 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       loopTimer,
       loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), blocksFile)
     );
+    const startedAt = performance.now();
     const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
+    const readyAt = performance.now();
+    console.error(`tester-timing startLongSession=${Math.round(readyAt - startedAt)}ms`);
     await session.observe("the terminal's draw of the stored history to reach its end", () =>
       session.host.screen().includes(STORED_HISTORY_END)
     );
+    const factAt = performance.now();
+    const tail = (text: string) => text.split("\n").filter((line) => line.trim() !== "").slice(-3).map((line) => line.slice(0, 100));
+    const atFact = session.host.screen();
+    console.error(`tester-draw fact at +${Math.round(factAt - readyAt)}ms after ready; rows=${atFact.split("\n").length}; endRow=${atFact.split("\n").findIndex((line) => line.includes(STORED_HISTORY_END))}; tail=${JSON.stringify(tail(atFact))}`);
+    let last = atFact;
+    while (performance.now() - factAt < 3000) {
+      await Bun.sleep(20);
+      const now = session.host.screen();
+      if (now !== last) {
+        const rows = now.split("\n");
+        console.error(`tester-draw +${Math.round(performance.now() - factAt)}ms rows=${rows.length} endRow=${rows.findIndex((line) => line.includes(STORED_HISTORY_END))} tail=${JSON.stringify(tail(now))}`);
+        last = now;
+      }
+    }
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
     const sendNow = (body: string) => {
       const id = session.send(body);
