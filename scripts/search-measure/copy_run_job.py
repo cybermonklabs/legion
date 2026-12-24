@@ -1126,7 +1126,9 @@ class CopyJob:
             self.build(commit, "dispatch", "envoy-dispatch")
         if any("{main_tree}" in arg for build in builds for script in build["scripts"] for arg in script["args"]):
             self.checkout(main)
-        migrate = self.build(tool, "dispatch-migrate")
+        # The restore applies main's migration files, and only main's runner reads their format
+        # (baselines, replaces lines) as main's server will.
+        migrate = self.build(main, "dispatch-migrate")
         restore_identity = next((build["identity"] for build in builds
                                  if build["production_model"] and not build["mark"]), None)
         if self.seeded:
