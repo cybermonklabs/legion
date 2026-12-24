@@ -6,7 +6,7 @@ body: |-
   - `ASK_ID_INPUT` on the three Rewrite routes;
   - `INVALID_QUERY` on the reads of an issue's checks, a session's answers, an issue's and a document's events, the caller's threads, a project's plans and the related-check stats;
   - `INVALID_JSON` on `PATCH /api/v2/me/marks`;
-  - `CAP_EXCEEDED` (413) on `POST /api/v2/issues/{key}/handoffs`;
+  - `REQUEST_TOO_LARGE` on `POST /api/v2/issues/{key}/handoffs`;
   - `JSON_CONTENT_TYPE`, `INVALID_JSON` and `REQUEST_TOO_LARGE` on `POST /api/v2/session-moves`;
   - `INVALID_BODY`, `CAP_EXCEEDED`, `DECISION_BLOCK_IN_BODY`, `ISSUE_CLOSED`, `STATUS_WRITE_NOT_PERMITTED` and `PARENT_CONTENDED` on `POST /api/v2/projects/{key}/legion-outages`;
   - `DECISIONS_ARE_NODES` on a rename or an issue upload named `decisions.md`;
