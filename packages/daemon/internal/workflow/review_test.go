@@ -1664,11 +1664,12 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		decision record.ReviewDecision
+		name                 string
+		decision             record.ReviewDecision
+		verdictUnderComments bool
 	}{
 		{name: "the reviewer's approval of an earlier head", decision: record.ReviewDecision{State: "approved", Head: headOne}},
-		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}},
+		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}, verdictUnderComments: true},
 	} {
 		for _, comment := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, comment reviews %t", tc.name, comment), func(t *testing.T) {

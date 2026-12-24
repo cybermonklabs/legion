@@ -1,0 +1,42 @@
+{
+  "fixture_kind": "synthetic own-signer proof objects, not issuer-provider captures",
+  "go_jose_version": "github.com/go-jose/go-jose/v4 v4.1.6",
+  "capture_command": "go test ./internal/cipher/jws -run '^TestRecordProofSerializationFixtures$' -tags recordproofs -count=1 -args -out \"$TMPDIR/proof-fixtures\"",
+  "working_directory": "packages/envoy",
+  "sources": [
+    {
+      "name": "session-proof",
+      "producer": "packages/envoy/internal/cipher/proof.Sign",
+      "signer": "fresh throwaway P-256 key, ES256, protected agent-secrets-proof+jwt"
+    },
+    {
+      "name": "request-object",
+      "producer": "packages/envoy/internal/cipher/record.Sign",
+      "signer": "fresh throwaway P-256 key, ES256, protected agent-secrets-request+jwt"
+    },
+    {
+      "name": "dpop-proof",
+      "producer": "packages/envoy/internal/dpopproof.SignAt",
+      "precedent": "packages/envoy/internal/cipher/oauth/provider_test.go::dpopProofAt",
+      "signer": "the real client signer, using the same protected dpop+jwt and jti/htm/htu/iat shape as dpopProofAt"
+    },
+    {
+      "name": "id-token",
+      "producer": "packages/envoy/internal/oidc/oidctest.Issuer.Mint",
+      "signer": "fresh throwaway RSA key from oidctest.NewKey, RS256, protected JWT"
+    },
+    {
+      "name": "connection-proof",
+      "producer": "packages/envoy/internal/cipherclient.ConnectionProof",
+      "fixture": "packages/envoy/internal/ciphertoken/testdata/connection-proof-go.json",
+      "signer": "the existing Go connection-proof vector's throwaway key, not a new live capture"
+    }
+  ],
+  "serialization": [
+    "The recorder reparses each synthetic signed compact object with go-jose and calls FullSerialize for its flattened JSON form.",
+    "The general JSON form contains the same one protected header, payload and signature, arranged as a signatures array.",
+    "Compact segments stay separate in saved files, following connection-proof-go.json, because a joined proof resembles a credential to the leak guard.",
+    "Multiple signatures have no equivalent compact form and are not a lossless serialization variant."
+  ],
+  "sanitization": "Generated inputs use example identities and fresh throwaway keys. No real credential is acquired. Private keys stay in memory. The existing connection-proof fixture is reused verbatim without changing its signed bytes."
+}

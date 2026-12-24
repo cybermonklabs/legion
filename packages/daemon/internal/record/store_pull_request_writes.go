@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
@@ -182,9 +184,33 @@ func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo stri
 	return changed, nil
 }
 
-func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string) error {
+func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
-		`update pull_requests set base_moved = $3 where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after)
+		`update pull_requests set base_moved = $3, merge_read_fence = greatest(merge_read_fence, $4)
+			where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after, at)
+}
+
+const unreadMergeState = `merge_state = '', mergeability = '', reviews_requested = default,
+	head_checks = default, null_mergeable_reads = default, null_mergeable_since = default, evidence_read_at = default,
+	merge_read_fence = greatest(merge_read_fence, state_read_at, $1), state_read_at = default`
+
+func (s *Postgres) MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return writePullRequestOf(ctx, tx, fmt.Sprintf("mark the merge state of pull request %s#%d unread", repo, number),
+		`update pull_requests set `+unreadMergeState+` where lower(repo) = lower($2) and number = $3 and state = $4 returning issue`,
+		time.Now().UTC(), repo, number, PullRequestOpen)
+}
+
+func (s *Postgres) MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests set `+unreadMergeState+`
+		where state = $2 and issue in (select key from issues where project = $3)`, time.Now().UTC(), PullRequestOpen, project)
+	if err != nil {
+		return fmt.Errorf("mark %s's open pull requests unread after a GitHub consumer gap: %w", project, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
 }
 
 // Review facts follow the pull request's new key through its foreign key.
@@ -237,6 +263,8 @@ func (s *Postgres) MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
+// Reopening and invalidating the open merge answers in one transaction preserves the reads
+// that a repository return queues in memory, even if a restart stops them.
 func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error) {
 	describe := fmt.Sprintf("set open again the pull requests of %s on %s that ended while it worked on another repository", issue, repo)
 	rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false
@@ -250,14 +278,16 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 	}
 	noteRowsWritten(ctx, rows.CommandTag())
 	slices.Sort(reopened)
-	rows, err = tx.Query(ctx, `select number from pull_requests
-		where issue = $1 and lower(repo) = lower($2) and state = $3 and not `+pullRequestLinked+` order by number`, issue, repo, PullRequestOpen)
+	rows, err = tx.Query(ctx, `update pull_requests set `+unreadMergeState+`
+		where issue = $2 and lower(repo) = lower($3) and state = $4 and not `+pullRequestLinked+` returning number`, time.Now().UTC(), issue, repo, PullRequestOpen)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the open pull requests of %s on %s: %w", issue, repo, err)
 	}
 	if open, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
 		return nil, nil, fmt.Errorf("read the open pull requests of %s on %s: %w", issue, repo, err)
 	}
+	noteRowsWritten(ctx, rows.CommandTag())
+	slices.Sort(open)
 	return reopened, open, nil
 }
 

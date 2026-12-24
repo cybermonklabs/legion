@@ -194,27 +194,33 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 func TestALateReviewOlderThanTheNewestKeepsTheDecision(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied
-	webhook := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
-	read := webhook
-	read.HeadSHA = ""
 	for _, tc := range []struct {
-		name   string
-		newest intake.PullRequestReview
+		name     string
+		olderID  int64
+		olderAt  time.Time
+		fromRead bool
 	}{
-		{"after the newest review's webhook", webhook},
-		{"after the daemon's read of the newest review", read},
+		{"after the newest review's webhook", 11, submitted.Add(-time.Hour), false},
+		{"after the daemon's read of the newest review", 11, submitted.Add(-time.Hour), true},
+		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour), false},
+		{"lower ID breaks a timestamp tie", 11, submitted, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("newest-review", tc.newest)
+			approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
+				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
+			if tc.fromRead {
+				approval.HeadSHA = ""
+			}
+			apply("newest-review", approval)
 			if got := pullRequestAt(t, pool); got.decision != "approved" {
 				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
 			}
 			older := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
 				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)}
+			older.ID, older.SubmittedAt = tc.olderID, tc.olderAt
 			apply("late-review", older)
 			seen := mustStoreReview(t, pool, older)
 			if got := decisionWords(reviewerDecision(t, pool)); got != "approved/12@"+headOne {

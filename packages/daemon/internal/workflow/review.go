@@ -100,9 +100,10 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
 	}
-	if !fact.ReadAt.IsZero() && fact.ReadAt.Before(pr.StateReadAt) {
+	if !fact.ReadAt.IsZero() && (fact.ReadAt.Before(pr.StateReadAt) ||
+		!pr.MergeReadFence.IsZero() && !fact.ReadAt.After(pr.MergeReadFence)) {
 		e.logOnCommit(ctx, "workflow: GitHub's merge state answered before the read the record holds; the read is dropped",
-			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "stateReadAt", pr.StateReadAt,
+			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "stateReadAt", pr.StateReadAt, "mergeReadFence", pr.MergeReadFence,
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
 	}
@@ -1231,6 +1232,9 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		}
 		cause = causeMove
 	case intake.PullRequestSynchronized:
+		if fact.BaseOnly {
+			return nil
+		}
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 		cause = causeMove
 	case intake.Push:
