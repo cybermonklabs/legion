@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -253,6 +254,62 @@ func TestMigrateCommitsNoWriteThatWritesNothing(t *testing.T) {
 	}
 	if strings.Contains(lines.String(), "no write statement") {
 		t.Errorf("the pool logged a write that wrote nothing:\n%s", lines.String())
+	}
+}
+
+// Processes that migrate one empty database at once apply each migration once between them, and
+// none fails or commits a write that wrote nothing.
+func TestConcurrentMigratesOfAnEmptyDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	all, err := loadMigrations(migrationFiles)
+	if err != nil || len(all) == 0 {
+		t.Fatalf("the embedded migrations: %v, %v", all, err)
+	}
+	const rounds, processes = 6, 4
+	for round := range rounds {
+		dsn := testdb.Database(t, "legion_sessionlog")
+		var logs [processes]*PG
+		for i := range processes {
+			l, err := Open(ctx, dsn, Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(l.Close)
+			logs[i] = l
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var applied [processes]int
+		var errs [processes]error
+		for i := range processes {
+			wg.Go(func() {
+				<-start
+				applied[i], errs[i] = logs[i].Migrate(ctx)
+			})
+		}
+		close(start)
+		wg.Wait()
+		total := 0
+		for i := range processes {
+			if errs[i] != nil {
+				t.Errorf("round %d, process %d: %v", round, i, errs[i])
+			}
+			total += applied[i]
+		}
+		if total != len(all) {
+			t.Errorf("round %d: the processes applied %v, %d in all, want %d", round, applied, total, len(all))
+		}
+		if err := logs[0].CheckSchema(ctx); err != nil {
+			t.Errorf("round %d: CheckSchema after the migrations: %v", round, err)
+		}
+		for i, l := range logs {
+			for class, count := range l.pool.ClassCounts() {
+				if count.WriteNoWrite != 0 {
+					t.Errorf("round %d, process %d, class %s: %d writes committed with no write statement", round, i, class, count.WriteNoWrite)
+				}
+			}
+		}
 	}
 }
 

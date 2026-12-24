@@ -149,7 +149,7 @@ func (l *PG) apply(ctx context.Context, m migration) (bool, error) {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
 		var exists bool
-		if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
+		if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from pg_catalog.pg_tables where schemaname = current_schema() and tablename = 'schema_version')`)).Scan(&exists); err != nil {
 			return err
 		}
 		if exists {
