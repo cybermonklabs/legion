@@ -387,6 +387,7 @@ RESTRICTED_MEMBER 403 # INFRA-7414, every route declares what a viewer who does 
 RESTRICTED_MEMBER_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a person a restricted member
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
+REWRITE_INSTRUCTIONS_TOO_LONG 400 # #10360, a person's Rewrite takes instructions within a bound
 REWRITE_NO_MODEL 503 # a person's Rewrite needs the model group of Rewrite and Define
 RISK_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/risks
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue
