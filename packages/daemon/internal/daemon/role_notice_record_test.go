@@ -364,6 +364,9 @@ func TestARowOfAnEndedNoticeSendsOnlyAKeptPublishWhoseAnswerIsUnknown(t *testing
 		sent := published(s)
 		sameEnvelopeAgain(t, "the owner-step", sent)
 		told(t, s, sent[0], "")
+		if mark := toldMark(t, s); mark != (record.OwnerTold{Launch: 1, Session: "ses-owner"}) {
+			t.Fatalf("the owner-step's told mark = %+v, want the claim's launch and session", mark)
+		}
 	})
 	t.Run("maybe_stored_then_429", func(t *testing.T) {
 		t.Parallel()
@@ -479,6 +482,9 @@ func TestARowOfAnEndedNoticeSendsOnlyAKeptPublishWhoseAnswerIsUnknown(t *testing
 		}
 		if lines := strings.Count(logs.String(), noticeAnswerLostLine); lines != 1 {
 			t.Fatalf("log %q holds %d lines saying the answer was not recovered within the stream's window, want one", logs.String(), lines)
+		}
+		if lines := strings.Count(logs.String(), `level=ERROR msg="`+noticeAnswerLostLine+`"`); lines != 1 {
+			t.Fatalf("log %q holds %d ERROR lines saying the answer was not recovered within the stream's window, want its one line at ERROR", logs.String(), lines)
 		}
 	})
 	t.Run("own_leased_end_with_an_owed_notice", func(t *testing.T) {

@@ -464,9 +464,6 @@ func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 		c.active = nil
 		return rpStarted{}, err
 	}
-	if relay {
-		c.heartbeat(run, holder)
-	}
 	if err := c.claim(holder, role); err != nil {
 		c.active = nil
 		return rpStarted{}, err
@@ -640,7 +637,11 @@ func (c *rpControl) register(run *rpRun, session string, relay bool) error {
 		return err
 	}
 	run.subs = append(run.subs, sub)
-	return c.conn.FlushWithContext(testwait.Context(c.t))
+	if err := c.conn.FlushWithContext(testwait.Context(c.t)); err != nil {
+		return err
+	}
+	c.heartbeat(run, session)
+	return nil
 }
 
 func (c *rpControl) claim(session, role string) error {
@@ -656,7 +657,6 @@ func (c *rpControl) release(run *rpRun) error {
 	if err := c.register(run, run.NextHolder, true); err != nil {
 		return err
 	}
-	c.heartbeat(run, run.NextHolder)
 	return c.claim(run.NextHolder, run.Role)
 }
 

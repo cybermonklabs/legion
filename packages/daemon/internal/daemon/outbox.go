@@ -605,7 +605,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
 		}
 		if row.Kind == record.OutboxKindNotice {
-			if err := r.endNotice(ctx, row, false, noReader, told); err != nil {
+			if err := r.endNotice(ctx, row, false, false, noReader, told); err != nil {
 				return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 			}
 			return nil
@@ -776,7 +776,7 @@ func (r *outbox) endRoleRefusal(ctx context.Context, row record.OutboxRow, end *
 		if err != nil {
 			return err
 		}
-		if err := r.endNotice(ctx, row, false, noReader, end.told); err != nil {
+		if err := r.endNotice(ctx, row, false, false, noReader, end.told); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 		}
 		return nil
@@ -932,7 +932,7 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
-	retry := record.OutboxRetry{NextAt: now.Add(delay), Now: now, NotStored: storedNothing(cause)}
+	retry := record.OutboxRetry{NextAt: now.Add(delay), NotStored: storedNothing(cause)}
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		due := at.UTC()
 		retry.NextAt = due
@@ -959,6 +959,7 @@ func storedNothing(cause error) bool {
 
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, retry record.OutboxRetry, cause error) error {
 	retry.LastError = cause.Error()
+	retry.Now = r.nowFor(row.Kind)
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
 		retry.AwaitsPodAt = new(r.now().UTC())
 	}

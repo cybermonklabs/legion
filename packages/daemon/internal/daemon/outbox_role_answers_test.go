@@ -1495,6 +1495,7 @@ func run429RetryAfterTimingRows(t *testing.T) {
 		body           string
 		cutBody        bool
 		preFailures    int
+		endAt          time.Duration
 		beforeOffset   time.Duration
 		atOffset       time.Duration
 		ready, restart bool
@@ -1519,6 +1520,15 @@ func run429RetryAfterTimingRows(t *testing.T) {
 			header:       func(time.Time) string { return "1" },
 			body:         `{"error":"too many access tokens checked from this address"}`,
 			preFailures:  2,
+			beforeOffset: 3 * time.Second,
+			atOffset:     4 * time.Second,
+		},
+		{
+			name:         "an end inside a header shorter than backoff",
+			header:       func(time.Time) string { return "1" },
+			body:         `{"error":"too many access tokens checked from this address"}`,
+			preFailures:  2,
+			endAt:        2 * time.Second,
 			beforeOffset: 3 * time.Second,
 			atOffset:     4 * time.Second,
 		},
@@ -1627,6 +1637,14 @@ func run429RetryAfterTimingRows(t *testing.T) {
 				rig.runner.now = func() time.Time { return baseNow.Add(tc.beforeOffset) }
 				if err := rig.runner.releaseWaiting(t.Context(), mustClaimToken(t, "LEGION-1", claim.RoleArchitect)); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if tc.endAt != 0 {
+				logical := logicalNotice(t, rig.pool, id)
+				if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return record.EndNoticeSend(ctx, tx, logical, baseNow.Add(tc.endAt))
+				}); err != nil {
+					t.Fatalf("end the notice at +%s with no lease, as a late report does: %v", tc.endAt, err)
 				}
 			}
 			drainAtTime(t, rig.runner, baseNow.Add(tc.beforeOffset), "drain strictly before permitted time")

@@ -157,7 +157,8 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, en
 	}
 	var told func()
 	var passed record.RecoveryWindowPassed
-	if errors.As(ended, &passed) {
+	windowPassed := errors.As(ended, &passed)
+	if windowPassed {
 		var key string
 		if first := row.FirstPublish; first != nil {
 			key = first.DedupeKey
@@ -166,14 +167,14 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, en
 			r.log.Error(noticeAnswerLostLine, "row", row.ID, "issue", row.Issue, "key", key, "sent_at", passed.SentAt, "window", record.RecoveryWindow)
 		}
 	}
-	err = r.endNotice(ctx, row, handOverKept, noReader, told)
+	err = r.endNotice(ctx, row, handOverKept, handOverKept && !windowPassed, noReader, told)
 	if errors.Is(err, record.ErrOutboxLeaseLost) {
 		return nil
 	}
 	return err
 }
 
-func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKept bool, follow func(context.Context, pgx.Tx) error, told func()) error {
+func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKept, endedBefore bool, follow func(context.Context, pgx.Tx) error, told func()) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return err
@@ -199,13 +200,10 @@ func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKe
 		if err := r.lockSettlement(ctx, tx, row.Issue, row.ID, lock); err != nil {
 			return err
 		}
-		if err := r.records.EndNotice(ctx, tx, row, r.clockNow()); err != nil {
+		if err := r.endLeasedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
-			return err
-		}
-		if handOverKept && told == nil {
+		if endedBefore {
 			pg.OnCommit(ctx, func() {
 				r.log.Info("outbox notice finished: its logical notice already ended",
 					"row", row.ID, "kind", notice.Kind, "issue", row.Issue)
@@ -240,16 +238,18 @@ func (r *outbox) endReportedNoticeIn(ctx context.Context, tx pgx.Tx, reported re
 		if err := record.EndNoticeSend(ctx, tx, reported.row, r.clockNow()); err != nil {
 			return err
 		}
-	} else {
-		if err := r.records.EndNotice(ctx, tx, reported.leased, r.clockNow()); err != nil {
-			return err
-		}
-		if err := r.recordOwedNotice(ctx, tx, reported.leased); err != nil {
-			return err
-		}
+	} else if err := r.endLeasedNotice(ctx, tx, reported.leased); err != nil {
+		return err
 	}
 	pg.OnCommit(ctx, func() { r.wake(reported.issue, record.OutboxKindNotice) })
 	return nil
+}
+
+func (r *outbox) endLeasedNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if err := r.records.EndNotice(ctx, tx, row, r.clockNow()); err != nil {
+		return err
+	}
+	return r.recordOwedNotice(ctx, tx, row)
 }
 
 func (r *outbox) clockNow() time.Time {

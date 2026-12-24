@@ -55,6 +55,12 @@ func (designGateReminderLeftAdmitted) Error() string {
 
 func (r *outbox) dropDesignGateReminder(ctx context.Context, row record.OutboxRow, generation uint64) {
 	err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.lockOwedNotice(ctx, tx, row, true); err != nil {
+			return err
+		}
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
 		return r.records.DropDesignGateReminder(ctx, tx, row, generation)
 	})
 	if errors.Is(err, record.ErrOutboxLeaseLost) {

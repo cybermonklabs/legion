@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"testing"
 	"time"
@@ -458,9 +459,9 @@ func awaitFloorOperationLock(t *testing.T, holder pgx.Tx, pid uint32, locktype, 
 // A logical end deletes no row of its notice, whether the run that holds a row ends it under its
 // lease (EndNotice) or a report of an earlier publish ends it with no row held (EndNoticeSend):
 // every row of the notice stays, each to end through its own lease-checked finish. A held row
-// keeps its lease and due time; an unleased row is due by the end's moment, a copy waiting out a
-// send floor at that moment and the source already due at its own; a row of another notice stays
-// as it was; and the notice reads ended.
+// keeps its lease and due time; an unleased row that sent nothing is due by the end's moment, a
+// copy waiting out a send floor at that moment and the source already due at its own; a row of
+// another notice stays as it was; and the notice reads ended.
 //
 // The control: an end that deletes the notice's unleased rows fails both arms.
 func TestALogicalEndLeavesEveryRowOfItsNoticeToItsOwnFinish(t *testing.T) {
@@ -541,6 +542,76 @@ func TestALogicalEndLeavesEveryRowOfItsNoticeToItsOwnFinish(t *testing.T) {
 					t.Fatal("the notice does not read ended")
 				}
 			})
+		})
+	}
+}
+
+// A logical end makes due, at its moment, exactly the unleased rows of its notice that it stops
+// (OutboxSendState.EndStops): a row that sent nothing, a row whose answer is not stored, handled or
+// recorded, and a row whose unknown answer is past the stream's duplicate window. A row whose kept
+// first publish has an unknown answer sent within the window keeps its next evaluation, the backoff
+// its retries set, so its one send after the end waits for that backoff.
+//
+// The control: an end that makes every unleased row due fails each row within the window.
+func TestALogicalEndMakesDueOnlyTheRowsItStops(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	ended := time.Now().UTC().Truncate(time.Microsecond)
+	created := ended.Add(-time.Hour)
+	backoff := ended.Add(4 * time.Second)
+	sentAt := func(at time.Time) string { return at.Format(time.RFC3339Nano) }
+	for _, tc := range []struct {
+		name  string
+		first map[string]any
+		stops bool
+	}{
+		{"no first publish", nil, true},
+		{"sending", map[string]any{"answer": answerSending, "sent_at": sentAt(created)}, false},
+		{"maybe_stored at the end of its window", map[string]any{"answer": answerMaybeStored, "sent_at": sentAt(ended.Add(-RecoveryWindow))}, false},
+		{"maybe_stored past its window", map[string]any{"answer": answerMaybeStored, "sent_at": sentAt(ended.Add(-RecoveryWindow - time.Microsecond))}, true},
+		{"no answer, kept by an earlier build", map[string]any{}, false},
+		{"not_stored", map[string]any{"answer": answerNotStored, "sent_at": sentAt(created)}, true},
+		{"handled", map[string]any{"answer": answerHandled, "sent_at": sentAt(created)}, true},
+		{"notice_recorded", map[string]any{"answer": answerSending, "sent_at": sentAt(created), "notice_recorded": true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var id int64
+			inTx(t, st, func(tx pgx.Tx) {
+				row, err := NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, backoff)
+				must(t, err)
+				row.CreatedAt = created
+				id, err = records.EnqueueID(ctx, tx, row)
+				must(t, err)
+				if tc.first == nil {
+					return
+				}
+				first := map[string]any{"message": "pull-request-missing on LEGION-208", "payload": `{"kind":"pull-request-missing"}`, "dedupe_key": "legion-outbox:208"}
+				maps.Copy(first, tc.first)
+				encoded, err := json.Marshal(first)
+				must(t, err)
+				_, err = tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, string(encoded))
+				must(t, err)
+			})
+			inTx(t, st, func(tx pgx.Tx) { must(t, EndNoticeSend(ctx, tx, id, ended)) })
+			var due time.Time
+			var state OutboxSendState
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, tx.QueryRow(ctx, `select next_at from outbox where id = $1`, id).Scan(&due))
+				var err error
+				state, err = records.OutboxSendState(ctx, tx, id, "")
+				must(t, err)
+			})
+			if stops := state.EndStops(ended) != nil; stops != tc.stops {
+				t.Fatalf("the end stops the row: %t, want %t", stops, tc.stops)
+			}
+			want := backoff
+			if tc.stops {
+				want = ended
+			}
+			if !due.Equal(want) {
+				t.Fatalf("the row is due at %s after the end at %s, want %s: the end makes due exactly the rows it stops", due, ended, want)
+			}
 		})
 	}
 }
