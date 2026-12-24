@@ -14,7 +14,7 @@ go_library(
 
 go_test(
     name = "workerbin_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "medium",
     srcs = [
         "workerbin_fork_test.go",
         "workerbin_test.go",
@@ -22,12 +22,12 @@ go_test(
     data = [
         "//packages/daemon:docker/gh",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":workerbin"],
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
     ],
 )

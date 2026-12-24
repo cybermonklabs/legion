@@ -12,14 +12,13 @@ go_library(
 
 go_test(
     name = "wakepace_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "estimate_test.go",
         "kept_test.go",
         "pacer_test.go",
         "wakepace_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":wakepace"],
     tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

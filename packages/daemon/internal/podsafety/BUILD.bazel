@@ -10,20 +10,19 @@ go_library(
 
 go_test(
     name = "podsafety_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["podsafety_test.go"],
     data = [
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":podsafety"],
     env_inherit = [
-        # The pinned Oh My Pi its two real-binary tests run (testbin.OMP): the path names the bytes.
         "LEGION_TEST_OMP",
     ],  # keep
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
     ],
 )

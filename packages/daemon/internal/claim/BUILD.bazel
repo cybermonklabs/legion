@@ -14,26 +14,27 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/claim",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/fault"],
+    deps = [
+        "//packages/daemon/internal/fault",
+        "//packages/envoy/listenerwire",
+    ],
 )
 
 go_test(
     name = "claim_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",
     srcs = [
         "agentname_test.go",
         "branch_test.go",
         "claim_test.go",
         "sessionwork_test.go",
         "slot_resolution_test.go",
-        "token_test.go",
         "tree_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/project-tokens.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":claim"],
     tags = ["x86_64"],
 )

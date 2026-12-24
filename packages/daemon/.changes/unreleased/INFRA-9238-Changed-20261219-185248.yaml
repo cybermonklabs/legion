@@ -2,9 +2,8 @@ kind: Changed
 body: |-
     The worker image pins the shared public leak check at `leak-check-v53`, replacing
     `leak-check-v49`. `legion gh`'s read rule is proven against the new tag.
-    In a pod whose token cannot read the check's held fuzz target list, which since each role's
-    token reaches only its claim's repositories is every pod outside OSS Verify, the check's gh
-    guard now finds the destination of three writes it refused as writes whose destination is not
+    In a pod whose token cannot read the check's held fuzz target list, the check's gh guard now
+    finds the destination of three writes it refused as writes whose destination is not
     known: a GraphQL `enqueuePullRequest` or `dequeuePullRequest` (the repository of the pull
     request its input names), and a `gh run rerun` or `gh run cancel` with a flag before `-R` or
     `--repo`, such as `gh run rerun <run id> --failed -R <owner>/<repo>`. It also drops the `=` of

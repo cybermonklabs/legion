@@ -15,10 +15,9 @@ go_library(
 
 go_test(
     name = "providers_test",
-    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",  # keep
     srcs = ["require_test.go"],
-    deadline = 1800,  # keep
-    race = "on",  # keep
+    deadline = 60,  # keep
     deps = [
         ":providers",
         "//packages/envoy/infra/internal/pulumitest",

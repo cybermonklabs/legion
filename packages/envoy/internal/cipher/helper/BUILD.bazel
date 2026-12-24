@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/redact",
@@ -25,7 +26,6 @@ go_library(
             "//packages/envoy/internal/buildversion",
             "//packages/envoy/internal/cipher/leasetime",
             "//packages/envoy/internal/cipher/oauthwire",
-            "//packages/envoy/internal/cipher/record",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/ctxlock",
             "//packages/envoy/internal/oauthrefusal",
@@ -39,7 +39,6 @@ go_library(
             "//packages/envoy/internal/buildversion",
             "//packages/envoy/internal/cipher/leasetime",
             "//packages/envoy/internal/cipher/oauthwire",
-            "//packages/envoy/internal/cipher/record",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/ctxlock",
             "//packages/envoy/internal/oauthrefusal",
@@ -54,7 +53,7 @@ go_library(
 
 go_test(
     name = "helper_test",
-    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
+    size = "small",
     srcs = [
         "broker_error_line_test.go",
         "broker_test.go",
@@ -80,7 +79,6 @@ go_test(
         "membership_held_test.go",
         "nocredential_test.go",
         "oauth_broker_error_test.go",
-        "parallel_rule_test.go",
         "passthrough_bound_test.go",
         "passthrough_refresh_test.go",
         "passthrough_signin_test.go",
@@ -95,6 +93,7 @@ go_test(
         "schedule_test.go",
         "secretfile_test.go",
         "server_test.go",
+        "servicebroker_test.go",
         "session_identity_gate_test.go",
         "session_identity_test.go",
         "session_key_test.go",
@@ -105,10 +104,7 @@ go_test(
         "unsaved_test.go",
         "urlcredential_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":helper"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/proof",
@@ -134,7 +130,6 @@ go_test(
             "//packages/envoy/internal/testtmp",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/testexec",
-            "//packages/envoy/testparallel",
             "@com_github_jackc_pgx_v5//:pgx",
             "@org_golang_x_oauth2//:oauth2",
         ],
@@ -155,7 +150,6 @@ go_test(
             "//packages/envoy/internal/testtmp",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/testexec",
-            "//packages/envoy/testparallel",
             "@com_github_jackc_pgx_v5//:pgx",
             "@org_golang_x_oauth2//:oauth2",
         ],

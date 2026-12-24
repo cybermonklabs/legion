@@ -27,7 +27,6 @@ go_library(
 
 go_test(
     name = "capabilities_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "capabilities_test.go",
         "deployment_test.go",
@@ -36,11 +35,11 @@ go_test(
         "paneuser_bound_test.go",
     ],
     data = [
+        "//:.claude-code-pin",  # keep
         "//packages/contracts:fixtures/capability-redaction.json",  # keep
         "//packages/contracts:fixtures/capability-redaction-plugin-report.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":capabilities"],
     tags = ["x86_64"],
     deps = [

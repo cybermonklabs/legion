@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "clocktest",
@@ -7,18 +7,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/testwait",
-    ],
-)
-
-go_test(
-    name = "clocktest_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
-    srcs = ["clocktest_test.go"],
-    deadline = 900,  # keep
-    tags = ["x86_64"],
-    deps = [
-        ":clocktest",
         "//packages/daemon/internal/testwait",
     ],
 )

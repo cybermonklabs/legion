@@ -31,7 +31,6 @@ go_library(
 
 go_test(
     name = "sessionproxy_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "close_race_test.go",
         "connector_test.go",
@@ -39,7 +38,6 @@ go_test(
         "sessionproxy_test.go",
         "testmain_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":sessionproxy"],
     race = "on",  # keep
     tags = ["x86_64"],

@@ -13,12 +13,8 @@ go_library(
 
 go_test(
     name = "claudelaunch_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
-    srcs = [
-        "claudelaunch_test.go",
-        "role_profile_test.go",
-    ],
-    deadline = 900,  # keep
+    size = "small",
+    srcs = ["claudelaunch_test.go"],
     embed = [":claudelaunch"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/claim"],

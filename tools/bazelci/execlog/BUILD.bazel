@@ -2,10 +2,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_test(
     name = "execlog_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["execlog_test.go"],
     data = [
-        # Bazel's captured execution logs and build event files (testdata/bazel).
         "//tools:bazelci_testdata",  # keep
     ],
     deadline = 900,  # keep

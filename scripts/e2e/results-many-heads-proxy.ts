@@ -1,29 +1,20 @@
-// The capturing proxy results-many-heads.sh puts between the `dispatch` command and envoy-dispatch
-// (scripts/e2e/docs/results-many-heads.md). It forwards each request unchanged, streams each
-// answer back as it arrives, and records the exchange in <dir>/<n>.json beside the answer's bytes
-// in <dir>/<n>.body:
-//
-//   {"n","method","path","request_headers","t0","t_headers","t_end","status","response_headers",
-//    "bytes","complete","client_aborted","upstream_error"}
-//
-// The server logs `status=200` for an answer whose client gave up and wrote only part of it, so
-// `complete` is true only when the upstream body ended and every byte reached the client. The
-// Authorization, Cookie, Set-Cookie and DPoP headers are recorded as "<redacted>", so no credential
-// reaches a file. t0 is when the request reached the proxy, t_headers when the upstream's status
-// line arrived, t_end when the body ended or was cut, each in milliseconds since the epoch. A
-// record with no t_end is an exchange still open.
-//
-//   RESULTS_MANY_HEADS_PROXY_PORT=<port> RESULTS_MANY_HEADS_PROXY_UPSTREAM=<envoy-dispatch url> \
-//     RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const port = Number(process.env.RESULTS_MANY_HEADS_PROXY_PORT ?? "");
+const portSetting = process.env.RESULTS_MANY_HEADS_PROXY_PORT ?? "";
+const port = portSetting === "" ? 0 : Number(portSetting);
 const upstream = process.env.RESULTS_MANY_HEADS_PROXY_UPSTREAM ?? "";
 const dir = process.env.RESULTS_MANY_HEADS_PROXY_DIR ?? "";
-if (!Number.isInteger(port) || port <= 0 || upstream === "" || dir === "") {
+if (
+  !Number.isInteger(port) ||
+  port < 0 ||
+  port > 65535 ||
+  (portSetting !== "" && port === 0) ||
+  upstream === "" ||
+  dir === ""
+) {
   process.stderr.write(
-    "usage: RESULTS_MANY_HEADS_PROXY_PORT=<port> RESULTS_MANY_HEADS_PROXY_UPSTREAM=<url> RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts\n"
+    "usage: [RESULTS_MANY_HEADS_PROXY_PORT=<port>] RESULTS_MANY_HEADS_PROXY_UPSTREAM=<url> RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts\n"
   );
   process.exit(2);
 }
@@ -69,7 +60,6 @@ const server = Bun.serve({
       writeFileSync(join(dir, `${n}.body`), bytes);
       writeFileSync(join(dir, `${n}.json`), `${JSON.stringify(record, null, 2)}\n`);
     };
-    // A provisional record, with no t_end, marks the exchange open until it ends.
     write();
     const headers = new Headers(request.headers);
     headers.delete("host");

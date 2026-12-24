@@ -19,10 +19,8 @@ go_library(
 
 go_test(
     name = "modeltoken_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["modeltoken_test.go"],
-    deadline = 900,  # keep
     embed = [":modeltoken"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

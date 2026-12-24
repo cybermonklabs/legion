@@ -15,28 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// ownWriteCatchUpID is the processed id of the issue event at seq of key that a catch-up of the
-// status writes a caller asked for applied (catchUpOwnWrites), under catchUpSource: a second
-// catch-up of the same event is a duplicate.
 func ownWriteCatchUpID(key string, seq int64) string {
 	return fmt.Sprintf("own-write-catch-up:%s:%d", key, seq)
 }
 
-// catchUpOwnWrites applies, in their order and through the fact path, the issue events of key that
-// pending says a fact would otherwise pass over: the event of an earlier status write a caller
-// asked for, which carries who asked, and every issue event before the fact past what the daemon
-// applied (intake.PendingOwnWrite). Without it a later write's event, its route's own fact or the
-// boot's actorless listing would apply first, take that write's row with no asker, and leave its
-// event and its own fact below the record's sequence, dropped: a person's request would be lost,
-// or made the controller's. pending is the first such write and check reads it again in a
-// transaction of its own, as the fact or the listing reads it.
-//
-// It reads the issue's Dispatch event log once, after what the daemon applied, outside every
-// transaction and the fact lock (readOwnWriteLog), and applies what it read (applyOwnWriteLog). A
-// write whose writer in this daemon's registry still waits on Dispatch, a log the daemon could not
-// read or decode, and a write the log still leaves pending answer an error, so the fact or the
-// listing waits rather than passing over its event: a pending write's is
-// intake.OwnWritePending.Wait, a RetryLater that is Waiting.
 func (w *workflowRuntime) catchUpOwnWrites(ctx context.Context, key string, pending *intake.OwnWritePending,
 	check func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error)) error {
 	issues, last, err := w.readOwnWriteLog(ctx, key, pending)
@@ -46,15 +28,6 @@ func (w *workflowRuntime) catchUpOwnWrites(ctx context.Context, key string, pend
 	return w.applyOwnWriteLog(ctx, key, pending, issues, last, check)
 }
 
-// readOwnWriteLog reads key's Dispatch event log after pending.Applied for catchUpOwnWrites, in one
-// paged read (dispatch.Client.EventsAfter), and decodes it (decodeEventLog). It answers the issue
-// facts of the log, in its order, and last, the highest sequence of any event the log holds, or
-// pending.Applied for an empty log: an event the catch-up applies nothing of still shows the issue
-// past a write's reading (intake.SettleOwnWrites). A write whose writer in this daemon's registry
-// still waits on Dispatch reads nothing and answers pending.Wait. A read that fails answers the
-// client's error, which is a *dispatch.EventLogError for a page of the log the client cannot read
-// and a *dispatch.Error for Dispatch's refusal, and a log that does not decode answers
-// decodeEventLog's *dispatch.EventLogError; each is wrapped in an error that names key.
 func (w *workflowRuntime) readOwnWriteLog(ctx context.Context, key string, pending *intake.OwnWritePending) ([]intake.DispatchIssue, int64, error) {
 	if pending.InFlight {
 		return nil, 0, pending.Wait()
@@ -78,14 +51,6 @@ func (w *workflowRuntime) readOwnWriteLog(ctx context.Context, key string, pendi
 	return issues, last, nil
 }
 
-// applyOwnWriteLog is the rest of catchUpOwnWrites, over issues and last as readOwnWriteLog read
-// them from key's event log. The log settles each such write whose outcome its writer never
-// learned (intake.SettleOwnWrites): a write that never landed is dropped, and one that landed is
-// applied as its event. Each issue event at or below pending.Through is then prepared as the
-// consumer prepares an event (prepareIssueOn) and applied under its own id (ownWriteCatchUpID),
-// which the issue's rows of earlier writes no longer hold up; the consumer's own delivery of it
-// later is below the record's sequence and changes nothing. A write check still finds pending
-// afterwards answers its Wait.
 func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pending *intake.OwnWritePending, issues []intake.DispatchIssue, last int64,
 	check func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error)) error {
 	if err := intake.SettleOwnWrites(ctx, w.pool, key, pending.Applied, issues, last); err != nil {
@@ -121,24 +86,11 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 	return nil
 }
 
-// eventLogEntry is one event of an issue's Dispatch event log as decodeEventLog reads it: its
-// sequence and, for an issue event (intake.IsIssueEvent), the issue fact the Dispatch consumer
-// decodes it to (intake.DecodeDispatchEvent). issue is nil for every other event, and for an issue
-// event the consumer decodes to no issue fact.
 type eventLogEntry struct {
 	seq   int64
 	issue *intake.DispatchIssue
 }
 
-// decodeEventLog reads log, the Dispatch event log of key, an issue of project, as
-// dispatch.Client.EventsAfter serves it, into one entry for each event, oldest first. It decodes
-// each issue event as the Dispatch consumer decodes it, and reads every other event for its
-// sequence and type alone: the catch-up applies nothing of such an event, so its payload, whatever
-// it holds, stops nothing, while its sequence still counts (readOwnWriteLog). An event whose
-// sequence or type does not decode, and an issue event the consumer cannot decode, is a
-// *dispatch.EventLogError naming the event's place in log (Event, from 1) and, where it was read,
-// its sequence (Seq), as the client names an event of a page it cannot read, and no entry is
-// answered.
 func decodeEventLog(project, key string, log []json.RawMessage) ([]eventLogEntry, error) {
 	entries := make([]eventLogEntry, 0, len(log))
 	for i, raw := range log {
@@ -165,26 +117,6 @@ func decodeEventLog(project, key string, log []json.RawMessage) ([]eventLogEntry
 	return entries, nil
 }
 
-// catchUpListedOwnWrites is catchUpOwnWrites for each issue of a listing that holds a status write
-// a caller asked for whose event lies at or below the listing's sequence of it, unapplied
-// (intake.PendingOwnWriteThrough): the listing carries no actor, so applied in that event's place
-// it would make the request a person's. It answers the issues that hold any such write, which the
-// listing's own transaction checks again (outsidePendingOwnWrites): an issue whose write's event
-// still lies there unapplied is left out of admission's decision.
-//
-// A failed read of one issue's event log that is about that issue alone leaves that issue so, and
-// the listing goes on: a log the daemon read and cannot decode, or a page of it the Dispatch client
-// cannot read, each a *dispatch.EventLogError, and a 5xx of Dispatch for the read (a
-// *dispatch.Error), which can be one log's alone: an ask event whose stored payload Dispatch cannot
-// read answers 500 for its issue's log. The daemon logs one ERROR line that names the issue, and
-// the event's place in the log and its sequence where the error names them, and decides nothing of
-// the issue, whose row still lies at or below its listed sequence; the issue's next event, or the
-// next listing, reads the log again. Without that, one issue's log would fail the whole listing:
-// the boot would wait on it or stop (readinessAttempt), and every pass of a repository recovery
-// would fail for every repository, until a person deleted the row. A write the catch-up leaves
-// pending (a RetryLater) is logged at Info and left out the same way. Every other error fails the
-// listing: a refusal of the read, which Dispatch makes for every request alike, so it says nothing
-// of one issue; a failed read of the store; and a failed preparation or apply of an event.
 func (w *workflowRuntime) catchUpListedOwnWrites(ctx context.Context, issues []dispatch.IssueSummary) ([]string, error) {
 	var held []string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -234,7 +166,6 @@ func (w *workflowRuntime) catchUpListedOwnWrites(ctx context.Context, issues []d
 			if !errors.As(err, &later) {
 				return nil, fmt.Errorf("apply the status write of %s it asked for before the listing: %w", summary.Key, err)
 			}
-			// The listing's own transaction leaves the issue out of admission's decision.
 			w.log.Info("workflow: a listed issue's status write a caller asked for has not settled; its event applies when it arrives",
 				"issue", summary.Key, "error", err)
 		}
@@ -242,15 +173,8 @@ func (w *workflowRuntime) catchUpListedOwnWrites(ctx context.Context, issues []d
 	return held, nil
 }
 
-// unreadableOwnWriteLog is the ERROR line of a listing that leaves an issue out of admission's
-// decision because the read of its Dispatch event log for its catch-up failed for that issue alone
-// (catchUpListedOwnWrites).
 const unreadableOwnWriteLog = "workflow: the listing leaves out of admission an issue whose Dispatch event log it could not read to apply a status write a caller asked for"
 
-// outsidePendingOwnWrites is listed, but each issue of held, those holding a status write a caller
-// asked for, whose such write's event still lies at or below its listed sequence unapplied
-// (intake.PendingOwnWriteThrough), read under the listing's fact lock: the listing decides nothing
-// of it, and the event that says who asked applies when it arrives.
 func (w *workflowRuntime) outsidePendingOwnWrites(ctx context.Context, tx pgx.Tx, listed []intake.DispatchIssue, held []string) ([]intake.DispatchIssue, error) {
 	if len(held) == 0 {
 		return listed, nil

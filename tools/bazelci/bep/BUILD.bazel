@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_test(
     name = "bep_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "artifact_test.go",
         "bep_test.go",
@@ -11,8 +10,6 @@ go_test(
         "report_test.go",
     ],
     data = [
-        # The captured artifacts (testdata/artifacts) and Bazel's captured outputs
-        # (testdata/bazel) the tests read through artifactDir and shapeDir.
         "//tools:bazelci_testdata",  # keep
     ],
     deadline = 900,  # keep

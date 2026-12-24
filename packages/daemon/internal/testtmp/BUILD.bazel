@@ -9,11 +9,7 @@ go_library(
 
 go_test(
     name = "testtmp_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
-    srcs = ["placement_test.go"],
-    # The check reads every test file of the module.
-    data = ["//packages/daemon:tree"],  # keep
-    deadline = 900,  # keep
+    size = "small",
+    srcs = ["place_test.go"],
     embed = [":testtmp"],
-    tags = ["x86_64"],
 )

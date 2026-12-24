@@ -15,7 +15,7 @@ go_library(
 
 go_test(
     name = "redact_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",
     srcs = [
         "cut_test.go",
         "redact_test.go",
@@ -23,7 +23,6 @@ go_test(
         "words_test.go",
         "writer_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":redact"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testport"],

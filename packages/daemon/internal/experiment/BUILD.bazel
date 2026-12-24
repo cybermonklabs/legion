@@ -19,12 +19,12 @@ go_library(
 
 go_test(
     name = "experiment_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",
     srcs = [
         "experiment_test.go",
+        "hash_test.go",
         "launch_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":experiment"],
     tags = ["x86_64"],
     deps = [

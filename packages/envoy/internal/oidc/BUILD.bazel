@@ -34,7 +34,7 @@ go_library(
 
 go_test(
     name = "oidc_test",
-    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",  # keep
     srcs = [
         "boot_test.go",
         "clientcheck_test.go",
@@ -59,11 +59,13 @@ go_test(
         "workspace_fold_test.go",
         "workspace_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":oidc"],
     race = "on",  # keep
+    shard_count = 3,  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

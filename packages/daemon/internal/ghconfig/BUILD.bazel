@@ -19,14 +19,13 @@ go_library(
 
 go_test(
     name = "ghconfig_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "bundle_test.go",
         "ghconfig_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":ghconfig"],
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/paneuser",

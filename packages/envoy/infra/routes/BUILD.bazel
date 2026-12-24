@@ -14,7 +14,7 @@ go_library(
 
 go_test(
     name = "routes_test",
-    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",  # keep
     srcs = [
         "command_test.go",
         "export_test.go",
@@ -23,7 +23,7 @@ go_test(
         "record_test.go",
         "routes_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":routes"],
     race = "on",  # keep
     deps = ["@com_github_stretchr_testify//require"],

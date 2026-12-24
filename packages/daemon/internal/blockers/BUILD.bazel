@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "blockers",
     srcs = [
+        "accept.go",
         "admission.go",
         "blockers.go",
+        "merge.go",
         "mirror.go",
         "slots.go",
         "waited_on.go",
@@ -24,12 +26,12 @@ go_library(
 
 go_test(
     name = "blockers_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "admission_rank_test.go",
         "blockers_test.go",
         "claim_mirror_test.go",
         "main_test.go",
+        "merge_test.go",
         "mirror_test.go",
         "slots_test.go",
         "waited_on_test.go",
@@ -37,7 +39,6 @@ go_test(
     data = [
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":blockers"],
     services = ["postgres"],
     tags = [
@@ -45,11 +46,13 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

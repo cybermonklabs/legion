@@ -361,9 +361,7 @@ func keyedStoreArm(blockKind string) string {
 // changed_by_run out of each node it created or changed to the run's interaction (graphstore's
 // changedByRunMarks and queueChangedByRun, in the append QueueWrite and QueueCaused queue), and no
 // pointer route moves one, so graphstore's pointerRules holds no rule for it and PointerKinds does
-// not list it. Each pointer of pointerRules is here by construction;
-// TestTheStoreArmReadsEveryKindThePointerRulesHold holds each of its placements to
-// storeArmPlacements, and none of those to PointerKinds.
+// not list it. Each pointer of pointerRules is here by construction.
 var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore.PointerKinds()...)
 
 // storeArmPlacements are the kinds of graphstore's pointerRules that keyedStoreArm leaves out of
@@ -371,9 +369,8 @@ var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore
 // risk's place under a pre-mortem lens, not as a pointer, so PointerKinds leaves it out. The arm
 // reads it, beside authored_by, only out of a node of the store's own kinds or out of a finding,
 // because the view renders no part_of tuple out of any other node: a session's, a page's and a
-// block's placement are part_of tuples no arm of it renders (TupleKinds, backlink_counts.go). It
-// is a hand list: a placement added to graphstore's pointerRules must join it, and
-// TestTheStoreArmReadsEveryKindThePointerRulesHold (store_arm_kinds_test.go) fails until it does.
+// block's placement are part_of tuples no arm of it renders (TupleKinds, backlink_counts.go).
+// Add any new placement in graphstore's pointerRules to this list too.
 var storeArmPlacements = []string{graphstore.TuplePartOf}
 
 // blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
@@ -537,11 +534,19 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 	return ExcerptSource{BlockSum: node.textSum}
 }
 
+// EdgesTag follows the select that opens the statement readEdgeRows sends, so that the query text
+// pg_stat_statements and pg_stat_activity show for the graph's edge read names it apart from the
+// node loads that follow it: resolveNodes' loaders send their statements with no such tag. It
+// follows the select and does not start the statement because pg_stat_statements stores a
+// statement's text from its first token, and so drops a comment before it.
+const EdgesTag = "/* refs.Edges */"
+
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
 // narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
 // ask's parts among them (see Query) — and every inbound read lists an item's mention from the
 // block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
-// an ask citing the document from a part included (asksCitingTheDocument).
+// an ask citing the document from a part included (asksCitingTheDocument). The statement it
+// sends opens with `select` and then EdgesTag.
 //
 // An inbound read's arm over the node's blocks reads the node's current block ids once, and then
 // each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
@@ -680,7 +685,7 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
-	sql.WriteString(`select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
+	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)

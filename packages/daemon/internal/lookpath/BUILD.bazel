@@ -9,9 +9,8 @@ go_library(
 
 go_test(
     name = "lookpath_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",
     srcs = ["lookpath_test.go"],
-    deadline = 900,  # keep
     embed = [":lookpath"],
     tags = ["x86_64"],
     deps = ["//packages/envoy/testexec"],

@@ -16,12 +16,10 @@ go_library(
 
 go_test(
     name = "rolefile_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "rename_test.go",
         "rolefile_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":rolefile"],
     tags = ["x86_64"],
     deps = [

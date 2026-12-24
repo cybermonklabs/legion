@@ -9,8 +9,8 @@ go_library(
 
 go_test(
     name = "refuse_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",  # keep
     srcs = ["refuse_test.go"],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     deps = [":refuse"],
 )

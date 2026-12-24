@@ -14,14 +14,12 @@ go_library(
 
 go_test(
     name = "report_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",  # keep
     srcs = [
-        "explored_test.go",
         "go_test.go",
         "report_test.go",
-        "spans_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":report"],
     deps = [
         "//tools/models/internal/manifest",

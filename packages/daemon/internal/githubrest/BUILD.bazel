@@ -17,7 +17,6 @@ go_library(
 
 go_test(
     name = "githubrest_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "activity_test.go",
         "conditional_test.go",
@@ -28,7 +27,6 @@ go_test(
         "pullrequest_test.go",
         "transport_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":githubrest"],
     tags = ["x86_64"],
     deps = [

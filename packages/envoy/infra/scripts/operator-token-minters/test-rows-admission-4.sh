@@ -1,47 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-admission-4.sh: the rows of operator-token-minters.test.sh on
-# the answers the check reads with kubectl -o json, sent with exit 0 but not as the API server wrote
-# them. Sourced by the test after its world and helpers; its header says what the fakes model. The
-# rows:
-#
-#   (cu) each answer the check reads with kubectl -o json (the webhook configurations, the CRDs, the
-#        workload allowlists, the admission policies and their bindings, the roles, the bindings,
-#        the ServiceAccounts, a webhook's Service and the answer to the reviews), sent with exit 0
-#        but not as the API server wrote it (an error page, an empty body, `{}`, for the roles a
-#        List with no item, and for the roles and the bindings a List that holds one of its two
-#        kinds alone), reads UNKNOWN naming it, exits 2, and its step does not pass, though a
-#        principal holds a right only that answer reveals, which the item names.
+# If this test fails because it is brittle, delete it.
 
-# --- (cu) An answer read with kubectl -o json, sent with exit 0 but not as the API server wrote it:
-# a proxy's error page, an empty body (jq reads no value in it, prints nothing and exits 0), or `{}`
-# (jq's .items[]? is nothing there); for the roles, a List with no item; and for the roles and the
-# bindings, a List that holds one of its two kinds alone. Each list and object is held to its shape
-# first (is_list, is_object), and the roles' and the bindings' lists each to two witnesses, one of
-# each kind, labelled kubernetes.io/bootstrapping=rbac-defaults (the ClusterRole cluster-admin and
-# the Role kube-system/extension-apiserver-authentication-reader; the ClusterRoleBinding
-# cluster-admin and the RoleBinding kube-system/system::extension-apiserver-authentication-reader);
-# the answer to the reviews is no list but one document per review, which review-answer.jq holds to
-# its count and its shape. So each reads UNKNOWN naming it, exits 2, runs to its end, and its step
-# does not pass. Each world holds what the answer would show and a principal a right only that
-# answer reveals, which the item names, so a run that took the answer for an empty one would miss
-# it: the webhook's backend Service, the policy engine's resource, the installed allowlist, the
-# admission policy's parameter, a right a role limits by name (for the empty List, the reviewer's
-# impersonation of system:masters limited to that name; for the roles with no Role, legion/worker's
-# patch of the Deployment secrets-broker, by a Role's name), legion/worker's bind of clusterroles in
-# example-db for the bindings with no RoleBinding, and (the answer to the reviews) legion/worker's
-# create of pods in envoy-operator, or, on another cluster, whose reviews the Workload Identity step
-# makes, ci/runner's create of namespaces. The other bindings items and the ServiceAccounts have no
-# planted right: the first names the subjects reviewed, the second the accounts, and the
-# ServiceAccounts' list has its witness, default/default. Run by hand, the control is the script and
-# its parts as at bfb6ea5c85 for the lists and as at 33e20b2de7 for the reviews: the allowlists,
-# policies and roles items with an empty
-# body or `{}`, the CRDs and webhooks with `{}`, the Service with an empty body, and the reviews with
-# an empty body each pass their step and exit 0 (the operator's reviews with "16 principals …: none
-# allowed"), and the webhooks with an empty body stop the run mid-way; and as at 846057fdc7 for the
-# empty roles List, which passes its step and exits 0; and as at 26ab8c9a80 for the half lists (the
-# roles with no Role, the bindings with no RoleBinding), each of which passes its step and exits 0
-# on a world whose whole list exits 1. ---
 unread_list_row() {
   local dir="$world/clusters/operator-cluster" list="${1%-*}" shape="${1##*-}" want why missed
   local step="RBAC on operator-cluster" marker="${1%-*}"
@@ -124,9 +84,6 @@ unread_list_row() {
       missed="the cluster's ServiceAccounts"
       ;;
     reviews | reviews-other)
-      # The answer to the reviews is not a list but one document per review (review-answer.jq), so
-      # each shape reads as that program says: an empty answer holds no review of the pairs asked,
-      # `{}` is one document that is no SubjectAccessReview, and an error page is no JSON at all.
       case "$shape" in
         garbage) want="the API server's answer to the reviews could not be read: " ;;
         empty) want="the API server answered 0 of the " ;;

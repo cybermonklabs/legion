@@ -20,18 +20,18 @@ go_library(
 
 go_test(
     name = "ghbranch_test",
-    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "ghbranch_test.go",
+        "holds_test.go",
         "main_test.go",
         "merge_test.go",
         "pull_test.go",
         "refusal_test.go",
         "reset_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":ghbranch"],
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/ghrepo",
@@ -40,5 +40,6 @@ go_test(
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
     ],
 )

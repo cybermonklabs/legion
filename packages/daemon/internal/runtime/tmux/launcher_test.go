@@ -17,15 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// ompOnly is an omp-only daemon's launchers: Oh My Pi on the invocation given, no prefix.
 func ompOnly(invocation string) map[runtime.Backend]Launcher {
 	return map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, invocation)}
 }
 
-// The Oh My Pi launcher's command is innerCommand's, byte for byte (TestInnerCommand pins those
-// bytes), on the prompt file the launch hands it. A fresh pane carries no pairs of its own; a
-// resumed one carries exactly OMP_SESSION_EXCLUSIVE=1, which holds its Oh My Pi to the session it
-// resumes.
 func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()
@@ -43,14 +38,12 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 		if !slices.Equal(pairs, wantPairs) {
 			t.Errorf("Launch(resume %q) carries the pairs %q, want %q", resume, pairs, wantPairs)
 		}
-		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{ResumeSessionFile: resume}, promptFile); inner != want {
+		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{ResumeSessionFile: resume}, "", promptFile); inner != want {
 			t.Errorf("Launch(resume %q) = %q, want %q", resume, inner, want)
 		}
 	}
 }
 
-// The Oh My Pi launcher passes the model its spec names: a role of the deployment whose settings
-// give a model runs it, not the profile's @default.
 func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()
@@ -64,10 +57,6 @@ func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
 	}
 }
 
-// A pane's Oh My Pi keeps its sessions in its agent directory's `sessions` under the config root —
-// the named profile's under `.omp/profiles` — unless an XDG data root already holds the profile,
-// which flattens the `agent/` prefix (getSessionsDir); a Claude Code pane keeps its transcripts in
-// its claim's own projects directory.
 func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()
@@ -105,11 +94,6 @@ func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 	}
 }
 
-// The live pane's root process, as /proc/<pane pid>/cmdline holds it on a real tmux server: the
-// shim the pane's shell exec'd, whose argv's NUL-separated words hold the inner command. The
-// harness itself is a descendant, never the pane's pid. Every pane's command holds "omp", if only
-// in `--append-system-prompt`; a Claude Code pane's alone holds ` claude-bridge -- ` (its Marker),
-// which reads as its Marker once the words are joined (runsAgent).
 const (
 	livePaneOmp = "/opt/legion/legion\x00worker-shim\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-1\x00" +
 		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-1-architect\x00" +
@@ -126,10 +110,6 @@ const (
 		"--append-system-prompt-file\x00/state/secrets/legion-t1-legion-2-implementer-system-prompt.md\x00"
 )
 
-// verifyPane's command-line tier accepts a pane holding the marker of a harness the daemon launches,
-// and nothing else. An omp-only daemon accepts exactly what `strings.Contains(cmdline, "omp")`
-// accepts, as it always has; a daemon with Claude Code's launcher beside it accepts a Claude Code
-// pane too, and a process that merely names claude-bridge is still no agent.
 func TestRunsAgentAcceptsTheConfiguredHarnessesMarkers(t *testing.T) {
 	t.Parallel()
 	runsAgent := func(launchers map[runtime.Backend]Launcher, cmdline string) bool {
@@ -172,7 +152,6 @@ func TestRunsAgentAcceptsTheConfiguredHarnessesMarkers(t *testing.T) {
 	}
 }
 
-// What a pane that verifies as no agent is said not to run: every configured harness, by name.
 func TestAgentMarkersNameEveryConfiguredHarness(t *testing.T) {
 	t.Parallel()
 	markers, agents := agentMarkers(ompOnly("omp"))
@@ -185,11 +164,6 @@ func TestAgentMarkersNameEveryConfiguredHarness(t *testing.T) {
 	}
 }
 
-// A launch whose backend the daemon resolved no launcher for is refused naming it, before any
-// file is written or tmux is run, and, with `take_over` unset as this runtime has it, a resume of
-// a session found nowhere is the refusal to start fresh, naming the harness it
-// was recorded for and every sessions directory searched. A launch whose prompt file cannot be
-// read is refused there too, before anything is written.
 func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -200,7 +174,7 @@ func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
 	rt, err := New(Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin, "HOME=" + filepath.Join(stateDir, "home")}, TmuxPath: filepath.Join(bin, "tmux"),
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin, "HOME=" + filepath.Join(stateDir, "home")}, TmuxPath: filepath.Join(bin, "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	})
 	if err != nil {
@@ -241,14 +215,12 @@ func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
 	}
 }
 
-// New refuses a runtime with no launcher, and one handed a launcher for a backend the tmux runtime
-// does not launch.
 func TestNewRefusesLaunchersItCannotRun(t *testing.T) {
 	t.Parallel()
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(t.TempDir(), "tmux"),
+		Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(t.TempDir(), "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	}
 	if _, err := New(opts); err == nil || err.Error() != "tmux runtime: no launcher" {

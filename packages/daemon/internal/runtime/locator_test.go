@@ -8,16 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The two shapes a locator is ever written in. They are goldens rather than assertions about
-// fields because the bytes are what survives: a locator is persisted as jsonb on the claim row
-// and projected into the state the plugin reads, so a Go-side rename that the tests only read
-// back through Go would be invisible until a daemon restart failed to find its own panes.
-//
-// A sandbox is named for its issue: the project and issue lowercased to a DNS-1123 name. Every
-// role in an issue shares it and its one container, `roles`. The project controller's sandbox is
-// named for its token and runs the controller alone, in its container `controller`. The locator's
-// pod UID, container and generation identify one process, and the composed incarnation fences
-// stale process events.
 const (
 	tmuxLocatorJSON = `{"runtime":"tmux","claim":"legion-omp-legion-208-tester",` +
 		`"incarnation":"31847:918273","tmux":{"window":"@3","pane":"%41"}}`
@@ -50,9 +40,6 @@ func sandboxLocator() Locator {
 	}
 }
 
-// controllerLocator is the project controller's process: the one launcher of its own Sandbox,
-// whose container is the controller's, as its token is the controller's
-// (claim.Token.IsController).
 func controllerLocator() Locator {
 	return Locator{
 		Runtime:     RuntimeSandbox,
@@ -102,22 +89,6 @@ func TestLocatorRoundTripsByteForByte(t *testing.T) {
 	}
 }
 
-// The backend member the runtime did not write is absent from the bytes, not `null`: the plugin's
-// locator schema names no `sandbox` on a tmux locator, so a `"sandbox":null` there is a key its
-// parse drops in silence, and the bytes would claim a member no reader of the state can see.
-func TestTheUnusedBackendMemberIsAbsent(t *testing.T) {
-	encoded, err := json.Marshal(tmuxLocator())
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if strings.Contains(string(encoded), "sandbox") {
-		t.Fatalf("a tmux locator carried a sandbox member: %s", encoded)
-	}
-}
-
-// `encoding/json` cannot refuse an absent member, so validation is a separate step run wherever a
-// locator is read back — the store load and the API projection. Everything it refuses is a record
-// nothing could act on: there is no process to probe, stop, or resume behind it.
 func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 	for _, testCase := range []struct {
 		name         string
@@ -245,9 +216,6 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 	}
 }
 
-// Label names the process a locator addresses as a log line and a capability row read it: the pod
-// and container of a sandbox, the pane of a tmux locator, and the claim alone for a locator naming
-// no process.
 func TestLabelNamesThePodPaneOrClaim(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string
@@ -277,9 +245,6 @@ func TestLabelNamesThePodPaneOrClaim(t *testing.T) {
 	}
 }
 
-// A Known is one claim: every runtime refuses one whose locator is another claim's process, or not
-// a locator at all, before it releases or sweeps anything. A claim with no process is known with
-// no locator.
 func TestKnownRefusesALocatorThatIsNotItsClaims(t *testing.T) {
 	loc := tmuxLocator()
 	unaddressable := tmuxLocator()

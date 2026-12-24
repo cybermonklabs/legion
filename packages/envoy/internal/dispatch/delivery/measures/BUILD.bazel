@@ -18,7 +18,7 @@ go_library(
 
 go_test(
     name = "measures_test",
-    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
+    size = "small",  # keep
     srcs = [
         "measures_test.go",
         "parts_test.go",
@@ -26,7 +26,6 @@ go_test(
         "samples_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 1800,  # keep
     embed = [":measures"],
     race = "on",  # keep
     deps = [
@@ -36,7 +35,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

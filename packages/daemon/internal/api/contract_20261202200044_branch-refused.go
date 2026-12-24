@@ -23,10 +23,6 @@ func init() {
 	})
 }
 
-// withoutBranchRefused is the issue with no `branchRefused`, the key this entry added to an issue.
-// It is an `omitempty` pointer, set only on an issue whose branch row was refused for good, so the
-// band reports a move only for an issue that carries it. The issue is a value of its own, so the
-// state the source answered is left as it was.
 func withoutBranchRefused(issue Issue) (Issue, bool) {
 	moved := issue.BranchRefused != nil
 	issue.BranchRefused = nil
