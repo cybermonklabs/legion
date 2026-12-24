@@ -594,12 +594,6 @@ func (c *Cluster) serving(js natsgo.JetStreamContext, stream string, lead stream
 	if lead.err != nil {
 		return lead
 	}
-	if srv := c.Servers[lead.member].natsServer(); srv == nil || !srv.JetStreamIsStreamLeader(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream) {
-		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which does not lead it in its own state", stream, c.Name(lead.member))}
-	}
-	if err := leaderAnswers(js, stream, lead.lastSeq, end); err != nil {
-		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which leads it in its own state, and %w", stream, c.Name(lead.member), err)}
-	}
 	return lead
 }
 
