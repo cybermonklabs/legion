@@ -2,15 +2,28 @@
 set -euo pipefail
 
 out=${1:?usage: scripts/pack-envoy-binaries.sh <out>}
-archs=$(jq -r '.envoy[]' ../../.github/go-release-targets.json)
-[ -n "$archs" ] || {
+arch_list=$(jq -r '.envoy[]' ../../.github/go-release-targets.json)
+[ -n "$arch_list" ] || {
   echo "::error::.github/go-release-targets.json lists no envoy target"
   exit 1
 }
+mapfile -t archs <<<"$arch_list"
+shards=${TEST_TOTAL_SHARDS:-1}
+shard=${TEST_SHARD_INDEX:-0}
+if [[ ! $shards =~ ^[1-9][0-9]*$ || ! $shard =~ ^(0|[1-9][0-9]*)$ ]] ||
+  ((shard >= shards || shards > ${#archs[@]})); then
+  printf 'pack-envoy-binaries.sh: invalid shard %s of %s for %s archives\n' \
+    "$shard" "$shards" "${#archs[@]}" >&2
+  exit 2
+fi
+if ((shards > 1)); then
+  : >"${TEST_SHARD_STATUS_FILE:?Bazel sets TEST_SHARD_STATUS_FILE}"
+fi
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for arch in $archs; do
+for ((i = shard; i < ${#archs[@]}; i += shards)); do
+  arch=${archs[i]}
   dir="$work/envoy-$arch"
   mkdir -p "$dir"
   GOOS=linux GOARCH=$arch go build -buildvcs=false -o "$dir/envoy-listener" ./cmd/listener
