@@ -24,13 +24,29 @@ type wireWriter struct {
 	write  bool
 	inputs [][]byte // each tool call's input, compacted and escaped once, in order
 	input  int
-	marks  bool // a message may carry agentloop's cache mark (see encodeHistory)
 }
 
 // isCacheMark reports options that are exactly agentloop's cache mark on a message (markCache).
 // The adapter writes it as cache_control on the message's last part, where that part can carry one.
 func isCacheMark(o provider.ProviderOptions) bool {
 	return len(o) == 1 && o["anthropic"] == anthropicSDK().CacheMark()
+}
+
+// maxCacheMarks is how many cache_control marks the Anthropic adapter keeps in one request,
+// Anthropic's limit (cache_control.go maxCacheBreakpoints); it drops each mark after them.
+const maxCacheMarks = 4
+
+// cacheMarks counts the messages that carry agentloop's cache mark (markCache), with or without
+// other options. The adapter counts a message's mark only where its last part can carry one, so
+// this count is never below the adapter's.
+func cacheMarks(messages []provider.Message) int {
+	n := 0
+	for _, m := range messages {
+		if anthropicSDK().IsCacheMark(m.ProviderOptions["anthropic"]) {
+			n++
+		}
+	}
+	return n
 }
 
 const wireCacheControl = `,"cache_control":{"type":"ephemeral"}`
@@ -214,7 +230,7 @@ func (w *wireWriter) anthropicRun(msgs []provider.Message) bool {
 	}
 	assistant := msgs[0].Role == provider.RoleAssistant
 	for _, m := range msgs {
-		if !(noOptions(m.ProviderOptions) || w.marks && isCacheMark(m.ProviderOptions)) || (m.Role == provider.RoleAssistant) != assistant {
+		if !(noOptions(m.ProviderOptions) || isCacheMark(m.ProviderOptions)) || (m.Role == provider.RoleAssistant) != assistant {
 			return false
 		}
 		switch m.Role {
@@ -364,17 +380,10 @@ func (w *wireWriter) supported(msgs []provider.Message) bool {
 // every run is one this file encodes, into one buffer of exactly their size, and makes those
 // runs shared: the SDK then encodes only the messages after them.
 //
-// A run may hold agentloop's cache marks only while the whole prompt holds at most two of them:
-// with the system prompt's and the tools' marks that stays within the adapter's four
-// breakpoints, so the adapter drops none, wherever its count would have started.
+// A run writes each cache mark it holds: prepare reuses and encodes nothing for a request that
+// holds more marks than the adapter keeps, so the adapter keeps every one.
 func (w *wirePrompt) encodeHistory() {
-	marks := 0
-	for _, m := range w.messages {
-		if isCacheMark(m.ProviderOptions) {
-			marks++
-		}
-	}
-	sizing := wireWriter{marks: marks <= 2}
+	var sizing wireWriter
 	start, stop, size := w.reusedMessages(), w.shared, 0
 	for stop < len(w.groups) {
 		sizing.n = 0
@@ -388,7 +397,7 @@ func (w *wirePrompt) encodeHistory() {
 	if stop == w.shared {
 		return
 	}
-	out := wireWriter{write: true, buf: make([]byte, 0, size), inputs: sizing.inputs, marks: sizing.marks}
+	out := wireWriter{write: true, buf: make([]byte, 0, size), inputs: sizing.inputs}
 	start = w.reusedMessages()
 	for i := w.shared; i < stop; i++ {
 		at := len(out.buf)
