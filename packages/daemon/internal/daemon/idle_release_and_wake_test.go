@@ -624,7 +624,7 @@ func idleRigRetryHeldWake(t *testing.T, rig *idleWakeRig, issue idleRigIssue, le
 		t.Fatal(err)
 	}
 	sent := idleRigSendDuringTheStop(t, rig, issue)
-	key := "legion.wake.agent." + session + "." + sent.DedupeKey
+	key := idleRigAgentWakeKey(session, sent.Envelope)
 	var seq uint64
 	var reportAt time.Time
 	var accelerated string

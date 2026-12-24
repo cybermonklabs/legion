@@ -634,13 +634,17 @@ func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string
 
 // The daemon module cannot import bus, so this rig mirrors MsgIDKey for the agent and Dispatch
 // envelopes it sends through the checkout's listener.
-func idleRigAgentWakeOf(t *testing.T, wakes *nats.Subscription, session string, item listenerwire.Envelope) (listenerwire.Envelope, bool) {
-	t.Helper()
+func idleRigAgentWakeKey(session string, item listenerwire.Envelope) string {
 	base := item.DedupeKey
 	if item.Source != "dispatch" {
 		base = "envoy.caller." + base
 	}
-	key := "legion.wake.agent." + session + "." + base
+	return "legion.wake.agent." + session + "." + base
+}
+
+func idleRigAgentWakeOf(t *testing.T, wakes *nats.Subscription, session string, item listenerwire.Envelope) (listenerwire.Envelope, bool) {
+	t.Helper()
+	key := idleRigAgentWakeKey(session, item)
 	var event listenerwire.Envelope
 	came := testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
 		msg, err := wakes.NextMsg(100 * time.Millisecond)
