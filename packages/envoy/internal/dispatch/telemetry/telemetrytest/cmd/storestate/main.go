@@ -90,12 +90,26 @@ func run() error {
 	settle := func() error {
 		deadline := time.Now().Add(2 * time.Minute)
 		for {
-			err := admin.Exec(ctx, "SYSTEM SYNC DATABASE REPLICA events")
-			if err == nil || !telemetry.IsCode(err, 159) || time.Now().After(deadline) {
+			ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
+			if err != nil {
 				return err
+			}
+			if ready {
+				break
+			}
+			if time.Now().After(deadline) {
+				return errors.New("the events database did not take DDL within 2 minutes of its restart")
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
+		broken, err := admin.Query(ctx, "SELECT name FROM system.databases WHERE name LIKE 'events\\_broken%' FORMAT TabSeparated")
+		if err != nil {
+			return err
+		}
+		if broken != "" {
+			return fmt.Errorf("the restart's replica recovery moved tables aside: %s", broken)
+		}
+		return nil
 	}
 	for _, work := range []func() error{migrate, settle} {
 		if err := serve(*launcher, env, log, url, work); err != nil {
