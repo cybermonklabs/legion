@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,11 +144,16 @@ func ValidateRoleToken(token string) error {
 	if limit := len("legion-") + maxProjectBytes + 1 + maxIssueBytes + 1 + maxRoleBytes; len(token) > limit {
 		return invalid("role_token is %d bytes, past %d", len(token), limit)
 	}
+	if project, ok := legionclaim.CutControllerToken(token); ok {
+		return ValidateProject(project)
+	}
 	if _, _, _, ok := legionclaim.CutClaimToken(token); !ok {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>", token)
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role> or legion-<legion_project>-controller", token)
 	}
 	return nil
 }
+
+const controllerRole = "controller"
 
 // RoleTokenParts reads a role token back to the Legion project token and the issue key
 // legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
@@ -156,6 +162,9 @@ func ValidateRoleToken(token string) error {
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""
+	}
+	if project, ok := legionclaim.CutControllerToken(token); ok {
+		return project, ""
 	}
 	project, issue, _, _ = legionclaim.CutClaimToken(token)
 	return project, issue
@@ -170,15 +179,51 @@ func Validate(entry Entry) error {
 	if err := ValidateProject(entry.LegionProject); err != nil {
 		return err
 	}
+	if entry.Role == controllerRole {
+		if entry.Issue != "" {
+			return invalid("issue %q is named by a controller's entry, which is of no issue", entry.Issue)
+		}
+		if project, ok := legionclaim.CutControllerToken(entry.RoleToken); !ok || project != entry.LegionProject {
+			return invalid("role_token %q is not legion-<legion_project>-controller of legion_project %q", entry.RoleToken, entry.LegionProject)
+		}
+		return validateDescription(entry)
+	}
 	if err := ValidateIssue(entry.Issue); err != nil {
 		return err
 	}
 	if !legionclaim.IsRole(entry.Role) {
-		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
+		return invalid("role %q is not one of %s, a role of the grammar %s, or controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
-	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)
+	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want && !numberedAgentToken(entry) {
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role> or a numbered agent of the role, %q", entry.RoleToken, want)
 	}
+	return validateDescription(entry)
+}
+
+// numberedAgentToken mirrors the daemon's claim.NumberedAgentName: <role>-<n>, n from 2, with the
+// role cut so the name keeps to 32 bytes.
+func numberedAgentToken(entry Entry) bool {
+	project, issue, agent, ok := legionclaim.CutClaimToken(entry.RoleToken)
+	if !ok || project != entry.LegionProject || issue != entry.Issue {
+		return false
+	}
+	cut := strings.LastIndexByte(agent, '-')
+	if cut < 1 {
+		return false
+	}
+	n, err := strconv.Atoi(agent[cut+1:])
+	if err != nil || n < 2 || agent[cut+1:] != strconv.Itoa(n) {
+		return false
+	}
+	if agent[:cut] == entry.Role {
+		return true
+	}
+	return len(agent) == maxAgentName && strings.HasPrefix(entry.Role, agent[:cut]) && len(entry.Role)+len(agent)-cut > maxAgentName
+}
+
+const maxAgentName = 32
+
+func validateDescription(entry Entry) error {
 	if len(entry.Title) > maxTitleBytes {
 		return invalid("title is %d bytes, past %d", len(entry.Title), maxTitleBytes)
 	}

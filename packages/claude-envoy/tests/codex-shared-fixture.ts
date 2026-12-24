@@ -22,6 +22,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
+import { processStarted } from "../src/codex/codex-process-reads"
 import {
   codexSessionRecordFile,
   markSharedCodexThreadEnded,
@@ -29,7 +30,6 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
-import { processStarted } from "../src/session-identity"
 import { afterKill, runStops, type Stop, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"

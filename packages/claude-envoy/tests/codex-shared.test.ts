@@ -16,12 +16,13 @@ import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { codexInboxDirectory, inboxContext, takeInbox, takenBy } from "../src/codex/codex-inbox"
 import { codexServersDirectory, registerServer, unregisterServer } from "../src/codex/codex-owner"
+import { processStarted } from "../src/codex/codex-process-reads"
 import {
   readSharedCodexState,
   sharedCodexMutationDirectory,
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
-import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
