@@ -237,19 +237,9 @@ func waitForCompacting(t *testing.T, h *harness, token claim.Token) {
 	if !ok {
 		t.Fatalf("%s has no fake connection to hold a compaction at", token)
 	}
-	testwait.Eventually(t, string(token)+" to report itself being compacted with the compaction held at its connection", func() bool {
-		c := m.View().Claim
-		return c.Compacting && c.State == supervise.StateWorking && conn.CompactsHeld() > 0
-	})
-}
-
-func waitForCompactionAsked(t *testing.T, conn *fake.Conn, token claim.Token) {
-	t.Helper()
-	if got := testwait.Until(t, string(token)+"'s connection to receive the compaction", func() (int, bool) {
-		n := len(conn.Compactions())
-		return n, n > 0
-	}); got != 1 {
-		t.Fatalf("%s's connection received %d compactions, want one", token, got)
+	testwait.Receive(t, string(token)+"'s connection to receive the compaction", conn.CompactionAsked())
+	if c := m.View().Claim; !c.Compacting || c.State != supervise.StateWorking || conn.CompactsHeld() == 0 {
+		t.Fatalf("%s did not report itself working with its compaction held: %+v", token, c)
 	}
 }
 
@@ -619,7 +609,9 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
 	}()
 	waitForCompacting(t, h, token)
-	waitForCompactionAsked(t, conn, token)
+	if got := len(conn.Compactions()); got != 1 {
+		t.Fatalf("%s's connection received %d compactions, want one", token, got)
+	}
 
 	h.store.Pool().Close()
 	release()
