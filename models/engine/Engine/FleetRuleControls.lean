@@ -729,6 +729,7 @@ private theorem fairAfterReply {variant : Variant} (before after : State)
     case acceptsWrongCloseEvidence => exact ⟨⟨_, by assumption⟩, by assumption⟩
     case stopsParentOnly => exact ⟨⟨_, by assumption⟩, by assumption⟩
     case dropsRecoveredTerminalReceipt => exact ⟨⟨_, by assumption⟩, by assumption⟩
+    case skipMovedParentReconciliation => cases ‹MovedParentEvent _ _ _ _›
   obtain ⟨⟨req, sent⟩, pending⟩ := needs step
   change after.fleet.finalRequests id = some req at sent
   change after.fleet.finalReplies id = none at pending
