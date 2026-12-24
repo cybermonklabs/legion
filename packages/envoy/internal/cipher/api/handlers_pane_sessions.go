@@ -107,7 +107,7 @@ type paneSessionResponse struct {
 func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.Claims, bool) {
 	recorder := answer.FromContext(r.Context())
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
-	if s.refuseAccountAddress(w, r) {
+	if s.refuseAccountAddress(w, r, noPower) {
 		return exchange.Claims{}, false
 	}
 	claims, err := s.deps.OAuth.VerifyMachineToken(r.Context(), r.Header.Get(subjectTokenTypeHeader), bearer(r))

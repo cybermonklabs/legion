@@ -139,6 +139,7 @@ go_library(
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/privateprojects",
         "//packages/envoy/internal/dispatch/processes",
@@ -185,6 +186,7 @@ go_library(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pmezard_go_difflib//difflib",
+        "@org_golang_x_oauth2//google",
     ],
 )
 
@@ -574,6 +576,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/readiness",

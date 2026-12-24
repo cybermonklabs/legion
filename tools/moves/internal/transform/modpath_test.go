@@ -10,11 +10,6 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
-// The files under repo/ are byte copies of every go.mod tracked at commit
-// 60bb598af71ecac915c7eefcfc01cb997814a031, the base this corpus was recorded at. They are frozen
-// inputs: they keep those bytes as main's go.mod files change, so they cover that base, not every
-// go.mod at main's head. The .txt suffix keeps a copied module from becoming a module root when
-// the carry reads this tree. Expected values are the reference modulePath answers for these bytes.
 func TestModulePathModfile(t *testing.T) {
 	cases := []struct{ file, old string }{
 		{"repo/docs/research/temporal-evaluation-2026-11/prototype/go.mod.txt", "github.com/cybermonklabs/legion/docs/research/temporal-evaluation-2026-11/prototype"},

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const statesCIFromEventsGroup = "ci-from-events"
@@ -125,36 +126,31 @@ func (g *ciEventsRows) failureFromLane() {
 
 func (g *ciEventsRows) ciApplied(assertion string) {
 	g.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
+	var pending uint64
+	var unacknowledged int
+	var readErr error
+	if !testwait.Holds(statesWait, 100*time.Millisecond, func() bool {
 		info, err := g.bus.js.ConsumerInfo(statesNotificationStream, statesCIDurable)
-		if err == nil && info.NumPending == 0 && info.NumAckPending == 0 {
-			return
+		readErr = err
+		if err != nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			if err != nil {
-				g.fail(assertion, "UNKNOWN: Dispatch's durable %s could not be read within %s: %v", statesCIDurable, statesWait, err)
-			}
-			g.fail(assertion, "UNKNOWN: Dispatch's durable %s still holds %d copies to deliver and %d awaiting acknowledgement after %s",
-				statesCIDurable, info.NumPending, info.NumAckPending, statesWait)
-		}
-		time.Sleep(100 * time.Millisecond)
+		pending, unacknowledged = info.NumPending, info.NumAckPending
+		return pending == 0 && unacknowledged == 0
+	}) {
+		g.fail(assertion, "CI durable still has %d pending and %d unacknowledged after %s (last read: %v)", pending, unacknowledged, statesWait, readErr)
 	}
 }
 
 func (g *ciEventsRows) marksTaken(issue *statesIssue, assertion string) {
 	g.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
-		var marks int
-		err := g.dispatchDB.QueryRow(context.Background(), `select count(*) from check_states_owed where issue_key = $1`, issue.key).Scan(&marks)
-		if err == nil && marks == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			g.fail(assertion, "UNKNOWN: check_states_owed still holds %d marks of %s after %s (%v)", marks, issue.key, statesWait, err)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var marks int
+	var readErr error
+	if !testwait.Holds(statesWait, 100*time.Millisecond, func() bool {
+		readErr = g.dispatchDB.QueryRow(context.Background(), `select count(*) from check_states_owed where issue_key = $1`, issue.key).Scan(&marks)
+		return readErr == nil && marks == 0
+	}) {
+		g.fail(assertion, "check_states_owed still holds %d marks of %s after %s (last read: %v)", marks, issue.key, statesWait, readErr)
 	}
 }
 
@@ -313,40 +309,45 @@ func (g *ciEventsRows) statusFromAppHook() {
 	posted := time.Now()
 	g.listener.postAs("status", fmt.Sprintf("check-states-status-repository-%d", time.Now().UnixNano()), statusHook(pull, head, status), statesHookTarget{kind: "repository", id: statesRepositoryID})
 	g.note("posted a status %s of context %s at %.12s, sent by %s, as the webhook of repository %d sends it", status.state, status.context, head, status.sender, statesRepositoryID)
-	time.Sleep(statesHold)
-	if copies := g.lane.of("status", head, posted); len(copies) > 0 {
-		g.fail("repository-hook-ignored", "GitHub's lane carried the repository webhook's status of %.12s: %s", head, copyLines(copies))
-	}
-	if rows := g.statusRows(head); len(rows) > 0 {
-		g.fail("repository-hook-ignored", "Dispatch's record holds the statuses %+v of %.12s from a repository's webhook", rows, head)
-	}
-	if events := g.bus.statesOf(issue.key, "k3", head, posted); len(events) > 0 {
-		g.fail("repository-hook-ignored", "k3 at %.12s changed after the repository webhook's status: %s", head, eventLines(events))
+	var ignored string
+	if testwait.Holds(statesHold, 100*time.Millisecond, func() bool {
+		switch {
+		case len(g.lane.of("status", head, posted)) > 0:
+			ignored = "the CI lane received a copy"
+		case len(g.statusRows(head)) > 0:
+			ignored = "Dispatch stored a status"
+		case len(g.bus.statesOf(issue.key, "k3", head, posted)) > 0:
+			ignored = "Dispatch published a change to k3"
+		}
+		return ignored != ""
+	}) {
+		g.fail("repository-hook-ignored", "repository webhook for %.12s was not ignored: %s", head, ignored)
 	}
 	g.note("read back: for %s no status of %.12s on the lane, none in Dispatch's record, and k3 there still %s", statesHold, head, first)
 
 	appPosted := time.Now()
 	g.listener.postAs("status", fmt.Sprintf("check-states-status-app-%d", time.Now().UnixNano()), statusHook(pull, head, status), statesHookTarget{kind: "integration", id: statesWindowAppID})
 	g.note("posted the same status as the webhook of App %d sends it", statesWindowAppID)
-	deadline := time.Now().Add(statesHold)
-	for len(g.lane.of("status", head, appPosted)) == 0 {
-		if time.Now().After(deadline) {
-			g.fail("app-hook-copied", "within %s GitHub's lane carried no status of %.12s from the webhook of App %d: the run's listener must serve that App's webhook (ENVOY_MERGE_WINDOW_APP_ID=%d)",
-				statesHold, head, statesWindowAppID, statesWindowAppID)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if !testwait.Holds(statesHold, 100*time.Millisecond, func() bool {
+		return len(g.lane.of("status", head, appPosted)) > 0
+	}) {
+		g.fail("app-hook-copied", "within %s the CI lane carried no status of %.12s from App %d", statesHold, head, statesWindowAppID)
 	}
 	g.requireCopies(head, appPosted, "app-hook-copied", "status")
 	want := []statesStatusRow{{context: status.context, state: status.state}}
-	for recorded := time.Now().Add(statesHold); !slices.Equal(g.statusRows(head), want); time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(recorded) {
-			g.fail("status-row", "within %s Dispatch's record holds the statuses %+v of %.12s, want %+v: the status the App's webhook sent",
-				statesHold, g.statusRows(head), head, want)
-		}
+	var rows []statesStatusRow
+	if !testwait.Holds(statesHold, 100*time.Millisecond, func() bool {
+		rows = g.statusRows(head)
+		return slices.Equal(rows, want)
+	}) {
+		g.fail("status-row", "within %s Dispatch stored %+v for %.12s, want %+v", statesHold, rows, head, want)
 	}
 	g.note("read back: Dispatch's record holds the status %s of %s at %.12s", status.state, status.context, head)
-	time.Sleep(statesHold)
-	if events := g.bus.statesOf(issue.key, "k3", head, appPosted); len(events) > 0 {
+	var events []statesEvent
+	if testwait.Holds(statesHold, 100*time.Millisecond, func() bool {
+		events = g.bus.statesOf(issue.key, "k3", head, appPosted)
+		return len(events) > 0
+	}) {
 		g.fail("status-proves-no-check", "k3 at %.12s changed after the App webhook's status: %s", head, eventLines(events))
 	}
 	g.requireNeverYes(issue, head, from, "status-proves-no-check")
